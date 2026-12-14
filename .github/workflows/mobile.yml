@@ -47,4 +47,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: bash scripts/ios.sh simulator
+      - name: Build simulator app and check embedded widget and JS
+        run: bash scripts/ios.sh simulator-build
+      - name: Launch and verify iPhone
+        timeout-minutes: 30
+        run: bash scripts/ios-smoke.sh iPhone
+      - name: Launch and verify iPad
+        timeout-minutes: 30
+        run: bash scripts/ios-smoke.sh iPad
