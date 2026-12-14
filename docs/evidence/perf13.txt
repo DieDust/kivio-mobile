@@ -1,0 +1,18 @@
+[API 36 lab, 2 Hosts, 3 routes]
+am_cold_ms { samples: 10, p50: 810, p95: 1057, peak: 1057 }
+pss_kib { samples: 10, p50: 110817, p95: 120745, peak: 120745 }
+am_resume_wait_ms { samples: 10, p50: 124, p95: 547, peak: 547 }
+[API 36 release, signed out]
+am_cold_ms { samples: 10, p50: 418, p95: 726, peak: 726 }
+pss_kib { samples: 10, p50: 98902, p95: 99108, peak: 99108 }
+am_resume_wait_ms { samples: 10, p50: 61, p95: 92, peak: 92 }
+[Android lab, input frame times in milliseconds]
+{ frames: 31, p50: 17.38, p95: 40.932, peak: 81.629 }
+[Directory JS projection, Node]
+{"node":"v26.0.0","hosts":2,"rowsPerHost":100,"updates":30,"beforeMs":{"p50":0.0188,"p95":0.033},"afterMs":{"p50":0.0048,"p95":0.0074}}
+{"node":"v26.0.0","hosts":2,"rowsPerHost":1000,"updates":30,"beforeMs":{"p50":0.1426,"p95":0.2843},"afterMs":{"p50":0.0093,"p95":0.0215}}
+{"node":"v26.0.0","hosts":2,"rowsPerHost":10000,"updates":30,"beforeMs":{"p50":0.8143,"p95":2.3818},"afterMs":{"p50":0.0072,"p95":0.0266}}
+[Streaming Markdown parser, Node]
+{"node":"v26.0.0","chars":10000,"samples":100,"delta":16,"beforeMs":{"p50":0.0568,"p95":0.1136},"afterMs":{"p50":0.009,"p95":0.0203}}
+{"node":"v26.0.0","chars":50000,"samples":100,"delta":16,"beforeMs":{"p50":0.1677,"p95":0.4107},"afterMs":{"p50":0.0308,"p95":0.0675}}
+{"node":"v26.0.0","chars":200000,"samples":100,"delta":16,"beforeMs":{"p50":0.6617,"p95":1.4739},"afterMs":{"p50":0.6404,"p95":0.7867}}

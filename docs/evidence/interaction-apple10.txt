@@ -1,0 +1,17 @@
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+AppDelegate.swift syntax check passed
+
+› ios bundles (1):
+_expo/static/js/ios/index-c47c15da4a59026d7b6bdf8c4622fdbf.hbc (7.1MB)
+
+› Files (1):
+metadata.json (1.1KB)
+
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: unable to lookup item 'SDKVersion' in SDK 'iphonesimulator'

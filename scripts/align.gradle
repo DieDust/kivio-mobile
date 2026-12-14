@@ -1,0 +1,8 @@
+// The WebView library declares AGP 7 from the plugin portal even when nested in AGP 9.
+// Use the SDK's exact versions and repositories for its plugin classpath.
+gradle.beforeProject { p ->
+    if (p.name == 'react-native-webview') {
+        p.buildscript.repositories { google(); mavenCentral() }
+        p.buildscript.configurations.classpath.resolutionStrategy.force 'com.android.tools.build:gradle:9.2.1'
+    }
+}

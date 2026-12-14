@@ -1,0 +1,44 @@
+
+> kivio-mobile@1.0.3 typecheck
+> tsc --noEmit
+
+
+> kivio-mobile@1.0.3 ios:generate
+> expo prebuild -p ios --no-install
+
+- Clearing ios
+✔ Cleared ios code
+- Creating native directory (./ios)
+✔ Created native directory
+- Updating package.json
+✔ Updated package.json | no changes
+- Running prebuild
+✔ Finished prebuild
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+
+> kivio-mobile@1.0.3 typecheck
+> tsc --noEmit
+
+
+> kivio-mobile@1.0.3 ios:generate
+> expo prebuild -p ios --no-install
+
+- Clearing ios
+✔ Cleared ios code
+- Creating native directory (./ios)
+✔ Created native directory
+- Updating package.json
+✔ Updated package.json | no changes
+- Running prebuild
+✔ Finished prebuild
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions

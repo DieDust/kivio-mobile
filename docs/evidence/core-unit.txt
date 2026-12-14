@@ -1,0 +1,45 @@
+✔ A1 / A5 same IDs, disconnect, old generation callbacks, logout and scoped purge (30.724125ms)
+✔ M0-01 old / read-only / incompatible Host isolation (18.39875ms)
+✔ A2 lost response, process restart, status lookup by exact ID + payload only (35.536667ms)
+✔ A2 disk failure before dispatch and loss after reservation cannot replay (0.335917ms)
+✔ A3 stale question cannot become approval and stale stop cannot touch next run (18.4675ms)
+✔ A4 shell sequence gaps, partial snapshots, patch and manual pins (0.987083ms)
+✔ A4 event validation, run-local dedupe and sequence recovery (10.532ms)
+✔ A4 history paging validates source and revision before merging (0.19475ms)
+✔ M1 does not autoqueue while M2 queues only text and preserves order across a short outage (98.594958ms)
+✔ M2 restart pauses a queued intent; credentials and signed URLs stay off disk (34.540625ms)
+✔ M2 expiry, archived, new interaction and baseline changes block continuation (0.140292ms)
+✔ Task decoder keeps trigger, run and delivery evidence separate (0.251ms)
+✔ A4 acknowledges only complete batches and ignores a suspended generation (76.300417ms)
+✔ A5 losing Link authentication hides sensitive state across failed retries and restarts (34.445ms)
+✔ A2 unknown creates stay tied to the original draft, lookup never creates a second topic (18.377791ms)
+✔ A2 disk failure after dispatch retains a recoverable ID even when status RPC is rejected (0.346792ms)
+✔ M2 cancelling a queued intent and appending to a newer draft commits atomically (33.813667ms)
+✔ M3 a lost single-task transfer uses Host status only and never stores a task proof (0.373917ms)
+✔ A2 a stale HTTP completion cannot overwrite drafts saved after an immediate restart (51.95975ms)
+✔ M2 delegation cancellation binds the current child task, owner and Host (30.217209ms)
+✔ M3 automation cancellation requires a capability and sends an immutable run ID (18.202083ms)
+✔ M3 connector mutations check Bot ownership and usage has no request log data (18.137041ms)
+✔ A1 equal task and interaction IDs cannot be submitted under another host (17.942333ms)
+✔ A1 Link account replacement purges the prior partition even with a recycled registration ID (40.284125ms)
+✔ A2 wrong Host project in a creation receipt stays unconfirmed (0.273417ms)
+✔ A2 secrets stay out of drafts and nested durable arguments, swapped partitions are not restored (0.276ms)
+✔ A4 malformed caches cannot advance shell resume cursor, independent journal survives (563.5325ms)
+✔ A4 unsupported protocol on an event or sync response isolates only its owner (17.695209ms)
+✔ A4 noninitial run_started sequence forces recovery before rendering (0.166834ms)
+✔ M2 a new pending question pauses the queued message before dispatch (49.694208ms)
+✔ M3 terminal and authenticated preview capabilities are per workspace and connection (15.77825ms)
+✔ M2 foreground loss during durable queue transition cannot submit (90.511667ms)
+✔ A4 load-all requested during recovery waits for a complete directory (45.784959ms)
+✔ M1 pending model discovery is shared with an early agent picker (38.110458ms)
+✔ M2 foreground flight mode accepts text locally without network or background requests (94.441417ms)
+✔ M2 accepted upload cleanup recovers a lost response without dropping a newer identical draft (65.4155ms)
+✔ M2 accepted receipt survives interrupted file cleanup and repairs attached drafts on boot (0.432083ms)
+ℹ tests 37
+ℹ suites 0
+ℹ pass 37
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1871.041125

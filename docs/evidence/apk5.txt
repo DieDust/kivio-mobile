@@ -1,0 +1,30 @@
+5 verified APKs. Same signer.
+003ebdf9e5217d3fa9d82e40df0087c847931071140f7c42f14f924b5fc0994c  -
+003ebdf9e5217d3fa9d82e40df0087c847931071140f7c42f14f924b5fc0994c  -
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+package: name='app.kivio.mobile' versionCode='5' versionName='1.0.2' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+sdkVersion:'24'
+targetSdkVersion:'36'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:fullBackupContent(0x010104eb)=(type 0x12)0x0
+      A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0
+package: app.kivio.mobile
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+permission: app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+702dff948eb8b36fa55c4382e25c832c88a0e3a534809c4d67966185bf0f2b24  artifacts/Kivio-1.0.2-5.apk

@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Kivio Mobile 1.0.4 · 界面对比</title>
+  <style>
+    :root {
+      --paper: #f5f6f7;
+      --bg: #fdfefe;
+      --ink: #202328;
+      --muted: #575e69;
+      --line: #dce0e5;
+      --accent: #2b60ce;
+      --soft: #e7efff;
+      --gutter: clamp(16px, 3vw, 40px);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #151618;
+        --bg: #1d1f22;
+        --ink: #eef0f2;
+        --muted: #aeb4bd;
+        --line: #393c42;
+        --accent: #83aaff;
+        --soft: #25344e;
+      }
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    h1, h2, p, figure, fieldset { margin: 0 }
+    a { color: inherit; text-decoration: none }
+    a:focus-visible, select:focus-visible, input:focus-visible + span {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+    }
+    .layout {
+      display: grid;
+      max-width: 1160px;
+      margin: auto;
+      grid-template-columns: 238px minmax(0, 1fr);
+      column-gap: var(--gutter);
+      padding: 0 var(--gutter);
+    }
+    aside {
+      position: sticky;
+      top: 0;
+      align-self: start;
+      max-height: 100vh;
+      overflow: auto;
+      padding: 24px 20px 24px 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 21px;
+      letter-spacing: -.04em;
+      font-weight: 700;
+    }
+    .brand svg { width: 30px; fill: var(--accent) }
+    h1 { margin: 28px 0 6px; font-size: 26px; line-height: 1.25; letter-spacing: -.03em }
+    p, footer { font-size: 14px; line-height: 1.7; color: var(--muted) }
+    nav { margin: 20px 0; display: grid; gap: 2px }
+    nav a {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      min-height: 44px;
+      padding: 5px 12px;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 500;
+    }
+    nav a span { color: var(--muted); font-size: 13px }
+    nav a[aria-current], nav a:hover { color: var(--accent); background: var(--soft) }
+    nav a[aria-current] { font-weight: 650 }
+    nav a[aria-current] span { color: inherit }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      position: sticky;
+      top: 0;
+      background: var(--paper);
+      z-index: 1;
+    }
+    .toolbar p { font-weight: 550 }
+    select, fieldset {
+      background: var(--bg);
+      color: var(--ink);
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      font-size: 14px; font-weight: 600;
+      font-family: inherit;
+    }
+    select { display: none; min-height: 46px; min-width: 0; padding-left: 8px; max-width: 45% }
+    fieldset { display: flex; padding: 2px; min-inline-size: 0 }
+    label { position: relative; cursor: pointer; flex: 1 0 auto }
+    label input { position: absolute; opacity: 0; width: 1px; height: 1px }
+    label span {
+      display: grid;
+      place-items: center;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 9px;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    label :checked + span { background: var(--soft); color: var(--accent) }
+    section {
+      padding: 24px 0 40px;
+      scroll-margin-top: 74px;
+      border-bottom: 1px solid var(--line);
+    }
+    h2 { font-size: 22px; line-height: 1.4; display: flex; gap: 12px; align-items: baseline }
+    h2 span { color: var(--accent); font-size: 16px; font-weight: 600 }
+    h2 + p { margin: 6px 0 18px }
+    .pair, .extras {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      justify-content: center;
+      gap: 24px clamp(10px, 2vw, 24px);
+    }
+    figure { width: 100%; min-width: 0; max-width: 390px; margin-inline: auto }
+    figcaption { color: var(--muted); text-align: center; font-size: 14px; font-weight: 600; margin-bottom: 10px }
+    .after figcaption { color: var(--accent) }
+    figure a {
+      display: block;
+      border-radius: 16px;
+      box-shadow: 0 0 0 1px var(--line), 0 6px 20px #15182108;
+      cursor: zoom-in;
+    }
+    figure a:hover { box-shadow: 0 0 0 2px var(--accent) }
+    img { display: block; width: 100%; height: auto; border-radius: inherit }
+    .extras { margin-top: 24px; align-items: start }
+    .extras figcaption { font-weight: 400 }
+    .extras strong { display: block; font-size: 16px; color: var(--ink) }
+    .tablet { grid-column: 1 / -1; max-width: none }
+    main:has(#old:checked) .after, main:has(#new:checked) .before { display: none }
+    main:has(input:not(#both):checked) .pair { grid-template-columns: minmax(0, 390px) }
+    footer { display: flex; justify-content: space-between; padding: 24px 0 48px; gap: 12px; flex-wrap: wrap }
+    footer a { color: var(--accent) }
+    @media (max-width: 930px) {
+      .layout { display: block; max-width: 840px }
+      aside { position: static; max-height: none; padding: 18px 0 0 }
+      .brand { font-size: 18px }
+      h1 { margin-top: 12px; font-size: 24px }
+      nav { grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)) }
+      .enhanced nav, .enhanced .toolbar p { display: none }
+      .enhanced select { display: block }
+      label span { padding: 0 9px }
+      figure a { border-radius: 10px }
+    }
+    @media (max-width: 520px) {
+      h2 { font-size: 19px }
+      section { padding: 18px 0 30px }
+      .toolbar { padding: 10px 0 }
+      .toolbar p, figcaption { font-size: 13px }
+      label span { padding: 0 7px; font-size: 13px }
+      .extras { grid-template-columns: 1fr }
+    }
+    @media print {
+      body { background: white; color: black }
+      .layout { display: block }
+      aside { position: static; max-height: none }
+      nav, .toolbar, footer { display: none }
+      section { break-inside: avoid }
+      figure { break-inside: avoid; max-width: 35vh }
+      .extras { grid-template-columns: repeat(2, 1fr) }
+      .extras figure { max-width: 26vh }
+      .extras .tablet { max-width: 68vh }
+    }
+  </style>
+</head>
+<body id="top">
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 100 100"><path d="M58.95 24.69L55.38 25.45L52.2 26.58L49.0 28.25L46.31 30.16L44.12 32.05L40.08 36.14L31.11 45.61L30.9 45.92L30.96 46.28L32.43 48.05L33.7 48.95L35.33 49.41L37.1 49.14L37.99 48.7L39.05 47.86L44.2 42.7L47.29 40.1L48.96 39.06L50.82 38.22L52.45 37.69L54.27 37.34L56.17 37.26L58.07 37.36L61.26 38.21L64.65 39.95L68.04 42.54L73.43 47.46L76.15 49.62L78.69 51.13L81.22 52.12L82.75 52.47L85.46 52.73L97.65 52.72L98.0 52.58L97.92 52.25L88.95 41.16L83.91 35.35L80.56 31.91L77.41 29.37L75.27 27.98L73.14 26.87L71.02 26.01L68.33 25.2L64.31 24.57L61.87 24.51ZM2.04 46.95L1.94 47.15L2.1 47.45L11.18 59.8L15.38 65.09L18.44 68.27L21.12 70.49L24.78 72.78L28.59 74.37L32.07 75.2L35.84 75.49L39.32 75.19L43.13 74.16L46.83 72.44L49.74 70.48L52.09 68.49L54.91 65.61L62.42 57.4L66.44 53.0L67.04 52.13L65.93 50.62L64.45 49.39L62.95 48.94L61.35 49.04L60.39 49.4L59.43 50.07L52.2 57.49L50.18 59.27L48.27 60.6L45.88 61.76L43.35 62.43L40.99 62.62L38.87 62.45L36.94 61.95L35.41 61.33L32.21 59.4L29.55 57.16L22.92 50.78L21.05 49.4L18.76 48.15L16.57 47.39L13.82 46.93Z"/></svg>
+        Kivio Mobile
+      </div>
+      <h1>界面对比</h1>
+      <p>Android 16 模拟器 · 2026.12.14</p>
+      <nav aria-label="截图目录">
+        <a href="#view-01"><span>01</span>首次连接</a>
+        <a href="#view-02"><span>02</span>直接配对</a>
+        <a href="#view-03"><span>03</span>设置</a>
+        <a href="#view-04"><span>04</span>首页</a>
+        <a href="#view-05"><span>05</span>Bots</a>
+        <a href="#view-06"><span>06</span>工作台</a>
+        <a href="#view-07"><span>07</span>任务</a>
+        <a href="#view-08"><span>08</span>待答问题</a>
+        <a href="#view-09"><span>09</span>Bot 对话</a>
+        <a href="#view-10"><span>10</span>键盘输入</a>
+        <a href="#extra"><span>11</span>适配与回执</a>
+      </nav>
+      <p>首次连接画面取自签名发布包。其余画面取自隔离测试版，联调使用测试宿主和可控模型。未在实体手机上取图。</p>
+    </aside>
+    <main>
+      <div class="toolbar">
+        <p>对照组宽 390 dp · 点击截图查看原图</p>
+        <select aria-label="选择页面"></select>
+        <fieldset aria-label="查看方式">
+          <label><input type="radio" name="view" id="old"><span>改版前</span></label>
+          <label><input type="radio" name="view" id="both" checked><span>对照</span></label>
+          <label><input type="radio" name="view" id="new"><span>改版后</span></label>
+        </fieldset>
+      </div>
+      <section id="view-01">
+        <h2><span>01</span>首次连接</h2>
+        <p>用手机与电脑的示意图说明连接场景，保留 Kivio Link 和直接配对两个入口。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/01-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" alt="首次连接，改版前" src="../artifacts/ui-1.0.4/01-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/01-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" alt="首次连接，改版后" src="../artifacts/ui-1.0.4/01-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-02">
+        <h2><span>02</span>直接配对</h2>
+        <p>扫码和手动输入分区显示，地址与配对码的要求放在各自的输入框下。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/02-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="直接配对，改版前" src="../artifacts/ui-1.0.4/02-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/02-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="直接配对，改版后" src="../artifacts/ui-1.0.4/02-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-03">
+        <h2><span>03</span>设置</h2>
+        <p>账号、电脑和活动记录分组排列，连接状态紧邻设备名称。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/03-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="设置，改版前" src="../artifacts/ui-1.0.4/03-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/03-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="设置，改版后" src="../artifacts/ui-1.0.4/03-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-04">
+        <h2><span>04</span>首页</h2>
+        <p>设备和项目移到问题上方，完成状态用图标与文字共同标注。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/04-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="首页，改版前" src="../artifacts/ui-1.0.4/04-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/04-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="首页，改版后" src="../artifacts/ui-1.0.4/04-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-05">
+        <h2><span>05</span>Bots</h2>
+        <p>两台电脑上的 Bot 同名时，设备名称单独一行，消息摘要有独立的阅读空间。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/05-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="Bots，改版前" src="../artifacts/ui-1.0.4/05-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/05-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="Bots，改版后" src="../artifacts/ui-1.0.4/05-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-06">
+        <h2><span>06</span>工作台</h2>
+        <p>同名对话按设备区分，待回答的问题同时用图标和文字标出。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/06-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="工作台，改版前" src="../artifacts/ui-1.0.4/06-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/06-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="工作台，改版后" src="../artifacts/ui-1.0.4/06-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-07">
+        <h2><span>07</span>任务</h2>
+        <p>搜索和分类切换的顺序与工作台一致，计划状态与触发时间分开显示。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/07-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="任务，改版前" src="../artifacts/ui-1.0.4/07-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/07-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="任务，改版后" src="../artifacts/ui-1.0.4/07-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-08">
+        <h2><span>08</span>待答问题</h2>
+        <p>单选项带有选中标记，等待答复时只展示一处运行状态。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/08-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="待答问题，改版前" src="../artifacts/ui-1.0.4/08-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/08-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="待答问题，改版后" src="../artifacts/ui-1.0.4/08-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-09">
+        <h2><span>09</span>Bot 对话</h2>
+        <p>标题显示 Bot 头像和资料入口，短对话从顶部开始排列。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/09-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="Bot 对话，改版前" src="../artifacts/ui-1.0.4/09-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/09-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="Bot 对话，改版后" src="../artifacts/ui-1.0.4/09-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="view-10">
+        <h2><span>10</span>键盘输入</h2>
+        <p>对照键盘弹出时的输入栏、发送按钮和上方消息。</p>
+        <div class="pair">
+          <figure class="before">
+            <figcaption>改版前 · 1.0.3 (6)</figcaption>
+            <a href="../artifacts/ui-1.0.4/10-before.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="键盘输入，改版前" src="../artifacts/ui-1.0.4/10-before.png">
+            </a>
+          </figure>
+          <figure class="after">
+            <figcaption>改版后 · 1.0.4 (8)</figcaption>
+            <a href="../artifacts/ui-1.0.4/10-after.png" target="_blank" rel="noopener">
+              <img width="1170" height="2532" loading="lazy" alt="键盘输入，改版后" src="../artifacts/ui-1.0.4/10-after.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <section id="extra">
+        <h2><span>11</span>适配与回执</h2>
+        <p>以下为 1.0.4 的补充截图。消息回执仅表示电脑已接收，执行进度需另行查看。</p>
+        <div class="extras">
+          <figure class="large-key">
+            <figcaption><strong>中文回答与键盘</strong>320 dp · 系统字号 200%</figcaption>
+            <a href="../artifacts/ui-1.0.4/large-key.png" target="_blank" rel="noopener">
+              <img loading="lazy" alt="中文回答与键盘，320 dp · 系统字号 200%" src="../artifacts/ui-1.0.4/large-key.png">
+            </a>
+          </figure>
+          <figure class="large-en">
+            <figcaption><strong>英文工作台</strong>320 dp · 系统字号 200%</figcaption>
+            <a href="../artifacts/ui-1.0.4/large-en.png" target="_blank" rel="noopener">
+              <img loading="lazy" alt="英文工作台，320 dp · 系统字号 200%" src="../artifacts/ui-1.0.4/large-en.png">
+            </a>
+          </figure>
+          <figure class="dark-home">
+            <figcaption><strong>深色首页</strong>430 dp · 深色模式</figcaption>
+            <a href="../artifacts/ui-1.0.4/dark-home.png" target="_blank" rel="noopener">
+              <img loading="lazy" alt="深色首页，430 dp · 深色模式" src="../artifacts/ui-1.0.4/dark-home.png">
+            </a>
+          </figure>
+          <figure class="receipt">
+            <figcaption><strong>消息回执</strong>电脑已接收手机发送的消息。</figcaption>
+            <a href="../artifacts/ui-1.0.4/receipt.png" target="_blank" rel="noopener">
+              <img loading="lazy" alt="消息回执，电脑已接收手机发送的消息。" src="../artifacts/ui-1.0.4/receipt.png">
+            </a>
+          </figure>
+          <figure class="tablet">
+            <figcaption><strong>平板分栏</strong>1200 × 800 · 列表与详情并排显示</figcaption>
+            <a href="../artifacts/ui-1.0.4/tablet.png" target="_blank" rel="noopener">
+              <img loading="lazy" alt="平板分栏，1200 × 800 · 列表与详情并排显示" src="../artifacts/ui-1.0.4/tablet.png">
+            </a>
+          </figure>
+        </div>
+      </section>
+      <footer><span>10 组对照 · 5 张补充截图 · 点击查看原图</span><a href="#top">返回顶部 ↑</a></footer>
+    </main>
+  </div>
+  <script>
+    // Desktop links and the compact page picker share the same local anchors.
+    const links = [...document.querySelectorAll('nav a')]
+    const sections = links.map(link => document.querySelector(link.hash))
+    const picker = document.querySelector('select')
+    for (const link of links) picker.add(new Option(link.lastChild.textContent, link.hash))
+    picker.addEventListener('change', () => {
+      if (location.hash === picker.value) sections[picker.selectedIndex].scrollIntoView()
+      else location.hash = picker.value
+    })
+    document.documentElement.classList.add('enhanced')
+    let current
+    function syncSection() {
+      let index = 0
+      sections.forEach((section, i) => {
+        if (section.getBoundingClientRect().top < 105) index = i
+      })
+      if (index === current) return
+      links[current]?.removeAttribute('aria-current')
+      links[index].setAttribute('aria-current', 'location')
+      current = picker.selectedIndex = index
+    }
+    syncSection()
+    addEventListener('scroll', syncSection, { passive: true })
+    addEventListener('resize', syncSection)
+    // Keep the same screenshot in view when switching between versions.
+    document.querySelector('fieldset').addEventListener('change', () => {
+      if (scrollY && current < sections.length - 1) sections[current].scrollIntoView()
+    })
+  </script>
+</body>
+</html>

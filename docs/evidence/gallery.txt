@@ -1,0 +1,2 @@
+PASS 390px, 17 original Android screenshots loaded, no horizontal overflow.
+PASS 1280px, 17 original Android screenshots loaded, no horizontal overflow.

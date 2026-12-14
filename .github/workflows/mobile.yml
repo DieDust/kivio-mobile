@@ -1,0 +1,47 @@
+name: Mobile
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  EXPO_NO_TELEMETRY: '1'
+  EXPO_PUBLIC_KIVIO_STAGE: '4'
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'build-tools;36.0.0' 'cmake;3.22.1' 'ndk;27.1.12297006'
+      - run: npm ci && npm test && npm run typecheck
+      - run: npm run protocol:generate && node scripts/terminal.mjs && git diff --exit-code -- src/generated
+      - name: Generate an ephemeral CI identity
+        run: bash scripts/apk.sh init
+      - run: npm run android:apk
+      - run: bash scripts/verify-apk.sh
+      - run: cd android && ./gradlew --init-script ../scripts/align.gradle :kivio-transport:test
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/ios.sh simulator

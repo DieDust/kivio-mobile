@@ -1,0 +1,4 @@
+{ frames: 32, p50: 16.608, p95: 35.157, peak: 41.312 }
+am_cold_ms { samples: 30, p50: 473, p95: 636, peak: 735 }
+pss_kib { samples: 30, p50: 114962, p95: 117518, peak: 117637 }
+am_resume_wait_ms { samples: 30, p50: 81, p95: 136, peak: 267 }

@@ -1,0 +1,32 @@
+artifacts/Kivio-1.0.6-13.apk: OK
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Matching verified signer for the current release and 2 earlier builds.
+package: name='app.kivio.mobile' versionCode='13' versionName='1.0.6' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+sdkVersion:'24'
+targetSdkVersion:'36'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:fullBackupContent(0x010104eb)=(type 0x12)0x0
+      A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0
+package: app.kivio.mobile
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+permission: app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+  5855332  01-01-1981 01:01   assets/index.android.bundle
+Embedded JavaScript bundle SHA-256
+f016ec187212f7e05eecee3281fcb815fac15c4a0b8ce0b7c48a24582eec75b0  -
+e38da4c80524f47333dbb7a783f0b1aafcee44f86ec21b06f930d1190c238a99  artifacts/Kivio-1.0.6-13.apk

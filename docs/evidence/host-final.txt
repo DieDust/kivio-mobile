@@ -1,0 +1,7 @@
+PASS browser-only pairing: source received the original and result once while both pages were closed
+PASS recovery: project drafts, lost response and status, interrupted destination
+PASS background: lost ACK, both controllers closed, one handoff and reply, fresh inbox navigation and synchronized read
+PASS workbench: isolated tabs, Bot handoff and reply, scoped navigation, shared sign-out
+PASS mobile browser: bidirectional pairing, host routing, peer restart, LAN QR, session recovery and logout
+PASS linked Bots: discovery, handoff, duplicate suppression, sender restart, automatic reply
+PASS standalone host: embedded frontend status, bind failure, lock, auth, local model turn, Bot task, crash recovery, receipts, WebSocket events, shutdown

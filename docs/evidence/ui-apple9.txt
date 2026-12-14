@@ -1,0 +1,57 @@
+
+> kivio-mobile@1.0.5 typecheck
+> tsc --noEmit
+
+
+> kivio-mobile@1.0.5 ios:generate
+> expo prebuild -p ios --no-install
+
+- Clearing ios
+✔ Cleared ios code
+- Creating native directory (./ios)
+✔ Created native directory
+- Updating package.json
+✔ Updated package.json | no changes
+- Running prebuild
+✔ Finished prebuild
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+Starting Metro Bundler
+
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+| (node:73528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (Use `node --trace-warnings ...` to show where the warning was created)
+iOS Bundled 16592ms index.ts (3280 modules)
+
+› Assets (16):
+node_modules/@react-navigation/elements/lib/module/assets/back-icon-mask.png (653B)
+node_modules/@react-navigation/elements/lib/module/assets/back-icon.png (4 variations | 566B)
+node_modules/@react-navigation/elements/lib/module/assets/clear-icon.png (4 variations | 425B)
+node_modules/@react-navigation/elements/lib/module/assets/close-icon.png (4 variations | 235B)
+node_modules/@react-navigation/elements/lib/module/assets/search-icon.png (3 variations | 582B)
+
+› ios bundles (1):
+_expo/static/js/ios/index-0fc48ca34bb5e8605b2221ac780b9bf3.hbc (7MB)
+
+› Files (1):
+metadata.json (1.1KB)
+
+Exported: artifacts/ios-js-1.0.5-9
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: unable to lookup item 'SDKVersion' in SDK 'iphonesimulator'

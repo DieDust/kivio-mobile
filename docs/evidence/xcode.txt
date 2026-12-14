@@ -1,0 +1,5 @@
+xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: SDK "iphonesimulator" cannot be located
+xcrun: error: unable to lookup item 'SDKVersion' in SDK 'iphonesimulator'
+xcrun: error: unable to find utility "simctl", not a developer tool or in PATH

@@ -1,0 +1,45 @@
+type Editor = {
+  text: string
+  wrapped: boolean
+  tools: boolean
+  touch: number
+  lineHeight: number
+  viewport: number
+  occupied: number
+}
+
+export const editorPadding = 8
+const inset = 12
+
+// Keep the measuring column at the width available beside the buttons, even
+// when the real field occupies its own row. Require a little room to shrink
+// back, so replacing an IME candidate near the boundary won't flip the layout.
+export function composerLayout({ text, wrapped, tools, touch, lineHeight, viewport, occupied }: Editor) {
+  const hardBreak = /[\r\n\u2028\u2029]/.test(text)
+  const multiline = !!text && (hardBreak || wrapped)
+  const inlineStart = tools ? touch : inset
+  const inlineEnd = tools ? 2 * touch : touch
+  const available = viewport - occupied
+  const minHeight = Math.max(touch, Math.ceil(lineHeight) + 2 * editorPadding)
+  // Reserve at least one row for conversation context. On very short windows
+  // keep a scrolling editor beside the controls, without shrinking either.
+  const stacked = tools && multiline && available >= minHeight + 2 * touch
+  const toolbar = stacked ? touch : 0
+  // At larger type a third of the keyboard-adjusted viewport may fit only
+  // one line. Keep the previous line in sight if history still has a row.
+  const twoLines = 2 * lineHeight + 2 * editorPadding
+  const budget = Math.min(Math.max(viewport / 3, twoLines), available - toolbar - touch)
+  const lines = Math.min(6, Math.max(1, Math.floor((budget - 2 * editorPadding) / lineHeight)))
+  return {
+    measure: !!text && !hardBreak,
+    hardBreak,
+    probeStart: inlineStart,
+    probeEnd: inlineEnd + (wrapped ? 6 : 0),
+    stacked,
+    toolbar,
+    start: stacked ? inset : inlineStart,
+    end: stacked ? inset : inlineEnd,
+    minHeight,
+    maxHeight: multiline ? Math.max(minHeight, Math.ceil(lines * lineHeight) + 2 * editorPadding) : minHeight,
+  }
+}

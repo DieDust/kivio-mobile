@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kivio Mobile · 排版对照</title>
+<style>
+* {box-sizing:border-box}
+:root {color-scheme: light; color:#161a23; background:#f2f4f8; font-family:-apple-system,BlinkMacSystemFont,system-ui,"PingFang SC",sans-serif}
+body,figure,h1 {margin:0}
+header{background:white;display:flex;justify-content:center;border-bottom:1px solid #e0e5ee}
+.header{width:min(1180px,100%);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;padding:20px}
+h1{font-size:19px;letter-spacing:-.45px} nav{display:flex;flex-wrap:wrap;gap:4px}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 13px;border:0;border-radius:13px;background:transparent;color:#485263;cursor:pointer}
+button:hover{background:#f1f4f9}
+button[aria-pressed=true]{color:#1e50c1;font-weight:600;background:#e7eeff}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,390px));gap:28px;margin:0 auto;max-width:872px;justify-content:center;padding:24px 32px 32px;background:#f2f4f8}
+main.overview{grid-template-columns:repeat(3,minmax(0,372px));max-width:1236px}
+a{display:block;color:inherit}
+img{display:block;width:100%;border-radius:24px;background:white;box-shadow:0 1px 2px #14234512,0 7px 20px #1628440b;aspect-ratio:390/844}
+figcaption{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:17px;gap:6px;line-height:26px;font-weight:600;padding:0 5px 14px}
+small{color:#586376;font-weight:400;font-size:13px}
+footer{padding:0 20px 28px;text-align:center;line-height:1.8;font-size:14px;color:#535d71}
+@media(max-width:680px){main,main.overview{grid-template-columns:minmax(0,390px);padding:16px;gap:24px}.header{gap:10px;padding:16px}button{padding:0 10px}img{border-radius:18px}}
+</style>
+<header><div class="header"><h1>Kivio Mobile</h1><nav aria-label="页面"></nav></div></header>
+<main aria-live="polite"></main>
+<footer>Android 模拟器 · 390 × 844 dp · 双测试宿主与受控回复<br>点图查看原始截图。两版使用同一批测试记录，时间和已读状态可能不同。</footer>
+<script>
+const views = {overview:"新版概览",home:"首页",chat:"对话",workspace:"工作台",bot:"Bot 对话",bots:"Bots",tasks:"任务"}
+const main=document.querySelector("main"),nav=document.querySelector("nav")
+function frame(view,after,overview){
+ const figure=document.createElement("figure"),caption=document.createElement("figcaption")
+ const a=document.createElement("a"),img=document.createElement("img"),small=document.createElement("small")
+ caption.textContent=views[view]
+ small.textContent=after?(overview?"1.0.5":"改后 · 1.0.5"):"改前 · 1.0.4"
+ caption.append(small)
+ img.alt=views[view]+" · "+small.textContent
+ img.src=a.href="../artifacts/ui-1.0.5/"+view+(after?"-after":"-before")+".png"
+ a.append(img)
+ figure.append(caption,a)
+ return figure
+}
+function show(){
+ const view=Object.hasOwn(views,location.hash.slice(1))?location.hash.slice(1):"overview"
+ const overview=view==="overview"
+ for (const b of nav.children)b.setAttribute("aria-pressed",String(b.dataset.view===view))
+ main.className=overview?"overview":""
+ main.replaceChildren(...(overview?["home","chat","workspace"].map(k=>frame(k,true,true)):[frame(view,false),frame(view,true)]))
+}
+for(const [name,label] of Object.entries(views)){
+ const b=document.createElement("button")
+ b.textContent=label
+ b.dataset.view=name
+ b.onclick=()=>{location.hash=name;show()}
+ nav.append(b)
+}
+window.addEventListener("hashchange",show)
+show()
+</script>
+</html>

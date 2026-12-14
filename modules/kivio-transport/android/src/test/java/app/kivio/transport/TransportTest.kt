@@ -1,0 +1,171 @@
+package app.kivio.transport
+
+import okio.ByteString.Companion.decodeBase64
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.math.BigInteger
+import java.security.AlgorithmParameters
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import java.security.spec.ECPrivateKeySpec
+
+class TransportTest {
+  @Test fun es256SignatureAndCanonicalHtu() {
+    val record = ProofKey.create()
+    val key = ProofKey(record)
+    val url = endpoint("https://host.example/t/a", "/api/v1/shell?resumeFrom=1")
+    val jwt = key.proof(url, "GET", "fixture").split('.')
+    val payload = JSONObject(jwt[1].decodeBase64()!!.utf8())
+    assertEquals("https://host.example/t/a/api/v1/shell", payload.getString("htu"))
+    assertEquals("fixture".sha256(), payload.getString("ath"))
+    assertEquals("GET", payload.getString("htm"))
+    val header = JSONObject(jwt[0].decodeBase64()!!.utf8())
+    assertEquals("ES256", header.getString("alg"))
+    assertFalse(header.getJSONObject("jwk").has("d"))
+    val params = AlgorithmParameters.getInstance("EC")
+    params.init(ECGenParameterSpec("secp256r1"))
+    val jwk = record.getJSONObject("public")
+    fun integer(name: String) = BigInteger(1, jwk.text(name).decodeBase64()!!.toByteArray())
+    val spec = ECPublicKeySpec(ECPoint(integer("x"), integer("y")), params.getParameterSpec(ECParameterSpec::class.java))
+    val publicKey = KeyFactory.getInstance("EC").generatePublic(spec)
+    val validator = Signature.getInstance("SHA256withECDSAinP1363Format")
+    validator.initVerify(publicKey)
+    validator.update((jwt[0] + "." + jwt[1]).toByteArray())
+    assertTrue(validator.verify(jwt[2].decodeBase64()!!.toByteArray()))
+    assertNotEquals(jwt, key.proof(url, "GET", "fixture").split('.'))
+    assertEquals(key.verificationCode, ProofKey(JSONObject(record.toString())).verificationCode)
+  }
+
+  @Test fun hostKeyPinsAreIndependentFromPairingKeysAndSurviveColdStart() {
+    val vault = json("hosts" to JSONObject())
+    val link = vault.newHost("link", "https://link.example/t/A", "A", "same")
+    val direct = vault.newHost("direct", "https://host.example", "A", "same")
+    val other = vault.newHost("direct", "https://host.example/base", "B", "same")
+    val a = "p256:" + "first host".sha256()
+    val b = "p256:" + "second host".sha256()
+    assertFalse(link.publicHost().has("hostKeyId"))
+    vault.bindIdentity(link, a)
+    assertEquals("MISMATCH", assertThrows(Failure::class.java) { vault.bindIdentity(direct, b) }.code)
+    assertFalse(direct.publicHost().has("hostKeyId"))
+    vault.bindIdentity(direct, a)
+    vault.bindIdentity(other, b)
+    val cold = JSONObject(vault.toString())
+    val restored = cold.host(direct.text("id"))
+    assertEquals(a, restored.publicHost().text("hostKeyId"))
+    assertNotEquals(link.publicHost().text("subjectId"), restored.publicHost().text("subjectId"))
+    assertEquals("MISMATCH", assertThrows(Failure::class.java) { cold.bindIdentity(restored, b) }.code)
+    assertEquals(a, restored.publicHost().text("hostKeyId"))
+    assertFalse(restored.publicHost().has("verificationCode"))
+  }
+
+  @Test fun onlyCanonicalHostPublicKeysCanBecomePins() {
+    val key = PushCrypto.credentials().text("p256dh")
+    assertEquals("p256:" + key.sha256(), hostKeyId(key))
+    for (invalid in listOf(key + "=", "B" + "A".repeat(86), (byteArrayOf(4) + ByteArray(64)).url64())) {
+      assertEquals("MISMATCH", assertThrows(Failure::class.java) { hostKeyId(invalid) }.code)
+    }
+  }
+
+  @Test fun definitiveRunConflictsAreNeverConfusedWithPendingCommands() {
+    for (error in listOf("Run already finished", "This request is no longer pending", "Request expired")) {
+      assertTrue(staleRun(409, error))
+    }
+    assertTrue(staleRun(400, "The requested automation run is no longer active"))
+    assertFalse(staleRun(409, "Command pending"))
+    assertFalse(staleRun(500, "Request expired"))
+  }
+
+  @Test fun authorizationNeverAppearsInCatalog() {
+    val vault = json("hosts" to JSONObject())
+    val direct = vault.newHost("direct", "https://host.example", "A", "same")
+    direct.put("grant", json("access" to "credential"))
+    val linked = vault.newHost("link", "https://link.example/t/B", "B", "same")
+    vault.put("link", json("relay" to "https://link.example", "email" to "user@example.test", "refresh" to "fixture"))
+    val catalog = vault.catalog()
+    val rendered = catalog.toString()
+    for (field in listOf("credential", "proof", "private", "fixture", "grant", "refresh", "access")) {
+      assertFalse(rendered.contains(field))
+    }
+    assertNotEquals(direct.text("id"), linked.text("id"))
+    assertEquals(2, catalog.getJSONArray("hosts").length())
+  }
+
+  @Test fun noCredentialsRedirectsOrPathTraversal() {
+    listOf("http://host", "https://user@host", "https://host?pair=test", "https://host#pair=test",
+      "https://host/a/../target", "https://host/%2e%2e/target", "https://host/\\other", "file:///text"
+    ).forEach { value -> assertThrows(Failure::class.java) { secureBase(value) } }
+    assertEquals("https://host.example:8443/relay", secureBase("https://host.example:8443/relay/"))
+    assertThrows(Failure::class.java) { linkRoute("https://relay", "../other") }
+    with(Wire().client) {
+      assertFalse(followRedirects)
+      assertFalse(followSslRedirects)
+      assertFalse(retryOnConnectionFailure)
+      assertNull(cache)
+    }
+  }
+
+  @Test fun discoveryMustBeCompleteUniqueAndOnOriginalRelay() {
+    val base = "https://relay.example/prefix"
+    val row = json("environmentId" to "a", "label" to "A", "status" to "online",
+      "endpoint" to json("httpBaseUrl" to "$base/t/a/", "wsBaseUrl" to "wss://relay.example/prefix/t/a/"))
+    val good = json("environments" to JSONArray().put(row))
+    assertEquals(setOf("a"), validateDiscovery(good, base).keys)
+    for (flag in listOf("partial", "hasMore", "nextCursor")) {
+      assertThrows(Failure::class.java) { validateDiscovery(JSONObject(good.toString()).put(flag, true), base) }
+    }
+    assertThrows(Failure::class.java) { validateDiscovery(json("environments" to JSONArray().put(row).put(row)), base) }
+    row.getJSONObject("endpoint").put("httpBaseUrl", "https://other.example/t/a/")
+    assertThrows(Failure::class.java) { validateDiscovery(good, base) }
+  }
+
+  @Test fun rfc8291AppendixADecryptsAndRejectsCorruption() {
+    val params = AlgorithmParameters.getInstance("EC")
+    params.init(ECGenParameterSpec("secp256r1"))
+    // Public test vector from RFC 8291 Appendix A.
+    val scalar = BigInteger(1, "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94".decodeBase64()!!.toByteArray())
+    val privateKey = KeyFactory.getInstance("EC").generatePrivate(
+      ECPrivateKeySpec(scalar, params.getParameterSpec(ECParameterSpec::class.java)))
+    val keys = json(
+      "private" to privateKey.encoded.url64(), "auth" to "BTBZMqHH6r4Tts7J_aSIgg",
+      "p256dh" to "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+    )
+    val encrypted = ("DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml" +
+      "mlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8").decodeBase64()!!.toByteArray() +
+      ("8pfeW0KbunFT06SuDKoJH9Ql87S1QUrdirN6GcG7sFz1y1sqLgVi1VhjVkHsUoEs" +
+      "bI_0LpXMuGvnzQ").decodeBase64()!!.toByteArray()
+    assertEquals("V2hlbiBJIGdyb3cgdXAsIEkgd2FudCB0byBiZSBhIHdhdGVybWVsb24", PushCrypto.open(encrypted, keys).url64())
+    assertThrows(Exception::class.java) { PushCrypto.open(encrypted, PushCrypto.credentials()) }
+    encrypted[100] = (encrypted[100].toInt() xor 1).toByte()
+    assertThrows(Exception::class.java) { PushCrypto.open(encrypted, keys) }
+  }
+
+  @Test fun notificationReferencesAreOpaqueDeduplicatedAndHostBound() {
+    val host = json("environmentId" to "A", "push" to json("references" to JSONObject(), "completed" to false))
+    val event = json("environmentId" to "B", "kind" to "question", "id" to id())
+    assertNull(pushLocator(event, host))
+    event.put("environmentId", "A").put("kind", "completed")
+    assertNull(pushLocator(event, host))
+    event.put("kind", "question")
+    val reference = pushLocator(event, host)
+    assertNotNull(reference)
+    assertNotEquals(reference, event.text("id"))
+    assertNull(pushLocator(event, host))
+    event.put("id", id()).put("kind", "run_command")
+    assertNull(pushLocator(event, host))
+  }
+
+  @Test fun shellChunksReassembleInOrderOrForceRecovery() {
+    val parts = Parts()
+    fun fragment(index: Int, data: String) = json("type" to "shell_chunk", "chunkId" to "A",
+      "total" to 2, "index" to index, "data" to data).toString()
+    assertNull(parts.decode(fragment(0, "{\"type\":\"shell_")))
+    assertEquals("shell_snapshot", parts.decode(fragment(1, "snapshot\"}"))?.text("type"))
+    assertThrows(Failure::class.java) { parts.decode(fragment(1, "invalid")) }
+  }
+}

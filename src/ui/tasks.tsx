@@ -1,0 +1,783 @@
+import { useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, FlatList, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native'
+import {
+  CalendarClock,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  History,
+  MessageCircle,
+  Pause,
+  Play,
+  Search,
+  Square,
+  Workflow,
+} from 'lucide-react-native'
+import { mobile, type Host, type Task } from '../core'
+import { stage } from '../stage'
+import {
+  Button,
+  Empty,
+  Field,
+  Header,
+  IconButton,
+  ListPaneWidth,
+  Row,
+  SearchBar,
+  SearchToggle,
+  Section,
+  Segments,
+  Txt,
+  styles,
+  useKit,
+  type Translate,
+} from './kit'
+import {
+  Device,
+  HostAction,
+  Loading,
+  RunStatus,
+  freshness,
+  join,
+  stamp,
+  useAction,
+  useFlow,
+  useLoad,
+  useDirectory,
+} from './flow'
+import { useRefresh } from './home'
+import { useIsFocused } from '@react-navigation/native'
+import { formatRunStatus, formatTrigger, needsAuth, runExcerpt, runOutcome, runTone } from './feed'
+import { needsDeviceName } from './catalog'
+import { dailyTime, matchesTerms, searchTerms } from './filters'
+import { DirectoryList } from './directoryList'
+
+export const trigger = (task: Task, zh: boolean) => formatTrigger(task.trigger, zh)
+function when(at: number, zone: string | undefined, t: Translate) {
+  if (zone)
+    try {
+      const locale = t('zh-CN', 'en-US')
+      const fmt = new Intl.DateTimeFormat(locale, {
+        timeZone: zone,
+        year: 'numeric',
+        month: locale === 'zh-CN' ? 'numeric' : 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      })
+      const local = Intl.DateTimeFormat().resolvedOptions().timeZone
+      const computer = join(fmt.format(at), zone)
+      return zone !== local ? [computer, join(stamp(at, true), local)].join('\n') : computer
+    } catch {}
+  return join(stamp(at, true), t('手机时间', 'Phone time'))
+}
+
+function ScheduleState({ enabled }: { enabled: boolean }) {
+  const { c, t } = useKit()
+  return (
+    <Txt kind="meta" style={{ fontWeight: '600', color: enabled ? c.success : c.muted }}>
+      {enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}
+    </Txt>
+  )
+}
+
+export function Tasks({ history = false }: { history?: boolean }) {
+  const { hosts } = useDirectory(),
+    { t, settings, change, zh } = useKit(),
+    { open, back, selection, tab } = useFlow(),
+    refresh = useRefresh()
+  const { fontScale, width } = useWindowDimensions()
+  const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 350
+  const [q, set] = useState<string | null>(null)
+  const deferred = useDeferredValue(q?.trim())
+  const query = q === null ? '' : deferred || ''
+  const scheduled = settings.taskTab === 0
+  const { rows, alternatives } = useMemo(() => {
+    const terms = searchTerms(query)
+    let alternatives = 0
+    const items = hosts
+      .filter((h) => !needsAuth(h))
+      .flatMap((h) =>
+        h.tasks
+          .filter((task) => {
+            if (history && !task.lastRunAt && !task.status && !task.lastRunStatus) return false
+            const visible = history || task.kind === (scheduled ? 'schedule' : 'automation')
+            if (!terms.length) return visible
+            if (
+              !matchesTerms(
+                terms,
+                task.name,
+                task.trigger,
+                trigger(task, false),
+                trigger(task, true),
+                task.timeZone,
+                h.label,
+                task.status,
+                task.lastRunStatus,
+                formatRunStatus(task.status || '', true),
+                formatRunStatus(task.lastRunStatus || '', true),
+                task.enabled ? '已启用 enabled' : '已暂停 paused',
+              )
+            )
+              return false
+            if (!visible) alternatives++
+            return visible
+          })
+          .map((task) => ({ h, task })),
+      )
+    if (history) items.sort((a, b) => (b.task.lastRunAt || 0) - (a.task.lastRunAt || 0))
+    return { rows: items, alternatives }
+  }, [hosts, history, query, scheduled])
+  return (
+    <>
+      <Header
+        title={history ? t('最近运行', 'Recent runs') : t('任务', 'Tasks')}
+        onBack={history ? back : undefined}
+        right={
+          <>
+            <SearchToggle value={q} change={set} />
+            {!history && (
+              <IconButton
+                label={t('运行记录', 'Run history')}
+                icon={History}
+                onPress={() => open({ name: 'runs' })}
+              />
+            )}
+          </>
+        }
+      />
+      {q !== null && (
+        <SearchBar autoFocus placeholder={t('搜索任务', 'Find a task')} value={q} onChange={set} />
+      )}
+      {!history && (
+        <Segments
+          items={[t('定时任务', 'Schedules'), t('自动化', 'Automations')]}
+          index={settings.taskTab}
+          onChange={(i) => change({ taskTab: i === 0 ? 0 : 1 })}
+        />
+      )}
+      <DirectoryList
+        section={history ? 2 : settings.taskTab}
+        filter={query}
+        data={rows}
+        refreshControl={refresh}
+        keyExtractor={({ h, task }) => JSON.stringify([h.environmentId, task.kind, task.id])}
+        ListEmptyComponent={
+          <Empty
+            icon={query ? Search : history ? History : scheduled ? CalendarClock : Workflow}
+            title={
+              query
+                ? t('没有匹配结果', 'No matches')
+                : !hosts.length
+                  ? t('尚未连接电脑', 'No computers yet')
+                  : history
+                    ? t('暂无运行记录', 'No runs yet')
+                    : scheduled
+                      ? t('暂无定时任务', 'No schedules yet')
+                      : t('暂无自动化', 'No automations yet')
+            }
+            body={
+              query && !alternatives
+                ? t('试试电脑名、触发时间或任务状态。', 'Try a computer, trigger time or task status.')
+                : query || !hosts.length || history
+                  ? undefined
+                  : scheduled
+                    ? t(
+                        '在电脑上添加定时任务，然后下拉刷新。',
+                        'Add a schedule on your computer, then pull to refresh.',
+                      )
+                    : t(
+                        '在电脑上创建自动化，然后下拉刷新。',
+                        'Create an automation on your computer, then pull to refresh.',
+                      )
+            }
+          >
+            {!!alternatives && (
+              <Button
+                variant="secondary"
+                label={
+                  scheduled
+                    ? t(
+                        '查看自动化中的 ' + alternatives + ' 条结果',
+                        'Show automations (' + alternatives + ')',
+                      )
+                    : t(
+                        '查看定时任务中的 ' + alternatives + ' 条结果',
+                        'Show schedules (' + alternatives + ')',
+                      )
+                }
+                onPress={() => change({ taskTab: scheduled ? 1 : 0 })}
+              />
+            )}
+            {query ? (
+              <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
+            ) : !hosts.length ? (
+              <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
+            ) : null}
+          </Empty>
+        }
+        renderItem={({ item: { h, task: x } }) => {
+          const status = x.status || x.lastRunStatus
+          const last = x.lastRunAt ? join(stamp(x.lastRunAt, true), t('手机时间', 'Phone time')) : undefined
+          const schedule = join(trigger(x, zh), x.timeZone)
+          const duplicate = needsDeviceName(h, hosts, (other) =>
+            other.tasks.some((task) => task.kind === x.kind && task.name === x.name),
+          )
+          // Keep the active schedule distinguishable from the last run. The
+          // full pair of timestamps and zones lives in the task detail.
+          const details = history ? last : compact ? trigger(x, zh) : schedule
+          const visibleRun =
+            compact && !history && !x.status && status && runTone(status) !== 'danger' ? undefined : status
+          return (
+            <Row
+              title={x.name}
+              titleLines={2}
+              directory={compact ? 'attention' : undefined}
+              context={join(freshness(h, t), duplicate && h.label)}
+              selected={
+                (selection?.name === 'task' &&
+                  selection.hostId === h.key &&
+                  selection.kind === x.kind &&
+                  selection.id === x.id) ||
+                undefined
+              }
+              icon={x.kind === 'schedule' ? CalendarClock : Workflow}
+              subtitle={compact ? undefined : details}
+              preview={compact ? details : !history && last ? t('上次 ', 'Last ') + last : undefined}
+              accessibilityLabel={join(
+                x.name,
+                h.label,
+                schedule,
+                last,
+                x.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused'),
+                status && formatRunStatus(status, zh),
+                freshness(h, t),
+              )}
+              right={
+                (!history || !!status) && (
+                  <View style={compact ? styles.wrap : { gap: 4, alignItems: 'flex-end' }}>
+                    {!history && <ScheduleState enabled={x.enabled} />}
+                    {!!visibleRun && <RunStatus value={visibleRun} />}
+                  </View>
+                )
+              }
+              onPress={() => open({ name: 'task', hostId: h.key, id: x.id, kind: x.kind })}
+              secondary={hosts.length > 1 && <Device host={h} />}
+            />
+          )
+        }}
+      />
+    </>
+  )
+}
+export function TaskDetails({
+  host,
+  id,
+  kind,
+  runId,
+}: {
+  host: Host
+  id: string
+  kind: Task['kind']
+  runId?: string
+}) {
+  const { back } = useFlow(),
+    { t } = useKit()
+  const task = host.tasks.find((x) => x.id === id && x.kind === kind)
+  if (!task)
+    return (
+      <>
+        <Header title={t('任务', 'Task')} onBack={back} />
+        <Empty title={t('未找到原任务', 'Original task unavailable')} />
+      </>
+    )
+  const key = JSON.stringify([host.key, kind, id, runId])
+  return runId ? (
+    <Run key={key} host={host} task={task} runId={runId} />
+  ) : (
+    <Plan key={key} host={host} task={task} />
+  )
+}
+
+const clockText = ({ hour, minute }: NonNullable<Task['daily']>) =>
+  [hour, minute].map((n) => String(n).padStart(2, '0')).join(':')
+
+// Scrolling only reveals shortcuts. Choosing one edits the field; saving is
+// always explicit, and minute values between stops remain valid.
+function MinuteStops({
+  time,
+  setTime,
+  disabled,
+}: {
+  time: NonNullable<Task['daily']>
+  setTime: (v: string) => void
+  disabled: boolean
+}) {
+  const { feedback, reduceMotion } = useKit()
+  const { fontScale } = useWindowDimensions()
+  const step = Math.ceil(44 + fontScale * 46)
+  const row = useRef<React.ElementRef<typeof ScrollView>>(null)
+  const offset = Math.max(0, Math.floor(time.minute / 5) - 1) * step
+  useEffect(() => {
+    row.current?.scrollTo({ x: offset, animated: !reduceMotion })
+  }, [offset, reduceMotion])
+  return (
+    <ScrollView
+      horizontal
+      directionalLockEnabled
+      keyboardShouldPersistTaps="handled"
+      snapToInterval={step}
+      decelerationRate="fast"
+      ref={row}
+    >
+      {Array.from({ length: 12 }, (_, i) => {
+        const minute = i * 5
+        const value = clockText({ ...time, minute })
+        return (
+          <View key={minute} style={{ width: step, paddingEnd: 6 }}>
+            <Button
+              selected={minute === time.minute}
+              disabled={disabled}
+              label={value}
+              variant={minute === time.minute ? 'primary' : 'secondary'}
+              onPress={() => {
+                if (minute !== time.minute) feedback('select')
+                setTime(value)
+              }}
+            />
+          </View>
+        )
+      })}
+    </ScrollView>
+  )
+}
+function Plan({ host: h, task: x }: { host: Host; task: Task }) {
+  const { back, open, isVisible } = useFlow(),
+    { t, c, zh, notice, feedback } = useKit()
+  const focused = useIsFocused()
+  const { fontScale } = useWindowDimensions()
+  // Reserve padding, icon and gap plus the longer label at the user's scale.
+  // Flex wrapping responds to the actual detail pane, including split views.
+  const actionSlot = {
+    flexGrow: 1,
+    flexBasis: Math.ceil(60 + (zh ? 90 : 106) * fontScale),
+    maxWidth: '100%' as const,
+  }
+  const list = useLoad(
+    () => mobile.runs(h.key, x),
+    [h.key, x.kind, x.id, x.lastRunAt, x.status, x.lastRunStatus],
+    focused && h.status === 'online',
+  )
+  const { run, busy } = useAction()
+  const [editing, edit] = useState<Task['daily']>(),
+    [time, setTime] = useState(''),
+    [blurred, blur] = useState(false)
+  const nextTime = dailyTime(time)
+  useEffect(() => {
+    if (!x.daily) edit(undefined)
+  }, [x.daily])
+  const changed = editing && (editing.hour !== x.daily?.hour || editing.minute !== x.daily?.minute)
+  const unchanged = nextTime && nextTime.hour === editing?.hour && nextTime.minute === editing.minute
+  const canCancel =
+    !!x.runId && (x.kind === 'schedule' || h.capabilities.conditionalAutomationCancel === true)
+  const conversation = h.threads.find((thread) => thread.id === x.conversationId)
+  const unresolved = h.deliveries.some(
+    (d) =>
+      d.conversationId === x.id &&
+      d.command.startsWith(x.kind === 'schedule' ? 'scheduled_task_' : 'automation_') &&
+      ['unknown', 'sending'].includes(d.state),
+  )
+  const action = (op: Parameters<typeof mobile.control>[2]) =>
+    run(async () => {
+      await mobile.control(h.key, x, op)
+      if (typeof op === 'object') edit(undefined)
+      if (isVisible()) {
+        feedback('confirm')
+        if (op === 'run')
+          notice(t('已提交运行请求，可在运行记录中查看。', 'Run requested. Check run history for progress.'))
+        if (op === 'cancel') notice(t('已提交停止请求。', 'Stop requested.'))
+        if (typeof op === 'object') notice(t('执行时间已保存。', 'Run time saved.'))
+      }
+      list.reload()
+    })
+  return (
+    <>
+      <Header
+        title={x.name}
+        subtitle={join(h.label, freshness(h, t))}
+        onBack={back}
+        right={<HostAction host={h} />}
+      />
+      <FlatList
+        data={list.data || []}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: 24 }}
+        keyExtractor={(it) => it.id}
+        refreshControl={<RefreshControl refreshing={list.busy} onRefresh={list.reload} />}
+        ListHeaderComponent={
+          <>
+            <Row
+              icon={x.kind === 'schedule' ? CalendarClock : Workflow}
+              iconColor={x.enabled ? c.accent : undefined}
+              title={trigger(x, zh) || t('自动化', 'Automation')}
+              subtitle={x.timeZone}
+              right={<ScheduleState enabled={x.enabled} />}
+              full
+            />
+            <View style={[styles.pad, { paddingHorizontal: 20 }]}>
+              {x.enabled && !!x.nextRunAt && (
+                <View style={{ gap: 4 }}>
+                  <Txt kind="meta">{t('下次执行', 'Next run')}</Txt>
+                  <Txt>{when(x.nextRunAt, x.timeZone, t)}</Txt>
+                </View>
+              )}
+              {!!x.lastRunAt && (
+                <View style={{ gap: 4 }}>
+                  <View style={styles.wrap}>
+                    <Txt kind="meta">{t('上次执行', 'Last run')}</Txt>
+                    {!!x.lastRunStatus && x.lastRunStatus !== x.status && (
+                      <RunStatus value={x.lastRunStatus} />
+                    )}
+                  </View>
+                  <Txt>{when(x.lastRunAt, x.timeZone, t)}</Txt>
+                </View>
+              )}
+              {!!x.status && (
+                <View style={styles.wrap}>
+                  <Txt kind="meta">
+                    {h.status === 'online' ? t('当前执行', 'Current run') : t('上次同步', 'Last synced')}
+                  </Txt>
+                  <RunStatus value={x.status} />
+                </View>
+              )}
+              {!!x.error && (
+                <Txt selectable style={{ color: c.danger }}>
+                  {x.error}
+                </Txt>
+              )}
+              {stage >= 2 && h.writable && (
+                <>
+                  <View style={styles.wrap}>
+                    <View style={actionSlot}>
+                      <Button
+                        variant="secondary"
+                        icon={x.enabled ? Pause : Play}
+                        disabled={busy || unresolved || !!editing}
+                        label={x.enabled ? t('暂停后续触发', 'Pause triggers') : t('恢复计划', 'Enable')}
+                        onPress={() => action(x.enabled ? 'disable' : 'enable')}
+                      />
+                    </View>
+                    <View style={actionSlot}>
+                      <Button
+                        icon={Play}
+                        variant={editing ? 'secondary' : 'primary'}
+                        disabled={busy || unresolved || !!editing}
+                        label={t('运行一次', 'Run once')}
+                        onPress={() => action('run')}
+                      />
+                    </View>
+                  </View>
+                  {x.status === 'running' &&
+                    x.kind === 'automation' &&
+                    h.full &&
+                    h.capabilities.conditionalAutomationCancel !== true && (
+                      <Txt kind="meta">
+                        {t(
+                          '按轮次停止自动化需要更新电脑端。',
+                          'Update the Host to stop a specific automation run.',
+                        )}
+                      </Txt>
+                    )}
+                  {(canCancel || x.daily) && (
+                    <View style={styles.wrap}>
+                      {canCancel && (
+                        <View style={actionSlot}>
+                          <Button
+                            variant="danger"
+                            icon={Square}
+                            disabled={busy || unresolved}
+                            label={t('停止本次运行', 'Stop this run')}
+                            onPress={() =>
+                              Alert.alert(
+                                t('停止本次运行？', 'Stop this run?'),
+                                join(
+                                  h.label,
+                                  x.name,
+                                  t('已经完成的操作不会撤回。', 'Completed actions will remain in effect.'),
+                                ),
+                                [
+                                  { text: t('继续运行', 'Keep running'), style: 'cancel' },
+                                  {
+                                    text: t('停止', 'Stop'),
+                                    style: 'destructive',
+                                    onPress: () => {
+                                      if (isVisible()) action('cancel')
+                                    },
+                                  },
+                                ],
+                              )
+                            }
+                          />
+                        </View>
+                      )}
+                      {x.daily && (
+                        <View style={actionSlot}>
+                          <Button
+                            variant="plain"
+                            icon={Clock}
+                            disabled={busy}
+                            label={editing ? t('取消修改', 'Cancel edit') : t('修改时间', 'Edit time')}
+                            onPress={() => {
+                              setTime(clockText(x.daily!))
+                              blur(false)
+                              edit(editing ? undefined : x.daily)
+                            }}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  )}
+                  {unresolved && (
+                    <Button
+                      label={t('核对执行状态', 'Check command status')}
+                      variant="secondary"
+                      onPress={() => run(() => mobile.reconcile(h.key))}
+                    />
+                  )}
+                  {editing && x.daily && (
+                    <>
+                      <Field
+                        label={t('电脑时间（24 小时制）', 'Computer time (24-hour)')}
+                        value={time}
+                        editable={!busy}
+                        onChangeText={setTime}
+                        onBlur={() => blur(true)}
+                        keyboardType="numbers-and-punctuation"
+                        autoCorrect={false}
+                        returnKeyType="done"
+                        placeholder="08:30"
+                      />
+                      {changed ? (
+                        <Txt kind="meta" style={{ color: c.danger }}>
+                          {t(
+                            '电脑上的时间已经变更，请取消后重新编辑。',
+                            'Time changed on the computer. Cancel and edit again.',
+                          )}
+                        </Txt>
+                      ) : nextTime ? (
+                        <Txt kind="meta" style={{ color: c.success }}>
+                          {join(t('每天', 'Daily'), clockText(nextTime), x.timeZone)}
+                        </Txt>
+                      ) : blurred ? (
+                        <Txt kind="meta" style={{ color: c.danger }}>
+                          {t(
+                            '请按 08:30 或 830 这样的格式输入时间。',
+                            'Enter a 24-hour time such as 08:30 or 830.',
+                          )}
+                        </Txt>
+                      ) : null}
+                      {!changed && nextTime && (
+                        <MinuteStops time={nextTime} setTime={setTime} disabled={busy} />
+                      )}
+                      <Button
+                        label={t('保存时间', 'Save time')}
+                        busy={busy}
+                        disabled={unresolved || changed || unchanged || !nextTime}
+                        onPress={() => {
+                          if (nextTime && !changed && !unchanged) action(nextTime)
+                        }}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+            </View>
+            {x.conversationId && (
+              <Row
+                icon={MessageCircle}
+                title={t('绑定对话', 'Linked conversation')}
+                subtitle={conversation?.title}
+                onIntent={() => mobile.prefetch(h.key, x.conversationId!)}
+                onPress={() => open({ name: 'chat', hostId: h.key, conversationId: x.conversationId! })}
+              />
+            )}
+            <Section title={t('运行记录', 'Run history')} />
+            <Loading state={list} />
+          </>
+        }
+        ListEmptyComponent={
+          !list.busy && !list.failure ? (
+            <Empty
+              icon={History}
+              title={
+                h.status === 'online'
+                  ? t('暂无运行', 'No runs yet')
+                  : t('连接电脑后查看运行记录', 'Reconnect to view runs')
+              }
+            />
+          ) : undefined
+        }
+        renderItem={({ item: r }) => {
+          const excerpt = runExcerpt(r, fontScale > 1.25)
+          const source = formatTrigger(r.trigger, zh)
+          return (
+            <Row
+              icon={Clock}
+              title={stamp(r.startedAt, true) || source || t('运行记录', 'Run')}
+              subtitle={excerpt || (r.startedAt ? source : undefined)}
+              right={<RunStatus value={r.status} />}
+              onPress={() => open({ name: 'task', hostId: h.key, id: x.id, kind: x.kind, runId: r.id })}
+            />
+          )
+        }}
+      />
+    </>
+  )
+}
+function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: string }) {
+  const { back, open } = useFlow(),
+    { t, c, zh } = useKit()
+  const focused = useIsFocused()
+  const [expanded, expand] = useState(false)
+  const state = useLoad(
+    () => mobile.runDetail(h.key, x, runId),
+    [h.key, x.kind, x.id, runId, x.status, x.lastRunAt, x.lastRunStatus],
+    focused && h.status === 'online',
+  )
+  const r = state.data
+  const outcome = r && runOutcome(r)
+  const cid = r?.conversationId || x.conversationId
+  const steps = r?.steps || []
+  const trigger = r && formatTrigger(r.trigger, zh)
+  return (
+    <>
+      <Header
+        title={x.name}
+        subtitle={join(h.label, freshness(h, t))}
+        onBack={back}
+        right={<HostAction host={h} />}
+      />
+      <ScrollView
+        contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 16, gap: 20 }}
+        refreshControl={<RefreshControl refreshing={state.busy} onRefresh={state.reload} />}
+      >
+        <Loading state={state} />
+        {r && outcome ? (
+          <>
+            <View style={{ gap: 8 }}>
+              <View style={styles.wrap}>
+                <Txt kind="title" accessibilityRole="header">
+                  {t('运行结果', 'Result')}
+                </Txt>
+                <RunStatus value={r.status} />
+              </View>
+              {!!outcome.error && (
+                <Txt
+                  selectable
+                  style={{
+                    color: runTone(r.status) === 'danger' || outcome.failures ? c.danger : c.secondary,
+                  }}
+                >
+                  {outcome.error}
+                </Txt>
+              )}
+              {!!outcome.output && outcome.output !== outcome.error && <Txt selectable>{outcome.output}</Txt>}
+              {outcome.failures > 0 && (
+                <Txt kind="meta" style={{ color: c.danger }}>
+                  {t(
+                    outcome.failures + ' 个步骤失败',
+                    outcome.failures === 1 ? '1 step failed' : outcome.failures + ' steps failed',
+                  )}
+                </Txt>
+              )}
+            </View>
+            <View style={{ gap: 8 }}>
+              <Txt kind="meta">{t('交付 · 暂无独立送达回执', 'Delivery · No separate receipt')}</Txt>
+              {!!cid && (
+                <Button
+                  icon={MessageCircle}
+                  label={t('查看原对话', 'Open original conversation')}
+                  onPress={() =>
+                    open({ name: 'chat', hostId: h.key, conversationId: cid, messageId: r.messageId })
+                  }
+                />
+              )}
+            </View>
+            <View style={{ borderTopWidth: 1, borderColor: c.border, paddingTop: 4, gap: 12 }}>
+              <Button
+                variant="plain"
+                icon={expanded ? ChevronUp : ChevronDown}
+                expanded={expanded}
+                label={join(
+                  t('执行详情', 'Run details'),
+                  steps.length &&
+                    t(steps.length + ' 个步骤', steps.length === 1 ? '1 step' : steps.length + ' steps'),
+                )}
+                onPress={() => expand(!expanded)}
+              />
+              {expanded && (
+                <>
+                  {!!trigger && (
+                    <View style={{ gap: 4 }}>
+                      <Txt kind="meta">{t('触发方式', 'Trigger')}</Txt>
+                      <Txt selectable>{trigger}</Txt>
+                    </View>
+                  )}
+                  {!!r.startedAt && (
+                    <View style={{ gap: 4 }}>
+                      <Txt kind="meta">{t('开始时间', 'Started')}</Txt>
+                      <Txt>{when(r.startedAt, x.timeZone, t)}</Txt>
+                    </View>
+                  )}
+                  {!!r.finishedAt && (
+                    <View style={{ gap: 4 }}>
+                      <Txt kind="meta">{t('结束时间', 'Finished')}</Txt>
+                      <Txt>{when(r.finishedAt, x.timeZone, t)}</Txt>
+                    </View>
+                  )}
+                  {steps.map((step, i) => (
+                    <View
+                      key={i}
+                      style={{
+                        borderStartWidth: 2,
+                        borderColor: runTone(step.status) === 'danger' ? c.danger : c.border,
+                        paddingStart: 12,
+                        gap: 4,
+                      }}
+                    >
+                      <Txt kind="label" selectable>
+                        {step.name === 'Precheck' ? t('预检', 'Precheck') : step.name}
+                      </Txt>
+                      <RunStatus value={step.status} />
+                      {!!step.error && (
+                        <Txt
+                          selectable
+                          style={{ color: runTone(step.status) === 'danger' ? c.danger : c.secondary }}
+                        >
+                          {step.error}
+                        </Txt>
+                      )}
+                      {!!step.output && <Txt selectable>{step.output}</Txt>}
+                      {!!step.handoff && (
+                        <Txt>{join(t('移交', 'Handoff'), formatRunStatus(step.handoff, zh))}</Txt>
+                      )}
+                    </View>
+                  ))}
+                  <View style={{ gap: 4 }}>
+                    <Txt kind="meta">{t('运行编号', 'Run ID')}</Txt>
+                    <Txt kind="mono" selectable style={{ color: c.muted }}>
+                      {r.id}
+                    </Txt>
+                  </View>
+                </>
+              )}
+            </View>
+          </>
+        ) : h.status !== 'online' ? (
+          <Empty title={t('连接电脑后查看详情', 'Reconnect to view the run')} />
+        ) : null}
+      </ScrollView>
+    </>
+  )
+}

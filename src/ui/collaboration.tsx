@@ -1,0 +1,424 @@
+import { useMemo, useState } from 'react'
+import { RefreshControl, ScrollView, View } from 'react-native'
+import { Check, MessageCircle, Plus, Send, Users } from 'lucide-react-native'
+import { mobile, type Bot, type Host, type Collaboration, type BotGroup } from '../core'
+import { stage } from '../stage'
+import { Button, Empty, Field, Header, IconButton, Row, Section, Segments, Txt, styles, useKit } from './kit'
+import {
+  Loading,
+  RunStatus,
+  deviceStatus,
+  join,
+  stamp,
+  useAction,
+  useDirectory,
+  useFlow,
+  useLoad,
+} from './flow'
+import { useIsFocused } from '@react-navigation/native'
+import { BotFace } from './home'
+import { useDraft } from './draft'
+
+export function Exchange({ host: h, job }: { host: Host; job: Collaboration }) {
+  const { open } = useFlow()
+  const { hosts } = useDirectory()
+  const { c, t } = useKit()
+  const remote = job.targetEnvironmentId ? hosts.find((x) => x.environmentId === job.targetEnvironmentId) : h
+  const sender = h.bots.find((b) => b.id === job.sender)?.name || job.sender
+  const recipient = remote?.bots.find((b) => b.id === job.recipient)?.name || job.recipient
+  const source = job.sourceConversationId || job.conversationId
+  return (
+    <View style={{ padding: 16, borderBottomWidth: 1, borderColor: c.border, gap: 6 }}>
+      <Txt kind="label">{sender + ' → ' + recipient}</Txt>
+      <Txt kind="meta">
+        {join(
+          stamp(job.createdAt, true),
+          remote?.label || job.targetEnvironmentId,
+          job.replyTo && t('回复 ', 'Reply to ') + job.replyTo,
+        )}
+      </Txt>
+      <RunStatus value={job.status} />
+      {!!job.subject && <Txt>{job.subject}</Txt>}
+      {!!job.body && <Txt selectable>{job.body}</Txt>}
+      {!!job.error && <Txt style={{ color: c.danger }}>{job.error}</Txt>}
+      {source && (
+        <Button
+          variant="plain"
+          icon={MessageCircle}
+          label={job.replyMessageId ? t('查看回传结果', 'View reply') : t('回到来源话题', 'Source topic')}
+          onPress={() =>
+            open({ name: 'chat', hostId: h.key, conversationId: source, messageId: job.replyMessageId })
+          }
+        />
+      )}
+    </View>
+  )
+}
+
+type Peer = { hostId: string; botId: string; conversationId: string }
+function eligible(h: Host, b: Bot) {
+  return h.full && h.status === 'online' && h.writable && !b.paused && !!b.homeConversationId
+}
+function sameMember(a: Peer, b: Peer) {
+  return a.hostId === b.hostId && a.botId === b.botId && a.conversationId === b.conversationId
+}
+
+export function Team({
+  host: h,
+  botId,
+  mode,
+  id,
+}: {
+  host: Host
+  botId: string
+  mode: 'groups' | 'new' | 'transfer' | 'room'
+  id?: string
+}) {
+  const flow = useFlow()
+  const { c, t } = useKit()
+  const bot = h.bots.find((b) => b.id === botId)
+  const allowed =
+    h.full &&
+    h.status === 'online' &&
+    (mode === 'transfer' ? stage >= 2 : stage >= 3 && h.capabilities.botGroups === true)
+  const focused = useIsFocused()
+  const rooms = useLoad(
+    () => mobile.groups(h.key, botId),
+    [h.key, botId],
+    focused && allowed && (mode === 'groups' || mode === 'room'),
+  )
+  const room = rooms.data?.find((r) => r.id === id)
+  const title =
+    mode === 'groups'
+      ? t('群组', 'Groups')
+      : mode === 'transfer'
+        ? t('跨设备委派', 'Cross-device delegation')
+        : mode === 'room'
+          ? room?.title || t('群组', 'Group')
+          : t('新建群组', 'New group')
+  return (
+    <>
+      <Header
+        title={title}
+        subtitle={join(bot?.name, h.label)}
+        onBack={flow.back}
+        right={
+          mode === 'groups' &&
+          allowed &&
+          h.writable && (
+            <IconButton
+              icon={Plus}
+              label={t('新建群组', 'New group')}
+              onPress={() => flow.open({ name: 'team', mode: 'new', hostId: h.key, botId })}
+            />
+          )
+        }
+      />
+      {!allowed || !bot ? (
+        <Empty
+          icon={Users}
+          title={t('电脑当前不可用或缺少此权限。', 'Computer offline or access unavailable.')}
+        />
+      ) : (
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: 24 }}
+          refreshControl={
+            mode === 'groups' || mode === 'room' ? (
+              <RefreshControl refreshing={rooms.busy} onRefresh={rooms.reload} />
+            ) : undefined
+          }
+        >
+          <Loading state={rooms} />
+          {mode === 'groups' ? (
+            <>
+              {rooms.data?.map((r) => (
+                <Row
+                  icon={Users}
+                  key={r.id}
+                  title={r.title}
+                  subtitle={join(
+                    t(r.members.length + ' 名接收者', r.members.length + ' recipients'),
+                    stamp(r.posts.at(-1)?.createdAt),
+                  )}
+                  onPress={() => flow.open({ name: 'team', mode: 'room', id: r.id, hostId: h.key, botId })}
+                />
+              ))}
+              {rooms.data?.length === 0 && (
+                <Empty
+                  icon={Users}
+                  title={t('暂无群组', 'No groups yet')}
+                  body={t(
+                    '在此电脑选择多位 Bot，答复回到来源话题。',
+                    'Select Bots on this computer. Replies return to the source topic.',
+                  )}
+                />
+              )}
+            </>
+          ) : mode === 'room' && !room ? (
+            !rooms.busy && !rooms.failure ? (
+              <Empty title={t('群组已不存在', 'Group no longer available')} />
+            ) : null
+          ) : (
+            <>
+              {!!room && (
+                <>
+                  <Row
+                    title={t('来源话题', 'Source topic')}
+                    subtitle={bot.name}
+                    onPress={() =>
+                      flow.open({ name: 'chat', hostId: h.key, conversationId: room.conversationId })
+                    }
+                  />
+                  {room.posts.map((post) => (
+                    <View key={post.id}>
+                      <Section
+                        title={post.purpose === 'handoff' ? t('移交', 'Handoff') : t('提问', 'Question')}
+                      />
+                      <View
+                        style={{
+                          marginHorizontal: 16,
+                          backgroundColor: c.surface,
+                          padding: 12,
+                          borderRadius: 12,
+                          gap: 4,
+                        }}
+                      >
+                        <Txt selectable>{post.body}</Txt>
+                        <Txt kind="meta">{stamp(post.createdAt, true)}</Txt>
+                      </View>
+                      {post.deliveries.map((d) => (
+                        <Exchange host={h} key={d.id} job={d} />
+                      ))}
+                    </View>
+                  ))}
+                </>
+              )}
+              {eligible(h, bot) ? (
+                <Dispatch h={h} bot={bot} room={room} transfer={mode === 'transfer'} reload={rooms.reload} />
+              ) : (
+                <Empty
+                  title={t('需要已启用的 Bot 和主话题', 'An active Bot and main conversation are required')}
+                />
+              )}
+            </>
+          )}
+        </ScrollView>
+      )}
+    </>
+  )
+}
+
+function Dispatch({
+  h,
+  bot,
+  room,
+  transfer,
+  reload,
+}: {
+  h: Host
+  bot: Bot
+  room?: BotGroup
+  transfer: boolean
+  reload: () => void
+}) {
+  const { t, c, notice } = useKit(),
+    flow = useFlow()
+  const { hosts } = useDirectory()
+  const [name, setName] = useState('')
+  const [purpose, select] = useState<0 | 1>(0)
+  const [members, choose] = useState<Peer[]>(() => room?.members.map((m) => ({ ...m, hostId: h.key })) || [])
+  const { busy, run } = useAction()
+  const [error, fail] = useState('')
+  const peers = useMemo(
+    () =>
+      (transfer ? hosts.filter((remote) => remote.environmentId !== h.environmentId) : [h]).flatMap(
+        (remote) =>
+          remote.bots
+            .filter((b) => eligible(remote, b) && (transfer || b.id !== bot.id))
+            .map((b) => ({
+              host: remote,
+              bot: b,
+              member: { hostId: remote.key, botId: b.id, conversationId: b.homeConversationId! },
+            })),
+      ),
+    [h, hosts, bot.id, transfer],
+  )
+  const unavailable = members.some((m) => !peers.some((p) => sameMember(m, p.member)))
+  const target = transfer && !unavailable ? members[0] : undefined
+  const link = useLoad(
+    () => mobile.transferable(h.key, bot.id, target!.hostId, target!.botId),
+    [h.key, bot.id, target?.hostId, target?.botId, target?.conversationId],
+    !!target,
+  )
+  const draftId = 'dispatch:' + JSON.stringify([bot.id, room?.id, transfer, ...members])
+  const { text, edit } = useDraft(h, draftId)
+  const title = room?.title || name.trim()
+  const pending = h.deliveries.find(
+    (d) =>
+      d.command === (transfer ? 'bots_transfer_host' : 'bot_group_post') &&
+      d.conversationId === (room?.conversationId || bot.homeConversationId) &&
+      (d.state === 'unknown' || d.state === 'sending'),
+  )
+  const blocked =
+    !!pending ||
+    unavailable ||
+    title.length > 80 ||
+    text.length > 4000 ||
+    !members.length ||
+    !text.trim() ||
+    (transfer ? !target || !link.data || link.busy || !!link.failure : !title)
+  function send() {
+    if (blocked) return
+    run(async () => {
+      fail('')
+      const intent = purpose === 0 ? 'question' : 'handoff'
+      if (transfer && target) {
+        if (!(await mobile.transferable(h.key, bot.id, target.hostId, target.botId))) throw Error('DENIED')
+        await mobile.transfer(h.key, bot.id, target.hostId, target.botId, text, intent)
+      } else if (!transfer) {
+        await mobile.postGroup(h.key, bot.id, {
+          id: room?.id,
+          title,
+          body: text,
+          conversationId: room?.conversationId || bot.homeConversationId!,
+          members: members.map(({ botId, conversationId }) => ({ botId, conversationId })),
+          purpose: intent,
+        })
+      } else return
+      edit('')
+      notice(
+        transfer
+          ? t(
+              '两台电脑已接手，可以离开。答复将回到来源 Bot 主话题。',
+              'Both computers accepted the delegation. Replies return to the source Bot’s main chat.',
+            )
+          : t(
+              '电脑已接收，可以离开。请在来源话题查看回传。',
+              'Accepted by computer. Replies return to the source topic.',
+            ),
+      )
+      if (room) reload()
+      else if (flow.isVisible()) flow.back()
+    }, fail)
+  }
+  return (
+    <>
+      {!transfer && !room && (
+        <View style={styles.pad}>
+          <Field label={t('群组名称', 'Group name')} maxLength={80} value={name} onChangeText={setName} />
+        </View>
+      )}
+      <Section title={t('接收者', 'Recipients')} count={members.length} />
+      {!room &&
+        peers.map(({ host, bot, member }) => {
+          const checked = members.some((m) => sameMember(m, member))
+          return (
+            <Row
+              key={JSON.stringify(member)}
+              title={bot.name}
+              leading={<BotFace bot={bot} />}
+              subtitle={join(host.label, deviceStatus(host, t))}
+              selected={checked}
+              disabled={busy || (!transfer && members.length === 8 && !checked)}
+              right={checked ? <Check color={c.accent} size={20} /> : undefined}
+              onPress={() => {
+                const next = checked
+                  ? members.filter((m) => !sameMember(m, member))
+                  : transfer
+                    ? [member]
+                    : [...members, member]
+                choose(next)
+                fail('')
+              }}
+            />
+          )
+        })}
+      {!room && !peers.length && (
+        <Empty
+          title={t('没有符合条件的接收者', 'No available recipients')}
+          body={
+            transfer
+              ? t(
+                  '请在另一台已授权的电脑上启用 Bot 并打开它的主对话。',
+                  'Enable a Bot and open its main chat on another authorized computer.',
+                )
+              : t(
+                  '需要同一台电脑上的其他 Bot 及主对话。',
+                  'Enable other Bots and open their main chats on this computer.',
+                )
+          }
+        />
+      )}
+      {!!room && (
+        <Txt style={{ paddingHorizontal: 16 }}>
+          {room.members.map((m) => h.bots.find((b) => b.id === m.botId)?.name || m.botId).join(' · ')}
+        </Txt>
+      )}
+      {!!target && <Loading state={link} />}
+      {!!target && !link.busy && link.data === false && (
+        <Txt style={{ color: c.danger, padding: 16 }}>
+          {t('请先在两台电脑上完成 Bot 协作授权。', 'Authorize Bot collaboration on both computers first.')}
+        </Txt>
+      )}
+      {unavailable && (
+        <View style={styles.pad}>
+          <Txt style={{ color: c.danger }}>
+            {t('接收者或授权已变化，不能发送。', 'Recipient or authorization changed. Sending is disabled.')}
+          </Txt>
+          {!room && (
+            <Button label={t('重新选择', 'Choose again')} variant="secondary" onPress={() => choose([])} />
+          )}
+        </View>
+      )}
+      {!!members.length && (
+        <>
+          <Section title={t('操作', 'Action')} />
+          <Segments
+            items={[t('提问', 'Question'), t('移交', 'Handoff')]}
+            index={purpose}
+            onChange={(i) => select(i === 1 ? 1 : 0)}
+          />
+          <View style={styles.pad}>
+            <Txt kind="meta">
+              {transfer
+                ? t(
+                    '以 ' +
+                      bot.name +
+                      ' 的身份交给另一台电脑。使用已有联接或建立单次授权，等待双方确认后即可离开，答复会回到来源 Bot 主话题。',
+                    'Delegate as ' +
+                      bot.name +
+                      ' over an existing or single-use link. Wait for both computers to confirm. Replies return to the source Bot’s main chat.',
+                  )
+                : t(
+                    '以 ' + bot.name + ' 的身份发送。每位接收者会收到独立私聊，答复回到原话题。',
+                    'Sent as ' +
+                      bot.name +
+                      '. Each recipient receives a separate private message. Replies return to the original topic.',
+                  )}
+            </Txt>
+            <Field
+              multiline
+              label={t('消息', 'Message')}
+              maxLength={4000}
+              value={text}
+              onChangeText={edit}
+              editable={!busy}
+              style={{ minHeight: 96, textAlignVertical: 'top' }}
+            />
+            {pending?.state === 'unknown' ? (
+              <Button
+                variant="secondary"
+                label={t('送达待确认，查看原回执', 'Delivery pending. Check receipt')}
+                onPress={() => flow.open({ name: 'receipts' })}
+              />
+            ) : (
+              !!error && <Txt style={{ color: c.danger }}>{error}</Txt>
+            )}
+            <Button label={t('发送', 'Send')} icon={Send} busy={busy} disabled={blocked} onPress={send} />
+          </View>
+        </>
+      )}
+    </>
+  )
+}

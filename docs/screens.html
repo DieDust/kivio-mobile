@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Kivio Mobile · Android 验收取证</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:#f5f6f9;--ink:#181c23;--soft:#545d6a;--line:#d8dce4;--blue:#2653b8;--frame:#fff}
+@media(prefers-color-scheme:dark){:root{--paper:#121418;--ink:#edf0f3;--soft:#abb8c8;--line:#39414b;--blue:#8eafff;--frame:#1e2126}}
+body{margin:auto;padding:clamp(20px,4vw,64px);max-width:1280px;font:16px/1.65 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+header{max-width:850px}
+small,nav{font-weight:600;color:var(--blue);letter-spacing:.04em}
+h1{font-size:clamp(32px,5vw,54px);line-height:1.22;letter-spacing:-.055em;margin:.28em 0}
+h2{border-top:1px solid var(--line);padding-top:1em;margin:2.2em 0 1em;font-size:24px}
+p{margin:.7em 0;color:var(--soft)}
+a{color:var(--blue);text-underline-offset:4px}
+nav{display:flex;flex-wrap:wrap;gap:10px 24px;font-size:14px;margin-top:24px}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:28px 20px}
+figure{margin:0;min-width:0}
+figure a{display:block;border:1px solid var(--line);border-radius:18px;overflow:hidden;background:var(--frame)}
+img{display:block;width:100%;height:auto;object-fit:contain;aspect-ratio:390/844}
+figcaption{font-size:14px;margin-top:12px;color:var(--soft)}
+b{display:block;font-size:16px;color:var(--ink)}
+.wide{display:block;max-width:940px;margin:32px auto}
+.wide img{aspect-ratio:3/2}
+footer{margin:48px 0 16px;font-size:14px}
+@media print{section{grid-template-columns:repeat(4,1fr)}figure{break-inside:avoid}h2{break-after:avoid}}
+</style>
+<header>
+<small>KIVIO MOBILE　/　2026.12.14</small>
+<h1>从两台电脑回到同一条消息</h1>
+<p>Android 16 模拟器中的实测画面。两台独立 Kivio Host 使用同名项目和可控模型。环境短号 b0a1 为 A，0480 为 B。画面取自多轮内部构建，点击图片查看原始尺寸。</p>
+<nav><a href="#connect">连接和归属</a><a href="#delivery">断线和回执</a><a href="#develop">项目开发</a><a href="#system">系统体验</a><a href="verification.md">验收报告</a></nav>
+</header>
+<h2 id="connect">01　连接与归属</h2><section>
+<figure ><a href="../artifacts/screenshots/release6.png"><img loading="lazy" alt="新安装的首页" src="../artifacts/screenshots/release6.png"></a><figcaption><b>新安装的首页</b>1.0.3 正式版首次启动，可选 Link 和直连。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/project-new5.png"><img loading="lazy" alt="同名项目" src="../artifacts/screenshots/project-new5.png"></a><figcaption><b>同名项目</b>从项目选择归属，不改变其他对话的连接。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/case-b-chat.png"><img loading="lazy" alt="在 B 的 Bot 接续" src="../artifacts/screenshots/case-b-chat.png"></a><figcaption><b>在 B 的 Bot 接续</b>开发任务交给 A，切换到 B 后单独接收回复。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/m3-task-run.png"><img loading="lazy" alt="检查任务运行" src="../artifacts/screenshots/m3-task-run.png"></a><figcaption><b>检查任务运行</b>触发、执行和结果送达分开核对。</figcaption></figure>
+</section>
+<h2 id="delivery">02　进程回收与原始回执</h2><section>
+<figure ><a href="../artifacts/screenshots/whole-queue.png"><img loading="lazy" alt="飞行模式下发送" src="../artifacts/screenshots/whole-queue.png"></a><figcaption><b>飞行模式下发送</b>原话题的普通文本等待连接。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/after-reconnect.png"><img loading="lazy" alt="重启后的暂停" src="../artifacts/screenshots/after-reconnect.png"></a><figcaption><b>重启后的暂停</b>网络已恢复，仍然等待用户确认。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/r5-question.png"><img loading="lazy" alt="找回 A 的原问题" src="../artifacts/screenshots/r5-question.png"></a><figcaption><b>找回 A 的原问题</b>升级后仍能定位原轮次和未决回执。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/r5-auto-confirm.png"><img loading="lazy" alt="回答后的自动核对" src="../artifacts/screenshots/r5-auto-confirm.png"></a><figcaption><b>回答后的自动核对</b>等待超出退避窗口，完成后仍查回原命令。</figcaption></figure>
+</section>
+<h2 id="develop">03　开发工具与工作区</h2><section>
+<figure ><a href="../artifacts/screenshots/case-diff.png"><img loading="lazy" alt="核对本次修改" src="../artifacts/screenshots/case-diff.png"></a><figcaption><b>核对本次修改</b>查看原工作区中 delivery.ts 的变更。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/code-quoted.png"><img loading="lazy" alt="引用代码" src="../artifacts/screenshots/code-quoted.png"></a><figcaption><b>引用代码</b>选中内容后回到原话题草稿。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/terminal-final.png"><img loading="lazy" alt="交互终端" src="../artifacts/screenshots/terminal-final.png"></a><figcaption><b>交互终端</b>真实 PTY 回显，键盘上方可使用专用键。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/preview-retry.png"><img loading="lazy" alt="开发预览" src="../artifacts/screenshots/preview-retry.png"></a><figcaption><b>开发预览</b>在 A 打开授权的本机服务，显示浏览器渲染结果。</figcaption></figure>
+</section>
+<h2 id="system">04　手机系统与大屏</h2><section>
+<figure ><a href="../artifacts/screenshots/final-large-chat.png"><img loading="lazy" alt="320 dp 与两倍字号" src="../artifacts/screenshots/final-large-chat.png"></a><figcaption><b>320 dp 与两倍字号</b>紧凑提示可完整显示，操作按钮保留。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/dark430.png"><img loading="lazy" alt="430 dp 深色模式" src="../artifacts/screenshots/dark430.png"></a><figcaption><b>430 dp 深色模式</b>从首页检查电脑归属和更新状态。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/camera-ready.png"><img loading="lazy" alt="系统相机" src="../artifacts/screenshots/camera-ready.png"></a><figcaption><b>系统相机</b>预览模拟器相机返回的合成图片，等待发送。</figcaption></figure>
+<figure ><a href="../artifacts/screenshots/widget-busy.png"><img loading="lazy" alt="桌面小组件" src="../artifacts/screenshots/widget-busy.png"></a><figcaption><b>桌面小组件</b>点击活动项后回到原话题。</figcaption></figure>
+</section>
+<figure class="wide"><a href="../artifacts/screenshots/tablet-conversation.png"><img loading="lazy" alt="横屏分栏" src="../artifacts/screenshots/tablet-conversation.png"></a><figcaption><b>横屏分栏</b>工作台和详情共享当前话题。旋转后保留选择。</figcaption></figure>
+<footer>正式包没有联调证书。以上记录不能代替真机、生产推送或 iOS 验收。</footer></html>

@@ -1,0 +1,16 @@
+PASS real self-hosted Link server, two reverse tunnels online
+Signed delivery HTTP 204
+Signed delivery HTTP 204
+PASS Swift private partition, direct DPoP, TLS, WS and project retrieval
+PASS Swift same Host on direct and Link, independent DPoP subjects
+PASS Swift independent 24h APNs lease with same-route renewal
+PASS Swift control expiry, duplicate tap, rotated route, lease expiry, revocation, reconnect and short legacy lease
+PASS Swift same Host on direct and Link, independent DPoP subjects
+PASS Swift independent 24h APNs lease with same-route renewal
+PASS Swift control expiry, duplicate tap, rotated route, lease expiry, revocation, reconnect and short legacy lease
+PASS Swift concurrent reads share a single signed renewal on the original session
+PASS Swift direct host restart, generation fence and resubscription
+PASS Swift cold-start Host pins reject same-environment key changes
+PASS Swift device authorization, dual Link hosts, WS chat, idempotency, isolation and cold reload
+PASS two Host outbox deliveries, mock APNs HTTP/2 provider, verified JWT, identifiers and generic alert
+PASS independent Host model calls Alpha=1 Beta=1

@@ -1,0 +1,26 @@
+File contents compared with SHA-256. Total entries 1302 different entries 21
+bundle 6c793020393e16bef94cabe8e952aa1030bca8ea18108fe25bb30fd29fd949fd
+bundle 6c793020393e16bef94cabe8e952aa1030bca8ea18108fe25bb30fd29fd949fd
+APK 2d7ae81851fdd142b74504ec2ce46e62fb00d48cc7c56d5455c529519b94bbe4
+APK 480849330a6ae779e8d78859a1331c60656f6eb09ce070ff92c0f799c5514946
+META-INF/KIVIO.RSA
+META-INF/KIVIO.SF
+META-INF/MANIFEST.MF
+lib/arm64-v8a/libappmodules.so
+lib/arm64-v8a/libexpo-modules-v2.so
+lib/arm64-v8a/libreact_codegen_rnscreens.so
+lib/arm64-v8a/libreact_codegen_rnsvg.so
+lib/arm64-v8a/libreact_codegen_safeareacontext.so
+lib/arm64-v8a/librnscreens.so
+lib/armeabi-v7a/libappmodules.so
+lib/armeabi-v7a/libexpo-modules-v2.so
+lib/armeabi-v7a/libreact_codegen_rnscreens.so
+lib/armeabi-v7a/libreact_codegen_rnsvg.so
+lib/armeabi-v7a/libreact_codegen_safeareacontext.so
+lib/armeabi-v7a/librnscreens.so
+lib/x86_64/libappmodules.so
+lib/x86_64/libexpo-modules-v2.so
+lib/x86_64/libreact_codegen_rnscreens.so
+lib/x86_64/libreact_codegen_rnsvg.so
+lib/x86_64/libreact_codegen_safeareacontext.so
+lib/x86_64/librnscreens.so

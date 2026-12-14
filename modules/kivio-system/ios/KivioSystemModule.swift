@@ -1,0 +1,191 @@
+import ActivityKit
+import AVFoundation
+import ExpoModulesCore
+import Speech
+import UIKit
+import WidgetKit
+
+public final class KivioSystemModule: Module {
+  private let speech = MobileSpeech()
+  private let work = WorkSummary()
+  private var shortcut: NSObjectProtocol?
+
+  public func definition() -> ModuleDefinition {
+    Name("KivioSystem")
+    Events("commandPalette")
+    OnStartObserving {
+      self.shortcut = NotificationCenter.default.addObserver(
+        forName: .init("KivioCommandPalette"), object: nil, queue: .main
+      ) { [weak self] _ in self?.sendEvent("commandPalette", [:]) }
+    }
+    OnStopObserving { self.removeShortcut() }
+    AsyncFunction("haptic") { (confirm: Bool) in
+      DispatchQueue.main.async {
+        guard UIApplication.shared.applicationState == .active else { return }
+        if confirm { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        else { UISelectionFeedbackGenerator().selectionChanged() }
+      }
+    }
+    AsyncFunction("dictation") { (promise: Promise) in
+      DispatchQueue.main.async { self.speech.start(promise) }
+    }
+    AsyncFunction("cancelDictation") {
+      DispatchQueue.main.async { self.speech.finish(nil) }
+    }
+    AsyncFunction("enable") { (enabled: Bool) async in
+      await self.work.enable(enabled)
+    }
+    AsyncFunction("notificationState") { () async -> String in
+      await self.work.state()
+    }
+    AsyncFunction("publish") { (label: String, time: String, route: String, active: Bool) async in
+      let item = KivioActivity.ContentState(summary: label, time: time, route: route, active: active)
+      guard item.url != nil else { return }
+      await self.work.update(item)
+    }
+    OnDestroy {
+      self.removeShortcut()
+      let active = self.speech
+      DispatchQueue.main.async { active.finish(nil) }
+    }
+  }
+  private func removeShortcut() {
+    if let shortcut { NotificationCenter.default.removeObserver(shortcut) }
+    shortcut = nil
+  }
+}
+
+private actor WorkSummary {
+  private let setting = "KivioLiveActivitiesEnabled"
+  private var item = KivioActivity.ContentState.idle
+  func state() -> String {
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else { return "denied" }
+    return UserDefaults.standard.bool(forKey: setting) ? "granted" : "available"
+  }
+  func enable(_ enabled: Bool) async {
+    UserDefaults.standard.set(enabled, forKey: setting)
+    await update(item)
+  }
+  func update(_ next: KivioActivity.ContentState) async {
+    item = next
+    if let prefs = KivioActivity.shared, let data = try? JSONEncoder().encode(next),
+      prefs.data(forKey: KivioActivity.key) != data {
+      prefs.set(data, forKey: KivioActivity.key)
+      WidgetCenter.shared.reloadTimelines(ofKind: KivioActivity.kind)
+    }
+    let enabled = next.active && state() == "granted"
+    let content = ActivityContent(state: next, staleDate: Date().addingTimeInterval(900))
+    var previous = Activity<KivioActivity>.activities
+    if enabled, let current = previous.popLast() {
+      await current.update(content)
+    } else if enabled, await MainActor.run(body: { UIApplication.shared.applicationState == .active }) {
+      if item == next && state() == "granted" {
+        _ = try? Activity.request(attributes: KivioActivity(), content: content, pushType: nil)
+      }
+    }
+    for old in previous { await old.end(nil, dismissalPolicy: .immediate) }
+  }
+}
+
+// The microphone stream never leaves the device. Require an installed language model.
+private final class MobileSpeech {
+  private let engine = AVAudioEngine()
+  private var tap = false
+  private var audioActive = false
+  private var result: Promise?
+  private var generation = UUID()
+  private var recognizer: SFSpeechRecognizer?
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private var partial = ""
+  private var timer: Timer?
+  private var observer: NSObjectProtocol?
+
+  func start(_ promise: Promise) {
+    guard result == nil else { promise.reject("BUSY", "Dictation in progress"); return }
+    let id = UUID()
+    generation = id
+    result = promise
+    partial = ""
+    SFSpeechRecognizer.requestAuthorization { status in
+      DispatchQueue.main.async {
+        guard self.generation == id else { return }
+        guard status == .authorized else { self.finish(nil); return }
+        AVAudioSession.sharedInstance().requestRecordPermission { allowed in
+          DispatchQueue.main.async {
+            guard self.generation == id else { return }
+            guard allowed else { self.finish(nil); return }
+            do { try self.listen(id) } catch { self.finish(nil) }
+          }
+        }
+      }
+    }
+  }
+
+  private func listen(_ id: UUID) throws {
+    guard UIApplication.shared.applicationState == .active,
+      let speech = SFSpeechRecognizer(locale: .current), speech.supportsOnDeviceRecognition,
+      speech.isAvailable else { finish(nil); return }
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .measurement)
+    try session.setActive(true)
+    audioActive = true
+    let node = engine.inputNode
+    let format = node.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else { finish(nil); return }
+    recognizer = speech
+    let input = SFSpeechAudioBufferRecognitionRequest()
+    input.requiresOnDeviceRecognition = true
+    input.shouldReportPartialResults = true
+    request = input
+    observer = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.finish(nil) }
+    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in input.append(buffer) }
+    tap = true
+    engine.prepare()
+    try engine.start()
+    task = speech.recognitionTask(with: input) { [weak self] value, error in
+      DispatchQueue.main.async {
+        guard let self, self.generation == id else { return }
+        if let value {
+          self.partial = value.bestTranscription.formattedString
+          if value.isFinal { self.finish(self.partial); return }
+          self.stopAfter(2.5)
+        }
+        if error != nil { self.finish(self.partial) }
+      }
+    }
+    stopAfter(15)
+  }
+  private func stopAfter(_ seconds: Double) {
+    timer?.invalidate()
+    timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+      guard let self else { return }
+      self.finish(self.partial)
+    }
+  }
+  func finish(_ text: String?) {
+    guard let promise = result else { return }
+    generation = UUID()
+    result = nil
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
+    timer?.invalidate()
+    timer = nil
+    if tap { engine.inputNode.removeTap(onBus: 0); tap = false }
+    engine.stop()
+    request?.endAudio()
+    task?.cancel()
+    task = nil
+    request = nil
+    recognizer = nil
+    partial = ""
+    if audioActive {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      audioActive = false
+    }
+    if let text, !text.isEmpty { promise.resolve(text) }
+    else { promise.reject("UNAVAILABLE", "On-device speech unavailable") }
+  }
+}

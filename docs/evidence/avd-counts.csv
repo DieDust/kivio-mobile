@@ -1,0 +1,10 @@
+test_input_prefix,A_user_rows,B_user_rows
+LAB_SEND_CASE_A,1,0
+LAB_SEND_CASE_B,0,1
+LAB_SEND_R5,1,0
+LAB_SEND_WEAK_B,0,1
+LAB_SEND_READY5,1,0
+LAB_SEND_PHONE_A,1,0
+LAB_SEND_PHONE_B,0,1
+LAB_FILE,1,0
+sample.txt:1,0,1

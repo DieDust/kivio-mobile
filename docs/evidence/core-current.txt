@@ -1,0 +1,21 @@
+PASS authenticated WS, projects, Bot, Agent catalog, scheduled task history
+PASS lost creation receipt, restart, original project and draft, only one Host creation
+PASS create, submit, real streamed reply, target isolation
+PASS cold start with A offline, B receipt loss and reconciliation, A reconnect, scoped drafts
+PASS short outage FIFO, original message IDs, attachment upload and draft cleanup
+PASS attachment receipt reconciliation removes only the accepted local upload
+PASS foreground total network loss, suspend, return offline, resume once on the original device
+PASS Host ask_user, answer by original ID, duplicate answer blocked
+PASS old choice rejected for same-topic next request and mobile cannot replace another client’s answer
+PASS segmented UTF-8, binary fallback, path boundary
+PASS Host-authorized directory, file, Git Diff and cross-device directory boundary
+PASS live Chromium loopback preview (IP, localhost), JS controls, PNG, disallowed origins
+PASS PTY open, resize, one-shot input, resume output after reconnect, close
+PASS Bot topic, guarded memory update, items, collaboration and connector catalog
+PASS group target constraints, atomic Host outboxes, deduplication, two independent replies, follow-up
+PASS one-task transfer, controller exit, Host-only reply to original Bot, correlated history
+PASS schedule enable, run once, pause, history
+PASS automation enable, manual run, per-step result and pause
+PASS conditional automation cancellation, stale run refused by Host
+PASS conditional stop and stale stop rejected while a new run continued
+PASS server revocation via WS clears A drafts, files, caches and intents, preserves online B

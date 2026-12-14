@@ -1,0 +1,8 @@
+
+running 4 tests
+test tests::stale_finish_does_not_remove_a_different_active_run ... ok
+test tests::begin_rejects_duplicates_and_capacity_atomically ... ok
+test tests::cancellation_never_crosses_runs_even_if_a_run_finishes_during_cleanup ... ok
+test tests::cancel_marks_active_run_and_finish_cleans_both_indexes ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

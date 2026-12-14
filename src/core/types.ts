@@ -1,0 +1,378 @@
+import type { ChatAskUserQuestionPayload } from '../generated/chatProtocol'
+import type { Catalog } from '../../modules/kivio-transport'
+export interface State {
+  ready: boolean
+  hosts: Host[]
+  /** All authorized paths, including those hidden by the device projection. */
+  routes?: Host[]
+  account: Catalog['account']
+  error?: string
+}
+export interface Host {
+  key: string
+  environmentId: string
+  label: string
+  machine: string
+  os: string
+  kind: 'direct' | 'link'
+  base: string
+  hostKeyId?: string
+  directoryReady?: boolean
+  serverVersion?: string
+  status: 'connecting' | 'online' | 'offline' | 'approval' | 'upgrade' | 'login' | 'revoked' | 'mismatch'
+  full: boolean
+  writable: boolean
+  canQueue?: boolean
+  canStop: boolean
+  capabilities: Record<string, unknown>
+  lastSync?: number
+  error?: string
+  projects: Group[]
+  sets: Group[]
+  bots: Bot[]
+  threads: Thread[]
+  tasks: Task[]
+  notices: Notice[]
+  unread: number
+  notificationsEnabled: boolean
+  inboxReady?: boolean
+  taskListChecked?: boolean
+  lastInboxSync?: number
+  hasOlder?: boolean
+  pending: Pending[]
+  chats: Record<string, Chat>
+  drafts: Record<string, string>
+  uploads: Record<string, Upload[]>
+  deliveries: Delivery[]
+}
+export interface Group {
+  id: string
+  name: string
+  workspaceRoot?: string
+}
+export interface Bot {
+  id: string
+  name: string
+  homeConversationId?: string
+  paused?: boolean
+  avatar?: string
+  color?: string
+  agent?: string
+  preview?: string
+  updatedAt: number
+  needsYouCount?: number
+}
+export interface Thread {
+  id: string
+  title: string
+  preview?: string
+  projectId?: string
+  setId?: string
+  botId?: string
+  agent?: string
+  status?: string
+  updatedAt: number
+  createdAt: number
+  pinned?: boolean
+  unread?: boolean
+  archived?: boolean
+}
+export interface Task {
+  ownerKey?: string
+  id: string
+  name: string
+  kind: 'schedule' | 'automation'
+  enabled: boolean
+  trigger: string
+  conversationId?: string
+  timeZone?: string
+  nextRunAt?: number
+  lastRunAt?: number
+  lastRunStatus?: string
+  error?: string
+  botIds?: string[]
+  runId?: string
+  status?: string
+  daily?: { hour: number; minute: number }
+}
+export interface TaskRun {
+  id: string
+  status: string
+  trigger: string
+  startedAt?: number
+  finishedAt?: number
+  output?: string
+  error?: string
+  conversationId?: string
+  messageId?: string
+  steps?: { name: string; status: string; output?: string; error?: string; handoff?: string }[]
+}
+export interface Notice {
+  id: string
+  conversationId: string
+  read: boolean
+  title?: string
+  createdAt: number
+  kind: 'completed' | 'failed' | 'interrupted' | 'approval' | 'question'
+  interactionId?: string
+  messageId?: string
+  runId?: string
+}
+export interface Pending {
+  ownerKey?: string
+  conversationId: string
+  interactionId: string
+  runId: string
+  kind: 'input' | 'approval' | 'consent'
+  createdAt: number
+  title?: string
+  questions?: ChatAskUserQuestionPayload[]
+  target?: string
+  details?: string
+  toolCallId?: string
+  source?: string
+  serverId?: string
+  sensitivity?: string
+}
+export type Answers = Record<string, { selectedOptionIds?: string[]; customText?: string }>
+export interface Subagent {
+  id: string
+  name: string
+  status: string
+  activity?: string
+  threadId?: string
+  currentTaskId?: string
+  runtime?: string
+  model?: string
+  waitingForInput?: boolean
+  cancellable?: boolean
+}
+export interface Chat {
+  id: string
+  title: string
+  messages: Message[]
+  hasMore: boolean
+  runId?: string
+  agent?: string
+  model?: string
+  cwd?: string
+  warning?: string
+  botId?: string
+  projectId?: string
+  setId?: string
+  providerId?: string
+  subagents: Subagent[]
+  revision: number
+  updatedAt: number
+  archived?: boolean
+}
+export interface Message {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  createdAt: number
+  tools?: { id: string; name: string; status: string; output?: string; error?: string; arguments?: string }[]
+  attachments?: { name: string; path?: string }[]
+  diffId?: string
+  streaming?: boolean
+  error?: string
+}
+export interface Delivery {
+  id: string
+  conversationId: string
+  createdAt: number
+  state: 'queued' | 'paused' | 'sending' | 'unknown' | 'accepted' | 'rejected'
+  text?: string
+  error?: string
+  command: string
+  originId?: string
+  messageId?: string
+}
+export interface Agent {
+  id: string
+  name: string
+  models: { id: string; name: string; providerId?: string }[]
+  unavailable?: string
+}
+export interface Create {
+  projectId?: string
+  setId?: string
+  agentId: string
+  model?: string
+  providerId?: string
+}
+export interface Upload {
+  name: string
+  mimeType: string
+  base64: string
+}
+export interface Usage {
+  sampledAt: number
+  totalRequests: number
+  failedRequests: number
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+}
+export interface Connector {
+  id: string
+  name: string
+  enabled: boolean
+  status: string
+  platform: string
+}
+export interface Memory {
+  content: string
+  signature: string
+}
+export interface Collaboration {
+  id: string
+  subject: string
+  body: string
+  status: string
+  sender: string
+  recipient: string
+  targetEnvironmentId?: string
+  sourceConversationId?: string
+  replyMessageId?: string
+  conversationId?: string
+  replyTo?: string
+  createdAt: number
+  error?: string
+}
+export type Purpose = 'question' | 'handoff'
+export type BotGroupMember = { botId: string; conversationId: string }
+export type GroupPost = {
+  id: string
+  body: string
+  purpose: Purpose
+  createdAt: number
+  deliveries: Collaboration[]
+}
+export type BotGroup = {
+  id: string
+  title: string
+  conversationId: string
+  members: BotGroupMember[]
+  posts: GroupPost[]
+}
+export type GroupInput = Omit<BotGroup, 'posts' | 'id'> & { id?: string; body: string; purpose: Purpose }
+export type BotItemStatus = 'planned' | 'working' | 'waiting' | 'needs_you' | 'done' | 'canceled'
+
+export interface BotItemAsk {
+  id: string
+  question: string
+  options: string[]
+  multi?: boolean
+  recommended?: string | null
+}
+
+export interface BotItemQuestion {
+  comment?: string | null
+  asks: BotItemAsk[]
+}
+
+export type BotItemLinkKind = 'delegation' | 'schedule' | 'automation' | 'url' | 'file'
+
+export interface BotItemLink {
+  kind: BotItemLinkKind
+  ref: string
+  targetConversationId?: string | null
+  label?: string | null
+  addedEventId: number
+}
+
+export interface BotItem {
+  ownerKey?: string
+  uid: string
+  number: number
+  ownerBotId: string
+  conversationId: string
+  title: string
+  description: string
+  doneMeans: string
+  status: BotItemStatus
+  question?: BotItemQuestion | null
+  waitSummary?: string | null
+  closeNote?: string | null
+  snoozedUntil?: number | null
+  version: number
+  lastEventId: number
+  lastActivityAt: number
+  createdAt: number
+  updatedAt: number
+  closedAt?: number | null
+  links: BotItemLink[]
+}
+
+/** All timestamps are epoch milliseconds. Keys are authorization-scoped, never route or device labels. */
+export interface Mobile {
+  subscribe(listener: () => void): () => void
+  snapshot(): State
+  start(): Promise<void>
+  stop(): void
+  setActive(foreground: boolean, connected?: boolean): void
+  refresh(): Promise<void>
+  loadAll(key: string): Promise<void>
+  selectRoute(key: string): void
+  retry(key: string): Promise<void>
+  logout(): Promise<void>
+  remove(key: string, revoke: boolean): Promise<boolean>
+  prefetch(key: string, id: string): void
+  open(key: string, id: string, anchorMessageId?: string): Promise<void>
+  older(key: string, id: string): Promise<void>
+  draft(key: string, id: string, text: string): Promise<void>
+  draftUploads(key: string, id: string, uploads: Upload[], expected?: Upload[] | null): Promise<void>
+  send(
+    key: string,
+    id: string,
+    text: string,
+    uploads?: Upload[],
+    skillId?: string,
+    onUploaded?: (count: number) => void,
+  ): Promise<void>
+  agents(key: string, projectId?: string): Promise<Agent[]>
+  create(key: string, input: Create): Promise<string>
+  botChat(key: string, botId: string, newTopicTitle?: string): Promise<string>
+  answer(key: string, request: Pending, answers: Answers | boolean): Promise<void>
+  stopRun(key: string, id: string, runId: string): Promise<boolean>
+  cancelDelegation(key: string, conversationId: string, currentTaskId: string): Promise<void>
+  refreshInbox(key: string): Promise<void>
+  markRead(key: string, noticeId: string): Promise<void>
+  cancel(key: string, deliveryId: string, restore?: boolean): Promise<void>
+  reconcile(key: string, commandId?: string): Promise<void>
+  runs(key: string, task: Task): Promise<TaskRun[]>
+  runDetail(key: string, task: Task, runId: string): Promise<TaskRun>
+  control(
+    key: string,
+    task: Task,
+    action: 'enable' | 'disable' | 'run' | 'cancel' | { hour: number; minute: number },
+  ): Promise<void>
+  items(key: string, botId: string): Promise<BotItem[]>
+  comment(key: string, botId: string, number: number, text: string): Promise<void>
+  decide(key: string, item: BotItem, answers: Record<string, string | string[]>, note?: string): Promise<void>
+  memory(key: string, botId: string): Promise<Memory>
+  saveMemory(key: string, botId: string, memory: Memory): Promise<void>
+  connectors(key: string, botId: string): Promise<Connector[]>
+  reconnect(key: string, channelId: string, botId?: string): Promise<void>
+  channelEnabled(key: string, botId: string, channelId: string, enabled: boolean): Promise<void>
+  usage(key: string, range: 'today' | '7d' | '30d'): Promise<Usage>
+  collaborations(key: string, botId: string): Promise<Collaboration[]>
+  groups(key: string, botId: string): Promise<BotGroup[]>
+  postGroup(key: string, botId: string, input: GroupInput): Promise<void>
+  transferable(key: string, botId: string, targetKey: string, targetBotId: string): Promise<boolean>
+  transfer(
+    key: string,
+    botId: string,
+    targetKey: string,
+    targetBotId: string,
+    body: string,
+    purpose: Purpose,
+  ): Promise<void>
+  skills(key: string): Promise<{ id: string; name: string }[]>
+  development(
+    key: string,
+    cmd: `dock_${string}` | 'chat_get_turn_diff',
+    args: Record<string, unknown>,
+  ): Promise<unknown>
+}

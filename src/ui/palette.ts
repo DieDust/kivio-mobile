@@ -1,0 +1,31 @@
+// Kivio Neutral, with separate mobile ink for previews and metadata.
+export const light = {
+  bg: '#ffffff',
+  surface: '#f5f6f9',
+  hover: '#eceff5',
+  text: '#161a23',
+  secondary: '#454e60',
+  muted: '#5d6678',
+  accent: '#2457d6',
+  soft: '#eaf0ff',
+  onAccent: '#ffffff',
+  border: '#e0e4ec',
+  strong: '#7d8691',
+  danger: '#b43220',
+  success: '#087052',
+}
+export const night: typeof light = {
+  bg: '#151618',
+  surface: '#1d1f22',
+  hover: '#26292d',
+  text: '#eef0f2',
+  secondary: '#ced3df',
+  muted: '#aeb4bd',
+  accent: '#83aaff',
+  soft: '#25344e',
+  onAccent: '#151618',
+  border: '#2d3035',
+  strong: '#7d858f',
+  danger: '#ff8272',
+  success: '#74d8a3',
+}

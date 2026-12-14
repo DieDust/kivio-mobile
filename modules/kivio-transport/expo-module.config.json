@@ -1,0 +1,19 @@
+{
+  "platforms": [
+    "android",
+    "apple"
+  ],
+  "android": {
+    "modules": [
+      "app.kivio.transport.KivioTransportModule"
+    ]
+  },
+  "apple": {
+    "modules": [
+      "KivioTransportModule"
+    ],
+    "appDelegateSubscribers": [
+      "KivioPushDelegate"
+    ]
+  }
+}

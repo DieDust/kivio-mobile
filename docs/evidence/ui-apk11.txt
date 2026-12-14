@@ -1,0 +1,43 @@
+artifacts/Kivio-1.0.5-11.apk: OK
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Matching verified signer for the current release and 1 earlier builds.
+package: name='app.kivio.mobile' versionCode='11' versionName='1.0.5' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+sdkVersion:'24'
+targetSdkVersion:'36'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:fullBackupContent(0x010104eb)=(type 0x12)0x0
+      A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0
+package: app.kivio.mobile
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+permission: app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+  5817180  01-01-1981 01:01   assets/index.android.bundle
+Embedded JavaScript bundle SHA-256
+d3d04fac82190cde4f55e56a9a9521232807ed40e601d8784204c6b1841a2dda  -
+d101fe9c3eddd0462df27b2b78f54e7c9f5b6a06c72ea6856ba76c9fa29bda58  artifacts/Kivio-1.0.5-11.apk
+
+2026-12-14 Android 16 / KivioLab (temporary read-only AVD)
+Release upgrade test, app.kivio.mobile
+  1.0.5 (9) present, adb install -r (10) -> Success
+  adb install -r (11) -> Success
+  am start -W -n app.kivio.mobile/.MainActivity -> Status: ok, LaunchState: COLD
+  Observed versionCode=11 and the Chinese pairing screen.
+  No real paired desktop or personal user data was involved.
+Two simulated desktops and the separate .lab package were used for the UI scenarios.
+Embedded JavaScript bundle SHA-256 (.lab)
+d3d04fac82190cde4f55e56a9a9521232807ed40e601d8784204c6b1841a2dda  -

@@ -1,0 +1,99 @@
+Android 16, 1080x2400, 420dpi, font_scale 1.0. Final lab build.
+GLES: Google (Apple), Android Emulator OpenGL ES Translator (Apple M4), OpenGL ES 3.0 (4.1 Metal - 91.7)
+{ frames: 35, p50: 16.745, p95: 17.722, peak: 18.839 }
+Applications Graphics Acceleration Info:
+Uptime: 56856 Realtime: 56856
+
+** Graphics info for pid 2052 [app.kivio.mobile.lab] **
+
+Stats since: 43699251187ns
+Total frames rendered: 121
+Janky frames: 46 (38.02%)
+Janky frames (legacy): 0 (0.00%)
+50th percentile: 17ms
+90th percentile: 19ms
+95th percentile: 20ms
+99th percentile: 22ms
+Number Missed Vsync: 0
+Number High input latency: 75
+Number Slow UI thread: 0
+Number Slow bitmap uploads: 0
+Number Slow issue draw commands: 44
+Number Frame deadline missed: 46
+Number Frame deadline missed (legacy): 0
+am_cold_ms { samples: 12, p50: 84, p95: 109, peak: 109 }
+pss_kib { samples: 12, p50: 110167, p95: 110603, peak: 110603 }
+am_resume_wait_ms { samples: 12, p50: 28, p95: 36, peak: 36 }
+SwiftShader, same AVD, final lab build.
+{ frames: 30, p50: 16.564, p95: 17.334, peak: 17.755 }
+Applications Graphics Acceleration Info:
+Uptime: 1469207 Realtime: 1469207
+
+** Graphics info for pid 5508 [app.kivio.mobile.lab] **
+
+Stats since: 1456134336319ns
+Total frames rendered: 120
+Janky frames: 117 (97.50%)
+Janky frames (legacy): 72 (60.00%)
+50th percentile: 34ms
+90th percentile: 65ms
+95th percentile: 65ms
+99th percentile: 73ms
+Number Missed Vsync: 14
+Number High input latency: 5
+Number Slow UI thread: 13
+Number Slow bitmap uploads: 22
+Number Slow issue draw commands: 117
+Number Frame deadline missed: 117
+Number Frame deadline missed (legacy): 70
+SwiftShader, before isolating draft changes, shadow retained.
+{ frames: 30, p50: 16.783, p95: 17.733, peak: 19.643 }
+Applications Graphics Acceleration Info:
+Uptime: 1279676 Realtime: 1279676
+
+** Graphics info for pid 4889 [app.kivio.mobile.lab] **
+
+Stats since: 1266566289687ns
+Total frames rendered: 120
+Janky frames: 104 (86.67%)
+Janky frames (legacy): 65 (54.17%)
+50th percentile: 34ms
+90th percentile: 53ms
+95th percentile: 61ms
+99th percentile: 73ms
+Number Missed Vsync: 3
+Number High input latency: 28
+Number Slow UI thread: 19
+Number Slow bitmap uploads: 21
+Number Slow issue draw commands: 104
+Number Frame deadline missed: 104
+Number Frame deadline missed (legacy): 53
+am_cold_ms { samples: 8, p50: 508, p95: 628, peak: 628 }
+pss_kib { samples: 8, p50: 126387, p95: 126612, peak: 126612 }
+am_resume_wait_ms { samples: 8, p50: 43, p95: 102, peak: 102 }
+SwiftShader, before isolating draft changes, shadow removed.
+{ frames: 32, p50: 16.665, p95: 20.139, peak: 37.426 }
+Applications Graphics Acceleration Info:
+Uptime: 1329695 Realtime: 1329695
+
+** Graphics info for pid 5218 [app.kivio.mobile.lab] **
+
+Stats since: 1316612763044ns
+Total frames rendered: 120
+Janky frames: 102 (85.00%)
+Janky frames (legacy): 64 (53.33%)
+50th percentile: 32ms
+90th percentile: 48ms
+95th percentile: 61ms
+99th percentile: 65ms
+Number Missed Vsync: 3
+Number High input latency: 32
+Number Slow UI thread: 21
+Number Slow bitmap uploads: 21
+Number Slow issue draw commands: 102
+Number Frame deadline missed: 102
+Number Frame deadline missed (legacy): 52
+Directory snapshot microbenchmark
+{"node":"v26.0.0","hosts":2,"rowsPerHost":100,"updates":30,"beforeMs":{"p50":0.0153,"p95":0.0206},"afterMs":{"p50":0.0014,"p95":0.0018}}
+{"node":"v26.0.0","hosts":2,"rowsPerHost":1000,"updates":30,"beforeMs":{"p50":0.0525,"p95":0.0786},"afterMs":{"p50":0.0014,"p95":0.0015}}
+{"node":"v26.0.0","hosts":2,"rowsPerHost":10000,"updates":30,"beforeMs":{"p50":0.5161,"p95":0.6439},"afterMs":{"p50":0.0014,"p95":0.0038}}

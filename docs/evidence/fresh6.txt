@@ -1,0 +1,13 @@
+Success
+Performing Streamed Install
+Success
+    versionCode=6 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 04:46:23
+      firstInstallTime=2026-12-14 04:46:23
+Starting: Intent { cmp=app.kivio.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: app.kivio.mobile/.MainActivity
+TotalTime: 1030
+WaitTime: 1034
+Complete

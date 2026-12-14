@@ -1,0 +1,44 @@
+[release-before]
+    versionCode=12 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 18:20:43
+      firstInstallTime=2026-12-14 04:46:23
+[install]
+Performing Streamed Install
+Success
+[release-after]
+    versionCode=13 minSdk=24 targetSdk=36
+    versionName=1.0.6
+    lastUpdateTime=2026-12-14 18:41:43
+      firstInstallTime=2026-12-14 04:46:23
+[launch]
+Starting: Intent { cmp=app.kivio.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: app.kivio.mobile/.MainActivity
+TotalTime: 320
+WaitTime: 323
+Complete
+[lab-before]
+    versionCode=12 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 18:26:32
+      firstInstallTime=2026-12-14 18:25:55
+[lab-after]
+    versionCode=13 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 18:30:30
+      firstInstallTime=2026-12-14 18:25:55
+artifacts/Kivio-1.0.5-12.apk
+V3.0 Signer: certificate SHA-256 digest: 38d4b3e9eb56a4024ab0f1286b906f2b01eccccda43020ae429864429842fad3
+Hermes SHA-256
+27af2786376d615b8a9460e3b5892ac0bcdab0ac952237efb1946a872178d5db  -
+artifacts/integration/baseline12.apk
+V3.0 Signer: certificate SHA-256 digest: 38d4b3e9eb56a4024ab0f1286b906f2b01eccccda43020ae429864429842fad3
+Hermes SHA-256
+27af2786376d615b8a9460e3b5892ac0bcdab0ac952237efb1946a872178d5db  -
+artifacts/lab-only-13.apk
+V3.0 Signer: certificate SHA-256 digest: 38d4b3e9eb56a4024ab0f1286b906f2b01eccccda43020ae429864429842fad3
+Hermes SHA-256
+f016ec187212f7e05eecee3281fcb815fac15c4a0b8ce0b7c48a24582eec75b0  -
+artifacts/Kivio-1.0.6-13.apk
+V3.0 Signer: certificate SHA-256 digest: 38d4b3e9eb56a4024ab0f1286b906f2b01eccccda43020ae429864429842fad3
+Hermes SHA-256
+f016ec187212f7e05eecee3281fcb815fac15c4a0b8ce0b7c48a24582eec75b0  -

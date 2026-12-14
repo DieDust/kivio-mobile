@@ -1,0 +1,42 @@
+artifacts/Kivio-1.0.4-7.apk: OK
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Matching verified signer for the current release and 1 earlier builds.
+package: name='app.kivio.mobile' versionCode='7' versionName='1.0.4' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+sdkVersion:'24'
+targetSdkVersion:'36'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:fullBackupContent(0x010104eb)=(type 0x12)0x0
+      A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0
+package: app.kivio.mobile
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+permission: app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+  5594992  01-01-1981 01:01   assets/index.android.bundle
+Embedded JavaScript bundle SHA-256
+b2a8183eff449f9dc68cefea0f2172b826c623d53dcee82982d4e107d8568691  -
+ab9ba9d44c9ff89f6f1470dc9142027933d9e0b78128919598460dc62fd7a556  artifacts/Kivio-1.0.4-7.apk
+Isolated build for comparison. Embedded bundle SHA-256
+b2a8183eff449f9dc68cefea0f2172b826c623d53dcee82982d4e107d8568691  -
+    versionCode=6 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 04:46:23
+      firstInstallTime=2026-12-14 04:46:23
+Performing Streamed Install
+Success
+    versionCode=7 minSdk=24 targetSdk=36
+    lastUpdateTime=2026-12-14 10:32:06
+      firstInstallTime=2026-12-14 04:46:23

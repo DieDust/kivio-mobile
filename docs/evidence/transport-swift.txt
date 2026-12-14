@@ -1,0 +1,8 @@
+PASS real self-hosted Link server, two reverse tunnels online
+Signed delivery HTTP 204
+Signed delivery HTTP 204
+PASS Swift private partition, direct DPoP, TLS, WS and project retrieval
+PASS Swift direct host restart, generation fence and resubscription
+PASS Swift device authorization, dual Link hosts, WS chat, idempotency, isolation and cold reload
+PASS two Host outbox deliveries, mock APNs HTTP/2 provider, verified JWT, identifiers and generic alert
+PASS independent Host model calls Alpha=1 Beta=1

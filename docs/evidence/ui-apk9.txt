@@ -1,0 +1,44 @@
+artifacts/Kivio-1.0.5-9.apk: OK
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Matching verified signer for the current release and 1 earlier builds.
+package: name='app.kivio.mobile' versionCode='9' versionName='1.0.5' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+sdkVersion:'24'
+targetSdkVersion:'36'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+      A: android:allowBackup(0x01010280)=(type 0x12)0x0
+      A: android:fullBackupContent(0x010104eb)=(type 0x12)0x0
+      A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0
+package: app.kivio.mobile
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+permission: app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.kivio.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+  5710152  01-01-1981 01:01   assets/index.android.bundle
+Embedded JavaScript bundle SHA-256
+2c2449d475f80ac438648369c38e9c5dc643ec5f7700b7d994f0607dcc065cd1  -
+90512bf1d89fff84c66296d9cd7c96ec518434b016587e4e9180a01c9720a0c6  artifacts/Kivio-1.0.5-9.apk
+Hermes artifacts/lab-only-9.apk
+2c2449d475f80ac438648369c38e9c5dc643ec5f7700b7d994f0607dcc065cd1  -
+Hermes artifacts/Kivio-1.0.5-9.apk
+2c2449d475f80ac438648369c38e9c5dc643ec5f7700b7d994f0607dcc065cd1  -
+    versionName=1.0.4
+    lastUpdateTime=2026-12-14 10:39:42
+      firstInstallTime=2026-12-14 04:46:23
+Performing Streamed Install
+Success
+    versionName=1.0.5
+    lastUpdateTime=2026-12-14 11:17:27
+      firstInstallTime=2026-12-14 04:46:23

@@ -1,0 +1,86 @@
+
+> kivio-mobile@1.0.5 typecheck
+> tsc --noEmit
+
+
+> kivio-mobile@1.0.5 test
+> tsx --test 'src/**/*.test.ts'
+
+✔ A1 / A5 same IDs, disconnect, old generation callbacks, logout and scoped purge (30.094125ms)
+✔ M0-01 old / read-only / incompatible Host isolation (17.75725ms)
+✔ A2 lost response, process restart, status lookup by exact ID + payload only (34.845041ms)
+✔ A2 a long run outlives all four lookups, completion only rechecks its original receipt (30.094208ms)
+✔ A2 disk failure before dispatch and loss after reservation cannot replay (0.554ms)
+✔ A3 stale question cannot become approval and stale stop cannot touch next run (17.346458ms)
+✔ A4 shell sequence gaps, partial snapshots, patch and manual pins (1.200542ms)
+✔ A4 event validation, run-local dedupe and sequence recovery (6.877958ms)
+✔ A4 history replay keeps second and millisecond timestamps aligned with the initial window (0.172084ms)
+✔ A4 history paging validates source and revision before merging (0.24025ms)
+✔ M1 does not autoqueue while M2 queues only text and preserves order across a short outage (97.018ms)
+✔ M2 restart pauses a queued intent; credentials and signed URLs stay off disk (32.34725ms)
+✔ M2 expiry, archived, new interaction and baseline changes block continuation (0.24975ms)
+✔ Task decoder keeps trigger, run and delivery evidence separate (0.343542ms)
+✔ A4 acknowledges only complete batches and ignores a suspended generation (72.939584ms)
+✔ A5 losing Link authentication hides sensitive state across failed retries and restarts (35.594167ms)
+✔ A2 unknown creates stay tied to the original draft, lookup never creates a second topic (17.789ms)
+✔ A2 disk failure after dispatch retains a recoverable ID even when status RPC is rejected (0.347708ms)
+✔ M2 cancelling a queued intent and appending to a newer draft commits atomically (34.193209ms)
+✔ M3 a lost single-task transfer uses Host status only and never stores a task proof (0.733042ms)
+✔ A2 a stale HTTP completion cannot overwrite drafts saved after an immediate restart (57.364708ms)
+✔ M2 delegation cancellation binds the current child task, owner and Host (26.542417ms)
+✔ M3 automation cancellation requires a capability and sends an immutable run ID (18.546209ms)
+✔ M3 connector mutations check Bot ownership and usage has no request log data (18.067833ms)
+✔ A1 equal task and interaction IDs cannot be submitted under another host (16.356458ms)
+✔ A1 Link account replacement purges the prior partition even with a recycled registration ID (47.067792ms)
+✔ A2 wrong Host project in a creation receipt stays unconfirmed (0.433625ms)
+✔ A2 secrets stay out of drafts and nested durable arguments, swapped partitions are not restored (0.454042ms)
+✔ A4 malformed caches cannot advance shell resume cursor, independent journal survives (560.693333ms)
+✔ A4 unsupported protocol on an event or sync response isolates only its owner (17.255167ms)
+✔ A4 noninitial run_started sequence forces recovery before rendering (0.208792ms)
+✔ M2 a new pending question pauses the queued message before dispatch (47.312334ms)
+✔ M3 terminal and authenticated preview capabilities are per workspace and connection (16.700875ms)
+✔ M2 foreground loss during durable queue transition cannot submit (95.540083ms)
+✔ A4 load-all requested during recovery waits for a complete directory (43.274125ms)
+✔ M1 pending model discovery is shared with an early agent picker (37.019167ms)
+✔ M2 foreground flight mode accepts text locally without network or background requests (95.375625ms)
+✔ M2 accepted upload cleanup recovers a lost response without dropping a newer identical draft (67.729583ms)
+✔ M2 accepted receipt survives interrupted file cleanup and repairs attached drafts on boot (0.691917ms)
+✔ unified hunks keep both line numbers including header-like content (1.868083ms)
+✔ development preview accepts only explicit host loopback without credentials or tickets (0.305ms)
+✔ quoted Git paths survive Chinese names, deletion and metadata-only changes (0.191083ms)
+✔ pure deletion at a high line has local context only (0.092584ms)
+✔ selection quotes the actual line and preserves nested markup (0.22675ms)
+✔ file continuations require the same version and forward progress (0.130916ms)
+✔ interactive workspace panels require stage, full control and an explicit grant per action (0.083917ms)
+✔ menu grants are scoped to the resolved host and conversation and validated before use (0.246667ms)
+✔ aggregates by authorization, counts each question once and excludes it from running (3.336167ms)
+✔ a login problem has one actionable device row, not the old account’s items (0.27775ms)
+✔ cold notice requires the original host and current inbox, never an id from the link (0.501125ms)
+✔ task and conversation navigation distinguish identifiers, hosts and run ids (0.155375ms)
+✔ question form respects multiple-choice bounds, optional answers, explicit empty strings and secrets (0.213875ms)
+✔ directory subscription ignores draft and message churn and invalidates on revocation, reconnect or count changes (0.296083ms)
+✔ held feed stores only keys, refreshes row contents and forgets answered and revoked entries (0.429292ms)
+✔ search and manual group order isolate matching names on two hosts, including machine aliases (0.69075ms)
+✔ composer gates offline text, attachments, live turns, awaiting receipts and credentials independently (1.136583ms)
+✔ bot decisions preserve free text, supported choices, multi-select and partial submissions (0.391667ms)
+✔ same-name displays use unique environment suffixes without mutating routing or using authorization ids (0.384041ms)
+✔ synthetic bot turns show the message separately from stored transport instructions (0.543916ms)
+✔ safe-area width and large text preserve the reading pane and selected chat across layouts (2.752833ms)
+✔ workspace device names only disambiguate matching titles on different hosts with the same icon (0.279125ms)
+✔ workspace search shows the pending prompt or the matching excerpt and avoids duplicate titles (0.490792ms)
+✔ only an exact host user message in this conversation suppresses pending receipt text (0.406875ms)
+✔ receipt actions survive reconciliation, older accepted badges stay hidden (0.213417ms)
+✔ wide windows show the connection flow without an empty detail pane until paired (0.488875ms)
+✔ every streamed prefix produces the same text blocks as a cold parse, including partial fence and emoji (3.417541ms)
+✔ incremental parser reuses sealed blocks, handles corrected tails and never discards an unmatched fence (0.252708ms)
+✔ tables fall back to raw text for complex layouts, links require a plain HTTPS origin (0.66125ms)
+✔ light palette enforces text, action and input boundary contrast (0.869625ms)
+✔ night palette enforces text, action and input boundary contrast (0.1205ms)
+ℹ tests 70
+ℹ suites 0
+ℹ pass 70
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1869.438167

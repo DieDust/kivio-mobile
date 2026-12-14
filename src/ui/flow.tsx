@@ -1,0 +1,283 @@
+import { routeFor } from '../core/devices'
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { View } from 'react-native'
+import { Laptop, Monitor, Server, Smartphone, MonitorSmartphone } from 'lucide-react-native'
+import { mobile, type Host, type Task } from '../core'
+import { machineClass, makeNamedSnapshot } from './catalog'
+export { source } from './catalog'
+import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
+import { Button, DelayedSpinner, IconButton, Txt, styles, useKit, type Translate } from './kit'
+
+export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks'
+export type Target = {
+  hostId: string
+  conversationId?: string
+  interactionId?: string
+  notificationId?: string
+  messageId?: string
+  taskId?: string
+  automation?: boolean
+  runId?: string
+}
+type Entity = { hostId: string }
+export type Page =
+  | { name: 'settings' | 'link' | 'pair' | 'notifications' | 'choose' | 'runs' | 'receipts' | 'usage' }
+  | { name: 'feed'; section: 'inbox' | 'pending' | 'running' | 'results' }
+  | ({ name: 'device' } & Entity)
+  | ({ name: 'reminder'; notificationId: string } & Entity)
+  | ({ name: 'bot'; id: string } & Entity)
+  | ({ name: 'item'; botId: string; id: string } & Entity)
+  | ({ name: 'team'; botId: string; mode: 'groups' | 'room' | 'new' | 'transfer'; id?: string } & Entity)
+  | ({ name: 'new'; projectId?: string; setId?: string } & Entity)
+  | ({ name: 'chat'; conversationId: string; fromEvent?: boolean } & Target)
+  | ({
+      name: 'tools'
+      id: string
+      initial?: 'files' | 'diff' | 'terminal' | 'preview' | 'output'
+      diffId?: string
+    } & Entity)
+  | ({ name: 'task'; id: string; kind: Task['kind']; runId?: string } & Entity)
+type Flow = {
+  selection?: Page
+  open: (page: Page) => void
+  replace: (page: Page) => void
+  back: () => void
+  root: () => void
+  tab: (name: TabName) => void
+  isVisible: () => boolean
+}
+export const FlowContext = createContext<Flow | null>(null)
+export function useFlow() {
+  return useContext(FlowContext)!
+}
+const named = makeNamedSnapshot()
+const snapshot = () => named(mobile.snapshot())
+const directory = makeDirectorySnapshot()
+const currentDirectory = () => directory(snapshot())
+export const useStateView = () => useSyncExternalStore(mobile.subscribe, snapshot)
+export const useDirectory = () => useSyncExternalStore(mobile.subscribe, currentDirectory)
+export function useHost(key?: string, timeline = false) {
+  const [project] = useState(makeTimelineSnapshot)
+  return useSyncExternalStore(mobile.subscribe, () => {
+    const host = key ? routeFor(snapshot(), key) : undefined
+    return timeline ? project(host) : host
+  })
+}
+
+export function problem(e: unknown, t: Translate) {
+  const code = typeof e === 'string' ? e : e instanceof Error ? e.message : ''
+  switch (code) {
+    case 'MISMATCH':
+      return t('电脑身份不一致，请核对设备后重新授权。', 'Computer identity changed. Verify the device before reconnecting.')
+    case 'HTTPS':
+      return t(
+        'HTTP 地址供浏览器使用。请改用 Kivio Link 或输入可信 HTTPS 地址。',
+        'HTTP addresses are for browsers. Use Kivio Link or enter a trusted HTTPS address.',
+      )
+    case 'EXPIRED':
+      return t('验证码已过期，请重新获取。', 'This code has expired. Request a new code.')
+    case 'DENIED':
+    case 'REJECTED':
+      return t('电脑拒绝了请求，请检查权限或刷新。', 'Access denied. Check permissions or refresh.')
+    case 'LOGIN':
+    case 'REVOKED':
+      return t('授权已失效，请重新连接。', 'Authorization expired. Reconnect this device.')
+    case 'PAIRING':
+      return t(
+        '配对码无效或已过期，请在电脑上重新生成。',
+        'Invalid or expired pairing code. Generate a fresh code on your computer.',
+      )
+    case 'UPGRADE':
+      return t('版本不兼容，请更新应用和电脑端。', 'Incompatible version. Update the app and computer.')
+    case 'STALE':
+      return t('内容已经改变，请刷新后核对。', 'The content changed. Refresh before continuing.')
+    case 'NETWORK':
+    case 'OFFLINE':
+      return t(
+        '连接失败，请检查网络、地址和证书后重试。',
+        'Connection failed. Check the network, address and certificate.',
+      )
+    case 'INVALID':
+      return t('无法识别此地址或服务端响应。', 'Invalid address or server response.')
+    case '正在核对是否送达，请勿重复提交':
+    case 'UNKNOWN':
+      return t('正在核对是否送达，请勿重复提交。', 'Checking delivery. Avoid submitting again.')
+    default:
+      return t(
+        '操作未完成，请检查电脑状态并刷新。',
+        'Could not complete the action. Check the computer and refresh.',
+      )
+  }
+}
+
+export function useAction() {
+  const { t, notice } = useKit()
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const run = useCallback(
+    async (action: () => Promise<unknown>, onError?: (s: string) => void) => {
+      if (inFlight.current) return
+      inFlight.current = true
+      setBusy(true)
+      try {
+        await action()
+      } catch (e) {
+        ;(onError || notice)(problem(e, t))
+      } finally {
+        inFlight.current = false
+        setBusy(false)
+      }
+    },
+    [t, notice],
+  )
+  return { busy, run }
+}
+
+export function useLoad<T>(load: () => Promise<T>, deps: React.DependencyList, enabled = true) {
+  const { t } = useKit()
+  // Identity changes must synchronously hide the old result, even on the render
+  // before effects run. This matters for service discovery and peer approval.
+  const identity = React.useMemo(() => Symbol(), deps)
+  const [result, set] = useState<{ identity: symbol; data?: T; busy: boolean; failure: string }>()
+  const [seq, reload] = React.useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    set((last) => ({
+      identity,
+      data: last?.identity === identity ? last.data : undefined,
+      busy: true,
+      failure: '',
+    }))
+    load()
+      .then((data) => {
+        if (active) set({ identity, data, busy: false, failure: '' })
+      })
+      .catch((e) => {
+        if (active)
+          set((last) => ({
+            identity,
+            data: last?.identity === identity ? last.data : undefined,
+            busy: false,
+            failure: problem(e, t),
+          }))
+      })
+    return () => {
+      active = false
+    }
+  }, [identity, seq, enabled])
+  const current = result?.identity === identity ? result : undefined
+  return {
+    data: current?.data,
+    busy: enabled && (current?.busy ?? true),
+    failure: enabled ? current?.failure || '' : '',
+    reload,
+  }
+}
+export function Loading({
+  state,
+}: {
+  state: { data?: unknown; busy: boolean; failure: string; reload: () => void }
+}) {
+  const { t, c } = useKit()
+  if (state.busy && state.data !== undefined) return null
+  if (state.busy) return <DelayedSpinner style={{ padding: 20 }} color={c.accent} />
+  if (!state.failure) return null
+  return (
+    <View style={styles.pad}>
+      <Txt style={{ color: c.danger }}>{state.failure}</Txt>
+      <Button variant="secondary" label={t('重新加载', 'Reload')} onPress={state.reload} />
+    </View>
+  )
+}
+export function stamp(at?: number, full = false) {
+  if (!at) return ''
+  const date = new Date(at)
+  if (!Number.isFinite(date.getTime())) return ''
+  const hhmm = [date.getHours(), date.getMinutes()].map((v) => String(v).padStart(2, '0')).join(':')
+  if (!full && date.toDateString() === new Date().toDateString()) return hhmm
+  return (
+    [
+      date.getFullYear() !== new Date().getFullYear() ? date.getFullYear() : null,
+      date.getMonth() + 1,
+      date.getDate(),
+    ]
+      .filter(Boolean)
+      .join('/') + (full ? ' ' + hhmm : '')
+  )
+}
+export function deviceStatus(h: Host, t: Translate) {
+  switch (h.status) {
+    case 'mismatch':
+      return t('需重新核验身份', 'Verify identity')
+    case 'connecting':
+      return t('正在连接', 'Connecting')
+    case 'online':
+      return h.writable ? t('已连接', 'Connected') : t('只读', 'Read only')
+    case 'offline':
+      return t('离线', 'Offline')
+    case 'upgrade':
+      return t('版本不兼容', 'Update required')
+    case 'approval':
+      return t('等待电脑确认', 'Awaiting verification')
+    case 'login':
+    case 'revoked':
+      return t('请重新授权', 'Reconnect required')
+  }
+}
+export function freshness(h: Host, t: Translate) {
+  return h.status === 'online'
+    ? ''
+    : [deviceStatus(h, t), h.lastSync && t(stamp(h.lastSync) + ' 更新', 'Updated ' + stamp(h.lastSync))]
+        .filter(Boolean)
+        .join(' · ')
+}
+export const join = (...s: (string | undefined | false | null | 0)[]) => s.filter(Boolean).join(' · ')
+const deviceIcons = {
+  laptop: Laptop,
+  desktop: Monitor,
+  server: Server,
+  mobile: Smartphone,
+  unknown: MonitorSmartphone,
+}
+export function machine(host: Host) {
+  return deviceIcons[machineClass(host.machine)]
+}
+export function HostAction({ host }: { host: Host }) {
+  const { hosts } = useDirectory()
+  return hosts.length > 1 ? <Device host={host} /> : null
+}
+export function Device({ host }: { host: Host }) {
+  const { open } = useFlow(),
+    { c, t } = useKit()
+  return (
+    <IconButton
+      label={join(host.label, deviceStatus(host, t), t('查看电脑', 'Computer details'))}
+      color={host.status === 'online' ? c.muted : c.danger}
+      size={18}
+      icon={machine(host)}
+      onPress={() => open({ name: 'device', hostId: host.key })}
+    />
+  )
+}
+export function RunStatus({ value }: { value: string }) {
+  const { c, zh } = useKit()
+  const label = formatRunStatus(value, zh)
+  const color = c[runTone(value)]
+  return (
+    <View style={[styles.row, { gap: 5, flexShrink: 1 }]}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
+      <Txt kind="meta" style={{ fontWeight: '600', color, flexShrink: 1 }}>
+        {label}
+      </Txt>
+    </View>
+  )
+}

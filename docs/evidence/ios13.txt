@@ -1,0 +1,22 @@
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+ios/Kivio/Info.plist: OK
+ios/KivioWidgets/KivioWidgets-Info.plist: OK
+ios/Kivio/Kivio.entitlements: OK
+ios/KivioWidgets/KivioWidgets.entitlements: OK
+ios/Kivio.xcodeproj/project.pbxproj: OK
+PASS Kivio app + WidgetKit target, Live Activities, group and permissions
+xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance
+iOS Bundled 50923ms index.ts (3308 modules)
+_expo/static/js/ios/index-8fcbf08d28b5cdf7028caa7bf967c242.hbc (7.2MB)
+Exported: artifacts/ios-js-1.0.6-13

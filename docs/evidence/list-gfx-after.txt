@@ -1,0 +1,8 @@
+Total frames rendered: 140
+Janky frames: 95 (67.86%)
+50th percentile: 61ms
+90th percentile: 81ms
+95th percentile: 81ms
+99th percentile: 97ms
+Number Missed Vsync: 55
+           TOTAL PSS:   141527            TOTAL RSS:   283124      TOTAL SWAP (KB):        0

@@ -1,0 +1,5 @@
+PASS 320px, 25 Android images decoded, layout, switch and navigation OK.
+PASS 390px, 25 Android images decoded, layout, switch and navigation OK.
+PASS 930px, 25 Android images decoded, layout, switch and navigation OK.
+PASS 1024px, 25 Android images decoded, layout, switch and navigation OK.
+PASS 1440px, 25 Android images decoded, layout, switch and navigation OK.
