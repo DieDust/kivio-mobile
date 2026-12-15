@@ -44,6 +44,8 @@ module.exports = {
       NSSpeechRecognitionUsageDescription: '将语音在设备上转为可编辑的草稿。',
       NSMicrophoneUsageDescription: '听写对话草稿，确认后才会发给电脑。',
       NSSupportsLiveActivities: true,
+      UIRequiresFullScreen: false,
+      UIApplicationSupportsIndirectInputEvents: true,
     },
   },
   plugins: [

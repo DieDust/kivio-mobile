@@ -60,33 +60,57 @@ module.exports = (config) => {
     }
     // React Native's JS key events aren't enabled in every build. Intercept only
     // these shortcuts, leaving terminal input and ordinary Tab navigation native.
-    if (!src.includes('override fun dispatchKeyEvent(')) {
-      const anchor = 'class MainActivity : ReactActivity() {'
-      if (!src.includes(anchor)) throw new Error('MainActivity template changed')
-      c.modResults.contents = c.modResults.contents.replace(
-        anchor,
-        anchor +
-          `
-  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    const dispatchBlock = `  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
     if (event.action == android.view.KeyEvent.ACTION_DOWN && !event.isAltPressed && !event.isShiftPressed) {
-      val key = when {
-        event.keyCode == android.view.KeyEvent.KEYCODE_K && (event.isCtrlPressed || event.isMetaPressed)
-          && currentFocus !is android.webkit.WebView -> "KivioCommandPalette"
-        event.keyCode == android.view.KeyEvent.KEYCODE_TAB && event.hasNoModifiers()
-          && currentFocus?.getTag(com.facebook.react.R.id.view_tag_native_id) == "kivio-completion"
-          -> "KivioAcceptCompletion"
-        else -> null
+      val inWebView = currentFocus is android.webkit.WebView
+      val primaryMod = event.isCtrlPressed || event.isMetaPressed
+      if (!inWebView && primaryMod) {
+        val shortcut = when (event.keyCode) {
+          android.view.KeyEvent.KEYCODE_K -> "commandPalette"
+          android.view.KeyEvent.KEYCODE_N -> "newConversation"
+          android.view.KeyEvent.KEYCODE_BACKSLASH -> "toggleSidebar"
+          android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> "submit"
+          android.view.KeyEvent.KEYCODE_1 -> "tab:Home"
+          android.view.KeyEvent.KEYCODE_2 -> "tab:Workspace"
+          android.view.KeyEvent.KEYCODE_3 -> "tab:Bots"
+          android.view.KeyEvent.KEYCODE_4 -> "tab:Tasks"
+          android.view.KeyEvent.KEYCODE_5 -> "tab:Settings"
+          else -> null
+        }
+        if (shortcut != null) {
+          val bridge = reactHost?.currentReactContext ?: return super.dispatchKeyEvent(event)
+          if (event.repeatCount == 0) bridge.emitDeviceEvent("KivioShortcut", shortcut)
+          return true
+        }
       }
-      if (key != null) {
-        val bridge = reactHost?.currentReactContext ?: return super.dispatchKeyEvent(event)
-        if (event.repeatCount == 0) bridge.emitDeviceEvent(key, null)
-        return true
+      if (!inWebView && event.hasNoModifiers()) {
+        val eventName = when {
+          event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE -> "KivioShortcut"
+          event.keyCode == android.view.KeyEvent.KEYCODE_TAB
+            && currentFocus?.getTag(com.facebook.react.R.id.view_tag_native_id) == "kivio-completion"
+            -> "KivioAcceptCompletion"
+          else -> null
+        }
+        if (eventName != null) {
+          val bridge = reactHost?.currentReactContext ?: return super.dispatchKeyEvent(event)
+          if (event.repeatCount == 0) {
+            bridge.emitDeviceEvent(eventName, if (eventName == "KivioShortcut") "escape" else null)
+          }
+          return true
+        }
       }
     }
     return super.dispatchKeyEvent(event)
-  }
-`,
-      )
+  }`
+    if (!c.modResults.contents.includes('"KivioShortcut"')) {
+      const legacy = /  override fun dispatchKeyEvent\(event: android\.view\.KeyEvent\): Boolean \{[\s\S]*?return super\.dispatchKeyEvent\(event\)\n  \}/
+      if (legacy.test(c.modResults.contents)) {
+        c.modResults.contents = c.modResults.contents.replace(legacy, dispatchBlock)
+      } else {
+        const anchor = 'class MainActivity : ReactActivity() {'
+        if (!c.modResults.contents.includes(anchor)) throw new Error('MainActivity template changed')
+        c.modResults.contents = c.modResults.contents.replace(anchor, anchor + '\n' + dispatchBlock + '\n')
+      }
     }
     return c
   })
@@ -166,6 +190,10 @@ android.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
     app.$['android:allowBackup'] = 'false'
     app.$['android:fullBackupContent'] = 'false'
     app.$['android:usesCleartextTraffic'] = 'false'
+    const mainActivity = app.activity?.find((a) => a.$?.['android:name'] === '.MainActivity')
+    if (mainActivity) {
+      mainActivity.$['android:resizeableActivity'] = 'true'
+    }
     return c
   })
 }

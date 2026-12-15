@@ -67,7 +67,7 @@ import {
 import { check, object, rows } from '../core/decode'
 import { mobile, type Host, type Upload } from '../core'
 import { stage } from '../stage'
-import { cancelDictation, dictation, observeCompletion } from '../system'
+import { cancelDictation, dictation, observeCompletion, observeEscape, observeShortcut } from '../system'
 import { BotFace } from './home'
 import {
   Button,
@@ -81,6 +81,7 @@ import {
   touch,
   useKit,
   usePress,
+  useReadingExtraPad,
 } from './kit'
 import { Loading, problem, useAction, useFlow, useLoad } from './flow'
 import { useDraft } from './draft'
@@ -264,12 +265,19 @@ export function Composer({
     if (!rawToken && dismissedTokenKey) dismissToken(undefined)
   }, [rawToken, dismissedTokenKey])
   useEffect(() => {
-    if (Platform.OS !== 'android' || !activeToken) return
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      dismissToken(tokenKey)
-      return true
-    })
-    return () => sub.remove()
+    if (!activeToken) return
+    const unsubEsc = observeEscape(() => dismissToken(tokenKey))
+    const sub =
+      Platform.OS === 'android'
+        ? BackHandler.addEventListener('hardwareBackPress', () => {
+            dismissToken(tokenKey)
+            return true
+          })
+        : undefined
+    return () => {
+      unsubEsc()
+      sub?.remove()
+    }
   }, [activeToken, tokenKey])
 
   const agentId = inferExternalAgentId(chat?.agent, chat?.model)
@@ -662,6 +670,13 @@ export function Composer({
     }, fail)
   }
 
+  const sendRef = useRef(send)
+  sendRef.current = send
+  useEffect(() => {
+    if (!focused) return
+    return observeShortcut('submit', () => sendRef.current())
+  }, [focused])
+
   const file = typeof menu === 'number' ? uploads[menu] : undefined
   // T3 ThreadComposer.tsx pattern: when a turn is actively running and the draft is empty,
   // morph the Send slot into a crisp Stop button instead of cluttering above the composer.
@@ -893,10 +908,11 @@ export function Composer({
     return () => setOverlayPopover(null)
   }, [setOverlayPopover])
 
+  const extraPad = useReadingExtraPad()
   return (
     <View
       style={{
-        paddingHorizontal: 16,
+        paddingHorizontal: 16 + extraPad,
         paddingBottom: bottomPadding,
         paddingTop: tight ? 2 : 6,
         gap: 6,

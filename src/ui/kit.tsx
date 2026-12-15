@@ -41,7 +41,16 @@ import {
 import { useFocusEffect } from '@react-navigation/native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useLocales } from 'expo-localization'
-import { ChevronDown, ChevronLeft, ChevronRight, Search, X, type LucideIcon } from 'lucide-react-native'
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  X,
+  type LucideIcon,
+} from 'lucide-react-native'
 import Svg, { Path } from 'react-native-svg'
 import { momo } from '../generated/momo'
 import {
@@ -54,7 +63,7 @@ import {
   useSegmentTrack,
   useSheetDrag,
 } from './gestures'
-import { haptic, setActivityLanguage, setNavigationAppearance } from '../system'
+import { haptic, observeEscape, setActivityLanguage, setNavigationAppearance } from '../system'
 import { transport } from '../../modules/kivio-transport'
 
 import { botTint, light, night, projectTint } from './palette'
@@ -705,6 +714,43 @@ export function IconButton({
 // Split-view root detail panes suppress redundant Back chevrons next to the persistent sidebar.
 export const DetailAtRoot = createContext(false)
 
+export const READING_MAX_WIDTH = 780
+
+export type LayoutMetrics = {
+  rail: number
+  sidebar: number
+  wide: boolean
+  canSplit: boolean
+  sidebarCollapsed: boolean
+  toggleSidebar: () => void
+  detailWidth: number
+}
+
+const defaultLayoutMetrics: LayoutMetrics = {
+  rail: 0,
+  sidebar: 0,
+  wide: false,
+  canSplit: false,
+  sidebarCollapsed: false,
+  toggleSidebar: () => {},
+  detailWidth: 0,
+}
+
+export const LayoutMetricsContext = createContext<LayoutMetrics>(defaultLayoutMetrics)
+
+export function useLayoutMetrics(): LayoutMetrics {
+  const ctx = useContext(LayoutMetricsContext)
+  const { width } = useWindowDimensions()
+  return ctx.detailWidth > 0 ? ctx : { ...ctx, detailWidth: width }
+}
+
+/** Extra horizontal inset beyond `basePad` to center reading panes at READING_MAX_WIDTH on tablets. */
+export function useReadingExtraPad(maxWidth = READING_MAX_WIDTH, basePad = 20): number {
+  const { detailWidth } = useLayoutMetrics()
+  const target = maxWidth + basePad * 2
+  return detailWidth > target ? Math.floor((detailWidth - target) / 2) : 0
+}
+
 export function Header({
   title,
   subtitle,
@@ -727,7 +773,9 @@ export function Header({
   const { t, c } = useKit()
   const { fontScale } = useWindowDimensions()
   const splitRoot = useContext(DetailAtRoot)
+  const layout = useLayoutMetrics()
   const showBack = !!onBack && !splitRoot
+  const showSidebarToggle = !!onBack && splitRoot && layout.canSplit
   const titlePress = usePress(onTitle)
   const detail = !!onBack || compact
   const content = (
@@ -755,7 +803,7 @@ export function Header({
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: showBack ? 4 : 20,
+        paddingLeft: showBack || showSidebarToggle ? 4 : 20,
         paddingRight: 10,
         minHeight: detail ? 54 : 58,
         paddingVertical: 4,
@@ -768,6 +816,19 @@ export function Header({
           icon={I18nManager.isRTL ? ChevronRight : ChevronLeft}
           label={t('返回', 'Back')}
           onPress={onBack}
+        />
+      )}
+      {showSidebarToggle && (
+        <IconButton
+          icon={layout.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
+          size={19}
+          color={c.secondary}
+          label={
+            layout.sidebarCollapsed
+              ? t('展开侧边栏', 'Show sidebar')
+              : t('收起侧边栏', 'Hide sidebar')
+          }
+          onPress={layout.toggleSidebar}
         />
       )}
       {left}
@@ -1211,6 +1272,7 @@ export function SearchBar({
   onChange,
   autoFocus,
   onSubmit,
+  onKeyPress,
   placeholder,
   noMargin = false,
 }: {
@@ -1219,6 +1281,7 @@ export function SearchBar({
   placeholder: string
   autoFocus?: boolean
   onSubmit?: () => void
+  onKeyPress?: TextInputProps['onKeyPress']
   noMargin?: boolean
 }) {
   const { c, dark, t, reduceMotion } = useKit()
@@ -1271,6 +1334,7 @@ export function SearchBar({
       <TextInput
         autoFocus={autoFocus}
         onSubmitEditing={onSubmit}
+        onKeyPress={onKeyPress}
         onFocus={() => focus(true)}
         onBlur={() => focus(false)}
         cursorColor={c.accent}
@@ -1527,6 +1591,8 @@ export function Sheet({
   restoreFocus?: RefObject<boolean>
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
+  const { width, height } = useWindowDimensions()
+  const asDialog = width >= 680 && height >= 560
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
   const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
@@ -1545,7 +1611,8 @@ export function Sheet({
     presence(1)
     return () => presence(-1)
   }, [presence, switcher])
-  const drag = useSheetDrag(close, reduceMotion, () => feedback('select'))
+  const drag = useSheetDrag(close, reduceMotion, () => feedback('select'), asDialog)
+  useEffect(() => observeEscape(drag.dismiss), [drag.dismiss])
   const heading = useRef<ElementRef<typeof Text>>(null)
   const lastPress = useContext(FocusReturn)
   const [trigger] = useState(() => lastPress?.current)
@@ -1586,7 +1653,16 @@ export function Sheet({
         if (!toolbar && heading.current) AccessibilityInfo.sendAccessibilityEvent(heading.current, 'focus')
       }}
     >
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }}>
+      <KeyboardAvoidingView
+        behavior="padding"
+        style={{
+          flex: 1,
+          justifyContent: asDialog ? (switcher ? 'flex-start' : 'center') : 'flex-end',
+          paddingHorizontal: asDialog ? 24 : 0,
+          paddingTop: asDialog ? (switcher ? Math.min(84, Math.round(height * 0.1)) : 24) : 0,
+          paddingBottom: asDialog ? 24 : 0,
+        }}
+      >
         <Animated.View
           pointerEvents="none"
           style={[StyleSheet.absoluteFill, { backgroundColor: c.scrim, opacity: drag.backdropOpacity }]}
@@ -1606,44 +1682,54 @@ export function Sheet({
           onAccessibilityEscape={drag.dismiss}
           style={{
             backgroundColor: c.elevated,
-            height: toolbar ? '86%' : undefined,
-            maxHeight: '92%',
-            borderTopLeftRadius: 28,
-            borderTopRightRadius: 28,
+            height: switcher ? (asDialog ? Math.min(540, Math.round(height * 0.72)) : '86%') : undefined,
+            maxHeight: asDialog ? Math.min(680, Math.round(height * 0.84)) : '92%',
+            borderTopLeftRadius: asDialog ? 24 : 28,
+            borderTopRightRadius: asDialog ? 24 : 28,
+            borderBottomLeftRadius: asDialog ? 24 : 0,
+            borderBottomRightRadius: asDialog ? 24 : 0,
             borderCurve: 'continuous',
+            borderWidth: asDialog ? StyleSheet.hairlineWidth : 0,
             borderTopWidth: StyleSheet.hairlineWidth,
             borderColor: c.border,
             width: '100%',
-            maxWidth: 600,
+            maxWidth: asDialog ? (switcher ? 580 : 540) : 600,
             alignSelf: 'center',
-            boxShadow: `0 -10px 36px -12px ${c.shadowStrong}`,
-            transform: [{ translateY: drag.translateY }],
+            overflow: asDialog ? 'hidden' : undefined,
+            boxShadow: asDialog
+              ? `0 24px 60px -16px ${c.shadowStrong}, 0 4px 16px ${c.shadow}`
+              : `0 -10px 36px -12px ${c.shadowStrong}`,
+            opacity: drag.contentOpacity,
+            transform: [{ translateY: drag.translateY }, { scale: drag.scale }],
           }}
         >
           <SafeAreaView
-            edges={keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
+            edges={asDialog ? [] : keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
             style={toolbar ? styles.page : { flexShrink: 1 }}
           >
             <View {...drag.handlers}>
-              <View
-                style={{
-                  alignSelf: 'center',
-                  marginTop: 8,
-                  marginBottom: 2,
-                  width: 36,
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: c.strong,
-                  opacity: 0.38,
-                }}
-              />
+              {!asDialog && (
+                <View
+                  style={{
+                    alignSelf: 'center',
+                    marginTop: 8,
+                    marginBottom: 2,
+                    width: 36,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: c.strong,
+                    opacity: 0.38,
+                  }}
+                />
+              )}
               <View
                 style={[
                   styles.row,
                   {
                     paddingLeft: 20,
                     paddingRight: 10,
-                    paddingBottom: 2,
+                    paddingTop: asDialog ? 10 : 0,
+                    paddingBottom: asDialog ? 6 : 2,
                     borderBottomColor: c.border,
                     borderBottomWidth: StyleSheet.hairlineWidth,
                   },

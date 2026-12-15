@@ -28,7 +28,16 @@ import {
   type NativeStackScreenProps,
   type NativeStackNavigationProp,
 } from '@react-navigation/native-stack'
-import { Inbox, MessageSquareText, Unlink } from 'lucide-react-native'
+import {
+  Folder,
+  Inbox,
+  MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Unlink,
+} from 'lucide-react-native'
 import { ComposeGlyph, navigationGlyphs } from './glyphs'
 import { FirstConnectionProvider } from './firstConnection'
 import { setupOnly } from './connectionState'
@@ -42,12 +51,15 @@ import {
   DetailAtRoot,
   Empty,
   Header,
+  IconButton,
   KitProvider,
+  LayoutMetricsContext,
   ListPaneWidth,
   ListAtRoot,
   SheetPresence,
   emitTabReselect,
   useCommandOrigin,
+  useLayoutMetrics,
   useScalePress,
   Txt,
   styles,
@@ -55,7 +67,7 @@ import {
   useKit,
 } from './kit'
 import { FocusablePressable as Pressable, useSegmentTrack } from './gestures'
-import { observeCommands } from '../system'
+import { observeCommands, observeShortcut } from '../system'
 import { transport } from '../../modules/kivio-transport'
 import { CommandContext, Commands } from './commands'
 import type { WorkspaceFilter } from './filters'
@@ -102,11 +114,13 @@ const names = tabs
 
 const hasComputers = () => !setupOnly(mobile.snapshot().hosts)
 
-function useLayout() {
+function useDeviceLayout() {
   const connected = useSyncExternalStore(mobile.subscribe, hasComputers)
   const { width, fontScale } = useWindowDimensions()
   const { left, right } = useSafeAreaInsets()
-  return layoutFor(width - left - right, fontScale, Platform.OS === 'ios' && Platform.isPad, connected)
+  const safeWidth = Math.max(0, width - left - right)
+  const base = layoutFor(safeWidth, fontScale, Platform.OS === 'ios' && Platform.isPad, connected)
+  return { ...base, safeWidth }
 }
 export default function App(props: Props) {
   return (
@@ -122,7 +136,29 @@ function Navigation({ target, launchReady }: Props) {
     directory = useDirectory(),
     { hosts, ready } = directory,
     routes = routesOf(directory)
-  const { rail } = useLayout()
+  const device = useDeviceLayout()
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
+  useEffect(() => {
+    if (!device.wide && sidebarCollapsed) setSidebarCollapsed(false)
+  }, [device.wide, sidebarCollapsed])
+  const layoutMetrics = useMemo(() => {
+    const canSplit = device.wide
+    const wide = canSplit && !sidebarCollapsed
+    const detailWidth = wide
+      ? Math.max(0, device.safeWidth - device.rail - device.sidebar)
+      : Math.max(0, device.safeWidth - device.rail)
+    return {
+      rail: device.rail,
+      sidebar: device.sidebar,
+      wide,
+      canSplit,
+      sidebarCollapsed,
+      toggleSidebar,
+      detailWidth,
+    }
+  }, [device, sidebarCollapsed, toggleSidebar])
+  const { rail } = layoutMetrics
   const navigation = useNavigationContainerRef<TabParams>()
   const [mounted, setMounted] = useState(false)
   const [commands, show] = useState(false)
@@ -198,6 +234,27 @@ function Navigation({ target, launchReady }: Props) {
     [navigation],
   )
   useEffect(() => {
+    const cleanups = [
+      observeShortcut('newConversation', () => {
+        if (sheets || commands || setupOnly(hosts) || !navigation.isReady()) return
+        pending.current = false
+        openPage(resolveComposePage(hosts, getComposeMemory()))
+      }),
+      observeShortcut('toggleSidebar', () => {
+        if (!layoutMetrics.canSplit || sheets || commands) return
+        toggleSidebar()
+      }),
+      ...(['Home', 'Workspace', 'Bots', 'Tasks', 'Settings'] as const).map((tabName) =>
+        observeShortcut(`tab:${tabName}`, () => {
+          if (sheets || commands || !navigation.isReady()) return
+          pending.current = false
+          switchList(tabName)
+        }),
+      ),
+    ]
+    return () => cleanups.forEach((fn) => fn())
+  }, [sheets, commands, hosts, navigation, openPage, layoutMetrics.canSplit, toggleSidebar, switchList])
+  useEffect(() => {
     // Never pop a route containing an open form. The latest intent waits
     // until its sheet has closed, including any discard confirmation.
     if (!mounted || !ready || !place || sheets) return
@@ -270,73 +327,76 @@ function Navigation({ target, launchReady }: Props) {
       </View>
     )
   return (
-    <CommandContext.Provider value={openCommands}>
-      <SheetPresence.Provider value={updateSheets}>
-        <FilterContext.Provider value={filter}>
-          <View
-            style={styles.page}
-            onTouchStart={() => {
-              pending.current = false
-            }}
-          >
-            <NavigationContainer
-              ref={navigation}
-              theme={theme}
-              onReady={() => setMounted(true)}
-              onStateChange={(state) => {
-                // The nested tab stack first announces its List route during hydration.
-                // This is not a navigation gesture and must not erase a pending detail.
-                if (
-                  pending.current &&
-                  place.detail &&
-                  state?.routes[state.index].name === place.tab &&
-                  navigation.getCurrentRoute()?.name === 'List'
-                )
-                  return
+    <LayoutMetricsContext.Provider value={layoutMetrics}>
+      <CommandContext.Provider value={openCommands}>
+        <SheetPresence.Provider value={updateSheets}>
+          <FilterContext.Provider value={filter}>
+            <View
+              style={styles.page}
+              onTouchStart={() => {
                 pending.current = false
-                remember()
               }}
             >
-              <Tabs.Navigator
-                initialRouteName={settings.resume && hosts.length && !target ? place.tab : 'Home'}
-                backBehavior="history"
-                tabBar={(props) => (
-                  <Bar
-                    {...props}
-                    onCompose={() => openPage(resolveComposePage(hosts, getComposeMemory()))}
-                  />
-                )}
-                screenOptions={{ headerShown: false, tabBarPosition: rail ? 'left' : 'bottom' }}
+              <NavigationContainer
+                ref={navigation}
+                theme={theme}
+                onReady={() => setMounted(true)}
+                onStateChange={(state) => {
+                  // The nested tab stack first announces its List route during hydration.
+                  // This is not a navigation gesture and must not erase a pending detail.
+                  if (
+                    pending.current &&
+                    place.detail &&
+                    state?.routes[state.index].name === place.tab &&
+                    navigation.getCurrentRoute()?.name === 'List'
+                  )
+                    return
+                  pending.current = false
+                  remember()
+                }}
               >
-                {names.map((name) => (
-                  <Tabs.Screen key={name} name={name} component={TabStack} />
-                ))}
-              </Tabs.Navigator>
-            </NavigationContainer>
-          </View>
-        </FilterContext.Provider>
-      </SheetPresence.Provider>
-      {commands && (
-        <Commands
-          context={navigation.getCurrentRoute()?.params as Page | undefined}
-          close={() => show(false)}
-          navigate={(to) => {
-            if (typeof to === 'string') switchList(to)
-            else openPage(to)
-          }}
-        />
-      )}
-    </CommandContext.Provider>
+                <Tabs.Navigator
+                  initialRouteName={settings.resume && hosts.length && !target ? place.tab : 'Home'}
+                  backBehavior="history"
+                  tabBar={(props) => (
+                    <Bar
+                      {...props}
+                      onCompose={() => openPage(resolveComposePage(hosts, getComposeMemory()))}
+                    />
+                  )}
+                  screenOptions={{ headerShown: false, tabBarPosition: rail ? 'left' : 'bottom' }}
+                >
+                  {names.map((name) => (
+                    <Tabs.Screen key={name} name={name} component={TabStack} />
+                  ))}
+                </Tabs.Navigator>
+              </NavigationContainer>
+            </View>
+          </FilterContext.Provider>
+        </SheetPresence.Provider>
+        {commands && (
+          <Commands
+            context={navigation.getCurrentRoute()?.params as Page | undefined}
+            close={() => show(false)}
+            navigate={(to) => {
+              if (typeof to === 'string') switchList(to)
+              else openPage(to)
+            }}
+          />
+        )}
+      </CommandContext.Provider>
+    </LayoutMetricsContext.Provider>
   )
 }
 const dockOrder: readonly TabName[] = ['Home', 'Bots', 'Tasks', 'Settings']
+const railOrder: readonly TabName[] = ['Home', 'Workspace', 'Bots', 'Tasks', 'Settings']
 
 function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: () => void }) {
   const openCommands = React.useContext(CommandContext)
   const { c, t, feedback, reduceMotion } = useKit()
   const { hosts } = useDirectory()
   const { height, width, fontScale } = useWindowDimensions()
-  const { rail } = useLayout()
+  const { rail, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
   const count = countPending(hosts)
   const [keyboard, show] = useState(Keyboard.isVisible())
   useEffect(() => {
@@ -357,17 +417,18 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   const inDetail = (current?.index ?? 0) > 0 || !!current?.routes.some((r) => r.name === 'Detail')
   const isSetup = setupOnly(hosts)
 
+  const order = rail ? railOrder : dockOrder
   const visibleRoutes = useMemo(
     () =>
-      dockOrder
+      order
         .map((tabName) => state.routes.find((r) => r.name === tabName))
         .filter((r): r is (typeof state.routes)[number] => !!r),
-    [state.routes],
+    [state.routes, order],
   )
   const activeDockIndex = Math.max(
     0,
     visibleRoutes.findIndex(
-      (r) => r.name === activeName || (r.name === 'Home' && activeName === 'Workspace'),
+      (r) => r.name === activeName || (!rail && r.name === 'Home' && activeName === 'Workspace'),
     ),
   )
 
@@ -466,8 +527,9 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
           styles.centered,
           {
             flex: rail ? undefined : 1,
-            minHeight: rail ? 68 : 50,
-            borderRadius: 999,
+            minHeight: rail ? 56 : 50,
+            borderRadius: rail ? 16 : 999,
+            borderCurve: 'continuous',
             gap: 2,
             paddingVertical: 5,
             paddingHorizontal: 4,
@@ -475,7 +537,9 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
           },
         ]}
       >
-        {Boolean(rail) && selected && <TabPill color={c.dockActive} border={c.glassBorder} shadow={c.shadow} />}
+        {Boolean(rail) && selected && (
+          <TabPill color={c.dockActive} border={c.glassBorder} shadow={c.shadow} radius={16} />
+        )}
         <DockIconLift selected={selected} reduceMotion={reduceMotion}>
           <Icon
             color={color}
@@ -575,14 +639,66 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
       }}
     >
       <ScrollView
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingVertical: height < 400 ? 6 : 16,
-          paddingHorizontal: 6,
+          flexGrow: 1,
+          paddingVertical: height < 440 ? 8 : 14,
+          paddingHorizontal: 8,
           gap: 6,
         }}
       >
-        {composeButton && <View style={{ marginBottom: 6 }}>{composeButton}</View>}
+        {composeButton && <View style={{ marginBottom: 4 }}>{composeButton}</View>}
+        {canSplit && !isSetup && inDetail && (
+          <View style={[styles.centered, { marginBottom: 4 }]}>
+            <IconButton
+              icon={sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
+              size={18}
+              fill={sidebarCollapsed ? c.soft : undefined}
+              color={sidebarCollapsed ? c.accent : c.muted}
+              label={
+                sidebarCollapsed
+                  ? t('展开侧边栏', 'Show sidebar')
+                  : t('收起侧边栏', 'Hide sidebar')
+              }
+              onPress={() => {
+                feedback('select')
+                toggleSidebar()
+              }}
+            />
+          </View>
+        )}
         {children}
+        {!isSetup && (
+          <View style={[styles.centered, { marginTop: 'auto', paddingTop: 12 }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('快速前往', 'Quick switcher')}
+              onPress={(e) => {
+                feedback('select')
+                openCommands(typeof e.currentTarget === 'number' ? null : e.currentTarget)
+              }}
+              style={({ pressed }) => [
+                styles.centered,
+                {
+                  width: '100%',
+                  minHeight: 50,
+                  borderRadius: 16,
+                  borderCurve: 'continuous',
+                  gap: 2,
+                  paddingVertical: 6,
+                  backgroundColor: pressed ? c.hover : c.surface,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                },
+              ]}
+            >
+              <Search size={17} strokeWidth={1.85} color={c.secondary} />
+              <Txt kind="mono" style={{ fontSize: 10, lineHeight: 13, color: c.muted }}>
+                {Platform.OS === 'ios' ? '⌘K' : 'Ctrl K'}
+              </Txt>
+            </Pressable>
+          </View>
+        )}
       </ScrollView>
     </View>
   ) : (
@@ -715,7 +831,17 @@ function DockIconLift({
   )
 }
 // The selected tab's backdrop grows out from the icon, like a pressed key.
-function TabPill({ color, border, shadow }: { color: string; border: string; shadow: string }) {
+function TabPill({
+  color,
+  border,
+  shadow,
+  radius = 999,
+}: {
+  color: string
+  border: string
+  shadow: string
+  radius?: number
+}) {
   const { reduceMotion } = useKit()
   const grow = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
   useEffect(() => {
@@ -734,7 +860,7 @@ function TabPill({ color, border, shadow }: { color: string; border: string; sha
       style={[
         StyleSheet.absoluteFill,
         {
-          borderRadius: 999,
+          borderRadius: radius,
           borderCurve: 'continuous',
           backgroundColor: color,
           borderWidth: StyleSheet.hairlineWidth,
@@ -800,14 +926,14 @@ function TabListContent({ tab }: { tab: TabName }) {
 
 function TabStack({ route }: { route: { name: TabName } }) {
   const { c, dark, reduceMotion } = useKit()
-  const { wide } = useLayout()
+  const { canSplit } = useLayoutMetrics()
   return (
     <TabRootContext.Provider value={route.name}>
       <Stack.Navigator
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: c.bg },
-          animation: reduceMotion || wide ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
+          animation: reduceMotion || canSplit ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
           gestureEnabled: true,
           fullScreenGestureEnabled: Platform.OS === 'ios',
           // In iOS Release builds react-native-screens owns statusBarStyle per screen;
@@ -817,7 +943,7 @@ function TabStack({ route }: { route: { name: TabName } }) {
             : {}),
         }}
         layout={
-          wide
+          canSplit
             ? ({ state, descriptors, children }) => (
                 <Columns
                   tab={route.name}
@@ -838,8 +964,8 @@ function TabStack({ route }: { route: { name: TabName } }) {
   )
 }
 
-// Wide split-view layout (iPad / desktop-width): keeps a persistent sidebar list
-// beside the detail stack. On phones, ListScreen renders directly inside the native
+// Wide split-view layout (iPad / Android tablet / foldable): keeps a persistent collapsible
+// sidebar list beside the detail stack. On phones, ListScreen renders directly inside the native
 // stack so iOS/Android push & interactive swipe-back reveal the real list smoothly.
 function Columns({
   tab,
@@ -854,37 +980,167 @@ function Columns({
   selection?: Page
   children: React.ReactNode
 }) {
-  const { sidebar } = useLayout()
+  const metrics = useLayoutMetrics()
+  const { sidebar, sidebarCollapsed, toggleSidebar } = metrics
   const { c } = useKit()
   const master = useStackFlow(active, true)
-  const context = useMemo(() => ({ ...master, selection }), [master, selection])
+  // Always keep the sidebar visible when no detail is open yet so the user is never stranded.
+  const showSidebar = !sidebarCollapsed || index === 0
+  const context = useMemo(
+    () => ({
+      ...master,
+      open: (next: Page) => {
+        if (sidebarCollapsed && index === 0) toggleSidebar()
+        master.open(next)
+      },
+      replace: (next: Page) => {
+        if (sidebarCollapsed && index === 0) toggleSidebar()
+        master.replace(next)
+      },
+      selection,
+    }),
+    [master, selection, sidebarCollapsed, index, toggleSidebar],
+  )
+  const detailMetrics = useMemo(() => {
+    const detailWidth = showSidebar
+      ? Math.max(0, metrics.detailWidth - (metrics.wide ? 0 : sidebar))
+      : metrics.detailWidth + (metrics.wide ? sidebar : 0)
+    return { ...metrics, wide: showSidebar, detailWidth }
+  }, [metrics, showSidebar, sidebar])
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
-      <View style={{ width: sidebar, borderRightWidth: 1, borderColor: c.border }}>
-        <ListAtRoot.Provider value={index === 0}>
-          <ListPaneWidth.Provider value={sidebar || null}>
-            <FlowContext.Provider value={context}>
-              <TabListContent tab={tab} />
-            </FlowContext.Provider>
-          </ListPaneWidth.Provider>
-        </ListAtRoot.Provider>
+      {showSidebar && (
+        <View
+          style={{
+            width: sidebar,
+            borderRightWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          }}
+        >
+          <ListAtRoot.Provider value={index === 0}>
+            <ListPaneWidth.Provider value={sidebar || null}>
+              <FlowContext.Provider value={context}>
+                <TabListContent tab={tab} />
+              </FlowContext.Provider>
+            </ListPaneWidth.Provider>
+          </ListAtRoot.Provider>
+        </View>
+      )}
+      <LayoutMetricsContext.Provider value={detailMetrics}>
+        <View style={{ flex: 1 }}>{children}</View>
+      </LayoutMetricsContext.Provider>
+    </View>
+  )
+}
+
+function ShortcutHint({ keys, label }: { keys: string; label: string }) {
+  const { c } = useKit()
+  return (
+    <View style={[styles.row, { gap: 6 }]}>
+      <View
+        style={{
+          paddingHorizontal: 7,
+          paddingVertical: 2.5,
+          borderRadius: 6,
+          backgroundColor: c.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+        }}
+      >
+        <Txt kind="mono" style={{ fontSize: 11, lineHeight: 14, color: c.secondary }}>
+          {keys}
+        </Txt>
       </View>
-      <View style={{ flex: 1 }}>{children}</View>
+      <Txt kind="meta" style={{ fontSize: 12 }}>
+        {label}
+      </Txt>
     </View>
   )
 }
 
 function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>) {
   const tab = React.useContext(TabRootContext)
-  const { wide } = useLayout()
+  const { canSplit } = useLayoutMetrics()
+  const { hosts } = useDirectory()
   const { c, t } = useKit()
   const flow = useStackFlow(navigation, true)
   const focused = useIsFocused()
 
-  if (wide) {
+  if (canSplit) {
+    const mod = Platform.OS === 'ios' ? '⌘' : 'Ctrl+'
+    const meta =
+      tab === 'Workspace'
+        ? {
+            icon: Folder,
+            title: t('选择项目对话', 'Select a thread'),
+            body: t(
+              '从左侧项目或工作集打开已有对话，或直接开始新的工作。',
+              'Pick a thread on the left, or start a new conversation.',
+            ),
+            canCompose: hosts.length > 0,
+          }
+        : tab === 'Bots'
+          ? {
+              icon: navigationGlyphs.Bots,
+              title: t('选择一位 Bot 同事', 'Select a Bot'),
+              body: t(
+                '点选左侧 Bot 进入主对话，长按查看资料与待办事项。',
+                'Select a Bot on the left to open its chat, or long press for details.',
+              ),
+              canCompose: false,
+            }
+          : tab === 'Tasks'
+            ? {
+                icon: navigationGlyphs.Tasks,
+                title: t('选择一项任务', 'Select a task'),
+                body: t(
+                  '点选左侧定时任务或自动化计划查看运行记录与执行时间。',
+                  'Pick a schedule or automation on the left to inspect runs and controls.',
+                ),
+                canCompose: false,
+              }
+            : tab === 'Settings'
+              ? {
+                  icon: navigationGlyphs.Settings,
+                  title: t('设备与偏好设置', 'Settings and devices'),
+                  body: t(
+                    '在左侧点选电脑、通知活动或模型用量查看详细信息。',
+                    'Choose a computer, notifications, or usage on the left to inspect details.',
+                  ),
+                  canCompose: false,
+                }
+              : {
+                  icon: MessageSquareText,
+                  title: t('选择一项工作', 'Choose a conversation'),
+                  body: t(
+                    '从左侧列表选择对话继续协作，或随时新建对话。',
+                    'Pick a conversation on the left, or start a new one anytime.',
+                  ),
+                  canCompose: hosts.length > 0,
+                }
+
     return (
-      <View style={[styles.page, styles.centered]}>
-        <Empty icon={MessageSquareText} title={t('选择一项工作', 'Choose an item')} />
+      <View style={[styles.page, styles.centered, { paddingHorizontal: 32 }]}>
+        <Empty icon={meta.icon} title={meta.title} body={meta.body}>
+          {meta.canCompose && (
+            <Button
+              icon={Plus}
+              label={t('新建对话', 'New conversation')}
+              onPress={() => flow.open(resolveComposePage(hosts, getComposeMemory()))}
+            />
+          )}
+          <View
+            style={[
+              styles.wrap,
+              { justifyContent: 'center', gap: 12, marginTop: 18, maxWidth: 420 },
+            ]}
+          >
+            <ShortcutHint keys={`${mod}K`} label={t('快速前往', 'Quick switcher')} />
+            <ShortcutHint keys={`${mod}N`} label={t('新建对话', 'New chat')} />
+            <ShortcutHint keys={`${mod}\\`} label={t('收起侧栏', 'Toggle sidebar')} />
+            <ShortcutHint keys={`${mod}↵`} label={t('发送消息', 'Send')} />
+          </View>
+        </Empty>
       </View>
     )
   }
@@ -903,8 +1159,8 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
 }
 function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Detail'>) {
   const flow = useStackFlow(navigation)
-  const { wide } = useLayout()
-  const atDetailRoot = wide && navigation.getState().index === 1
+  const { canSplit } = useLayoutMetrics()
+  const atDetailRoot = canSplit && navigation.getState().index === 1
   return (
     <DetailAtRoot.Provider value={atDetailRoot}>
       <FlowContext.Provider value={flow}>

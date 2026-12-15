@@ -42,6 +42,7 @@ import {
   styles,
   touch,
   useKit,
+  useReadingExtraPad,
   useTabReselect,
   type Translate,
 } from './kit'
@@ -439,6 +440,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
   const { t, c, zh, notice, feedback, reduceMotion } = useKit()
   const focused = useIsFocused()
   const { fontScale } = useWindowDimensions()
+  const extraPad = useReadingExtraPad()
   const actionSlot = {
     flexGrow: 1,
     flexBasis: Math.ceil(60 + (zh ? 90 : 106) * fontScale),
@@ -496,7 +498,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
       <FlatList
         data={list.data || []}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: 28 }}
+        contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad }}
         keyExtractor={(it) => it.id}
         refreshControl={
           <RefreshControl
@@ -749,6 +751,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
   const cid = r?.conversationId || x.conversationId
   const steps = r?.steps || []
   const triggerLabel = r && formatTrigger(r.trigger, zh)
+  const extraPad = useReadingExtraPad()
   return (
     <>
       <Header
@@ -758,7 +761,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
         right={<HostAction host={h} />}
       />
       <ScrollView
-        contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 16, gap: 16 }}
+        contentContainerStyle={{ paddingHorizontal: 20 + extraPad, paddingVertical: 16, gap: 16 }}
         refreshControl={
           <RefreshControl
             colors={[c.accent]}

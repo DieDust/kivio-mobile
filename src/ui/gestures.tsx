@@ -361,19 +361,26 @@ export function useSegmentTrack(
   }
 }
 
-export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: () => void) {
+export function useSheetDrag(
+  close: () => void,
+  reduce: boolean,
+  onThreshold?: () => void,
+  dialog = false,
+) {
   const height = useRef(0)
   const mounted = useRef(true)
   const closing = useRef(false)
-  const translateY = useRef(new Animated.Value(reduce ? 0 : 320)).current
+  const translateY = useRef(new Animated.Value(reduce ? 0 : dialog ? 18 : 320)).current
+  const scale = useRef(new Animated.Value(reduce || !dialog ? 1 : 0.96)).current
   const scrim = useRef(new Animated.Value(reduce ? 1 : 0)).current
-  const live = useRef({ close, reduce, onThreshold })
-  live.current = { close, reduce, onThreshold }
+  const live = useRef({ close, reduce, onThreshold, dialog })
+  live.current = { close, reduce, onThreshold, dialog }
 
   useEffect(() => {
     mounted.current = true
     if (reduce) {
       translateY.setValue(0)
+      scale.setValue(1)
       scrim.setValue(1)
     } else {
       Animated.parallel([
@@ -385,9 +392,17 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
           useNativeDriver: true,
           isInteraction: false,
         }),
+        Animated.spring(scale, {
+          toValue: 1,
+          damping: 24,
+          stiffness: 340,
+          mass: 0.78,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
         Animated.timing(scrim, {
           toValue: 1,
-          duration: 180,
+          duration: 170,
           easing: Easing.out(Easing.quad),
           useNativeDriver: true,
           isInteraction: false,
@@ -397,7 +412,7 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
     return () => {
       mounted.current = false
     }
-  }, [reduce, translateY, scrim])
+  }, [reduce, translateY, scale, scrim])
 
   const dismissWith = useCallback(
     (currentY = 0, velocityY = 0) => {
@@ -407,8 +422,9 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
         return
       }
       closing.current = true
-      const distance = Math.max(height.current || 0, 360)
-      const duration = dismissDuration(height.current, currentY, velocityY)
+      const isDialog = live.current.dialog
+      const distance = isDialog ? 14 : Math.max(height.current || 0, 360)
+      const duration = isDialog ? 140 : dismissDuration(height.current, currentY, velocityY)
       Animated.parallel([
         Animated.timing(translateY, {
           toValue: distance,
@@ -417,6 +433,17 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
           useNativeDriver: true,
           isInteraction: false,
         }),
+        ...(isDialog
+          ? [
+              Animated.timing(scale, {
+                toValue: 0.96,
+                duration,
+                easing: Easing.in(Easing.quad),
+                useNativeDriver: true,
+                isInteraction: false,
+              }),
+            ]
+          : []),
         Animated.timing(scrim, {
           toValue: 0,
           duration,
@@ -432,6 +459,7 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
           if (mounted.current) {
             Animated.parallel([
               Animated.spring(translateY, { ...spring, toValue: 0 }),
+              Animated.spring(scale, { ...spring, toValue: 1 }),
               Animated.timing(scrim, {
                 toValue: 1,
                 duration: 150,
@@ -443,7 +471,7 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
         }, 48)
       })
     },
-    [translateY, scrim],
+    [translateY, scale, scrim],
   )
   const dismiss = useCallback(() => dismissWith(0, 0), [dismissWith])
 
@@ -460,9 +488,9 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
     }
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
-      onStartShouldSetPanResponder: (_, g) => g.numberActiveTouches === 1 && !closing.current,
+      onStartShouldSetPanResponder: (_, g) => !live.current.dialog && g.numberActiveTouches === 1 && !closing.current,
       onMoveShouldSetPanResponderCapture: (_, g) =>
-        !closing.current && axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
+        !live.current.dialog && !closing.current && axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
       onPanResponderGrant: () => {
         origin = 0
         dragging = true
@@ -507,5 +535,13 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
     [scrim, translateY],
   )
 
-  return { handlers: responder.panHandlers, height, translateY, backdropOpacity, dismiss }
+  return {
+    handlers: dialog ? {} : responder.panHandlers,
+    height,
+    translateY,
+    scale,
+    backdropOpacity,
+    contentOpacity: dialog ? scrim : 1,
+    dismiss,
+  }
 }

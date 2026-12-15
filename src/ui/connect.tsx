@@ -65,6 +65,7 @@ import {
   styles,
   touch,
   useKit,
+  useLayoutMetrics,
   usePress,
   useScalePress,
   useTabReselect,
@@ -1074,8 +1075,9 @@ function ConnectionStatus({ host }: { host: Host }) {
 
 export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const state = useDirectory()
-  const { open, back } = useFlow()
+  const { open, back, selection } = useFlow()
   const { t, c, settings, change, reduceMotion } = useKit()
+  const { rail } = useLayoutMetrics()
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null)
   useTabReselect(asTab ? 'Settings' : '', () => {
     if (asTab) scroll.current?.scrollTo({ y: 0, animated: !reduceMotion })
@@ -1087,7 +1089,10 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
       <Header title={t('设置', 'Settings')} onBack={asTab ? undefined : back} />
       <ScrollView
         ref={scroll}
-        contentContainerStyle={[layout.settings, !asTab && { paddingBottom: 36 }]}
+        contentContainerStyle={[
+          layout.settings,
+          { paddingBottom: !asTab ? 36 : rail ? 24 : 96 },
+        ]}
       >
         <Section title={t('账号', 'Account')} />
         {state.account ? (
@@ -1103,6 +1108,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
             title={t('使用 Kivio Link', 'Use Kivio Link')}
             icon={Link2}
             iconColor={c.accent}
+            selected={selection?.name === 'link' || undefined}
             onPress={() => open({ name: 'link' })}
           />
         )}
@@ -1120,6 +1126,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
             key={h.key}
             title={h.label}
             icon={machine(h)}
+            selected={(selection?.name === 'device' && selection.hostId === h.key) || undefined}
             subtitle={join(
               routesOf(state).filter((route) => sameDevice(route, h)).length > 1
                 ? t('多条线路', 'Multiple routes')
@@ -1140,27 +1147,31 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           title={t('扫码直接配对', 'Pair directly')}
           icon={QrCode}
           iconColor={c.accent}
+          selected={selection?.name === 'pair' || undefined}
           onPress={() => open({ name: 'pair' })}
         />
         <Section title={t('活动与记录', 'Activity and history')} />
         <Row
           title={t('交付记录', 'Delivery history')}
           icon={Clock3}
+          selected={selection?.name === 'receipts' || undefined}
           onPress={() => open({ name: 'receipts' })}
         />
         <Row
           title={t('通知与活动', 'Notifications and activity')}
           icon={Bell}
+          selected={selection?.name === 'notifications' || undefined}
           onPress={() => open({ name: 'notifications' })}
         />
         {stage >= 2 && (
           <Row
             title={t('模型用量', 'Model usage')}
             icon={ChartNoAxesColumn}
+            selected={selection?.name === 'usage' || undefined}
             onPress={() => open({ name: 'usage' })}
           />
         )}
-        <Section title={t('手机外观', 'Appearance')} />
+        <Section title={t('外观', 'Appearance')} />
         <Segments
           variant="pill"
           items={[t('系统', 'System'), t('浅色', 'Light'), t('深色', 'Dark')]}
@@ -1175,7 +1186,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           onChange={(i) => change({ language: i === 0 ? 'system' : i === 1 ? 'zh' : 'en' })}
         />
         <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
-          {t('外观和语言仅应用于这台手机。', 'Appearance and language apply only to this device.')}
+          {t('外观和语言仅应用于当前设备。', 'Appearance and language apply only to this device.')}
         </Txt>
         <Section title={t('交互', 'Interaction')} />
         {(['haptics', 'resume'] as const).map((key, index) => {
@@ -1409,7 +1420,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
     }).start()
   }, [h.key, reduceMotion, detailEnter])
   function remove(revoke: boolean) {
-    const title = revoke ? t('撤销授权', 'Revoke access') : t('从手机移除', 'Remove from phone')
+    const title = revoke ? t('撤销授权', 'Revoke access') : t('从此设备移除', 'Remove from device')
     Alert.alert(
       title,
       h.label +
@@ -1417,8 +1428,8 @@ export function DeviceDetails({ host: h }: { host: Host }) {
         (revoke
           ? t('将向电脑请求撤销这条线路的授权。', 'Request revocation of this route on the computer.')
           : t(
-              '仅从手机移除这条线路，不会向电脑请求撤销授权。',
-              'Remove this route from the phone without revoking it on the computer.',
+              '仅从此设备移除这条线路，不会向电脑请求撤销授权。',
+              'Remove this route from this device without revoking it on the computer.',
             )) +
         '\n' +
         t(
@@ -1438,7 +1449,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                   ? ok
                     ? t('授权已撤销', 'Access revoked')
                     : t('本机已移除，远端未确认', 'Removed locally. Remote revocation unconfirmed.')
-                  : t('已从手机移除', 'Removed from phone'),
+                  : t('已从此设备移除', 'Removed from device'),
               )
               back()
             }),

@@ -18,7 +18,7 @@ import {
 import { routesOf } from '../core/devices'
 import { mobile, type Agent, type Group, type Host, type Thread } from '../core'
 import { stage } from '../stage'
-import { cancelDictation, dictation } from '../system'
+import { cancelDictation, dictation, observeShortcut } from '../system'
 import { BotGlyph } from './glyphs'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -43,6 +43,7 @@ import {
   styles,
   touch,
   useKit,
+  useReadingExtraPad,
   useScalePress,
 } from './kit'
 import {
@@ -507,6 +508,7 @@ export function NewConversation({
   const { hosts } = useDirectory()
   const { t, c, dark, feedback, reduceMotion, notice } = useKit()
   const { height, width, fontScale } = useWindowDimensions()
+  const extraPad = useReadingExtraPad()
   const [viewport, setViewport] = useState(height)
   const [focused, setFocused] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -684,6 +686,13 @@ export function NewConversation({
     }, fail)
   }
 
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+  useEffect(() => {
+    if (!focused) return
+    return observeShortcut('submit', () => submitRef.current())
+  }, [focused])
+
   const loadingAgents = list.busy && !list.data
   const hasRunIssue = !loadingAgents && (staleModel || !agent || !!agent.unavailable)
   const modelPillLabel = loadingAgents
@@ -694,7 +703,7 @@ export function NewConversation({
         ? t('选择代理', 'Choose agent')
         : formatComposerModelLabel(agent.name, model?.name) || agent.name
 
-  const shortViewport = viewport > 0 && viewport < 340
+  const shortViewport = viewport > 0 && viewport < 360
   const tight = viewport < 4 * touch
   const compact = width < 360 || fontScale > 1.2
   const MachineIcon = machine(h)
@@ -720,7 +729,7 @@ export function NewConversation({
           contentContainerStyle={{
             flexGrow: 1,
             justifyContent: shortViewport ? 'flex-end' : 'center',
-            paddingHorizontal: 24,
+            paddingHorizontal: 24 + extraPad,
             paddingVertical: shortViewport ? 8 : 20,
             gap: 12,
           }}
@@ -914,7 +923,7 @@ export function NewConversation({
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
-              paddingHorizontal: 16,
+              paddingHorizontal: 16 + extraPad,
               paddingBottom: 6,
               gap: 8,
               alignItems: 'center',
@@ -999,13 +1008,11 @@ export function NewConversation({
         {/* Bottom Composer Surface — same tactile capsule language as active Conversation */}
         <View
           style={{
-            paddingHorizontal: 16,
+            paddingHorizontal: 16 + extraPad,
             paddingTop: 2,
             paddingBottom: tight ? 4 : 12,
             gap: 6,
-            ...(Platform.OS === 'ios'
-              ? { backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)` }
-              : {}),
+            backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)`,
           }}
         >
           {!!error && (

@@ -37,12 +37,14 @@ import {
   Field,
   Header,
   IconButton,
+  ListPaneWidth,
   Row,
   SearchBar,
   SurfaceCard,
   Txt,
   styles,
   useKit,
+  useLayoutMetrics,
 } from '../ui/kit'
 import { Loading, RunStatus, join, stamp, useAction, useHost, useLoad } from '../ui/flow'
 import {
@@ -247,11 +249,13 @@ const FileEntry = React.memo(function FileEntry({
   select,
   search,
   large,
+  selected,
 }: {
   entry: Entry
   select: (entry: Entry) => void
   search: boolean
   large: boolean
+  selected?: boolean
 }) {
   const { c } = useKit()
   const Icon = entry.dir ? Folder : FileText
@@ -259,14 +263,31 @@ const FileEntry = React.memo(function FileEntry({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={search ? entry.path : entry.title}
+      accessibilityState={{ selected }}
       style={({ pressed }) => [
         fileStyles.row,
         search || large ? fileStyles.flexible : fileStyles.normal,
+        selected && { backgroundColor: c.soft },
         pressed && { backgroundColor: c.surface },
       ]}
       onPress={() => select(entry)}
     >
-      <Icon size={17} color={entry.dir ? c.accent : c.muted} strokeWidth={1.75} />
+      {selected && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            start: 0,
+            top: 8,
+            bottom: 8,
+            width: 3,
+            borderTopEndRadius: 3,
+            borderBottomEndRadius: 3,
+            backgroundColor: c.prominent,
+          }}
+        />
+      )}
+      <Icon size={17} color={entry.dir || selected ? c.accent : c.muted} strokeWidth={1.75} />
       <Text
         style={[styles.body, fileStyles.label, { color: c.text, fontSize: 14.5 }]}
         numberOfLines={large ? undefined : search ? 3 : 1}
@@ -360,6 +381,9 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
   const [query, type] = useState('')
   const [search, find] = useState('')
   const { t, c } = useKit()
+  const { detailWidth } = useLayoutMetrics()
+  const split = detailWidth >= 700
+  const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
   const large = useWindowDimensions().fontScale > 1.25
   const searching = !!search
   const select = useCallback((item: Entry) => {
@@ -371,9 +395,15 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
   }, [])
   const renderEntry = useCallback(
     ({ item }: { item: Entry }) => (
-      <FileEntry entry={item} select={select} search={searching} large={large} />
+      <FileEntry
+        entry={item}
+        select={select}
+        search={searching}
+        large={large}
+        selected={split && !item.dir && item.path === file}
+      />
     ),
-    [large, searching, select],
+    [large, searching, select, split, file],
   )
   useEffect(() => {
     const timer = setTimeout(() => find(query.trim()), 250)
@@ -381,7 +411,7 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
   }, [query])
   useEffect(() => {
     goBack.current = () => {
-      if (file) open('')
+      if (!split && file) open('')
       else if (query) type('')
       else if (folder) enter(folder.split('/').slice(0, -1).join('/'))
       else return false
@@ -390,7 +420,7 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
     return () => {
       goBack.current = null
     }
-  }, [file, folder, query])
+  }, [split, file, folder, query])
   const listing = useLoad(
     async () => {
       const response = object(
@@ -408,9 +438,15 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
     [dock, folder, search],
     online,
   )
-  return (
-    <>
-      <View style={{ flex: 1, display: file ? 'none' : 'flex' }}>
+  const listPane = (
+    <View
+      style={
+        split
+          ? { width: listWidth, borderRightWidth: StyleSheet.hairlineWidth, borderColor: c.border }
+          : { flex: 1, display: file ? 'none' : 'flex' }
+      }
+    >
+      <ListPaneWidth.Provider value={split ? listWidth : null}>
         <View style={{ paddingTop: 10 }}>
           <SearchBar placeholder={t('在项目中搜索文件', 'Search files in project')} value={query} onChange={type} />
           <Breadcrumbs
@@ -463,7 +499,40 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
             renderItem={renderEntry}
           />
         )}
+      </ListPaneWidth.Provider>
+    </View>
+  )
+  if (split) {
+    return (
+      <View style={{ flex: 1, flexDirection: 'row' }}>
+        {listPane}
+        <View style={{ flex: 1 }}>
+          {file ? (
+            <Document
+              key={file}
+              dock={dock}
+              path={file}
+              quote={props.onQuote}
+              online={online}
+              pages={cap.filePages === true}
+            />
+          ) : (
+            <Empty
+              icon={FileCode}
+              title={t('选择文件以查看', 'Select a file to view')}
+              body={t(
+                '点选左侧文件即可在此阅读代码并引用行号到对话。',
+                'Choose a file on the left to inspect code or quote lines into chat.',
+              )}
+            />
+          )}
+        </View>
       </View>
+    )
+  }
+  return (
+    <>
+      {listPane}
       {file && (
         <Document
           key={file}
@@ -581,6 +650,9 @@ function Document({
 
 function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const { t, c } = useKit()
+  const { detailWidth } = useLayoutMetrics()
+  const split = detailWidth >= 700
+  const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
   const { busy, run } = useAction()
   const [path, choose] = useState<string>()
   const [context, expand] = useState<{ file: PatchFile; source: string[] }>()
@@ -594,10 +666,11 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
     [dock, props.diffId],
     online,
   )
-  const file = state.data?.files.find((x) => x.path === path)
+  const chosenFile = state.data?.files.find((x) => x.path === path)
+  const file = chosenFile ?? (split ? state.data?.files[0] : undefined)
   useEffect(() => {
     goBack.current = () => {
-      if (!file) return false
+      if (split || !chosenFile) return false
       choose(undefined)
       expand(undefined)
       return true
@@ -605,10 +678,10 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
     return () => {
       goBack.current = null
     }
-  }, [file])
+  }, [split, chosenFile])
   useEffect(() => {
-    if (!state.busy && state.data && !file) choose(undefined)
-  }, [state.data, state.busy, file])
+    if (!state.busy && state.data && !chosenFile && path) choose(undefined)
+  }, [state.data, state.busy, chosenFile, path])
   const expanded = context && context.file === file ? context.source : undefined
   const lines = useMemo(
     () => (file && expanded ? contextLines(file.lines, expanded) : file?.lines),
@@ -616,6 +689,97 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
   )
   if (!state.data && !online) return <Empty title={t('重新连接后查看改动', 'Reconnect to view changes')} />
   if (!state.data || state.failure) return <Loading state={state} />
+  const diffView = file && lines ? (
+    <View style={styles.page}>
+      <View
+        style={[
+          styles.row,
+          {
+            paddingHorizontal: 20,
+            paddingVertical: 8,
+            backgroundColor: c.surface,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          },
+        ]}
+      >
+        <Txt kind="mono" selectable style={{ flex: 1, fontSize: 12, color: c.secondary }}>
+          {file.path}
+        </Txt>
+        <Txt kind="mono" style={{ fontSize: 12 }}>
+          <Txt kind="mono" style={{ fontSize: 12, color: c.success }}>
+            +{file.adds}
+          </Txt>{' '}
+          <Txt kind="mono" style={{ fontSize: 12, color: c.danger }}>
+            −{file.deletes}
+          </Txt>
+        </Txt>
+      </View>
+      {file.binary ? (
+        <Empty icon={FileCode} title={t('二进制文件', 'Binary file')} />
+      ) : !lines.length ? (
+        <Empty icon={FileCode} title={t('没有文本改动', 'No text changes')} />
+      ) : (
+        <>
+          {!props.diffId && !expanded && (
+            <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
+              <Button
+                label={t('展开前后 8 行上下文', 'Expand 8 context lines')}
+                variant="secondary"
+                busy={busy}
+                disabled={!online}
+                onPress={() =>
+                  run(async () => {
+                    const page = await readFile(dock, file.path, cap.filePages === true)
+                    const latest = object(await dock('dock_git_diff', { mode: 'working_tree' }))
+                    if (latest.patch !== state.data?.patch || page.binary || page.next < page.size)
+                      throw Error('STALE')
+                    expand({ file, source: page.text.split('\n') })
+                  })
+                }
+              />
+            </View>
+          )}
+          <Code
+            lines={lines}
+            revision={lines}
+            original={file.lines}
+            path={file.path}
+            quote={props.onQuote}
+          />
+        </>
+      )}
+    </View>
+  ) : null
+  const fileList = (
+    <FlatList
+      data={state.data.files}
+      contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
+      keyExtractor={(x, i) => i + x.path}
+      ListEmptyComponent={
+        <Empty icon={FolderOpen} title={t('没有可显示的改动', 'No changes to display')} />
+      }
+      renderItem={({ item }) => (
+        <Row
+          icon={FileCode}
+          title={item.path.split('/').pop() || item.path}
+          subtitle={item.path}
+          selected={split && item.path === file?.path ? true : undefined}
+          right={
+            <Txt kind="mono" style={{ fontSize: 12.5 }}>
+              <Txt kind="mono" style={{ fontSize: 12.5, color: c.success }}>
+                +{item.adds}
+              </Txt>{' '}
+              <Txt kind="mono" style={{ fontSize: 12.5, color: c.danger }}>
+                −{item.deletes}
+              </Txt>
+            </Txt>
+          }
+          onPress={() => choose(item.path)}
+        />
+      )}
+    />
+  )
   return (
     <>
       {state.data.truncated && (
@@ -623,94 +787,17 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
           {t('电脑截断了这份差异', 'Patch truncated by host')}
         </Txt>
       )}
-      {file && lines ? (
-        <View style={styles.page}>
-          <View
-            style={[
-              styles.row,
-              {
-                paddingHorizontal: 20,
-                paddingVertical: 8,
-                backgroundColor: c.surface,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderColor: c.border,
-              },
-            ]}
-          >
-            <Txt kind="mono" selectable style={{ flex: 1, fontSize: 12, color: c.secondary }}>
-              {file.path}
-            </Txt>
-            <Txt kind="mono" style={{ fontSize: 12 }}>
-              <Txt kind="mono" style={{ fontSize: 12, color: c.success }}>
-                +{file.adds}
-              </Txt>{' '}
-              <Txt kind="mono" style={{ fontSize: 12, color: c.danger }}>
-                −{file.deletes}
-              </Txt>
-            </Txt>
+      {split && state.data.files.length > 0 ? (
+        <View style={{ flex: 1, flexDirection: 'row' }}>
+          <View style={{ width: listWidth, borderRightWidth: StyleSheet.hairlineWidth, borderColor: c.border }}>
+            <ListPaneWidth.Provider value={listWidth}>{fileList}</ListPaneWidth.Provider>
           </View>
-          {file.binary ? (
-            <Empty icon={FileCode} title={t('二进制文件', 'Binary file')} />
-          ) : !lines.length ? (
-            <Empty icon={FileCode} title={t('没有文本改动', 'No text changes')} />
-          ) : (
-            <>
-              {!props.diffId && !expanded && (
-                <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
-                  <Button
-                    label={t('展开前后 8 行上下文', 'Expand 8 context lines')}
-                    variant="secondary"
-                    busy={busy}
-                    disabled={!online}
-                    onPress={() =>
-                      run(async () => {
-                        const page = await readFile(dock, file.path, cap.filePages === true)
-                        const latest = object(await dock('dock_git_diff', { mode: 'working_tree' }))
-                        if (latest.patch !== state.data?.patch || page.binary || page.next < page.size)
-                          throw Error('STALE')
-                        expand({ file, source: page.text.split('\n') })
-                      })
-                    }
-                  />
-                </View>
-              )}
-              <Code
-                lines={lines}
-                revision={lines}
-                original={file.lines}
-                path={file.path}
-                quote={props.onQuote}
-              />
-            </>
-          )}
+          <View style={{ flex: 1 }}>{diffView}</View>
         </View>
+      ) : diffView ? (
+        diffView
       ) : (
-        <FlatList
-          data={state.data.files}
-          contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
-          keyExtractor={(x, i) => i + x.path}
-          ListEmptyComponent={
-            <Empty icon={FolderOpen} title={t('没有可显示的改动', 'No changes to display')} />
-          }
-          renderItem={({ item }) => (
-            <Row
-              icon={FileCode}
-              title={item.path.split('/').pop() || item.path}
-              subtitle={item.path}
-              right={
-                <Txt kind="mono" style={{ fontSize: 12.5 }}>
-                  <Txt kind="mono" style={{ fontSize: 12.5, color: c.success }}>
-                    +{item.adds}
-                  </Txt>{' '}
-                  <Txt kind="mono" style={{ fontSize: 12.5, color: c.danger }}>
-                    −{item.deletes}
-                  </Txt>
-                </Txt>
-              }
-              onPress={() => choose(item.path)}
-            />
-          )}
-        />
+        fileList
       )}
     </>
   )

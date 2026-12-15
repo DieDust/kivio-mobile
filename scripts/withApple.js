@@ -10,31 +10,57 @@ module.exports = (config) => {
   const build = config.ios.buildNumber
   withAppDelegate(config, (c) => {
     const src = c.modResults.contents
-    if (src.includes('func showKivioCommands(')) return c
-    const anchor = 'var window: UIWindow?'
-    if (!src.includes(anchor)) throw new Error('AppDelegate template changed')
-    c.modResults.contents =
-      'import UIKit\n' +
-      src.replace(
-        anchor,
-        anchor +
-          `
+    if (src.includes('func handleKivioShortcut(')) return c
+    const shortcutBlock = `  private func kivioKeyCommand(
+    _ input: String,
+    modifiers: UIKeyModifierFlags,
+    action: String,
+    title: String? = nil,
+    priority: Bool = false
+  ) -> UIKeyCommand {
+    let cmd = UIKeyCommand(
+      input: input,
+      modifierFlags: modifiers,
+      action: #selector(handleKivioShortcut(_:)),
+      propertyList: action
+    )
+    if let title { cmd.discoverabilityTitle = title }
+    if priority { cmd.wantsPriorityOverSystemBehavior = true }
+    return cmd
+  }
 
   override var keyCommands: [UIKeyCommand]? {
     (super.keyCommands ?? []) + [
-      UIKeyCommand(
-        title: "Quick Switcher",
-        action: #selector(showKivioCommands(_:)),
-        input: "k",
-        modifierFlags: .command
-      )
+      kivioKeyCommand("k", modifiers: .command, action: "commandPalette", title: "Quick Switcher", priority: true),
+      kivioKeyCommand("n", modifiers: .command, action: "newConversation", title: "New Conversation"),
+      kivioKeyCommand("\\\\", modifiers: .command, action: "toggleSidebar", title: "Toggle Sidebar"),
+      kivioKeyCommand("\\r", modifiers: .command, action: "submit", title: "Send Message", priority: true),
+      kivioKeyCommand(UIKeyCommand.inputEscape, modifiers: [], action: "escape", priority: true),
+      kivioKeyCommand("1", modifiers: .command, action: "tab:Home", title: "Chats"),
+      kivioKeyCommand("2", modifiers: .command, action: "tab:Workspace", title: "Projects"),
+      kivioKeyCommand("3", modifiers: .command, action: "tab:Bots", title: "Bots"),
+      kivioKeyCommand("4", modifiers: .command, action: "tab:Tasks", title: "Tasks"),
+      kivioKeyCommand("5", modifiers: .command, action: "tab:Settings", title: "Settings"),
     ]
   }
 
-  @objc private func showKivioCommands(_ sender: UIKeyCommand) {
-    NotificationCenter.default.post(name: .init("KivioCommandPalette"), object: nil)
-  }`,
-      )
+  @objc private func handleKivioShortcut(_ sender: UIKeyCommand) {
+    guard let action = sender.propertyList as? String else { return }
+    NotificationCenter.default.post(
+      name: .init("KivioShortcut"),
+      object: nil,
+      userInfo: ["action": action]
+    )
+  }`
+    const legacy = /  override var keyCommands: \[UIKeyCommand\]\? \{[\s\S]*?@objc private func showKivioCommands\(_ sender: UIKeyCommand\) \{[\s\S]*?\n  \}/
+    const header = src.includes('import UIKit') ? '' : 'import UIKit\n'
+    if (legacy.test(src)) {
+      c.modResults.contents = header + src.replace(legacy, shortcutBlock)
+      return c
+    }
+    const anchor = 'var window: UIWindow?'
+    if (!src.includes(anchor)) throw new Error('AppDelegate template changed')
+    c.modResults.contents = header + src.replace(anchor, anchor + '\n\n' + shortcutBlock)
     return c
   })
   withDangerousMod(config, [

@@ -8,10 +8,25 @@ import type { Target } from '../ui/flow'
 import { stage } from '../stage'
 import { buildActivitySnapshot, runningChatPhaseSignature } from './activityModel'
 
+export type ShortcutAction =
+  | 'commandPalette'
+  | 'newConversation'
+  | 'toggleSidebar'
+  | 'submit'
+  | 'escape'
+  | 'tab:Home'
+  | 'tab:Workspace'
+  | 'tab:Bots'
+  | 'tab:Tasks'
+  | 'tab:Settings'
+
 type Status = 'available' | 'denied' | 'granted' | 'unsupported'
 const native = requireNativeModule<{
   haptic?(confirm: boolean): Promise<void>
-  addListener?(name: 'commandPalette', listener: () => void): { remove(): void }
+  addListener?(
+    name: 'commandPalette' | 'shortcut',
+    listener: (payload?: { action?: string }) => void,
+  ): { remove(): void }
   navigationAppearance(dark: boolean): Promise<void>
   dictation(): Promise<string>
   cancelDictation(): Promise<void>
@@ -22,12 +37,72 @@ const native = requireNativeModule<{
 export function haptic(kind: 'select' | 'confirm') {
   if (AppState.currentState === 'active') void native.haptic?.(kind === 'confirm').catch(() => {})
 }
+const shortcutListeners = new Map<ShortcutAction, Set<() => void>>()
+const escapeStack: Array<() => void> = []
+let shortcutSub: { remove(): void } | undefined
+
+function dispatchShortcut(action: string | undefined) {
+  if (!action || AppState.currentState !== 'active') return
+  if (action === 'escape') {
+    escapeStack.at(-1)?.()
+    return
+  }
+  const set = shortcutListeners.get(action as ShortcutAction)
+  if (!set) return
+  for (const listener of [...set]) listener()
+}
+
+function syncShortcutBridge() {
+  const needed = escapeStack.length > 0 || shortcutListeners.size > 0
+  if (needed && !shortcutSub) {
+    shortcutSub =
+      Platform.OS === 'ios'
+        ? native.addListener?.('shortcut', (payload) => dispatchShortcut(payload?.action))
+        : DeviceEventEmitter.addListener('KivioShortcut', (action: unknown) => {
+            if (typeof action === 'string') dispatchShortcut(action)
+          })
+  } else if (!needed && shortcutSub) {
+    shortcutSub.remove()
+    shortcutSub = undefined
+  }
+}
+
+export function observeShortcut(action: Exclude<ShortcutAction, 'escape'>, handler: () => void) {
+  let set = shortcutListeners.get(action)
+  if (!set) {
+    set = new Set()
+    shortcutListeners.set(action, set)
+  }
+  set.add(handler)
+  syncShortcutBridge()
+  return () => {
+    set?.delete(handler)
+    if (set?.size === 0) shortcutListeners.delete(action)
+    syncShortcutBridge()
+  }
+}
+
+/** LIFO Escape handler so pressing Esc on a hardware keyboard closes only the topmost overlay. */
+export function observeEscape(handler: () => void) {
+  escapeStack.push(handler)
+  syncShortcutBridge()
+  return () => {
+    const idx = escapeStack.lastIndexOf(handler)
+    if (idx >= 0) escapeStack.splice(idx, 1)
+    syncShortcutBridge()
+  }
+}
+
 export function observeCommands(show: () => void) {
-  const sub =
+  const legacy =
     Platform.OS === 'ios'
       ? native.addListener?.('commandPalette', show)
       : DeviceEventEmitter.addListener('KivioCommandPalette', show)
-  return () => sub?.remove()
+  const unified = observeShortcut('commandPalette', show)
+  return () => {
+    legacy?.remove()
+    unified()
+  }
 }
 export function observeCompletion(accept: () => void) {
   const sub = DeviceEventEmitter.addListener('KivioAcceptCompletion', accept)

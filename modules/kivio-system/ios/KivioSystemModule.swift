@@ -11,14 +11,21 @@ public final class KivioSystemModule: Module {
   private let selectHaptic = UISelectionFeedbackGenerator()
   private let confirmHaptic = UIImpactFeedbackGenerator(style: .light)
   private var shortcut: NSObjectProtocol?
+  private var unifiedShortcut: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("KivioSystem")
-    Events("commandPalette")
+    Events("commandPalette", "shortcut")
     OnStartObserving {
       self.shortcut = NotificationCenter.default.addObserver(
         forName: .init("KivioCommandPalette"), object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("commandPalette", [:]) }
+      self.unifiedShortcut = NotificationCenter.default.addObserver(
+        forName: .init("KivioShortcut"), object: nil, queue: .main
+      ) { [weak self] note in
+        guard let action = note.userInfo?["action"] as? String else { return }
+        self?.sendEvent("shortcut", ["action": action])
+      }
     }
     OnStopObserving { self.removeShortcut() }
     AsyncFunction("haptic") { (confirm: Bool) in
@@ -90,6 +97,8 @@ public final class KivioSystemModule: Module {
   private func removeShortcut() {
     if let shortcut { NotificationCenter.default.removeObserver(shortcut) }
     shortcut = nil
+    if let unifiedShortcut { NotificationCenter.default.removeObserver(unifiedShortcut) }
+    unifiedShortcut = nil
   }
 }
 

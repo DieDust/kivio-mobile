@@ -17,6 +17,7 @@ import {
   useKit,
   usePresence,
   usePress,
+  useReadingExtraPad,
   useScalePress,
   type Translate,
 } from './kit'
@@ -377,6 +378,7 @@ export function Receipts() {
   const hosts = routesOf(useStateView())
   const { t } = useKit()
   const { back } = useFlow()
+  const extraPad = useReadingExtraPad()
   const data = useMemo(
     () =>
       hosts.flatMap((h) => h.deliveries.map((d) => ({ h, d }))).sort((a, b) => b.d.createdAt - a.d.createdAt),
@@ -389,6 +391,7 @@ export function Receipts() {
         data={data}
         contentContainerStyle={{
           paddingBottom: 28,
+          paddingHorizontal: extraPad,
           flexGrow: 1,
           justifyContent: data.length ? undefined : 'center',
         }}

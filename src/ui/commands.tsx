@@ -1,4 +1,4 @@
-import { createContext, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ArrowUpRight, Command, Laptop, MessageSquare, Search } from 'lucide-react-native'
 import { navigationGlyphs } from './glyphs'
@@ -7,7 +7,7 @@ import { stage } from '../stage'
 import { type Destination, findCommands } from './commandSearch'
 import { useDirectory, type Page } from './flow'
 import { BotFace, resolveEntryBot } from './home'
-import { Button, Empty, IconButton, Row, SearchBar, Section, Sheet, Txt, styles, useKit } from './kit'
+import { Button, Empty, IconButton, Row, SearchBar, Section, Sheet, Txt, styles, useKit, useLayoutMetrics } from './kit'
 
 export const CommandContext = createContext<(button?: React.ElementRef<typeof View> | null) => void>(
   () => {},
@@ -28,11 +28,13 @@ export function Commands({
   navigate: (destination: Destination) => void
 }) {
   const { c, t, feedback } = useKit()
+  const { rail } = useLayoutMetrics()
   const { hosts } = useDirectory()
   const { width, height, fontScale } = useWindowDimensions()
   const compact = width / fontScale < 300 || height / fontScale < 470
   const showShortcut = width >= 600 && !compact
   const [input, change] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
   const query = useDeferredValue(input)
   const choices = useMemo(
     () => findCommands(hosts, query, t, stage >= 2, context),
@@ -53,6 +55,10 @@ export function Commands({
     [choices, hasQuery],
   )
   const list = hasQuery ? choices : actions
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [query])
+  const clampedIndex = list.length > 0 ? Math.min(activeIndex, list.length - 1) : 0
   return (
     <Sheet
       title={t('快速前往', 'Quick switcher')}
@@ -67,11 +73,24 @@ export function Commands({
             autoFocus
             value={input}
             onChange={change}
+            onKeyPress={({ nativeEvent: { key } }) => {
+              if (!list.length) return
+              if (key === 'ArrowDown') {
+                setActiveIndex((prev) => (prev + 1) % list.length)
+              } else if (key === 'ArrowUp') {
+                setActiveIndex((prev) => (prev - 1 + list.length) % list.length)
+              }
+            }}
             onSubmit={() => {
-              const first = (
-                input === query ? choices : findCommands(hosts, input, t, stage >= 2, context)
-              )[0]
-              if (first) choose(first.destination)
+              const items =
+                input === query
+                  ? list
+                  : (() => {
+                      const fresh = findCommands(hosts, input, t, stage >= 2, context)
+                      return input.trim() ? fresh : fresh.filter((x) => !x.detail)
+                    })()
+              const picked = items[Math.min(clampedIndex, Math.max(0, items.length - 1))] ?? items[0]
+              if (picked) choose(picked.destination)
             }}
             placeholder={t('搜功能、对话、Bot 或任务', 'Find actions, chats, bots or tasks')}
           />
@@ -83,7 +102,9 @@ export function Commands({
               ]}
             >
               <Txt kind="meta">
-                {t('长按底部导航也能打开', 'Long press a navigation tab to open')}
+                {rail > 0
+                  ? t('↑↓ 选择 · ↵ 打开 · Esc 关闭', '↑↓ Navigate · ↵ Open · Esc Close')
+                  : t('长按底部导航也能打开', 'Long press a navigation tab to open')}
               </Txt>
               <View
                 style={{
@@ -121,7 +142,7 @@ export function Commands({
           />
         </Empty>
       )}
-      {list.map(({ destination, title, detail }) => {
+      {list.map(({ destination, title, detail }, idx) => {
         const name = typeof destination === 'string' ? destination : destination.name
         const matchedBot =
           typeof destination === 'object'
@@ -141,6 +162,7 @@ export function Commands({
             key={JSON.stringify(destination)}
             title={title}
             subtitle={detail}
+            selected={showShortcut && idx === clampedIndex}
             leading={matchedBot ? <BotFace bot={matchedBot} size={24} /> : undefined}
             icon={
               matchedBot

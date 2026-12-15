@@ -55,8 +55,10 @@ import {
   styles,
   touch,
   useKit,
+  useLayoutMetrics,
   usePresence,
   usePress,
+  useReadingExtraPad,
   useRotation,
   useScalePress,
 } from './kit'
@@ -402,6 +404,7 @@ const MessageRow = memo(function MessageRow({
   animateEntry: boolean
 }) {
   const { c, t, reduceMotion } = useKit()
+  const { detailWidth } = useLayoutMetrics()
   const { open } = useFlow()
   const [expanded, expand] = useState(false)
   const userToggledRef = useRef(false)
@@ -523,7 +526,14 @@ const MessageRow = memo(function MessageRow({
             </Txt>
           </View>
         )}
-        <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.bubble }]}>
+        <View
+          style={[
+            { gap: 8 },
+            user && bubble,
+            user && detailWidth > 620 && { maxWidth: 540 },
+            user && { backgroundColor: highlight ? c.bg : c.bubble },
+          ]}
+        >
           {hasReasoning && (
             <ThinkingPill
               reasoning={m.reasoning!}
@@ -754,11 +764,12 @@ const Ticket = memo(function Ticket({
   mirrored: boolean
 }) {
   const { c } = useKit()
+  const { detailWidth } = useLayoutMetrics()
   return (
     <StreamEntryMotion animate={!mirrored} fromUser>
       <View style={{ marginHorizontal: 20, paddingTop: 18, gap: 4 }}>
         {!mirrored && !!d.text && (
-          <View style={[bubble, { backgroundColor: c.bubble }]}>
+          <View style={[bubble, detailWidth > 620 && { maxWidth: 540 }, { backgroundColor: c.bubble }]}>
             <Txt selectable>{d.text}</Txt>
           </View>
         )}
@@ -1041,6 +1052,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const { hosts } = useDirectory()
   const flow = useFlow()
   const { width, height, fontScale } = useWindowDimensions()
+  const extraPad = useReadingExtraPad()
   const [viewport, resize] = useState(height)
   const [controlHeight, measureControls] = useState(0)
   const [answered, acknowledge] = useState<string>()
@@ -1347,12 +1359,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         }
       />
       {!!error && (
-        <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+        <View style={{ paddingHorizontal: 20 + extraPad, paddingVertical: 6 }}>
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
         </View>
       )}
       {missed && (
-        <View style={{ paddingHorizontal: 20, paddingBottom: 4 }}>
+        <View style={{ paddingHorizontal: 20 + extraPad, paddingBottom: 4 }}>
           <Button
             label={
               anchor
@@ -1385,7 +1397,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             ref={ref}
             inverted
             style={{ flex: 1, opacity: timeline.settling ? 0 : 1 }}
-            contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end', paddingVertical: 10 }}
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: 'flex-end',
+              paddingVertical: 10,
+              paddingHorizontal: extraPad,
+            }}
             data={messages}
             keyExtractor={(m) => m.id}
             renderItem={item}
@@ -1591,8 +1608,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               pointerEvents="box-none"
               style={{
                 position: 'absolute',
-                left: 16,
-                right: 16,
+                left: 16 + extraPad,
+                right: 16 + extraPad,
                 bottom: 6,
                 zIndex: 20,
               }}
@@ -1601,7 +1618,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             </View>
           )}
         </View>
-        <View onLayout={(event) => measureControls(event.nativeEvent.layout.height)}>
+        <View
+          style={{ paddingHorizontal: extraPad }}
+          onLayout={(event) => measureControls(event.nativeEvent.layout.height)}
+        >
           {relevant.map((p, i) => (
             <Question
               key={forms[i]}

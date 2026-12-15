@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ChartNoAxesColumn, RefreshCw } from 'lucide-react-native'
 import { useIsFocused } from '@react-navigation/native'
 import { mobile, type Host } from '../core'
-import { Empty, Header, IconButton, Row, Segments, SurfaceCard, Txt, styles, useKit } from './kit'
+import { Empty, Header, IconButton, Row, Segments, SurfaceCard, Txt, styles, useKit, useReadingExtraPad } from './kit'
 import { Loading, deviceStatus, freshness, join, machine, stamp, useDirectory, useFlow, useLoad } from './flow'
 
 const ranges = ['today', '7d', '30d'] as const
@@ -13,15 +13,18 @@ export function Usage() {
   const { t } = useKit()
   const { back } = useFlow()
   const [index, select] = useState(0)
+  const extraPad = useReadingExtraPad()
   return (
     <>
       <Header title={t('模型用量', 'Model usage')} onBack={back} />
-      <Segments
-        items={[t('今天', 'Today'), t('近 7 天', '7 days'), t('近 30 天', '30 days')]}
-        index={index}
-        onChange={select}
-      />
-      <ScrollView contentContainerStyle={{ paddingBottom: 28, flexGrow: 1 }}>
+      <View style={{ paddingHorizontal: extraPad }}>
+        <Segments
+          items={[t('今天', 'Today'), t('近 7 天', '7 days'), t('近 30 天', '30 days')]}
+          index={index}
+          onChange={select}
+        />
+      </View>
+      <ScrollView contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad, flexGrow: 1 }}>
         {hosts.length > 0 && (
           <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 2 }}>
             {t(

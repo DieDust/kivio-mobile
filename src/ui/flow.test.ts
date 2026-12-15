@@ -316,12 +316,20 @@ test('synthetic bot turns show the message separately from stored transport inst
 test('safe-area width and large text preserve the reading pane and selected chat across layouts', async () => {
   const { layoutFor, showingChat } = await import('./routes')
   assert.deepEqual(layoutFor(320, 2), { rail: 0, sidebar: 0, wide: false })
-  assert.equal(layoutFor(820, 1).wide, false)
+  assert.equal(layoutFor(760, 1).wide, false)
+  assert.equal(layoutFor(760, 1).rail > 0, true)
+  // Both Android tablets/foldables (>= 800dp) and iPads get split view when reading room allows.
+  assert.equal(layoutFor(800, 1).wide, true)
   assert.equal(layoutFor(820, 1, true).wide, true)
-  for (const width of [320, 600, 780, 820, 840, 900, 1200]) {
+  // First-time setup keeps the full canvas without an empty split sidebar.
+  assert.equal(layoutFor(1194, 1, true, false).wide, false)
+  assert.ok(layoutFor(1366, 1, true).sidebar >= 340)
+  for (const width of [320, 600, 760, 780, 800, 820, 840, 900, 1194, 1366]) {
     for (const scale of [1, 1.3, 2]) {
-      const { wide, rail, sidebar } = layoutFor(width, scale)
-      if (wide) assert.ok(width - rail - sidebar >= 420 && sidebar >= 300 && sidebar <= 360)
+      for (const pad of [false, true]) {
+        const { wide, rail, sidebar } = layoutFor(width, scale, pad)
+        if (wide) assert.ok(width - rail - sidebar >= 420 && sidebar >= 300 && sidebar <= 360)
+      }
     }
   }
   const chat = { name: 'chat', hostId: 'K', conversationId: 'T' } as const

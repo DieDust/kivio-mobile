@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, Platform, View, type FlatListProps } from 'react-native'
-import { useKit, useTabReselect } from './kit'
+import { useKit, useLayoutMetrics, useTabReselect } from './kit'
 
 type Anchor = { key: string; inset: number }
 type Props<T> = FlatListProps<T> & {
@@ -34,6 +34,7 @@ function Window<T>({
   ...props
 }: Props<T> & { anchors: Map<number, Anchor> }) {
   const { reduceMotion } = useKit()
+  const { rail } = useLayoutMetrics()
   const list = useRef<FlatList<T>>(null)
   useTabReselect(reselectTab || '', () => {
     if (!reselectTab) return
@@ -101,7 +102,7 @@ function Window<T>({
       automaticallyAdjustKeyboardInsets={false}
       contentContainerStyle={[
         {
-          paddingBottom: 96,
+          paddingBottom: rail ? 24 : 96,
           flexGrow: 1,
           justifyContent: !props.data.length && !props.ListHeaderComponent ? 'center' : undefined,
         },

@@ -45,6 +45,7 @@ import {
   styles,
   touch,
   useKit,
+  useLayoutMetrics,
   usePress,
   useTabReselect,
   type Translate,
@@ -758,6 +759,7 @@ export function Home() {
   const flow = useFlow()
   const refresh = useRefresh()
   const { fontScale, width } = useWindowDimensions()
+  const { rail } = useLayoutMetrics()
   const pane = useContext(ListPaneWidth) ?? width
   const setup = setupOnly(state.hosts)
   const compact = pane / fontScale < 310
@@ -894,7 +896,7 @@ export function Home() {
                   onPress={() => setHostSheet(true)}
                 />
               )}
-              {!compact && !!state.hosts.length && (
+              {!compact && !rail && !!state.hosts.length && (
                 <FilterPill
                   icon={Folder}
                   chevron={false}
@@ -929,7 +931,7 @@ export function Home() {
       )}
       <ScrollView
         ref={list}
-        contentContainerStyle={{ paddingBottom: 96, flexGrow: 1 }}
+        contentContainerStyle={{ paddingBottom: rail ? 24 : 96, flexGrow: 1 }}
         refreshControl={refresh}
         directionalLockEnabled
         scrollEventThrottle={80}

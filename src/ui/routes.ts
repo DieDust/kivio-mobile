@@ -115,11 +115,13 @@ export function itemAnswers(asks: import('../core/types').BotItemAsk[], answers:
 }
 
 export function layoutFor(width: number, fontScale: number, pad = false, paired = true) {
-  const rail = width >= 600 ? (fontScale > 1.3 ? 104 : 84) : 0
+  const rail = width >= 600 ? (fontScale > 1.3 ? 96 : 78) : 0
   // Keep the rail on large displays, but leave the whole area for first-time setup.
   const available = paired ? width - rail - 420 : 0
+  const sidebarMax =
+    width >= 1180 ? (fontScale > 1.3 ? 360 : 348) : fontScale > 1.3 ? 360 : 320
   const sidebar =
-    available >= 300 && (pad || width >= 840) ? Math.min(available, fontScale > 1.3 ? 360 : 324) : 0
+    available >= 300 && (pad || width >= 800) ? Math.min(available, sidebarMax) : 0
   return { rail, sidebar, wide: sidebar > 0 }
 }
 

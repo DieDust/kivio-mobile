@@ -49,6 +49,7 @@ import {
   touch,
   useKit,
   usePress,
+  useReadingExtraPad,
   useScalePress,
   useTabReselect,
   type Translate,
@@ -887,6 +888,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       (x.conversationId &&
         (x.conversationId === bot.homeConversationId || threads.some((y) => y.id === x.conversationId))),
   )
+  const extraPad = useReadingExtraPad()
   return (
     <>
       <Header
@@ -897,7 +899,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       />
       <FlatList
         data={threads}
-        contentContainerStyle={{ paddingBottom: 28 }}
+        contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad }}
         keyExtractor={(x) => x.id}
         renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} />}
         refreshControl={
@@ -1225,6 +1227,7 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
   const name = h.bots.find((bot) => bot.id === botId)?.name
   const [comment, set] = useState('')
   const { run, busy } = useAction()
+  const extraPad = useReadingExtraPad()
   return (
     <>
       <Header
@@ -1235,7 +1238,7 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
       />
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.pad}
+        contentContainerStyle={[styles.pad, { paddingHorizontal: 20 + extraPad }]}
         refreshControl={
           <RefreshControl
             colors={[c.accent]}
