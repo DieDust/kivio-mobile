@@ -36,7 +36,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native'
 import { BotGlyph as BotIcon } from './glyphs'
-import { mobile, type Bot, type Delivery, type Host, type Message, type Subagent } from '../core'
+import { mobile, type Bot, type Delivery, type Host, type Message, type Pending, type Subagent } from '../core'
 import { canUseDock, workspaceAccess } from '../development/diff'
 import { stage } from '../stage'
 import {
@@ -71,6 +71,7 @@ import {
   stamp,
   useAction,
   useDirectory,
+  useElapsed,
   useFlow,
   useLoad,
   type Page,
@@ -88,6 +89,24 @@ import { segmentUserMessageTokens } from './composerTokens'
 import { draftText } from './draft'
 import { conversationTickets } from './composition'
 import { BotFace, resolveBotColor } from './home'
+import {
+  StreamPacer,
+  deriveTurnActivity,
+  friendlyToolLabel,
+  isToolActive,
+  shouldLoadOlderHistory,
+} from './streamMotion'
+import {
+  ActiveToolCard,
+  ChatSkeleton,
+  LiveTurnIndicator,
+  OlderHistorySkeleton,
+  ShimmerLabel,
+  StreamEntryMotion,
+  ThinkingOrb,
+  TopSyncBar,
+  useMotionActive,
+} from './chatLoading'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
 
@@ -258,196 +277,336 @@ const bubble = {
   paddingVertical: 10,
 } as const
 
+/**
+ * Smoothly paces live streaming assistant deltas using StreamPacer while
+ * keeping historical (non-streaming) messages completely zero-overhead.
+ */
+function usePacedText(content: string, streaming: boolean): string {
+  const active = useMotionActive(streaming)
+  const pacerRef = useRef<StreamPacer | null>(null)
+  const targetRef = useRef(content)
+  targetRef.current = content
+  const [shown, setShown] = useState(content)
+  const shownRef = useRef(shown)
+  shownRef.current = shown
+
+  useEffect(() => {
+    if (!streaming || !active) {
+      pacerRef.current?.flush(content)
+      pacerRef.current = null
+      if (shownRef.current !== content) setShown(content)
+      return
+    }
+    if (!pacerRef.current) {
+      // If opening a thread already mid-stream, start from the already-present buffer
+      // so we only pace newly arriving chunks instead of replaying old text.
+      pacerRef.current = new StreamPacer(content.length)
+      if (shownRef.current !== content) setShown(content)
+      return
+    }
+    if (content.length < shownRef.current.length) {
+      const snapped = pacerRef.current.flush(content)
+      setShown(snapped)
+      return
+    }
+    if (pacerRef.current.caughtUp(content)) {
+      if (shownRef.current !== content) setShown(content)
+      return
+    }
+    let rafId = 0
+    let lastTick = Date.now()
+    let lastEmit = 0
+
+    const step = () => {
+      const pacer = pacerRef.current
+      if (!pacer) return
+      const now = Date.now()
+      const target = targetRef.current
+      if (now - lastEmit >= 30 || pacer.caughtUp(target)) {
+        const dt = Math.max(0.008, (now - lastTick) / 1000)
+        lastTick = now
+        lastEmit = now
+        const next = pacer.advance(target, dt)
+        if (shownRef.current !== next) {
+          shownRef.current = next
+          setShown(next)
+        }
+      }
+      if (!pacer.caughtUp(targetRef.current)) {
+        rafId = requestAnimationFrame(step)
+      }
+    }
+    rafId = requestAnimationFrame(step)
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [content, streaming, active])
+
+  return streaming && active ? shown : content
+}
+
 const MessageRow = memo(function MessageRow({
   m,
   highlight,
   hostId,
   id,
   bot,
+  botInk,
   isBot,
   receipt,
   showProgress,
   gap,
+  animateEntry,
 }: {
   m: Message
   highlight: boolean
   hostId: string
   id: string
   bot?: Bot
+  botInk?: string
   isBot: boolean
   receipt?: Delivery
   showProgress: boolean
   gap: number
+  animateEntry: boolean
 }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const { open } = useFlow()
   const [expanded, expand] = useState(false)
+  const userToggledRef = useRef(false)
+  const wasStreamingRef = useRef(!!m.streaming)
   const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
+  const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
   const user = m.role === 'user'
+  const pacedContent = usePacedText(m.content, !user && !!m.streaming)
   const event = useMemo(
     () => (isBot && user ? botTurn(m.content, t) : undefined),
     [m.content, isBot, user, t],
   )
 
+  // Smoothly auto-collapse tool details once a live streaming turn finishes
+  // (unless the user explicitly tapped to inspect them).
+  useEffect(() => {
+    const prev = wasStreamingRef.current
+    wasStreamingRef.current = !!m.streaming
+    if (prev && !m.streaming && !userToggledRef.current) {
+      animateLayout(reduceMotion)
+      expand(false)
+    }
+  }, [m.streaming, reduceMotion])
+
+  const toggleTools = useCallback(() => {
+    userToggledRef.current = true
+    expand((v) => !v)
+  }, [])
+
   if (event)
     return (
+      <StreamEntryMotion animate={animateEntry} fromUser>
+        <View
+          style={{
+            paddingHorizontal: 20,
+            paddingTop: gap,
+            gap: 6,
+            backgroundColor: highlight ? c.soft : undefined,
+          }}
+        >
+          <TurnFold
+            icon={BotIcon}
+            title={event.title}
+            expanded={expanded}
+            toggle={() => expand(!expanded)}
+          />
+          {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
+          {expanded && (
+            <Txt kind="meta" selectable>
+              {m.content}
+            </Txt>
+          )}
+          {receipt && <Receipt d={receipt} />}
+        </View>
+      </StreamEntryMotion>
+    )
+
+  const latestActiveTool = activeTools.at(-1)
+  const activeToolInfo = latestActiveTool ? friendlyToolLabel(latestActiveTool.name, t) : undefined
+  const activeToolTitle = activeToolInfo
+    ? activeTools.length > 1
+      ? t(
+          `${activeToolInfo.zhVerb} 等 ${activeTools.length} 项`,
+          `${activeToolInfo.enVerb} (+${activeTools.length - 1})`,
+        )
+      : t(activeToolInfo.zhVerb, activeToolInfo.enVerb)
+    : undefined
+  const totalTools = m.tools?.length ?? 0
+  const finishedTools = Math.max(0, totalTools - activeTools.length)
+  const activeToolCountText = totalTools > 1 ? `${Math.min(totalTools, finishedTools + 1)}/${totalTools}` : undefined
+  const activeToolDetail = latestActiveTool
+    ? latestActiveTool.arguments?.trim() || (activeToolInfo?.known ? latestActiveTool.name : undefined)
+    : undefined
+  const waitingForFirstToken = !user && !!m.streaming && !pacedContent && totalTools === 0
+  const waitingAfterTools = !user && !!m.streaming && !pacedContent && totalTools > 0 && activeTools.length === 0
+
+  return (
+    <StreamEntryMotion animate={animateEntry} fromUser={user}>
       <View
         style={{
           paddingHorizontal: 20,
           paddingTop: gap,
-          gap: 6,
           backgroundColor: highlight ? c.soft : undefined,
         }}
       >
-        <TurnFold
-          icon={BotIcon}
-          title={event.title}
-          expanded={expanded}
-          toggle={() => expand(!expanded)}
-        />
-        {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
-        {expanded && (
-          <Txt kind="meta" selectable>
-            {m.content}
-          </Txt>
-        )}
-        {receipt && <Receipt d={receipt} />}
-      </View>
-    )
-
-  return (
-    <View
-      style={{
-        paddingHorizontal: 20,
-        paddingTop: gap,
-        backgroundColor: highlight ? c.soft : undefined,
-      }}
-    >
-      {/* Naked Momo colleague marker on Bot assistant replies */}
-      {!user && bot && gap >= 16 && (
-        <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
-          <BotFace bot={bot} size={22} />
-          <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
-            {bot.name}
-          </Txt>
-        </View>
-      )}
-      <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.bubble }]}>
-        {!!m.tools?.length && (
-          <>
-            <TurnFold
-              icon={Wrench}
-              warning={steps.failures > 0}
-              title={toolLabel(m.tools.length, steps, t)}
-              expanded={expanded}
-              toggle={() => expand(!expanded)}
-            />
-            {expanded &&
-              m.tools.map((tool, index) => (
-                <View
-                  key={tool.id}
-                  style={{
-                    backgroundColor: c.surface,
-                    gap: 8,
-                    padding: 12,
-                    borderRadius: 14,
-                    borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                  }}
-                >
-                  <View style={[styles.wrap, { justifyContent: 'space-between' }]}>
-                    <Txt kind="mono" selectable style={{ flexShrink: 1, fontWeight: '600', color: c.text }}>
-                      {index + 1}. {tool.name}
-                    </Txt>
-                    <RunStatus value={tool.status} />
-                  </View>
-                  {!!tool.arguments && (
-                    <Txt kind="mono" selectable style={{ color: c.secondary }}>
-                      {tool.arguments}
-                    </Txt>
-                  )}
-                  {!!tool.output && (
-                    <>
-                      <View
-                        style={[
-                          styles.row,
-                          {
-                            borderTopColor: c.border,
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            paddingTop: 4,
-                          },
-                        ]}
-                      >
-                        <Txt kind="meta" style={{ flex: 1 }}>
-                          {join(t('输出摘要', 'Output excerpt'), stamp(m.createdAt, true))}
-                        </Txt>
-                        <CopyFeedbackButton text={tool.output!} label={t('复制输出', 'Copy output')} />
-                      </View>
-                      <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
-                        <Txt selectable kind="mono">
-                          {tool.output}
-                        </Txt>
-                      </ScrollView>
-                    </>
-                  )}
-                  {!!tool.error && (
-                    <Txt selectable style={{ color: c.danger }}>
-                      {tool.error}
-                    </Txt>
-                  )}
-                </View>
-              ))}
-          </>
-        )}
-        {!!m.content &&
-          (user ? (
-            <UserMessageBody
-              content={m.content}
-              onOpenFiles={
-                stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
-              }
-            />
-          ) : (
-            <Reply body={m.content} />
-          ))}
-        {m.attachments?.map((f, i) => (
-          <View key={i} style={styles.row}>
-            <Paperclip size={15} strokeWidth={1.75} color={c.muted} />
-            <Txt kind="meta" selectable style={{ flexShrink: 1 }}>
-              {f.name}
+        {/* Naked Momo colleague marker on Bot assistant replies */}
+        {!user && bot && gap >= 16 && (
+          <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
+            <BotFace bot={bot} size={22} />
+            <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+              {bot.name}
             </Txt>
           </View>
-        ))}
-        {m.error && (
-          <Txt selectable style={{ color: c.danger }}>
-            {m.error}
-          </Txt>
         )}
-        {stage >= 2 && !!m.diffId && (
-          <DeliverableDiffCard
-            onPress={() => open({ name: 'tools', id, hostId, initial: 'diff', diffId: m.diffId })}
-          />
+        <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.bubble }]}>
+          {!!m.tools?.length && (
+            <>
+              {m.streaming && activeToolTitle ? (
+                <ActiveToolCard
+                  label={activeToolTitle}
+                  detail={activeToolDetail}
+                  countText={activeToolCountText}
+                  expanded={expanded}
+                  toggle={toggleTools}
+                />
+              ) : (
+                <TurnFold
+                  icon={Wrench}
+                  warning={steps.failures > 0}
+                  title={toolLabel(m.tools.length, steps, t)}
+                  expanded={expanded}
+                  toggle={toggleTools}
+                />
+              )}
+              {expanded &&
+                m.tools.map((tool, index) => (
+                  <View
+                    key={tool.id}
+                    style={{
+                      backgroundColor: c.surface,
+                      gap: 8,
+                      padding: 12,
+                      borderRadius: 14,
+                      borderCurve: 'continuous',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: isToolActive(tool) ? c.softLine : c.border,
+                    }}
+                  >
+                    <View style={[styles.wrap, { justifyContent: 'space-between' }]}>
+                      <Txt kind="mono" selectable style={{ flexShrink: 1, fontWeight: '600', color: c.text }}>
+                        {index + 1}. {tool.name}
+                      </Txt>
+                      <RunStatus value={tool.status} />
+                    </View>
+                    {!!tool.arguments && (
+                      <Txt kind="mono" selectable style={{ color: c.secondary }}>
+                        {tool.arguments}
+                      </Txt>
+                    )}
+                    {!!tool.output && (
+                      <>
+                        <View
+                          style={[
+                            styles.row,
+                            {
+                              borderTopColor: c.border,
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              paddingTop: 4,
+                            },
+                          ]}
+                        >
+                          <Txt kind="meta" style={{ flex: 1 }}>
+                            {join(t('输出摘要', 'Output excerpt'), stamp(m.createdAt, true))}
+                          </Txt>
+                          <CopyFeedbackButton text={tool.output!} label={t('复制输出', 'Copy output')} />
+                        </View>
+                        <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
+                          <Txt selectable kind="mono">
+                            {tool.output}
+                          </Txt>
+                        </ScrollView>
+                      </>
+                    )}
+                    {!!tool.error && (
+                      <Txt selectable style={{ color: c.danger }}>
+                        {tool.error}
+                      </Txt>
+                    )}
+                  </View>
+                ))}
+            </>
+          )}
+          {waitingForFirstToken && (
+            <LiveTurnIndicator
+              label={t('正在思考', 'Thinking')}
+              since={m.createdAt}
+              color={botInk ?? c.accent}
+            />
+          )}
+          {waitingAfterTools && (
+            <LiveTurnIndicator
+              label={t('正在整理回复', 'Composing reply')}
+              since={m.createdAt}
+              color={botInk ?? c.accent}
+              compact
+            />
+          )}
+          {!!pacedContent &&
+            (user ? (
+              <UserMessageBody
+                content={m.content}
+                onOpenFiles={
+                  stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
+                }
+              />
+            ) : (
+              <Reply body={pacedContent} streaming={!!m.streaming} />
+            ))}
+          {m.attachments?.map((f, i) => (
+            <View key={i} style={styles.row}>
+              <Paperclip size={15} strokeWidth={1.75} color={c.muted} />
+              <Txt kind="meta" selectable style={{ flexShrink: 1 }}>
+                {f.name}
+              </Txt>
+            </View>
+          ))}
+          {m.error && (
+            <Txt selectable style={{ color: c.danger }}>
+              {m.error}
+            </Txt>
+          )}
+          {stage >= 2 && !!m.diffId && (
+            <DeliverableDiffCard
+              onPress={() => open({ name: 'tools', id, hostId, initial: 'diff', diffId: m.diffId })}
+            />
+          )}
+        </View>
+        {receipt && (
+          <View style={{ paddingTop: 4 }}>
+            <Receipt d={receipt} />
+          </View>
+        )}
+        {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
+          <View style={[styles.row, { gap: 2, paddingTop: 3 }]}>
+            {m.streaming ? (
+              <RunStatus value="Working" since={m.createdAt} />
+            ) : (
+              <Txt kind="meta">{stamp(m.createdAt)}</Txt>
+            )}
+            {!m.streaming && !!m.content && (
+              <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
+            )}
+          </View>
         )}
       </View>
-      {receipt && (
-        <View style={{ paddingTop: 4 }}>
-          <Receipt d={receipt} />
-        </View>
-      )}
-      {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
-        <View style={[styles.row, { gap: 2, paddingTop: 3 }]}>
-          {m.streaming ? (
-            <RunStatus value="Working" since={m.createdAt} />
-          ) : (
-            <Txt kind="meta">{stamp(m.createdAt)}</Txt>
-          )}
-          {!m.streaming && !!m.content && (
-            <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
-          )}
-        </View>
-      )}
-    </View>
+    </StreamEntryMotion>
   )
 })
 
@@ -543,7 +702,8 @@ function useTurnControls(
   id: string,
   runId: string | undefined,
   since: number | undefined,
-  waiting: boolean,
+  messages: Message[],
+  pending: Pending[],
   hasDraftContent: boolean,
   details: () => void,
 ) {
@@ -568,8 +728,24 @@ function useTurnControls(
     })
   }, [runId, canStop, run, h.key, id, notice, t])
   const stopPress = usePress(triggerStop)
+  const activity = useMemo(
+    () => deriveTurnActivity({ runId, messages, pending, stopping, t }),
+    [runId, messages, pending, stopping, t],
+  )
+  const isWaiting = activity.phase === 'approval' || activity.phase === 'question'
+  const isLive = Boolean(runId) && !isWaiting && activity.phase !== 'idle'
+  const elapsed = useElapsed(since, isLive)
 
-  if (!runId) return {}
+  if (!runId) return { activity }
+
+  const phaseColor =
+    activity.phase === 'stopping'
+      ? c.danger
+      : isWaiting
+        ? c.warning
+        : activity.phase === 'tool'
+          ? c.sky
+          : c.accent
 
   function inlineStopButton(submitting = false) {
     const disabled = !canStop || submitting
@@ -605,6 +781,7 @@ function useTurnControls(
   }
 
   return {
+    activity,
     stopping,
     canStop,
     triggerStop,
@@ -618,10 +795,7 @@ function useTurnControls(
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={join(
-            waiting ? t('等待中', 'Waiting') : t('工作中', 'Working'),
-            t('查看本轮详情', 'View turn details'),
-          )}
+          accessibilityLabel={join(activity.label || t('工作中', 'Working'), t('查看本轮详情', 'View turn details'))}
           {...press}
           style={({ pressed }) => [
             styles.row,
@@ -634,12 +808,34 @@ function useTurnControls(
               borderCurve: 'continuous',
               backgroundColor: pressed ? c.hover : c.surface,
               borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-              gap: 5,
+              borderColor: activity.phase === 'tool' ? c.softLine : c.border,
+              gap: 6,
             },
           ]}
         >
-          <RunStatus value={waiting ? 'Waiting' : 'Working'} since={waiting ? undefined : since} showLabel />
+          {isWaiting ? (
+            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: phaseColor }} />
+          ) : (
+            <ThinkingOrb size={14} color={phaseColor} />
+          )}
+          {isLive && activity.phase !== 'stopping' ? (
+            <ShimmerLabel
+              text={activity.label}
+              fontSize={12.5}
+              lineHeight={17}
+              color={c.secondary}
+              highlightColor={c.text}
+            />
+          ) : (
+            <Txt kind="meta" numberOfLines={1} style={{ fontWeight: '500', color: phaseColor, flexShrink: 1 }}>
+              {activity.label}
+            </Txt>
+          )}
+          {isLive && !!elapsed && (
+            <Txt kind="meta" style={{ color: c.muted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
+              {elapsed}
+            </Txt>
+          )}
           <ChevronRight size={13} strokeWidth={1.85} color={c.muted} />
           {h.status === 'online' && !h.canStop && (
             <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -773,11 +969,49 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   )
   const anchor = page.messageId
   const [error, fail] = useState('')
+  const [olderError, setOlderError] = useState('')
   const [loading, load] = useState(true)
   const [menu, show] = useState(false)
   const readSeq = useRef(0)
-  const { busy, run } = useAction()
+  const contentHeightRef = useRef(0)
+  const older = useAction()
+  const scope = useMemo(() => JSON.stringify([h.key, h.environmentId, id]), [h.key, h.environmentId, id])
   const messages = useMemo(() => chat?.messages.slice().reverse() || [], [chat?.messages])
+  const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Set<string> }>({
+    scope,
+    seeded: false,
+    ids: new Set(),
+    live: new Set(),
+  })
+  if (knownIdsRef.current.scope !== scope) {
+    knownIdsRef.current = { scope, seeded: false, ids: new Set(), live: new Set() }
+  }
+  useEffect(() => {
+    setOlderError('')
+    contentHeightRef.current = 0
+  }, [scope])
+  // Seed initial loaded messages so cold-open never plays entry motion, while
+  // newly sent user turns and newly arrived streaming replies animate smoothly.
+  if (!knownIdsRef.current.seeded && !loading && !!chat) {
+    knownIdsRef.current.seeded = true
+    for (const m of messages) knownIdsRef.current.ids.add(m.id)
+  } else if (knownIdsRef.current.seeded) {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i]!
+      if (!knownIdsRef.current.ids.has(m.id)) {
+        knownIdsRef.current.ids.add(m.id)
+        if (i <= 1) knownIdsRef.current.live.add(m.id)
+      }
+    }
+  }
+  const loadOlder = useCallback(() => {
+    if (!chat?.hasMore || older.busy || h.status !== 'online') return
+    setOlderError('')
+    void older.run(
+      () => mobile.older(h.key, id),
+      (msg) => setOlderError(msg),
+    )
+  }, [chat?.hasMore, older, h.status, h.key, id])
   const focused = useIsFocused()
   const finished = useMemo(() => messages.find((m) => m.role === 'assistant' && !m.streaming)?.id, [messages])
   const lastReply = useRef<{ id?: string } | undefined>(undefined)
@@ -798,7 +1032,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const forms = useMemo(() => relevant.map((p, i) => formKey(keys[i], p)), [keys, relevant])
   const timeline = useTimeline(
     messages,
-    JSON.stringify([h.key, h.environmentId, id]),
+    scope,
     requestVisible ? undefined : anchor,
     !anchor && !page.fromEvent && !page.notificationId && !page.interactionId && !pending.length,
     loading,
@@ -852,7 +1086,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     id,
     chat?.runId,
     thread?.updatedAt || chat?.updatedAt,
-    !!pending.length,
+    messages,
+    pending,
     hasDraftContent,
     () => show(true),
   )
@@ -923,14 +1158,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         gap={messageGap(m.role, messages[index + 1]?.role)}
         id={id}
         bot={bot}
+        botInk={tint?.ink}
         isBot={!!botId}
         hostId={h.key}
         highlight={highlight && anchor === m.id}
         receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
         showProgress={!!m.streaming && !chat?.runId}
+        animateEntry={knownIdsRef.current.live.has(m.id)}
       />
     ),
-    [id, h.key, anchor, highlight, bot, botId, accepted, chat?.runId, messages],
+    [id, h.key, anchor, highlight, bot, tint?.ink, botId, accepted, chat?.runId, messages],
   )
   return (
     <>
@@ -947,6 +1184,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           </>
         }
       />
+      <TopSyncBar visible={loading && !!chat} />
       {!!error && (
         <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
@@ -1017,9 +1255,24 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
             contentInsetAdjustmentBehavior="never"
             automaticallyAdjustKeyboardInsets={false}
-            onScroll={({ nativeEvent }) =>
+            onContentSizeChange={(_, nextHeight) => {
+              contentHeightRef.current = nextHeight
+            }}
+            onScroll={({ nativeEvent }) => {
               timeline.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
-            }
+              if (
+                shouldLoadOlderHistory({
+                  offset: nativeEvent.contentOffset.y,
+                  contentHeight: contentHeightRef.current || nativeEvent.contentSize.height,
+                  viewportHeight: nativeEvent.layoutMeasurement.height,
+                  hasMore: !!chat?.hasMore,
+                  loading: older.busy || loading || !!olderError,
+                  online: h.status === 'online',
+                })
+              ) {
+                loadOlder()
+              }
+            }}
             scrollEventThrottle={64}
             ListFooterComponent={
               <>
@@ -1028,14 +1281,18 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     {chat.warning}
                   </Txt>
                 )}
-                {chat?.hasMore && (
+                {older.busy && <OlderHistorySkeleton />}
+                {!older.busy && chat?.hasMore && (
                   <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
                     <Button
-                      label={t('查看更早的消息', 'Load older messages')}
-                      variant="plain"
-                      busy={busy}
+                      label={
+                        olderError
+                          ? olderError + ' · ' + t('重试', 'Retry')
+                          : t('查看更早的消息', 'Load older messages')
+                      }
+                      variant={olderError ? 'secondary' : 'plain'}
                       disabled={h.status !== 'online'}
-                      onPress={() => run(() => mobile.older(h.key, id))}
+                      onPress={loadOlder}
                     />
                   </View>
                 )}
@@ -1043,7 +1300,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }
             ListHeaderComponent={
               <>
-                {loading && !chat && <DelayedSpinner style={{ padding: 24 }} color={c.accent} />}
+                {loading && !chat && <ChatSkeleton />}
+                {turn.activity.needsHeaderIndicator && (
+                  <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
+                    <LiveTurnIndicator
+                      label={turn.activity.label}
+                      since={thread?.updatedAt || chat?.updatedAt}
+                      color={tint?.ink ?? c.accent}
+                    />
+                  </View>
+                )}
                 {!loading && !chat && h.status === 'offline' && !pending.length && (
                   <Empty
                     icon={MessageCircle}
@@ -1200,7 +1466,19 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               {!!chat?.runId && (
                 <View style={[styles.row, { justifyContent: 'space-between', paddingTop: 4 }]}>
                   <Txt kind="meta">{t('当前状态', 'Current status')}</Txt>
-                  <RunStatus value="Working" since={thread?.updatedAt || chat?.updatedAt} />
+                  {turn.activity.phase !== 'idle' && turn.activity.phase !== 'approval' && turn.activity.phase !== 'question' ? (
+                    <LiveTurnIndicator
+                      label={turn.activity.label}
+                      since={thread?.updatedAt || chat?.updatedAt}
+                      color={turn.activity.phase === 'tool' ? c.sky : c.accent}
+                      compact
+                    />
+                  ) : (
+                    <RunStatus
+                      value={pending.length ? 'Waiting' : 'Working'}
+                      since={pending.length ? undefined : thread?.updatedAt || chat?.updatedAt}
+                    />
+                  )}
                 </View>
               )}
               {!!chat?.cwd && (

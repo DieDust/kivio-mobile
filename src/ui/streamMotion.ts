@@ -1,0 +1,340 @@
+import type { Message, Pending } from '../core/types'
+
+export type Translate = (zh: string, en: string) => string
+export type MessageTool = NonNullable<Message['tools']>[number]
+
+/**
+ * Slice a UTF-16 string without splitting a surrogate pair (emoji / CJK Ext B).
+ */
+export function safeTextPrefix(text: string, count: number): string {
+  if (count <= 0 || !text) return ''
+  if (count >= text.length) return text
+  let end = Math.floor(count)
+  if (end <= 0) return ''
+  const prev = text.charCodeAt(end - 1)
+  if (prev >= 0xd800 && prev <= 0xdbff) {
+    end -= 1
+  }
+  return text.slice(0, end)
+}
+
+export interface StreamPacerOptions {
+  /** Maximum visual lag behind the latest arrived buffer (seconds). */
+  maxLagSeconds?: number
+  /** Minimum reveal cadence so short bursts feel alive (chars/sec). */
+  minCharsPerSecond?: number
+  /** Time constant for exponential arrival-rate smoothing (seconds). */
+  rateTauSeconds?: number
+}
+
+/**
+ * Smooths jerky token/chunk bursts into an even, human-readable typing stream.
+ * Inspired by dsh-Go's StreamPacer: adapts reveal speed to smoothed arrival rate
+ * while guaranteeing visual lag never exceeds maxLagSeconds.
+ */
+export class StreamPacer {
+  private readonly maxLagSeconds: number
+  private readonly minCharsPerSecond: number
+  private readonly rateTauSeconds: number
+  private displayed: number
+  private lastTargetLen: number
+  private arrivalRate = 0
+
+  constructor(initialLength = 0, options: StreamPacerOptions = {}) {
+    this.maxLagSeconds = options.maxLagSeconds ?? 0.35
+    this.minCharsPerSecond = options.minCharsPerSecond ?? 40
+    this.rateTauSeconds = options.rateTauSeconds ?? 0.8
+    const init = Math.max(0, Math.floor(initialLength))
+    this.displayed = init
+    this.lastTargetLen = init
+  }
+
+  advance(target: string, dtSeconds: number): string {
+    const len = target.length
+    if (len === 0) {
+      this.displayed = 0
+      this.lastTargetLen = 0
+      this.arrivalRate = 0
+      return ''
+    }
+    // Text was replaced or shortened (e.g. text_segment_replaced) — snap immediately.
+    if (len < this.displayed) {
+      this.displayed = len
+      this.lastTargetLen = len
+      return target
+    }
+
+    const dt = Math.max(0.001, Math.min(dtSeconds, 0.25))
+    const arrived = Math.max(0, len - this.lastTargetLen)
+    this.lastTargetLen = len
+
+    const alpha = 1 - Math.exp(-dt / this.rateTauSeconds)
+    const instantRate = arrived / dt
+    this.arrivalRate = this.arrivalRate + (instantRate - this.arrivalRate) * alpha
+
+    const backlog = len - this.displayed
+    if (backlog <= 0) return target
+
+    const rate = Math.max(this.minCharsPerSecond, this.arrivalRate, backlog / this.maxLagSeconds)
+    this.displayed = Math.min(len, this.displayed + rate * dt)
+    if (len - this.displayed < 1) {
+      this.displayed = len
+    }
+    return safeTextPrefix(target, Math.floor(this.displayed))
+  }
+
+  flush(target: string): string {
+    this.displayed = target.length
+    this.lastTargetLen = target.length
+    return target
+  }
+
+  caughtUp(target: string): boolean {
+    return this.displayed >= target.length
+  }
+
+  reset(initialLength = 0): void {
+    const init = Math.max(0, Math.floor(initialLength))
+    this.displayed = init
+    this.lastTargetLen = init
+    this.arrivalRate = 0
+  }
+}
+
+// T3 Code Mobile discrete shimmer cadence: 12 steps across 1350ms sweep + 1450ms pause.
+export const SHIMMER_SWEEP_MS = 1350
+export const SHIMMER_PAUSE_MS = 1450
+export const SHIMMER_STEPS = 12
+export const SHIMMER_CYCLE_MS = SHIMMER_SWEEP_MS + SHIMMER_PAUSE_MS
+
+/**
+ * Returns a discrete progress value in [0, 1] during the shimmer sweep,
+ * or -1 during the rest pause.
+ */
+export function shimmerProgressAt(elapsedMs: number): number {
+  const mod = ((elapsedMs % SHIMMER_CYCLE_MS) + SHIMMER_CYCLE_MS) % SHIMMER_CYCLE_MS
+  if (mod >= SHIMMER_SWEEP_MS) return -1
+  const step = Math.floor((mod / SHIMMER_SWEEP_MS) * SHIMMER_STEPS)
+  return Math.min(1, step / Math.max(1, SHIMMER_STEPS - 1))
+}
+
+const ACTIVE_TOOL_STATUS = /^(running|pending|queued|in_progress|calling|executing|started|working)$/i
+
+export function isToolActive(tool: MessageTool): boolean {
+  if (tool.error) return false
+  return ACTIVE_TOOL_STATUS.test(tool.status.trim())
+}
+
+function cleanRawToolName(rawName: string): string {
+  const trimmed = rawName.trim()
+  if (!trimmed) return 'tool'
+  // Strip common MCP prefixes like mcp__server__action or server:action
+  const stripped = trimmed.replace(/^mcp__[^_]+__/i, '').replace(/^[^/:]+[/:]/, '')
+  const normalized = (stripped || trimmed).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const chars = Array.from(normalized)
+  return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
+}
+
+/**
+ * Maps raw agent/MCP tool names to concise bilingual action labels.
+ */
+export function friendlyToolLabel(
+  rawName: string,
+  t: Translate,
+): { zhVerb: string; enVerb: string; noun: string; known: boolean } {
+  const lower = rawName.trim().toLowerCase()
+  const leaf = lower.replace(/^mcp__[^_]+__/, '').replace(/^[^/:]+[/:]/, '')
+
+  if (/^(read_file|view_file|read|cat|open_file|get_file|view_file_outline|view_code_item)$/.test(leaf)) {
+    return { zhVerb: '正在读取文件', enVerb: 'Reading file', noun: t('读取文件', 'Read file'), known: true }
+  }
+  if (
+    /^(edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|patch_file|apply_patch|edit|write|create_file|str_replace)$/.test(
+      leaf,
+    )
+  ) {
+    return { zhVerb: '正在编辑文件', enVerb: 'Editing file', noun: t('编辑文件', 'Edit file'), known: true }
+  }
+  if (/^(run_command|bash|shell|exec|execute|terminal|run_shell|command_status)$/.test(leaf)) {
+    return { zhVerb: '正在执行命令', enVerb: 'Running command', noun: t('执行命令', 'Run command'), known: true }
+  }
+  if (/^(grep_search|grep|rg|ripgrep|find_by_name|glob|search_files|search_code|code_search)$/.test(leaf)) {
+    return { zhVerb: '正在搜索代码', enVerb: 'Searching code', noun: t('搜索代码', 'Search code'), known: true }
+  }
+  if (/^(list_dir|list_files|ls|tree|dir)$/.test(leaf)) {
+    return { zhVerb: '正在查看目录', enVerb: 'Listing files', noun: t('查看目录', 'List files'), known: true }
+  }
+  if (/^(search_web|web_search|read_url_content|web_fetch|fetch_url|tavily_search|tavily_extract)$/.test(leaf)) {
+    return { zhVerb: '正在检索网页', enVerb: 'Searching web', noun: t('检索网页', 'Web search'), known: true }
+  }
+  if (/^(ask_user|ask_question|request_user_input)$/.test(leaf)) {
+    return { zhVerb: '正在等待回答', enVerb: 'Waiting for answer', noun: t('询问用户', 'Ask user'), known: true }
+  }
+  if (/^(invoke_subagent|subagent|delegate|task|spawn_agent)$/.test(leaf)) {
+    return { zhVerb: '正在委派子任务', enVerb: 'Delegating task', noun: t('委派任务', 'Delegate'), known: true }
+  }
+  if (/browser|navigate|screenshot|click|playwright/.test(leaf)) {
+    return { zhVerb: '正在操作浏览器', enVerb: 'Using browser', noun: t('操作浏览器', 'Browser'), known: true }
+  }
+
+  const clean = cleanRawToolName(rawName)
+  return {
+    zhVerb: `正在运行 ${clean}`,
+    enVerb: `Running ${clean}`,
+    noun: clean,
+    known: false,
+  }
+}
+
+export type TurnPhase = 'idle' | 'stopping' | 'approval' | 'question' | 'tool' | 'writing' | 'thinking'
+
+export interface TurnActivity {
+  phase: TurnPhase
+  label: string
+  activeTool?: MessageTool
+  activeToolCount: number
+  totalToolCount: number
+  hasStreamingMessage: boolean
+  /** True when the inverted list header should show an in-stream indicator (before a streaming row exists). */
+  needsHeaderIndicator: boolean
+}
+
+export function deriveTurnActivity({
+  runId,
+  messages,
+  pending,
+  stopping,
+  t,
+}: {
+  runId?: string
+  messages: Message[]
+  pending: Pending[]
+  stopping?: boolean
+  t: Translate
+}): TurnActivity {
+  const streamingMsg = messages.find((m) => m.streaming)
+  const tools = streamingMsg?.tools ?? []
+  const activeTools = tools.filter(isToolActive)
+  const hasStreamingMessage = Boolean(streamingMsg)
+
+  if (!runId && !streamingMsg) {
+    return {
+      phase: 'idle',
+      label: '',
+      activeToolCount: 0,
+      totalToolCount: 0,
+      hasStreamingMessage: false,
+      needsHeaderIndicator: false,
+    }
+  }
+
+  if (stopping) {
+    return {
+      phase: 'stopping',
+      label: t('正在停止…', 'Stopping…'),
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      needsHeaderIndicator: !hasStreamingMessage,
+    }
+  }
+
+  if (pending.some((p) => p.kind === 'approval' || p.kind === 'consent')) {
+    return {
+      phase: 'approval',
+      label: t('等待确认', 'Needs approval'),
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      needsHeaderIndicator: false,
+    }
+  }
+
+  if (pending.some((p) => p.kind === 'input')) {
+    return {
+      phase: 'question',
+      label: t('等待回答', 'Needs answer'),
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      needsHeaderIndicator: false,
+    }
+  }
+
+  if (activeTools.length > 0) {
+    const activeTool = activeTools[activeTools.length - 1]!
+    const info = friendlyToolLabel(activeTool.name, t)
+    const label =
+      activeTools.length > 1
+        ? t(`${info.zhVerb} 等 ${activeTools.length} 项`, `${info.enVerb} (+${activeTools.length - 1})`)
+        : t(info.zhVerb, info.enVerb)
+    return {
+      phase: 'tool',
+      label,
+      activeTool,
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      needsHeaderIndicator: false,
+    }
+  }
+
+  if (streamingMsg && streamingMsg.content.trim().length > 0) {
+    return {
+      phase: 'writing',
+      label: t('正在回复', 'Writing'),
+      activeToolCount: 0,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      needsHeaderIndicator: false,
+    }
+  }
+
+  const label =
+    streamingMsg && tools.length > 0
+      ? t('正在整理回复', 'Composing reply')
+      : t('正在思考', 'Thinking')
+
+  return {
+    phase: 'thinking',
+    label,
+    activeToolCount: 0,
+    totalToolCount: tools.length,
+    hasStreamingMessage,
+    needsHeaderIndicator: !hasStreamingMessage,
+  }
+}
+
+export interface AutoHistoryParams {
+  offset: number
+  contentHeight: number
+  viewportHeight: number
+  hasMore: boolean
+  loading: boolean
+  online: boolean
+  threshold?: number
+}
+
+/**
+ * Happy Coder near-edge geometry check for an inverted FlatList.
+ * Triggers automatic older-history loading once the user scrolls within
+ * `threshold` px of the older (top visual / high-offset) edge.
+ */
+export function shouldLoadOlderHistory({
+  offset,
+  contentHeight,
+  viewportHeight,
+  hasMore,
+  loading,
+  online,
+  threshold = 600,
+}: AutoHistoryParams): boolean {
+  if (!hasMore || loading || !online) return false
+  if (viewportHeight <= 0 || contentHeight <= viewportHeight) return false
+  if (offset <= 32) return false
+  const distanceToOlderEdge = contentHeight - (offset + viewportHeight)
+  return distanceToOlderEdge <= threshold
+}

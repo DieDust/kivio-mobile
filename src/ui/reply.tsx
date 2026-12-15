@@ -4,6 +4,7 @@ import * as Clipboard from 'expo-clipboard'
 import { Check, Code, Copy } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit } from './kit'
 import { createReader, tableRows, webLink, type Block } from './markdown'
+import { StreamingCursor } from './chatLoading'
 
 const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
@@ -309,7 +310,7 @@ const Part = memo(function Part({ block }: { block: Block }) {
   return <RichBlock text={block.body} />
 })
 
-export function Reply({ body }: { body: string }) {
+export function Reply({ body, streaming = false }: { body: string; streaming?: boolean }) {
   const read = useMemo(createReader, [])
   const blocks = read(body)
   return (
@@ -317,6 +318,11 @@ export function Reply({ body }: { body: string }) {
       {blocks.map((block) => (
         <Part key={block.start} block={block} />
       ))}
+      {streaming && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: blocks.length ? -4 : 0 }}>
+          <StreamingCursor />
+        </View>
+      )}
     </View>
   )
 }
