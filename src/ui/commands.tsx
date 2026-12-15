@@ -6,6 +6,7 @@ import { mobile } from '../core'
 import { stage } from '../stage'
 import { type Destination, findCommands } from './commandSearch'
 import { useDirectory, type Page } from './flow'
+import { BotFace, resolveEntryBot } from './home'
 import { Button, Empty, IconButton, Row, SearchBar, Section, Sheet, Txt, styles, useKit } from './kit'
 
 export const CommandContext = createContext<(button?: React.ElementRef<typeof View> | null) => void>(
@@ -122,25 +123,41 @@ export function Commands({
       )}
       {list.map(({ destination, title, detail }) => {
         const name = typeof destination === 'string' ? destination : destination.name
+        const matchedBot =
+          typeof destination === 'object'
+            ? destination.name === 'bot'
+              ? hosts.find((h) => h.key === destination.hostId)?.bots.find((b) => b.id === destination.id)
+              : destination.name === 'chat'
+                ? (() => {
+                    const h = hosts.find((item) => item.key === destination.hostId)
+                    if (!h) return undefined
+                    const thread = h.threads.find((th) => th.id === destination.conversationId)
+                    return resolveEntryBot(h, { thread, cid: destination.conversationId })
+                  })()
+                : undefined
+            : undefined
         return (
           <Row
             key={JSON.stringify(destination)}
             title={title}
             subtitle={detail}
+            leading={matchedBot ? <BotFace bot={matchedBot} size={24} /> : undefined}
             icon={
-              typeof destination === 'string'
-                ? navigationGlyphs[destination]
-                : name === 'chat'
-                  ? MessageSquare
-                  : name === 'bot'
-                    ? navigationGlyphs.Bots
-                    : name === 'task'
-                      ? navigationGlyphs.Tasks
-                      : name === 'device'
-                        ? Laptop
-                        : name === 'settings'
-                          ? navigationGlyphs.Settings
-                          : ArrowUpRight
+              matchedBot
+                ? undefined
+                : typeof destination === 'string'
+                  ? navigationGlyphs[destination]
+                  : name === 'chat'
+                    ? MessageSquare
+                    : name === 'bot'
+                      ? navigationGlyphs.Bots
+                      : name === 'task'
+                        ? navigationGlyphs.Tasks
+                        : name === 'device'
+                          ? Laptop
+                          : name === 'settings'
+                            ? navigationGlyphs.Settings
+                            : ArrowUpRight
             }
             disabled={query !== input}
             chevron={false}

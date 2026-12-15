@@ -387,7 +387,11 @@ export function Receipts() {
       <Header title={t('交付记录', 'Delivery history')} onBack={back} />
       <FlatList
         data={data}
-        contentContainerStyle={{ paddingBottom: 28, flexGrow: 1 }}
+        contentContainerStyle={{
+          paddingBottom: 28,
+          flexGrow: 1,
+          justifyContent: data.length ? undefined : 'center',
+        }}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         keyExtractor={({ h, d }) => JSON.stringify([h.key, d.id])}
         ListHeaderComponent={

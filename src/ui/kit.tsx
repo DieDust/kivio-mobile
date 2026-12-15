@@ -15,6 +15,7 @@ import {
   AccessibilityInfo,
   BackHandler,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -155,6 +156,17 @@ export function KitProvider({ children }: { children: ReactNode }) {
   const [message, notice] = useState('')
   const [preferencesReady, loaded] = useState(false)
   const [reduceMotion, reduce] = useState(true)
+  const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
+    const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
+    const down = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false))
+    return () => {
+      up.remove()
+      down.remove()
+    }
+  }, [])
   useEffect(() => {
     let changed = false
     AccessibilityInfo.isReduceMotionEnabled()
@@ -221,7 +233,10 @@ export function KitProvider({ children }: { children: ReactNode }) {
       <Context.Provider value={kit}>
         <FocusColor.Provider value={c.accent}>
           <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
-          <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+          <SafeAreaView
+            edges={Platform.OS === 'ios' && keyboardOpen ? ['top', 'left', 'right'] : undefined}
+            style={{ flex: 1, backgroundColor: c.bg }}
+          >
             {/* RN calculates max(0, frame.bottom - keyboard.screenY) on each layout,
           including Android edge-to-edge and devices that already resized. */}
             <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
@@ -1091,7 +1106,7 @@ export function Row({
   )
 }
 export function Field({ label, style, ...props }: TextInputProps & { label?: string }) {
-  const { c } = useKit()
+  const { c, dark } = useKit()
   const [focused, focus] = useState(false)
   return (
     <View style={{ gap: 6 }}>
@@ -1101,6 +1116,7 @@ export function Field({ label, style, ...props }: TextInputProps & { label?: str
         accessibilityLabel={props.accessibilityLabel || label || props.placeholder}
         placeholderTextColor={c.muted}
         selectionColor={c.accent}
+        keyboardAppearance={dark ? 'dark' : 'light'}
         onFocus={(e) => {
           focus(true)
           props.onFocus?.(e)
@@ -1194,7 +1210,7 @@ export function SearchBar({
   onSubmit?: () => void
   noMargin?: boolean
 }) {
-  const { c, t, reduceMotion } = useKit()
+  const { c, dark, t, reduceMotion } = useKit()
   const [focused, focus] = useState(false)
   const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
   useEffect(() => {
@@ -1254,6 +1270,7 @@ export function SearchBar({
         autoCapitalize="none"
         onChangeText={onChange}
         placeholderTextColor={c.muted}
+        keyboardAppearance={dark ? 'dark' : 'light'}
         returnKeyType="search"
         style={[styles.body, { color: c.text, flex: 1, minHeight: touch - 4 }]}
       />
@@ -1499,6 +1516,16 @@ export function Sheet({
   const { c, t, feedback, reduceMotion } = useKit()
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
+  const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return
+    const up = Keyboard.addListener('keyboardWillShow', () => setKeyboardOpen(true))
+    const down = Keyboard.addListener('keyboardWillHide', () => setKeyboardOpen(false))
+    return () => {
+      up.remove()
+      down.remove()
+    }
+  }, [])
   useLayoutEffect(() => {
     if (switcher) return
     presence(1)
@@ -1528,6 +1555,14 @@ export function Sheet({
     <Modal
       onRequestClose={drag.dismiss}
       transparent
+      presentationStyle="overFullScreen"
+      supportedOrientations={[
+        'portrait',
+        'portrait-upside-down',
+        'landscape',
+        'landscape-left',
+        'landscape-right',
+      ]}
       animationType="none"
       accessibilityViewIsModal
       onAccessibilityEscape={drag.dismiss}
@@ -1569,7 +1604,10 @@ export function Sheet({
             transform: [{ translateY: drag.translateY }],
           }}
         >
-          <SafeAreaView edges={['bottom', 'left', 'right']} style={toolbar ? styles.page : { flexShrink: 1 }}>
+          <SafeAreaView
+            edges={Platform.OS === 'ios' && keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
+            style={toolbar ? styles.page : { flexShrink: 1 }}
+          >
             <View {...drag.handlers}>
               <View
                 style={{
@@ -1609,7 +1647,8 @@ export function Sheet({
             {toolbar}
             <ScrollView
               keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="on-drag"
+              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+              automaticallyAdjustKeyboardInsets={false}
               directionalLockEnabled
               overScrollMode="never"
               contentContainerStyle={{ paddingBottom: 16 }}

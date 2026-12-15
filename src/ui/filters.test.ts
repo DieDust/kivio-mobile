@@ -3,7 +3,17 @@ import assert from 'node:assert/strict'
 import type { Host } from '../core/types'
 import { rows, threadPreview } from './catalog'
 import { directoryFeed } from './feed'
-import { conversationModel, moveFirstMessage } from './newConversation'
+import {
+  composeScopeKey,
+  conversationModel,
+  formatComposerModelLabel,
+  moveFirstMessage,
+  readComposeMemory,
+  rememberComposeRun,
+  rememberComposeTarget,
+  resolveComposePage,
+  resolveDefaultRun,
+} from './newConversation'
 import { dailyTime, matchesTerms, parseWorkspaceUrl, searchTerms, statuses, workspaceUrl } from './filters'
 
 function computer(key: string): Host {
@@ -98,6 +108,68 @@ test('an explicit model choice stays bound to the original provider across catal
   assert.equal(conversationModel(agent), other)
   assert.equal(conversationModel(agent, original), next)
   assert.equal(conversationModel({ ...agent, models: [other] }, original), undefined)
+})
+
+test('compose target resolution remembers the last valid project, falls back to recent thread, and ignores revoked hosts', () => {
+  const a = computer('A')
+  a.projects = [
+    { id: 'p1', name: 'Alpha' },
+    { id: 'p2', name: 'Beta' },
+  ]
+  a.threads = [{ id: 't1', title: 'Work', projectId: 'p2', createdAt: 1, updatedAt: 50 }]
+  const b = computer('B')
+  b.projects = [{ id: 'p3', name: 'Gamma' }]
+  b.threads = []
+
+  // Without memory, prefers most recent thread's project on an online host.
+  assert.deepEqual(resolveComposePage([a, b]), { name: 'new', hostId: 'A', projectId: 'p2' })
+
+  // With valid remembered target, jumps directly to it in one tap.
+  let memory = rememberComposeTarget({}, { hostId: 'B', environmentId: b.environmentId, projectId: 'p3' })
+  const roundtrip = readComposeMemory(JSON.stringify(memory))
+  assert.deepEqual(resolveComposePage([a, b], roundtrip), { name: 'new', hostId: 'B', projectId: 'p3' })
+
+  // If remembered host loses auth or environment changes, falls back safely.
+  assert.deepEqual(resolveComposePage([a, { ...b, status: 'revoked' }], roundtrip), {
+    name: 'new',
+    hostId: 'A',
+    projectId: 'p2',
+  })
+  assert.deepEqual(resolveComposePage([a, { ...b, environmentId: 'changed' }], roundtrip), {
+    name: 'new',
+    hostId: 'A',
+    projectId: 'p2',
+  })
+
+  // Without any projects or sets, falls back to the chooser screen.
+  const empty = { ...computer('C'), projects: [], sets: [], threads: [] }
+  assert.deepEqual(resolveComposePage([empty]), { name: 'choose' })
+
+  // Remembered run defaults restore agent + model per scope and survive malformed storage.
+  const scope = composeScopeKey(a.environmentId, 'p1')
+  memory = rememberComposeRun(memory, scope, { agentId: 'claude', modelId: 'sonnet', providerId: 'anthropic' })
+  const restored = readComposeMemory(JSON.stringify(memory))
+  const agents = [
+    { id: 'codex', name: 'Codex', models: [{ id: 'gpt-5', name: 'GPT-5' }] },
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      models: [
+        { id: 'opus', name: 'Claude Opus 4.6', providerId: 'anthropic' },
+        { id: 'sonnet', name: 'Claude Sonnet 4.6', providerId: 'anthropic' },
+      ],
+    },
+  ]
+  const resolved = resolveDefaultRun(agents, restored.byScope?.[scope])
+  assert.equal(resolved.agent?.id, 'claude')
+  assert.equal(resolved.model?.id, 'sonnet')
+  assert.deepEqual(readComposeMemory('invalid-json'), {})
+
+  // Concise bottom-toolbar pill formatting deduplicates repeated brand prefix.
+  assert.equal(formatComposerModelLabel('Claude Code', 'Claude Opus 4.6'), 'Claude Code · Opus 4.6')
+  assert.equal(formatComposerModelLabel('Codex', 'GPT-5.3 Codex'), 'Codex · GPT-5.3 Codex')
+  assert.equal(formatComposerModelLabel('Kivio Agent', 'Claude Opus 4.6'), 'Claude Opus 4.6')
+  assert.equal(formatComposerModelLabel('Claude Code', undefined), 'Claude Code')
 })
 
 test('a newly created conversation never overwrites concurrent editing or accepts changed attachments', async () => {

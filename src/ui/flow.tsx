@@ -290,13 +290,22 @@ export function useElapsed(since?: number, active = true) {
   return since && since > 0 && now >= since ? formatElapsed(now - since) : undefined
 }
 
-export function RunStatus({ value, since }: { value: string; since?: number }) {
+export function RunStatus({
+  value,
+  since,
+  showLabel = false,
+}: {
+  value: string
+  since?: number
+  showLabel?: boolean
+}) {
   const { c, zh } = useKit()
   const label = formatRunStatus(value, zh)
   const tone = runTone(value)
   const live = tone === 'accent'
   const color = live ? c.sky : c[tone]
   const elapsed = useElapsed(since, live)
+  const text = live && elapsed ? (showLabel ? `${label} · ${elapsed}` : elapsed) : label
   return (
     <View style={[styles.row, { gap: 5, flexShrink: 1 }]}>
       <StatusDot color={color} live={live} />
@@ -304,7 +313,7 @@ export function RunStatus({ value, since }: { value: string; since?: number }) {
         kind="meta"
         style={{ fontWeight: '500', color, flexShrink: 1, fontVariant: ['tabular-nums'] }}
       >
-        {live && elapsed ? elapsed : label}
+        {text}
       </Txt>
     </View>
   )

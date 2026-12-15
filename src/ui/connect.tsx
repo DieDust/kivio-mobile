@@ -1085,7 +1085,10 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   return (
     <>
       <Header title={t('设置', 'Settings')} onBack={asTab ? undefined : back} />
-      <ScrollView ref={scroll} contentContainerStyle={layout.settings}>
+      <ScrollView
+        ref={scroll}
+        contentContainerStyle={[layout.settings, !asTab && { paddingBottom: 36 }]}
+      >
         <Section title={t('账号', 'Account')} />
         {state.account ? (
           <Row
@@ -1446,7 +1449,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
   return (
     <>
       <Header title={t('电脑详情', 'Computer details')} onBack={back} />
-      <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16 }]}>
+      <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16, paddingBottom: 36 }]}>
         <View style={layout.group}>
           <SurfaceCard style={{ padding: 16, gap: 12 }}>
             <View style={[styles.row, { gap: 12 }]}>
@@ -1681,7 +1684,7 @@ export function Notifications() {
   return (
     <>
       <Header title={t('通知与活动', 'Notifications and activity')} onBack={back} />
-      <ScrollView contentContainerStyle={layout.settings}>
+      <ScrollView contentContainerStyle={[layout.settings, { paddingBottom: 36 }]}>
         <Section title={activity} />
         <View style={layout.group}>
           {state ? <Txt style={{ color: c.muted }}>{description}</Txt> : <DelayedSpinner color={c.accent} />}

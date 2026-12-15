@@ -22,7 +22,12 @@ module.exports = (config) => {
 
   override var keyCommands: [UIKeyCommand]? {
     (super.keyCommands ?? []) + [
-      UIKeyCommand(input: "k", modifierFlags: .command, action: #selector(showKivioCommands(_:)))
+      UIKeyCommand(
+        title: "Quick Switcher",
+        action: #selector(showKivioCommands(_:)),
+        input: "k",
+        modifierFlags: .command
+      )
     ]
   }
 

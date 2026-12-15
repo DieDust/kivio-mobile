@@ -15,6 +15,7 @@ import {
   Animated,
   Image,
   Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -66,8 +67,8 @@ import { check, object, rows } from '../core/decode'
 import { mobile, type Host, type Upload } from '../core'
 import { stage } from '../stage'
 import { cancelDictation, dictation, observeCompletion } from '../system'
+import { BotFace } from './home'
 import {
-  Avatar,
   Button,
   DelayedSpinner,
   IconButton,
@@ -220,7 +221,7 @@ export function Composer({
   approvalActive?: boolean
   onOpenInfo?: () => void
 }) {
-  const { c, t, zh, feedback, reduceMotion } = useKit()
+  const { c, dark, t, zh, feedback, reduceMotion } = useKit()
   const setOverlayPopover = useContext(ComposerPopoverContext)
   const { text, edit } = useDraft(h, id)
   const inputRef = useRef<ElementRef<typeof TextInput>>(null)
@@ -818,7 +819,7 @@ export function Composer({
                   ]}
                 >
                   {item.kind === 'bot' ? (
-                    <Avatar id={item.bot.avatar || item.bot.id} color={item.bot.color} size={18} />
+                    <BotFace bot={item.bot} size={20} />
                   ) : item.kind === 'plugin' ? (
                     <Blocks size={15} strokeWidth={1.8} color={c.accent} />
                   ) : item.kind === 'thread' ? (
@@ -880,7 +881,17 @@ export function Composer({
   }, [setOverlayPopover])
 
   return (
-    <View style={{ paddingHorizontal: 16, paddingBottom: bottomPadding, paddingTop: tight ? 2 : 6, gap: 6 }}>
+    <View
+      style={{
+        paddingHorizontal: 16,
+        paddingBottom: bottomPadding,
+        paddingTop: tight ? 2 : 6,
+        gap: 6,
+        ...(Platform.OS === 'ios'
+          ? { backgroundImage: `linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, ${c.bg} 55%)` }
+          : {}),
+      }}
+    >
       {!!error && (
         <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 6 }}>
           {error}
@@ -1097,10 +1108,12 @@ export function Composer({
                     : t('写下草稿，支持 / 与 @…', 'Draft a message (/ or @)…')
                   : compact
                     ? t('消息…', 'Type…')
-                    : t('输入消息，输入 / 命令或 @ 引用…', 'Message, type / or @…')
+                    : t('输入消息，支持 / 与 @…', 'Message (/ or @)…')
             }
             placeholderTextColor={c.muted}
             cursorColor={c.accent}
+            selectionColor={c.accent}
+            keyboardAppearance={dark ? 'dark' : 'light'}
             selection={forcedSelection}
             onFocus={() => focus(true)}
             onBlur={() => {

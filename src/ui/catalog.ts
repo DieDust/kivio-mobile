@@ -19,22 +19,56 @@ export const source = (host: Host, thread: Thread) =>
   nameFor(host.bots, thread.botId)
 
 export function machineClass(name: string) {
-  switch (name.toLowerCase()) {
-    case 'laptop':
-    case 'notebook':
-      return 'laptop'
-    case 'desktop':
-    case 'workstation':
-    case 'mac-mini':
-    case 'mac-studio':
-      return 'desktop'
-    case 'server':
-      return 'server'
-    case 'mobile':
-      return 'mobile'
-    default:
-      return 'unknown'
+  const lower = name.trim().toLowerCase()
+  if (!lower) return 'unknown'
+  if (
+    lower === 'laptop' ||
+    lower === 'notebook' ||
+    lower.includes('macbook') ||
+    lower.includes('laptop') ||
+    lower.includes('notebook') ||
+    lower.includes('thinkpad') ||
+    lower.includes('surface book') ||
+    lower.includes('xps ')
+  ) {
+    return 'laptop'
   }
+  if (
+    lower === 'desktop' ||
+    lower === 'workstation' ||
+    lower === 'mac-mini' ||
+    lower === 'mac-studio' ||
+    lower.includes('mac mini') ||
+    lower.includes('mac studio') ||
+    lower.includes('mac pro') ||
+    lower.includes('imac') ||
+    lower.includes('desktop') ||
+    lower.includes('workstation')
+  ) {
+    return 'desktop'
+  }
+  if (
+    lower === 'server' ||
+    lower.includes('server') ||
+    lower.includes('vps') ||
+    lower.includes('ubuntu') ||
+    lower.includes('debian') ||
+    lower.includes('centos') ||
+    lower.includes('cloud')
+  ) {
+    return 'server'
+  }
+  if (
+    lower === 'mobile' ||
+    lower.includes('iphone') ||
+    lower.includes('ipad') ||
+    lower.includes('android') ||
+    lower.includes('mobile') ||
+    lower.includes('phone')
+  ) {
+    return 'mobile'
+  }
+  return 'unknown'
 }
 export function needsDeviceName(host: Host, hosts: Host[], sameName?: (other: Host) => boolean) {
   const icon = machineClass(host.machine)

@@ -66,21 +66,32 @@ import { DirectoryList } from './directoryList'
 
 export const trigger = (task: Task, zh: boolean) => formatTrigger(task.trigger, zh)
 
+const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
 function when(at: number, zone: string | undefined, t: Translate) {
   if (zone)
     try {
-      const locale = t('zh-CN', 'en-US')
-      const fmt = new Intl.DateTimeFormat(locale, {
+      const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: zone,
         year: 'numeric',
-        month: locale === 'zh-CN' ? 'numeric' : 'short',
-        day: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
         hourCycle: 'h23',
-      })
+      }).formatToParts(at)
+      const pick = (type: string) => parts.find((p) => p.type === type)?.value || ''
+      const year = Number(pick('year'))
+      const month = Number(pick('month'))
+      const day = Number(pick('day'))
+      const hhmm = `${pick('hour')}:${pick('minute')}`
+      const sameYear = year === new Date().getFullYear()
+      const zhDate = sameYear ? `${month}/${day} ${hhmm}` : `${year}/${month}/${day} ${hhmm}`
+      const enDate = sameYear
+        ? `${EN_MONTHS[month - 1] || month} ${day}, ${hhmm}`
+        : `${EN_MONTHS[month - 1] || month} ${day}, ${year} · ${hhmm}`
       const local = Intl.DateTimeFormat().resolvedOptions().timeZone
-      const computer = join(fmt.format(at), zone)
+      const computer = join(t(zhDate, enDate), zone)
       return zone !== local ? [computer, join(stamp(at, true), local)].join('\n') : computer
     } catch {}
   return join(stamp(at, true), t('手机时间', 'Phone time'))

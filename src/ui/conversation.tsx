@@ -6,6 +6,7 @@ import {
   Animated,
   FlatList,
   Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -609,7 +610,12 @@ function useTurnControls(
     triggerStop,
     stop: h.canStop && h.writable ? (submitting: boolean) => inlineStopButton(submitting) : undefined,
     bar: (
-      <View style={[styles.row, { paddingHorizontal: 22, paddingTop: 4 }]}>
+      <View
+        style={[
+          styles.row,
+          { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 2, justifyContent: 'space-between' },
+        ]}
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={join(
@@ -619,11 +625,22 @@ function useTurnControls(
           {...press}
           style={({ pressed }) => [
             styles.row,
-            { flex: 1, minHeight: 32, gap: 4, opacity: pressed ? 0.65 : 1 },
+            {
+              flexShrink: 1,
+              minHeight: 30,
+              paddingHorizontal: 11,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderCurve: 'continuous',
+              backgroundColor: pressed ? c.hover : c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              gap: 5,
+            },
           ]}
         >
-          <RunStatus value={waiting ? 'Waiting' : 'Working'} since={waiting ? undefined : since} />
-          <ChevronRight size={14} strokeWidth={1.75} color={c.muted} />
+          <RunStatus value={waiting ? 'Waiting' : 'Working'} since={waiting ? undefined : since} showLabel />
+          <ChevronRight size={13} strokeWidth={1.85} color={c.muted} />
           {h.status === 'online' && !h.canStop && (
             <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 1 }}>
               {'· ' + t('更新电脑端可停止', 'Update Mac to stop')}
@@ -735,8 +752,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   useFocusEffect(
     useCallback(() => {
       setKeyboard(Keyboard.isVisible())
-      const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboard(true))
-      const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboard(false))
+      const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
+      const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
+      const shown = Keyboard.addListener(showEvent, () => setKeyboard(true))
+      const hidden = Keyboard.addListener(hideEvent, () => setKeyboard(false))
       return () => {
         shown.remove()
         hidden.remove()
@@ -995,6 +1014,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             initialNumToRender={10}
             windowSize={7}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            contentInsetAdjustmentBehavior="never"
+            automaticallyAdjustKeyboardInsets={false}
             onScroll={({ nativeEvent }) =>
               timeline.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
             }

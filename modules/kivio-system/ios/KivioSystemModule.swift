@@ -8,6 +8,8 @@ import WidgetKit
 public final class KivioSystemModule: Module {
   private let speech = MobileSpeech()
   private let work = WorkSummary()
+  private let selectHaptic = UISelectionFeedbackGenerator()
+  private let confirmHaptic = UIImpactFeedbackGenerator(style: .light)
   private var shortcut: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
@@ -22,8 +24,30 @@ public final class KivioSystemModule: Module {
     AsyncFunction("haptic") { (confirm: Bool) in
       DispatchQueue.main.async {
         guard UIApplication.shared.applicationState == .active else { return }
-        if confirm { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-        else { UISelectionFeedbackGenerator().selectionChanged() }
+        if confirm {
+          self.confirmHaptic.prepare()
+          self.confirmHaptic.impactOccurred()
+          self.confirmHaptic.prepare()
+        } else {
+          self.selectHaptic.prepare()
+          self.selectHaptic.selectionChanged()
+          self.selectHaptic.prepare()
+        }
+      }
+    }
+    AsyncFunction("navigationAppearance") { (dark: Bool) in
+      DispatchQueue.main.async {
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let bg = dark
+          ? UIColor(red: 12.0 / 255.0, green: 12.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0)
+          : UIColor(red: 252.0 / 255.0, green: 251.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
+        for scene in UIApplication.shared.connectedScenes {
+          guard let windowScene = scene as? UIWindowScene else { continue }
+          for window in windowScene.windows {
+            window.overrideUserInterfaceStyle = style
+            window.backgroundColor = bg
+          }
+        }
       }
     }
     AsyncFunction("dictation") { (promise: Promise) in

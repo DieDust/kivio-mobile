@@ -23,7 +23,6 @@ import { DirectoryList } from './directoryList'
 import { matchesTerms, searchTerms } from './filters'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Bot, type Host } from '../core'
-import { BotGlyph } from './glyphs'
 import { resourceKey } from '../core/devices'
 import {
   Avatar,
@@ -131,6 +130,23 @@ export function BotFace({ bot, size = 40 }: { bot: Bot; size?: number }) {
       </View>
     )
   return <Avatar id={bot.avatar || bot.id} color={resolveBotColor(bot, hosts)} size={size} />
+}
+
+export function resolveEntryBot(
+  h: Host,
+  { bot, thread, cid }: { bot?: Bot; thread?: { id?: string; botId?: string }; cid?: string },
+): Bot | undefined {
+  if (bot) return bot
+  const targetCid = cid || thread?.id
+  const botId = thread?.botId || (targetCid ? h.chats[targetCid]?.botId : undefined)
+  if (botId) {
+    const matched = h.bots.find((item) => item.id === botId)
+    if (matched) return matched
+  }
+  if (targetCid) {
+    return h.bots.find((item) => item.homeConversationId === targetCid)
+  }
+  return undefined
 }
 
 export function useOpenBot() {
@@ -334,28 +350,32 @@ function TriageRow({
   const tap = usePress(visit, intent)
   const toggle = usePress(group?.toggle)
 
-  const isBotEntry = !!b || !!x?.botId
-  const badge = entry.device ? (
-    <ProjectBadge
-      name={h.label}
-      size={20}
-      round
-      icon={CloudOff}
-      tintColor={c.danger}
-      tintBg={c.dangerSoft}
-    />
-  ) : isBotEntry ? (
-    <ProjectBadge
-      name={b?.name || owner || title}
-      size={20}
-      round
-      icon={BotGlyph}
-      tintColor={c.warning}
-      tintBg={c.warningSoft}
-      faded={settled && !failed && !unread}
-    />
-  ) : (
-    <ProjectBadge name={owner || title} size={20} faded={settled && !failed && !unread} />
+  const resolvedBot = resolveEntryBot(h, { bot: b, thread: x, cid })
+  const fallbackBotId = x?.botId || (cid ? h.chats[cid]?.botId : undefined)
+  const fadedBadge = settled && !failed && !unread
+  const badge = (
+    <View style={[styles.centered, { width: 22, height: 22 }]}>
+      {entry.device ? (
+        <ProjectBadge
+          name={h.label}
+          size={20}
+          round
+          icon={CloudOff}
+          tintColor={c.danger}
+          tintBg={c.dangerSoft}
+        />
+      ) : resolvedBot ? (
+        <View style={{ opacity: fadedBadge ? 0.52 : 1 }}>
+          <BotFace bot={resolvedBot} size={24} />
+        </View>
+      ) : fallbackBotId ? (
+        <View style={{ opacity: fadedBadge ? 0.52 : 1 }}>
+          <Avatar id={fallbackBotId} size={24} />
+        </View>
+      ) : (
+        <ProjectBadge name={owner || title} size={20} faded={fadedBadge} />
+      )}
+    </View>
   )
 
   const isApproval = p?.kind === 'approval' || p?.kind === 'consent' || n?.kind === 'approval'
@@ -456,7 +476,7 @@ function TriageRow({
             kind="meta"
             numberOfLines={1}
             ellipsizeMode="middle"
-            style={{ paddingStart: 28, color: c.muted }}
+            style={{ paddingStart: 30, color: c.muted }}
           >
             {metaLine}
           </Txt>
@@ -496,7 +516,7 @@ function TriageRow({
           position: 'absolute',
           height: StyleSheet.hairlineWidth,
           backgroundColor: c.border,
-          start: 48,
+          start: 50,
           end: 20,
           bottom: 0,
         }}
@@ -588,6 +608,8 @@ function FeedRow({
         ? selection.interactionId === p.interactionId
         : !selection.notificationId && !selection.interactionId && selection.conversationId === x?.id)
   const cid = p?.conversationId || n?.conversationId || x?.id
+  const resolvedBot = resolveEntryBot(h, { bot: b, thread: x, cid })
+  const fallbackBotId = x?.botId || (cid ? h.chats[cid]?.botId : undefined)
   function visit() {
     if (entry.device) return open({ name: 'device', hostId: h.key })
     if (b) return open({ name: 'bot', hostId: h.key, id: b.id })
@@ -631,13 +653,15 @@ function FeedRow({
         stale,
       )}
       leading={
-        b ? (
-          <BotFace bot={b} size={36} />
+        resolvedBot ? (
+          <BotFace bot={resolvedBot} size={36} />
+        ) : fallbackBotId ? (
+          <Avatar id={fallbackBotId} size={36} />
         ) : !icon ? (
           <ProjectBadge name={owner || title} size={22} />
         ) : undefined
       }
-      icon={icon}
+      icon={resolvedBot || fallbackBotId ? undefined : icon}
       iconColor={color}
       right={
         n ? (

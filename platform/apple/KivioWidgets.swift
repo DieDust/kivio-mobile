@@ -54,13 +54,30 @@ private struct WorkActivity: Widget {
       Summary(state: context.state).padding().opacity(context.isStale ? 0.65 : 1)
     } dynamicIsland: { context in
       DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) { Text("Kivio").foregroundStyle(.blue) }
-        DynamicIslandExpandedRegion(.trailing) { Text(context.state.time).font(.caption) }
-        DynamicIslandExpandedRegion(.bottom) { Text(context.state.summary).lineLimit(2) }
+        DynamicIslandExpandedRegion(.leading) {
+          Label("Kivio", systemImage: context.state.active ? "sparkles" : "tray")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.blue)
+        }
+        DynamicIslandExpandedRegion(.trailing) {
+          Text(context.state.time)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+        DynamicIslandExpandedRegion(.bottom) {
+          Text(context.state.summary)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
       } compactLeading: {
         Image(systemName: "bubble.left.fill").foregroundStyle(.blue)
       } compactTrailing: {
-        Text(context.state.summary.split(separator: " ").last.map(String.init) ?? "K").lineLimit(1)
+        Text(context.state.summary.split(separator: " ").last.map(String.init) ?? "K")
+          .font(.caption.weight(.semibold))
+          .monospacedDigit()
+          .lineLimit(1)
       } minimal: {
         Text("K").font(.headline)
       }.widgetURL(context.state.url)

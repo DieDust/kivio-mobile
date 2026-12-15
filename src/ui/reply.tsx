@@ -280,7 +280,8 @@ const Part = memo(function Part({ block }: { block: Block }) {
           horizontal
           nestedScrollEnabled
           directionalLockEnabled
-          contentContainerStyle={{ padding: 12 }}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12 }}
         >
           <Txt kind="mono" selectable style={{ writingDirection: 'ltr', textAlign: 'left' }}>
             {block.body}

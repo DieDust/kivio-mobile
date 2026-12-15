@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { FlatList, View, type FlatListProps } from 'react-native'
+import { FlatList, Platform, View, type FlatListProps } from 'react-native'
 import { useKit, useTabReselect } from './kit'
 
 type Anchor = { key: string; inset: number }
@@ -96,8 +96,17 @@ function Window<T>({
       windowSize={7}
       directionalLockEnabled
       keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="on-drag"
-      contentContainerStyle={[{ paddingBottom: 96, flexGrow: 1 }, props.contentContainerStyle]}
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      contentInsetAdjustmentBehavior="never"
+      automaticallyAdjustKeyboardInsets={false}
+      contentContainerStyle={[
+        {
+          paddingBottom: 96,
+          flexGrow: 1,
+          justifyContent: !props.data.length && !props.ListHeaderComponent ? 'center' : undefined,
+        },
+        props.contentContainerStyle,
+      ]}
       {...props}
       initialScrollIndex={start?.index}
       onScrollToIndexFailed={({ averageItemLength, index }) => {

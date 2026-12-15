@@ -75,6 +75,8 @@ import { countPending } from './feed'
 import { DeviceDetails, LinkAccount, Notifications, Pair, Settings } from './connect'
 import { Home, FeedList } from './home'
 import { NewConversation, Workspace } from './workspace'
+import { getComposeMemory, hydrateComposeMemory } from './composeMemory'
+import { resolveComposePage } from './newConversation'
 import { BotDetails, BotItemView, Bots } from './bots'
 import { TaskDetails, Tasks } from './tasks'
 import { Usage } from './usage'
@@ -142,6 +144,7 @@ function Navigation({ target, launchReady }: Props) {
   )
   useEffect(() => observeCommands(() => openCommands(null)), [openCommands])
   useEffect(() => {
+    hydrateComposeMemory()
     let active = true
     void saving
       .then(() => transport.read(placeKey))
@@ -297,7 +300,12 @@ function Navigation({ target, launchReady }: Props) {
               <Tabs.Navigator
                 initialRouteName={settings.resume && hosts.length && !target ? place.tab : 'Home'}
                 backBehavior="history"
-                tabBar={(props) => <Bar {...props} onCompose={() => openPage({ name: 'choose' })} />}
+                tabBar={(props) => (
+                  <Bar
+                    {...props}
+                    onCompose={() => openPage(resolveComposePage(hosts, getComposeMemory()))}
+                  />
+                )}
                 screenOptions={{ headerShown: false, tabBarPosition: rail ? 'left' : 'bottom' }}
               >
                 {names.map((name) => (
@@ -332,8 +340,10 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   const count = countPending(hosts)
   const [keyboard, show] = useState(Keyboard.isVisible())
   useEffect(() => {
-    const up = Keyboard.addListener('keyboardDidShow', () => show(true))
-    const down = Keyboard.addListener('keyboardDidHide', () => show(false))
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
+    const up = Keyboard.addListener(showEvent, () => show(true))
+    const down = Keyboard.addListener(hideEvent, () => show(false))
     return () => {
       up.remove()
       down.remove()
@@ -343,10 +353,8 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   const activeRoute = state.routes[state.index]
   const activeName = activeRoute?.name as TabName | undefined
   const current = activeRoute?.state
-  const inImmersion = current?.routes.some((r) => {
-    const pageName = (r.params as Page | undefined)?.name
-    return r.name === 'Detail' && (pageName === 'chat' || pageName === 'tools')
-  })
+  // On phones, hide the floating root dock + compose FAB whenever any Detail page is pushed.
+  const inDetail = (current?.index ?? 0) > 0 || !!current?.routes.some((r) => r.name === 'Detail')
   const isSetup = setupOnly(hosts)
 
   const visibleRoutes = useMemo(
@@ -387,7 +395,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
 
   // Leave an escape route on other tabs (deep links and removing the last device).
   if (activeName === 'Home' && isSetup) return null
-  if (!rail && (keyboard || inImmersion)) return null
+  if (!rail && (keyboard || inDetail)) return null
 
   const labels: Record<TabName, string> = {
     Home: t('对话', 'Chats'),
@@ -748,7 +756,7 @@ function useStackFlow(navigation: Navigator, master = false) {
 }
 
 function TabStack({ route }: { route: { name: TabName } }) {
-  const { reduceMotion } = useKit()
+  const { dark, reduceMotion } = useKit()
   const { wide } = useLayout()
   return (
     <Stack.Navigator
@@ -757,6 +765,11 @@ function TabStack({ route }: { route: { name: TabName } }) {
         animation: reduceMotion || wide ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
         gestureEnabled: true,
         fullScreenGestureEnabled: Platform.OS === 'ios',
+        // In iOS Release builds react-native-screens owns statusBarStyle per screen;
+        // bind it explicitly to Kivio's active theme so icons never turn invisible.
+        ...(Platform.OS === 'ios'
+          ? { statusBarStyle: dark ? 'light' : 'dark', statusBarAnimation: 'fade' as const }
+          : {}),
       }}
       layout={({ state, descriptors, children }) => (
         <Columns

@@ -185,6 +185,10 @@ test('search and manual group order isolate matching names on two hosts, includi
   a.machine = 'notebook'
   a.hostKeyId = 'verified'
   assert.equal(machineClass(a.machine), machineClass(b.machine))
+  assert.equal(machineClass('MacBook Pro (M4 Max)'), 'laptop')
+  assert.equal(machineClass('Mac Studio'), 'desktop')
+  assert.equal(machineClass('Ubuntu Cloud Server'), 'server')
+  assert.equal(machineClass('iPhone 16 Pro'), 'mobile')
   for (const h of [a, b]) h.threads[0].projectId = 'same-project'
   const query = rows([a, b], 0, '同名项目', new Set())
   assert.deepEqual(

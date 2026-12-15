@@ -33,7 +33,9 @@ export function observeCompletion(accept: () => void) {
   return () => sub.remove()
 }
 export function setNavigationAppearance(dark: boolean) {
-  if (Platform.OS === 'android') void native.navigationAppearance(dark).catch(() => {})
+  if (Platform.OS === 'android' || Platform.OS === 'ios') {
+    void native.navigationAppearance?.(dark).catch(() => {})
+  }
 }
 export async function dictation() {
   if (
@@ -142,9 +144,9 @@ export function activityPublisher() {
     const label = pending.length
       ? (zh ? '待回答 ' : 'Needs you · ') + pending.length
       : tasks.length
-        ? 'Working · ' + tasks.length
+        ? (zh ? '工作中 ' : 'Working · ') + tasks.length
         : count
-          ? 'Working · ' + count
+          ? (zh ? '工作中 ' : 'Working · ') + count
           : zh
             ? '打开 Kivio'
             : 'Open Kivio'
