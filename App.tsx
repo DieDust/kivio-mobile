@@ -21,7 +21,7 @@ export default function App() {
     ++roots
     clearTimeout(stopping)
     let live = true,
-      foreground = AppState.currentState !== 'background',
+      foreground = AppState.currentState == null || AppState.currentState === 'active',
       connected = true
     const publish = activityPublisher()
     let canPublish = false
@@ -58,15 +58,11 @@ export default function App() {
     const lifecycle = AppState.addEventListener('change', (v) => {
       foreground = v === 'active'
       mobile.setActive(foreground, connected)
-      if (foreground && !mobile.snapshot().ready) void mobile.refresh().catch(() => {})
       if (foreground && canPublish) publish(mobile.snapshot(), true)
     })
     const network = NetInfo.addEventListener((s) => {
-      const online = s.isConnected !== false
-      if (online !== connected) {
-        connected = online
-        mobile.setActive(foreground, connected)
-      }
+      connected = s.isConnected !== false
+      mobile.setActive(foreground, connected, s.type)
     })
     const off = mobile.subscribe(() => {
       if (canPublish) publish(mobile.snapshot())
@@ -74,12 +70,9 @@ export default function App() {
     const language = observeActivityLanguage(() => {
       if (canPublish) publish(mobile.snapshot(), true)
     })
-    void mobile
-      .start()
-      .then(() => {
-        if (live) mobile.setActive(foreground, connected)
-      })
-      .catch(() => {})
+    // Avoid opening sockets during a background launch before catalog restoration.
+    mobile.setActive(foreground, connected)
+    void mobile.start().catch(() => {})
     return () => {
       live = false
       links.remove()

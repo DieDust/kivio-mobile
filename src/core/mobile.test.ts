@@ -222,6 +222,137 @@ test('A1 / A5 same IDs, disconnect, old generation callbacks, logout and scoped 
   assert.equal(store.saved.size, 0)
 })
 
+test('only a sustained, synchronized connection resets retry delays and short flaps stay bounded', async (t) => {
+  const { mobile, host, frame, native } = environment()
+  t.after(() => mobile.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(Math, 'random', () => 1)
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  await mobile.start()
+  await tick(0)
+  const flap = async (delay: number) => {
+    frame('A', { type: 'disconnected' })
+    await tick(delay - 1)
+    assert.equal(host('A').status, 'offline')
+    assert.equal(host('B').status, 'online')
+    await tick(1)
+    assert.equal(host('A').status, 'online')
+  }
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) await flap(delay)
+  await tick(25000)
+  await flap(1000)
+  t.mock.method(Math, 'random', () => 0)
+  await flap(1000)
+  // A successful socket alone cannot prove a working directory stream.
+  native.subscribe = async () => {}
+  const waiting = gate()
+  t.after(() => waiting.open())
+  native.shell = async () => { await waiting.wait; return initial }
+  await flap(2000)
+  await tick(26000)
+  assert.equal(host('A').directoryReady, false)
+  await flap(4000)
+})
+
+test('a Wi-Fi/cellular handoff checks live sockets, wakes one retry and preserves a pending write', async (t) => {
+  const { mobile, start, frame, native, host, generations, calls, drop } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  mobile.setActive(true, true, 'wifi')
+  drop()
+  await assert.rejects(mobile.send('A', 'conv', 'lost result'))
+  frame('A', { type: 'disconnected' })
+  const oldB = generations.get('B')
+  const probes: string[] = []
+  native.checkConnection = async (key, generation) => {
+    assert.equal(generation, oldB)
+    probes.push(key)
+  }
+  const connect = native.connect!
+  const keys: string[] = []
+  const pending = gate()
+  native.connect = async (...p) => {
+    keys.push(p[0])
+    await pending.wait
+    return connect(...p)
+  }
+  mobile.setActive(true, true, 'unknown')
+  mobile.setActive(true, true, 'cellular')
+  mobile.setActive(true, true, 'cellular')
+  const joined = mobile.retry('A')
+  assert.deepEqual(probes, ['B'])
+  assert.deepEqual(keys, ['A'])
+  pending.open()
+  await joined
+  await wait(10)
+  assert.equal(generations.get('B'), oldB)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(calls.filter((c) => c.cmd === 'chat_send_message').length, 1)
+  mobile.setActive(false)
+  mobile.setActive(false, true, 'wifi')
+  assert.deepEqual(probes, ['B'])
+  assert.deepEqual(keys, ['A'])
+})
+
+test('background launch stays idle and an old handoff error cannot disconnect the next session', async (t) => {
+  const { mobile, native, generations, host } = environment()
+  const waiting = gate()
+  t.after(() => { waiting.open(); mobile.stop() })
+  mobile.setActive(false, true, 'wifi')
+  await mobile.start()
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+  await flush()
+  assert.equal(generations.size, 0)
+  mobile.setActive(true)
+  await flush()
+  const first = generations.get('A')
+  assert.ok(first)
+  let pending = 0
+  native.checkConnection = async (key) => {
+    if (key !== 'A') return
+    pending++
+    await waiting.wait
+    throw Object.assign(new Error(), { code: 'NETWORK' })
+  }
+  mobile.setActive(true, true, 'cellular')
+  assert.equal(pending, 1)
+  mobile.setActive(false)
+  mobile.setActive(true)
+  await flush()
+  assert.notEqual(generations.get('A'), first)
+  waiting.open()
+  await flush()
+  assert.equal(host('A').status, 'online')
+  assert.ok(host('A').directoryReady)
+})
+
+test('resume does not redial an identity failure or race its own catalog refresh', async (t) => {
+  const { mobile, start, native, host, descriptors } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  descriptors.get('A')!.environmentId = 'wrong'
+  await mobile.retry('A')
+  assert.equal(host('A').status, 'mismatch')
+  const attempts: string[] = []
+  native.connect = async key => {
+    attempts.push(key)
+    throw Object.assign(new Error(), { code: 'NETWORK' })
+  }
+  mobile.setActive(false)
+  mobile.setActive(true)
+  await wait(10)
+  assert.deepEqual(attempts, ['B'])
+  assert.equal(host('A').status, 'mismatch')
+  assert.equal(host('B').status, 'offline')
+  mobile.stop()
+  await start()
+  assert.deepEqual(attempts, ['B', 'B'])
+  assert.equal(host('A').status, 'mismatch')
+})
+
 test('M0-01 old / read-only / incompatible Host isolation', async (t) => {
   const { mobile, host, start, descriptors } = environment()
   t.after(() => mobile.stop())
@@ -1062,6 +1193,208 @@ test('M2 a new pending question pauses the queued message before dispatch', asyn
   assert.ok(!calls.some((x) => x.cmd === 'chat_send_message'))
 })
 
+async function fileBrowser(t: import('node:test').TestContext, watch = true) {
+  const { mobile, frame, generations, native, descriptors } = environment()
+  t.after(() => mobile.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async (ms = 0) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  const sent: Parameters<NonNullable<Transport['workspaceWatch']>>[] = []
+  native.workspaceWatch = async (...args) => {
+    sent.push(args)
+  }
+  const descriptor = descriptors.get('A')!
+  if (watch) descriptor.workspaceWatch = true
+  const rpc = native.rpc!
+  const reads: string[] = []
+  const responses: (Promise<unknown> | Error)[] = []
+  native.rpc = async (...args) => {
+    const [, , cmd, params] = args
+    if (cmd === 'dock_capabilities') return { filePages: true }
+    if (cmd === 'dock_fs_list' || cmd === 'dock_fs_search') {
+      reads.push(String(params.path ?? params.query))
+      const response = responses.shift()
+      if (response instanceof Error) throw response
+      return response ?? { entries: [{ kind: 'file', path: 'read-' + reads.length }] }
+    }
+    return rpc(...args)
+  }
+  await mobile.start()
+  await tick()
+  const location = { workdir: 'C:\\repo', conversationId: 'conv', path: '', search: '' }
+  const grant = () => mobile.development('A', 'dock_capabilities', location)
+  await grant()
+  const shown: string[] = []
+  const open = (path = '', search = '') =>
+    mobile.watchFiles('A', { ...location, path, search }, (result) => {
+      shown.push(result.data?.entries[0]?.path ?? 'error')
+    })
+  const signal = (id: number, state: string, generation?: string, key = 'A') =>
+    frame(key, { type: 'workspace_activity', id, state }, generation)
+  return { tick, mobile, native, sent, reads, shown, responses, descriptor, location, open, signal, generations, grant }
+}
+
+test('file browser listens only on its own socket, covers startup and folds bursts during slow reads', async (t) => {
+  const { open, tick, sent, generations, location, reads, shown, responses, signal } = await fileBrowser(t)
+  const stop = open()
+  await tick()
+  const g = generations.get('A')!
+  assert.deepEqual(sent, [['A', g, 1, location.workdir, []]])
+  assert.deepEqual(shown, ['read-1'])
+  signal(1, 'ready')
+  await tick(1000)
+  assert.equal(reads.length, 2) // close the gap between initial fetch and confirmed coverage
+  signal(2, 'changed')
+  signal(1, 'changed', undefined, 'B')
+  signal(1, 'changed', 'stale')
+  await tick(60000)
+  assert.equal(reads.length, 2)
+  let finish!: (value: unknown) => void
+  responses.push(new Promise((resolve) => (finish = resolve)))
+  for (let i = 0; i < 30; i++) signal(1, 'changed')
+  await tick(1000)
+  for (let i = 0; i < 30; i++) {
+    signal(1, 'changed')
+    await tick(300)
+  }
+  assert.equal(reads.length, 3)
+  finish({ entries: [{ kind: 'file', path: 'intermediate' }] })
+  await tick()
+  await tick(1000)
+  assert.equal(reads.length, 4)
+  assert.equal(shown.at(-1), 'read-4')
+  stop()
+  signal(1, 'changed')
+  await tick(60000)
+  assert.equal(reads.length, 4)
+  assert.deepEqual(sent.map((args) => args[2]), [1, 0])
+})
+
+test('file browser switches folders and connections without leaking late reads or removing the new watch', async (t) => {
+  const { open, tick, sent, reads, shown, responses, mobile, signal, generations, grant } = await fileBrowser(t)
+  const generation = generations.get('A')!
+  let finish!: (value: unknown) => void
+  responses.push(new Promise((resolve) => (finish = resolve)))
+  const release = open('src/old')
+  await tick()
+  open('src/new')
+  await tick()
+  release()
+  finish({ entries: [{ kind: 'file', path: 'secret' }] })
+  signal(1, 'ready')
+  signal(2, 'ready')
+  await tick(1000)
+  assert.deepEqual(sent.at(-1)?.[4], ['src/new'])
+  assert.deepEqual(reads, ['src/old', 'src/new', 'src/new'])
+  assert.deepEqual(shown, ['read-2', 'read-3'])
+  signal(2, 'changed')
+  mobile.setActive(false)
+  await tick(60000)
+  assert.equal(reads.length, 3)
+  mobile.setActive(true)
+  await tick()
+  await grant()
+  open('src/new')
+  await tick()
+  const renewed = sent.at(-1)!
+  assert.notEqual(renewed[1], generation)
+  signal(renewed[2], 'ready')
+  await tick(1000)
+  signal(renewed[2], 'changed', generation)
+  await tick(60000)
+  assert.equal(reads.length, 5)
+})
+
+test('file browser uses bounded fallback for old hosts, timeouts and lost watches, halts on denial', async (t) => {
+  const { open, tick, sent, reads, shown, responses, mobile, descriptor, grant, signal } = await fileBrowser(t, false)
+  const stop = open()
+  await tick()
+  await tick(30000)
+  assert.deepEqual(reads, ['', ''])
+  assert.equal(sent.length, 0)
+  stop()
+  descriptor.workspaceWatch = true
+  await mobile.retry('A')
+  await grant()
+  open('timeout')
+  await tick()
+  await tick(10000)
+  assert.equal(sent.at(-1)![2], 0)
+  await tick(30000)
+  assert.equal(reads.at(-1), 'timeout')
+  open('lost')
+  await tick()
+  const id = sent.at(-1)![2]
+  signal(id, 'ready')
+  await tick(1000)
+  responses.push(Object.assign(new Error('DENIED'), { status: 403 }))
+  signal(id, 'unavailable')
+  await tick(1000)
+  assert.equal(shown.at(-1), 'error')
+  const count = reads.length
+  await tick(60000)
+  assert.equal(reads.length, count)
+  const controls = sent.length
+  open('', 'filter')
+  await tick()
+  await tick(60000)
+  assert.equal(sent.length, controls)
+  assert.equal(reads.length, count + 1)
+  descriptor.scopes = ['access:read']
+  await mobile.retry('A')
+  await grant()
+  open()
+  await tick()
+  await tick(60000)
+  assert.equal(sent.length, controls)
+  assert.equal(reads.length, count + 2)
+})
+
+test('file browser retries a temporary read once and skips unchanged listings', async (t) => {
+  const { open, tick, shown, responses, signal, reads } = await fileBrowser(t)
+  const error = Object.assign(new Error('NETWORK'), { code: 'NETWORK' })
+  const same = Promise.resolve({ entries: [{ path: 'src', kind: 'dir' }] })
+  responses.push(error, same, same, error, error)
+  open()
+  await tick()
+  assert.deepEqual(shown, [])
+  signal(1, 'ready')
+  await tick(2000)
+  assert.deepEqual(shown, ['src'])
+  signal(1, 'changed')
+  await tick(1000)
+  assert.deepEqual(shown, ['src'])
+  signal(1, 'changed')
+  await tick(1000)
+  await tick(2000)
+  await tick(60000)
+  assert.deepEqual(shown, ['src', 'error'])
+  assert.equal(reads.length, 5)
+})
+
+test('file browser serializes native replacement and ignores late failures from the previous watch', async (t) => {
+  const { open, tick, native, sent, signal, reads } = await fileBrowser(t)
+  let reject!: (reason: Error) => void
+  native.workspaceWatch = async (...args) => {
+    sent.push(args)
+    if (args[2] === 1) await new Promise<void>((_, fail) => (reject = fail))
+  }
+  open('first')
+  await tick()
+  open('next')
+  await tick()
+  assert.equal(sent.length, 1)
+  reject(new Error('NETWORK'))
+  await tick()
+  assert.deepEqual(sent.map((a) => a[2]), [1, 0, 2])
+  signal(2, 'ready')
+  await tick(1000)
+  await tick(60000)
+  assert.deepEqual(reads, ['first', 'next', 'next'])
+})
+
 test('M3 terminal and authenticated preview capabilities are per workspace and connection', async (t) => {
   const { mobile, start, native } = environment()
   t.after(() => mobile.stop())
@@ -1150,13 +1483,67 @@ test('A4 load-all requested during recovery waits for a complete directory', asy
   assert.equal(host('A').threads.length, 2)
 })
 
+test('a reconnect prioritizes the focused chat and approvals over background discovery', async (t) => {
+  const { mobile, start, calls, native } = environment()
+  const stalled = gate()
+  t.after(() => { stalled.open(); mobile.stop() })
+  await start()
+  await mobile.open('A', 'conv')
+  const rpc = native.rpc!
+  native.rpc = async (...p) => {
+    const result = await rpc(...p)
+    if (p[0] === 'A' && p[2] === 'chat_sync_state') await stalled.wait
+    return result
+  }
+  const before = calls.length
+  const requests = () => calls.slice(before).filter(c => c.key === 'A').map(c => c.cmd)
+  await mobile.retry('A')
+  assert.ok(requests().includes('chat_sync_state'))
+  assert.ok(requests().includes('device_pending_interactions'))
+  assert.ok(!requests().includes('scheduled_tasks_snapshot'))
+  assert.ok(!requests().includes('chat_get_conversation_pins'))
+  stalled.open()
+  await wait(10)
+  assert.equal(requests().filter(c => c === 'scheduled_tasks_snapshot').length, 1)
+  assert.equal(requests().filter(c => c === 'chat_get_conversation_pins').length, 1)
+})
+
+test('a slow resume releases background reads once and a suspended session releases none', async (t) => {
+  const { mobile, calls, native } = environment()
+  const stalled = gate()
+  t.after(() => { stalled.open(); mobile.stop() })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await mobile.start()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  await mobile.open('A', 'conv')
+  const rpc = native.rpc!
+  native.rpc = async (...p) => {
+    const result = await rpc(...p)
+    if (p[0] === 'A' && p[2] === 'chat_sync_state') await stalled.wait
+    return result
+  }
+  const before = calls.length
+  const background = () => calls.slice(before).filter(c => c.key === 'A' && c.cmd === 'scheduled_tasks_snapshot')
+  await mobile.retry('A')
+  t.mock.timers.tick(1500)
+  assert.equal(background().length, 1)
+  await mobile.retry('A')
+  mobile.setActive(false, false)
+  stalled.open()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  t.mock.timers.tick(5000)
+  assert.equal(background().length, 1)
+})
+
 test('M1 pending model discovery is shared with an early agent picker', async (t) => {
   const { mobile, start, native, descriptors } = environment()
   t.after(() => mobile.stop())
   descriptors.get('A')!.capabilities.mobileCatalog = true
   let queries = 0
+  let scans = 0
   const rpc = native.rpc!
   native.rpc = async (...parts) => {
+    if (parts[2] === 'chat_detect_external_agents') scans++
     if (parts[2] === 'mobile_catalog') {
       queries++
       await wait(35)
@@ -1169,6 +1556,9 @@ test('M1 pending model discovery is shared with an early agent picker', async (t
   assert.equal(first[0].models[0].id, 'model')
   assert.equal(other[0].models[0].id, 'model')
   assert.equal(queries, 1)
+  assert.equal(scans, 1)
+  await Promise.all([mobile.agents('A', 'same'), mobile.agents('A', 'other')])
+  assert.equal(scans, 3)
 })
 
 test('M2 foreground flight mode accepts text locally without network or background requests', async (t) => {

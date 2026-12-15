@@ -47,6 +47,7 @@ import {
   useKit,
   useLayoutMetrics,
   usePress,
+  useReadingExtraPad,
   useTabReselect,
   type Translate,
 } from './kit'
@@ -696,6 +697,7 @@ export function FeedList({ section }: { section: SectionName }) {
   const [search, set] = useState<string | null>(null)
   const { width, fontScale } = useWindowDimensions()
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 310
+  const extraPad = useReadingExtraPad()
   const deferred = useDeferredValue(search?.trim())
   const query = search === null ? '' : deferred || ''
   const all = directoryFeed(hosts)[section]
@@ -734,6 +736,7 @@ export function FeedList({ section }: { section: SectionName }) {
       <DirectoryList
         filter={query}
         refreshControl={refresh}
+        contentContainerStyle={{ paddingHorizontal: extraPad, paddingBottom: 28 }}
         data={data}
         keyExtractor={(e) => e.key}
         renderItem={({ item }) => (
@@ -763,6 +766,7 @@ export function Home() {
   const pane = useContext(ListPaneWidth) ?? width
   const setup = setupOnly(state.hosts)
   const compact = pane / fontScale < 310
+  const showProjectsPill = !rail && pane / fontScale >= 390
   const list = useRef<React.ElementRef<typeof ScrollView>>(null)
 
   const [hostFilter, setHostFilter] = useState<string | null>(null)
@@ -887,7 +891,7 @@ export function Home() {
               onPress={() => flow.tab('Settings')}
             />
           ) : (
-            <View style={[styles.row, { gap: 6 }]}>
+            <View style={[styles.row, { gap: 6, flexShrink: 1 }]}>
               {!!state.hosts.length && (
                 <FilterPill
                   icon={selectedHost ? machine(selectedHost) : Laptop}
@@ -896,7 +900,7 @@ export function Home() {
                   onPress={() => setHostSheet(true)}
                 />
               )}
-              {!compact && !rail && !!state.hosts.length && (
+              {showProjectsPill && !!state.hosts.length && (
                 <FilterPill
                   icon={Folder}
                   chevron={false}

@@ -1269,6 +1269,8 @@ function BotPageViewerModal({
     <Modal
       visible
       animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
       supportedOrientations={[
         'portrait',
@@ -1279,7 +1281,10 @@ function BotPageViewerModal({
       ]}
       onRequestClose={onClose}
     >
-      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+      <SafeAreaView
+        edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
+        style={{ flex: 1, backgroundColor: c.bg }}
+      >
         <View
           style={[
             styles.row,

@@ -75,29 +75,39 @@ struct Vault {
     #endif
   }
 
-  private func location(_ key: String?) throws -> URL {
-    let dir = root.appendingPathComponent(key == nil ? "auth" : "data", isDirectory: true)
+  private func authLocation(_ name: String) throws -> URL {
+    let dir = root.appendingPathComponent("auth", isDirectory: true)
     for folder in [root, dir] {
       try FileManager.default.createDirectory(
         at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       guard chmod(folder.path, 0o700) == 0 else { throw Fault("STORAGE") }
       try exclude(folder)
     }
-    return dir.appendingPathComponent((key?.digest ?? "authorizations") + ".json")
+    return dir.appendingPathComponent(name + ".json")
   }
 
-  func read(_ key: String? = nil) throws -> String? {
+  private func location(_ key: String?) throws -> URL {
+    guard let key else { return try authLocation("authorizations") }
+    let dir = root.appendingPathComponent("data", isDirectory: true)
+    for folder in [root, dir] {
+      try FileManager.default.createDirectory(
+        at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      guard chmod(folder.path, 0o700) == 0 else { throw Fault("STORAGE") }
+      try exclude(folder)
+    }
+    return dir.appendingPathComponent(key.digest + ".json")
+  }
+
+  private func readFile(_ file: URL) throws -> String? {
     do {
-      let file = try location(key)
       if !FileManager.default.fileExists(atPath: file.path) { return nil }
       guard chmod(file.path, 0o600) == 0 else { throw Fault("STORAGE") }
       return try String(contentsOf: file, encoding: .utf8)
     } catch { throw Fault("STORAGE") }
   }
 
-  func write(_ value: String?, key: String? = nil) throws {
+  private func writeFile(_ value: String?, to file: URL) throws {
     do {
-      let file = try location(key)
       let dir = file.deletingLastPathComponent()
       let tmp = file.appendingPathExtension("new")
       _ = unlink(tmp.path)
@@ -128,6 +138,22 @@ struct Vault {
       defer { close(parent) }
       guard fsync(parent) == 0 else { throw Fault("STORAGE") }
     } catch { throw Fault("STORAGE") }
+  }
+
+  func read(_ key: String? = nil) throws -> String? {
+    try readFile(try location(key))
+  }
+
+  func write(_ value: String?, key: String? = nil) throws {
+    try writeFile(value, to: try location(key))
+  }
+
+  func readAuthFile(_ name: String) throws -> String? {
+    try readFile(try authLocation(name))
+  }
+
+  func writeAuthFile(_ name: String, value: String?) throws {
+    try writeFile(value, to: try authLocation(name))
   }
 }
 

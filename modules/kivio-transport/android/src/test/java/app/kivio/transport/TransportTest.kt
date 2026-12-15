@@ -1,11 +1,15 @@
 package app.kivio.transport
 
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
 import okio.ByteString.Companion.decodeBase64
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigInteger
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.Signature
@@ -16,6 +20,138 @@ import java.security.spec.ECPublicKeySpec
 import java.security.spec.ECPrivateKeySpec
 
 class TransportTest {
+  private class Socket(kind: String, watch: Any? = true) : WebSocket {
+    val frames = mutableListOf<JSONObject>()
+    val sent = mutableListOf<JSONObject>()
+    var time = 0L
+    var current = true
+    var stopped = false
+    val stream = Stream("host", "gen", { current }, { _, _ -> stopped = true },
+      { _, _, data -> frames.add(JSONObject(data)) }, { time })
+
+    init {
+      val host = json("hosts" to JSONObject()).newHost(kind, "https://example.test", "env", "label")
+      host.put("grant", json("sessionId" to "session"))
+      stream.open(WebSocket.Factory { _, listener ->
+        val hello = json("type" to "hello", "sessionId" to "session", "environmentId" to "env", "protocolVersion" to 1)
+        if (watch != null) hello.put("workspaceWatch", watch)
+        listener.onMessage(this, hello.toString())
+        this
+      }, host, "ticket")
+    }
+
+    fun tick(seconds: Long) {
+      time = seconds * 1000L
+      stream.tick()
+    }
+
+    override fun request(): Request = error("unused")
+    override fun queueSize() = 0L
+    override fun send(text: String) = sent.add(JSONObject(text))
+    override fun send(bytes: ByteString) = error("unused")
+    override fun cancel() {}
+    override fun close(code: Int, reason: String?) = true
+  }
+
+  @Test fun onlyMatchingRepliesClearAProbeAndTheDeadlineDependsOnTheRoute() {
+    val link = Socket("link")
+    val direct = Socket("direct")
+    for (socket in listOf(link, direct)) {
+      socket.tick(4)
+      assertFalse(socket.sent.any { it.optString("_tag") == "ServerProbe" })
+      socket.tick(5)
+      assertEquals("1", socket.sent.last().text("probeId"))
+      for (second in 10L..20L step 5) {
+        socket.stream.onMessage(socket, json("type" to "shell_events").toString())
+        socket.stream.onMessage(socket, json("type" to "probe_ack", "probeId" to "wrong").toString())
+        socket.tick(second)
+      }
+      socket.tick(23)
+    }
+    assertTrue(direct.stopped)
+    assertFalse(link.stopped)
+    link.tick(30)
+    link.stream.onMessage(link, json("_tag" to "ServerProbeAck", "probeId" to "1").toString())
+    link.tick(35)
+    assertEquals("2", link.sent.last().text("probeId"))
+    for (second in 40L..60L step 5) link.tick(second)
+    assertFalse(link.stopped)
+    link.tick(65)
+    assertTrue(link.stopped)
+  }
+
+  @Test fun suspensionReprobesAndAnOldAcknowledgementCannotMaskTheNewDeadline() {
+    val direct = Socket("direct")
+    direct.tick(5)
+    direct.tick(45)
+    assertFalse(direct.stopped)
+    assertEquals(2, direct.sent.count { it.optString("_tag") == "ServerProbe" })
+    direct.stream.onMessage(direct, json("_tag" to "ServerProbeAck", "probeId" to "1").toString())
+    for (second in 50L..65L step 5) direct.tick(second)
+    assertTrue(direct.stopped)
+  }
+
+  @Test fun handoffProbesImmediatelyAndDoesNotDuplicateAnOutstandingProbe() {
+    val link = Socket("link")
+    link.tick(1)
+    link.stream.tick(checkRoute = true)
+    link.stream.tick(checkRoute = true)
+    assertEquals(1, link.sent.count { it.optString("_tag") == "ServerProbe" })
+    link.stream.onMessage(link, json("type" to "probe_ack", "id" to "1").toString())
+    link.tick(2)
+    link.stream.onMessage(link, json("type" to "shell_events").toString())
+    link.tick(6)
+    assertEquals(1, link.sent.count { it.optString("_tag") == "ServerProbe" })
+    link.tick(7)
+    assertEquals("2", link.sent.last().text("probeId"))
+  }
+
+  @Test fun onlyNegotiatedWorkspaceActivityIsDelivered() {
+    for (watch in listOf(true, null, false, "true", 1)) {
+      val socket = Socket("link", watch)
+      val activity = json("type" to "workspace_activity", "id" to 21, "state" to "ready")
+      socket.stream.onMessage(socket, activity.toString())
+      assertEquals(if (watch == true) 1 else 0, socket.frames.size)
+    }
+  }
+
+  @Test fun watchReplacesOnlyTheCurrentSessionSubscription() {
+    val socket = Socket("link")
+    val params = json("watchId" to 31, "workdir" to "C:/Repo", "paths" to JSONArray(listOf("sub")))
+    socket.stream.watch(params)
+    val watch = socket.sent.last()
+    assertEquals("workspace_watch", watch.text("type"))
+    assertEquals(31, watch.getInt("id"))
+    assertEquals("sub", watch.getJSONArray("paths").getString(0))
+    assertEquals("C:/Repo", watch.text("workdir"))
+    socket.stream.watch(json("watchId" to 0))
+    assertEquals("workspace_unwatch", socket.sent.last().text("type"))
+    assertEquals("UPGRADE", assertThrows(Failure::class.java) { Socket("direct", null).stream.watch(params) }.code)
+    assertEquals("INVALID", assertThrows(Failure::class.java) { socket.stream.watch(json("watchId" to -1)) }.code)
+    socket.current = false
+    assertEquals("STALE", assertThrows(Failure::class.java) { socket.stream.watch(params) }.code)
+    socket.stream.onMessage(socket, json("type" to "workspace_activity", "id" to 31, "state" to "changed").toString())
+    assertTrue(socket.frames.isEmpty())
+    assertEquals("workspace_unwatch", socket.sent.last().text("type"))
+  }
+
+  @Test fun obsoleteConnectionsDoNotAccumulateRenewals() {
+    val timer = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    val socket = Socket("link")
+    val expires = System.currentTimeMillis() + 3_600_000L
+    try {
+      socket.stream.scheduleRenewal(timer, expires) {}
+      assertEquals(1, timer.queue.size)
+      socket.stream.stop(notify = false)
+      assertTrue(timer.queue.isEmpty())
+      // An in-flight renewal may return after the user switched devices.
+      socket.stream.scheduleRenewal(timer, expires) {}
+      assertTrue(timer.queue.isEmpty())
+    } finally {
+      timer.shutdownNow()
+    }
+  }
+
   @Test fun es256SignatureAndCanonicalHtu() {
     val record = ProofKey.create()
     val key = ProofKey(record)
@@ -167,5 +303,37 @@ class TransportTest {
     assertNull(parts.decode(fragment(0, "{\"type\":\"shell_")))
     assertEquals("shell_snapshot", parts.decode(fragment(1, "snapshot\"}"))?.text("type"))
     assertThrows(Failure::class.java) { parts.decode(fragment(1, "invalid")) }
+  }
+
+  @Test fun networkProxyParsesAddressesAndMatchesBypassRules() {
+    val parsed = parseProxyAddress("socks5://alice:p%40ss+1@192.168.1.5:1080/")
+    assertNotNull(parsed)
+    assertEquals("socks5", parsed!!.scheme)
+    assertEquals("192.168.1.5", parsed.host)
+    assertEquals(1080, parsed.port)
+    assertEquals("alice", parsed.username)
+    assertEquals("p@ss+1", parsed.password)
+
+    assertEquals(443, parseProxyAddress("https://proxy.example.com")?.port)
+    assertEquals("fd00::1", parseProxyAddress("socks5h://[fd00::1]:1081")?.host)
+    assertNull(parseProxyAddress("http://127.0.0.1:99999"))
+    assertNull(parseProxyAddress("ftp://127.0.0.1:21"))
+    assertNull(parseProxyAddress("http://127.0.0.1:7890/path"))
+
+    assertTrue(shouldBypassProxy("localhost", ""))
+    assertTrue(shouldBypassProxy("127.0.0.1", ""))
+    assertTrue(shouldBypassProxy("::1", ""))
+    assertTrue(shouldBypassProxy("api.corp.local", "*.corp.local, 192.168.0.0/16"))
+    assertFalse(shouldBypassProxy("corp.local", "*.corp.local"))
+    assertTrue(shouldBypassProxy("192.168.12.34", "*.corp.local, 192.168.0.0/16"))
+    assertFalse(shouldBypassProxy("10.0.0.1", "192.168.0.0/16"))
+    assertTrue(shouldBypassProxy("fd12::1", "fd00::/8"))
+    assertFalse(shouldBypassProxy("link.kivio-desktop.xyz", "*.corp.local, 192.168.0.0/16"))
+
+    val wire = Wire()
+    wire.configureProxy(NetworkProxyConfig("custom", "http://127.0.0.1:7890", "*.corp.local"))
+    assertEquals("custom", wire.currentProxy().mode)
+    assertEquals("http://127.0.0.1:7890", wire.currentProxy().url)
+    wire.close()
   }
 }

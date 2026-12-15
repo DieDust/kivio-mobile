@@ -62,8 +62,14 @@ final class Stream {
   var ready = false
   var reader: Task<Void, Never>?
   var heartbeat: Task<Void, Never>?
-  var last = ProcessInfo.processInfo.systemUptime
-  var ping: Double?
+  var renewal: Task<Void, Never>?
+  var probeWrite: Task<Void, Never>?
+  private var last = ProcessInfo.processInfo.systemUptime
+  private var lastTick = ProcessInfo.processInfo.systemUptime
+  private var probeAt: Double?
+  private var probeId = 0
+  private var replyTimeout = 18.0
+  private(set) var workspaceWatch = false
   let parts = Parts()
 
   init(_ host: String, _ generation: String) {
@@ -71,10 +77,57 @@ final class Stream {
     self.generation = generation
   }
 
+  func started(_ hello: Row, link: Bool, at time: Double = ProcessInfo.processInfo.systemUptime) {
+    replyTimeout = link ? 30 : 18
+    lastTick = time
+    last = time
+    probeAt = nil
+    if let value = hello["workspaceWatch"] as? NSNumber {
+      workspaceWatch = CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
+    }
+  }
+
+  func watch(_ params: Row) throws -> Row {
+    guard workspaceWatch else { throw Fault("UPGRADE") }
+    let id = try params.int("watchId")
+    guard (0...9_007_199_254_740_991).contains(id) else { throw Fault("INVALID") }
+    if id == 0 { return ["type": "workspace_unwatch"] }
+    let dir = try params.text("workdir")
+    guard dir.utf8.count <= 4096, let paths = params["paths"] as? [String],
+      paths.count <= 16, paths.allSatisfy({ $0.utf8.count <= 4096 })
+    else { throw Fault("INVALID") }
+    return ["type": "workspace_watch", "id": id, "workdir": dir, "paths": paths]
+  }
+
+  func received(_ frame: Row?, at time: Double = ProcessInfo.processInfo.systemUptime) {
+    last = time
+    // A busy inbound stream can coexist with a broken uplink.
+    if let frame, probeAt != nil,
+      frame["_tag"] as? String == "ServerProbeAck" || frame["type"] as? String == "probe_ack",
+      (frame["probeId"] ?? frame["id"]) as? String == String(probeId)
+    {
+      probeAt = nil
+    }
+  }
+
+  enum Tick: Equatable { case idle, probe(String), timeout }
+
+  func tick(at time: Double, checkRoute: Bool = false) -> Tick {
+    let resumed = time - lastTick >= 15
+    lastTick = time
+    if !resumed, let probeAt { return time - probeAt >= replyTimeout ? .timeout : .idle }
+    guard resumed || checkRoute || time - last >= 5 else { return .idle }
+    probeAt = time
+    probeId += 1
+    return .probe(String(probeId))
+  }
+
   func cancel() {
     ready = false
     reader?.cancel()
     heartbeat?.cancel()
+    renewal?.cancel()
+    probeWrite?.cancel()
     socket?.cancel(with: .goingAway, reason: nil)
   }
 }
@@ -202,6 +255,8 @@ extension Hub {
         hosts[id]?["platform"] = descriptor["platform"]
         if initial["kind"] as? String != "link" { hosts[id]?["label"] = descriptor["label"] }
       }
+      session.started(hello, link: initial["kind"] as? String == "link")
+      descriptor["workspaceWatch"] = session.workspaceWatch
       session.ready = true
       session.reader = Task { await receive(session, socket) }
       session.heartbeat = Task { await tick(session, socket) }
@@ -221,9 +276,9 @@ extension Hub {
       while !Task.isCancelled {
         guard case .string(let text) = try await socket.receive() else { throw Fault("INVALID") }
         try check(session)
-        session.last = ProcessInfo.processInfo.systemUptime
-        session.ping = nil
-        guard let (frame, data) = try session.parts.decode(text) else { continue }
+        let decoded = try session.parts.decode(text)
+        session.received(decoded?.0)
+        guard let (frame, data) = decoded else { continue }
         let type = frame["type"] as? String ?? ""
         if type == "session_revoked" {
           ended(session, revoked: frame["reason"] as? String != "session_expired")
@@ -231,6 +286,7 @@ extension Hub {
         }
         if type == "hello" { throw Fault("MISMATCH") }
         if shell.contains(type)
+          || type == "workspace_activity" && session.workspaceWatch
           || type == "tauri_event" && events.contains(frame["event"] as? String ?? "")
         {
           emit?("frame", ["id": session.host, "generation": session.generation, "frame": data])
@@ -242,22 +298,39 @@ extension Hub {
     }
   }
 
+  // A slow write or a lease renewal must not block the next deadline check.
+  private func checkHeartbeat(_ session: Stream, _ socket: URLSessionWebSocketTask, checkRoute: Bool) {
+    switch session.tick(at: ProcessInfo.processInfo.systemUptime, checkRoute: checkRoute) {
+    case .idle: break
+    case .timeout: ended(session)
+    case .probe(let id):
+      session.probeWrite?.cancel()
+      session.probeWrite = Task {
+        do {
+          try Task.checkCancellation()
+          try await socket.send(.string(raw([
+            "_tag": "ServerProbe", "type": "probe", "probeId": id, "id": id,
+          ])))
+        } catch { if !Task.isCancelled { ended(session) } }
+      }
+    }
+  }
+
   private func tick(_ session: Stream, _ socket: URLSessionWebSocketTask) async {
     do {
       while !Task.isCancelled {
         try await Task.sleep(nanoseconds: 5_000_000_000)
         try check(session)
-        let time = ProcessInfo.processInfo.systemUptime
-        if let ping = session.ping, (18.0...40.0).contains(time - ping) {
-          ended(session)
-          return
+        checkHeartbeat(session, socket, checkRoute: false)
+        if session.ready && session.renewal == nil {
+          session.renewal = Task {
+            defer { session.renewal = nil }
+            do {
+              _ = try await fresh(session)
+              await renewApple(session)
+            } catch { ended(session) }
+          }
         }
-        if time - session.last >= 20, session.ping == nil || time - (session.ping ?? 0) > 40 {
-          session.ping = time
-          try await socket.send(.string("{\"_tag\":\"Ping\"}"))
-        }
-        _ = try await fresh(session)
-        await renewApple(session)
       }
     } catch { ended(session) }
   }
@@ -265,21 +338,32 @@ extension Hub {
   func perform(_ action: String, _ params: Row, _ session: Stream) async throws -> Any {
     try check(session)
     guard let socket = session.socket else { throw Fault("STALE") }
+    if action == "checkConnection" {
+      checkHeartbeat(session, socket, checkRoute: true)
+      return NSNull()
+    }
     let resume: Int? = params["resumeFrom"] == nil ? nil : try params.int("resumeFrom")
     if let resume, resume < 0 { throw Fault("INVALID") }
     let all = params.flag("includeAll")
-    if action == "ack" || action == "subscribe" {
-      var frame: Row = ["type": "subscribe_shell", "ackWindow": 16, "chunkBytes": 131072]
-      if let resume {
-        frame["resumeFrom"] = resume
-        frame["afterSequence"] = resume
+    if action == "ack" || action == "subscribe" || action == "workspaceWatch" {
+      var frame: Row
+      if action == "workspaceWatch" {
+        frame = try session.watch(params)
+      } else if action == "ack" {
+        frame = try ["type": "shell_ack", "sequence": params.int("sequence")]
+      } else {
+        frame = ["type": "subscribe_shell", "ackWindow": 16, "chunkBytes": 131072]
+        if let resume {
+          frame["resumeFrom"] = resume
+          frame["afterSequence"] = resume
+        }
+        if all { frame["omitOlderSettled"] = false }
       }
-      if all { frame["omitOlderSettled"] = false }
-      if action == "ack" { frame = try ["type": "shell_ack", "sequence": params.int("sequence")] }
       do { try await socket.send(.string(raw(frame))) } catch {
         ended(session)
         throw Fault("NETWORK")
       }
+      try check(session)
       return NSNull()
     }
     let host = try await fresh(session)
@@ -304,6 +388,7 @@ extension Hub {
       try check(session)
       return response
     } catch let error as Fault where error.code == "SESSION" || error.code == "REVOKED" {
+      try check(session)
       if (try? device(session.host).row("grant").text("access")) == token {
         let revoked = error.code == "REVOKED"
         if !revoked {

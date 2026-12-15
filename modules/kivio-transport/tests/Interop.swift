@@ -48,10 +48,13 @@ final class Recorder: @unchecked Sendable {
   private var events = [String: Set<String>]()
   func record(_ name: String, _ row: Row) {
     guard name == "frame", let key = row["id"] as? String, let text = row["frame"] as? String,
-      let kind = (try? object(text))?["type"] as? String
+      let frame = try? object(text), let kind = frame["type"] as? String
     else { return }
     lock.lock()
     events[key, default: []].insert(kind)
+    if kind == "workspace_activity", frame["id"] as? Int == 1, let state = frame["state"] as? String {
+      events[key, default: []].insert("watch:" + state)
+    }
     lock.unlock()
   }
   func has(_ key: String, _ type: String) -> Bool {
@@ -121,6 +124,7 @@ final class Recorder: @unchecked Sendable {
         else {
           throw Fault("SUBJECT")
         }
+        _ = try await call("checkConnection", attempt)
         _ = try await call("subscribe", attempt)
         let projects =
           try await call(
@@ -154,6 +158,7 @@ final class Recorder: @unchecked Sendable {
           try subjects.insert(host.text("subjectId")).inserted
         else { throw Fault("HOST_KEY") }
         print("PASS Swift same Host on direct and Link, independent DPoP subjects")
+        try await call("checkConnection", attempt)
         try await call("subscribe", attempt)
         if nonce != nil {
           guard try descriptor.row("capabilities").flag("apnsPush") else {
@@ -174,6 +179,50 @@ final class Recorder: @unchecked Sendable {
           try await Task.sleep(nanoseconds: 100_000_000)
         }
         guard recorded.has(id, "shell_snapshot") else { throw Fault("SNAPSHOT") }
+        func rpc(_ cmd: String, _ args: Row = [:], write: Bool = false) async throws -> String {
+          var options = attempt
+          options["cmd"] = cmd
+          options["args"] = args
+          if write { options["commandId"] = identifier() }
+          guard let result = try await call("rpc", options) as? Raw else { throw Fault("RPC") }
+          return result.value
+        }
+        if ProcessInfo.processInfo.environment["KIVIO_LAB_WATCH"] == "1" {
+          guard descriptor.flag("workspaceWatch"),
+            let projects = try await object(rpc("chat_get_projects"))["projects"] as? [Row],
+            let project = projects.first(where: { $0["id"] as? String == "proj_shared" })
+          else { throw Fault("WORKSPACE") }
+          let workdir = try project.text("root_path")
+          func waitWatch(_ state: String) async throws {
+            for _ in 0..<80 {
+              if recorded.has(id, "watch:" + state) { return }
+              try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw Fault("WATCH_" + state)
+          }
+          var watch = attempt
+          watch["watchId"] = 1
+          watch["workdir"] = workdir
+          watch["paths"] = ["src"]
+          try await call("workspaceWatch", watch)
+          try await waitWatch("ready")
+          let path = "src/native-watch.txt"
+          _ = try await rpc("dock_fs_create", ["workdir": workdir, "path": path, "kind": "file"], write: true)
+          try await waitWatch("changed")
+          let files = try await object(rpc("dock_fs_list", ["workdir": workdir, "path": "src"]))
+          guard let entries = files["entries"] as? [Row], entries.contains(where: { $0["path"] as? String == path })
+          else { throw Fault("MISSING_FILE") }
+          watch["watchId"] = 0
+          try await call("workspaceWatch", watch)
+          print("PASS Swift Link watch ready, live file creation, authorized listing and unwatch")
+        }
+        if ProcessInfo.processInfo.environment["KIVIO_LINK_CATALOG_LAB"] == "1" {
+          let snapshot = try await object(rpc("get_model_database"))
+          guard try !snapshot.row("database").isEmpty,
+            try await rpc("get_model_database", ["knownSnapshotId": snapshot.text("snapshotId")]) == "null"
+          else { throw Fault("SNAPSHOT_MISS") }
+          print("PASS Swift Link catalog and conditional read")
+        }
         var operation = attempt
         operation["cmd"] = "chat_send_message"
         operation["commandId"] = identifier()

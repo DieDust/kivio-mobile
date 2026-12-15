@@ -187,7 +187,7 @@ class Fixture : Instrumentation() {
       val queue = LinkedBlockingQueue<JSONObject>()
       val stream = Stream(hostId, id(), { true }, { _, _ -> }, { _, _, data -> queue.offer(JSONObject(data)) })
       streams.add(stream)
-      stream.open(wire, host, ticket)
+      stream.open(wire.client, host, ticket)
       stream.subscribe(null, true)
       check(queue.poll(12, TimeUnit.SECONDS)?.text("type") == "shell_snapshot")
       val args = json("conversationId" to target.text("conversationId"), "userMessageId" to "msg_" + id(),

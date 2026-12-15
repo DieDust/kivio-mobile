@@ -16,6 +16,7 @@ import {
   Txt,
   styles,
   useKit,
+  useReadingExtraPad,
 } from './kit'
 import {
   Loading,
@@ -109,6 +110,7 @@ export function Team({
 }) {
   const flow = useFlow()
   const { c, t } = useKit()
+  const extraPad = useReadingExtraPad()
   const bot = h.bots.find((b) => b.id === botId)
   const allowed =
     h.full &&
@@ -155,7 +157,7 @@ export function Team({
       ) : (
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 28 }}
+          contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad }}
           refreshControl={
             mode === 'groups' || mode === 'room' ? (
               <RefreshControl

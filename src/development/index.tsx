@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import {
   AppState,
   BackHandler,
@@ -28,9 +28,9 @@ import {
   WrapText,
 } from 'lucide-react-native'
 import * as Clipboard from 'expo-clipboard'
-import { mobile } from '../core'
+import { mobile, type FileEntry as Entry, type FileLocation, type FileResult } from '../core'
 import { FocusablePressable as Pressable } from '../ui/gestures'
-import { check, object, rows } from '../core/decode'
+import { check, object } from '../core/decode'
 import {
   Button,
   Empty,
@@ -46,7 +46,7 @@ import {
   useKit,
   useLayoutMetrics,
 } from '../ui/kit'
-import { Loading, RunStatus, join, stamp, useAction, useHost, useLoad } from '../ui/flow'
+import { Loading, RunStatus, join, problem, stamp, useAction, useHost, useLoad } from '../ui/flow'
 import { ImageLightBox } from '../ui/richMedia'
 import {
   canUseDock,
@@ -79,6 +79,7 @@ type Props = {
   initialPath?: string
   initialFolder?: string
 }
+type FilePosition = { owner: string; folder: string; file: string }
 type Panel = { dock: Dock; props: Props; cap: Record<string, unknown>; online: boolean }
 
 function formatBytes(bytes: number) {
@@ -94,10 +95,13 @@ export default function Development(props: Props) {
   const online = host?.status === 'online'
   const historical = initial === 'diff' && !!props.diffId
   const interactive = initial === 'terminal' || initial === 'preview'
+  // Preserve navigation only. File data and watches stay with the socket that verified them.
+  const [position, move] = useState<FilePosition>()
   const permitted = !!host?.full && !!host?.writable
   const state = useLoad(
     () => workspaceAccess(mobile.development, hostId, conversationId),
-    [hostId, conversationId, historical],
+    // A verified reconnect replaces capabilities, even if React coalesced the offline state.
+    [hostId, conversationId, historical, initial === 'files' && host?.capabilities],
     online && !historical && initial !== 'output' && (!interactive || permitted),
   )
   const root = state.data?.workdir
@@ -123,7 +127,7 @@ export default function Development(props: Props) {
       return () => listener.remove()
     }, []),
   )
-  if (!host || ['revoked', 'login', 'approval', 'upgrade'].includes(host.status))
+  if (!host || ['revoked', 'login', 'approval', 'upgrade', 'mismatch'].includes(host.status))
     return <Header title={t('请重新核验设备', 'Verify access again')} onBack={onBack} />
   const chat = initial === 'output' ? host.chats[conversationId] : undefined
   const tools = (chat?.messages ?? [])
@@ -203,7 +207,14 @@ export default function Development(props: Props) {
           {!state.failure &&
             root &&
             (initial === 'files' ? (
-              <Files key={root} {...panel} goBack={goBack} />
+              <Files
+                key={root}
+                workdir={root}
+                {...panel}
+                goBack={goBack}
+                position={position}
+                move={move}
+              />
             ) : initial === 'diff' ? (
               <Changes key={root} {...panel} goBack={goBack} />
             ) : initial === 'terminal' && canUseDock(initial, panel.cap, stage, permitted || !online) ? (
@@ -226,7 +237,6 @@ export default function Development(props: Props) {
 }
 
 type Navigable = Panel & { goBack: React.MutableRefObject<(() => boolean) | null> }
-type Entry = { path: string; title: string; dir: boolean }
 const entryKey = (value: Entry) => value.path
 const compactHeight = Platform.OS === 'android' ? 48 : 44
 const fileLayout = (_: ArrayLike<Entry> | null | undefined, index: number) => ({
@@ -378,14 +388,50 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
   )
 }
 
-function Files({ dock, props, goBack, online, cap }: Navigable) {
+function useFileListing(
+  hostId: string,
+  conversationId: string,
+  workdir: string,
+  path: string,
+  search: string,
+  visible: boolean,
+) {
+  const { t } = useKit()
+  const focused = useIsFocused()
+  const active = visible && focused
+  const location = useMemo(
+    () => ({ conversationId, workdir, path, search }),
+    [hostId, conversationId, workdir, path, search],
+  )
+  const [revision, reload] = React.useReducer((n: number) => n + 1, 0)
+  const [reply, setReply] = useState<{ location: FileLocation; result: FileResult; revision: number }>()
+  useEffect(() => {
+    if (!active) return
+    return mobile.watchFiles(hostId, location, (result) => setReply({ location, result, revision }))
+  }, [hostId, location, revision, active])
+  const current = reply?.location === location ? reply : undefined
+  const busy = active && current?.revision !== revision
+  return {
+    data: current?.result.data,
+    busy,
+    failure: active && !busy && current && !current.result.data ? problem(current.result.error, t) : '',
+    reload,
+  }
+}
+
+function Files({
+  dock, props, workdir, goBack, online, cap, position, move,
+}: Navigable & { workdir: string; position?: FilePosition; move: (next: FilePosition) => void }) {
+  const owner = JSON.stringify([props.hostId, props.conversationId, workdir])
   const initialDir =
     props.initialFolder ??
     (props.initialPath && props.initialPath.includes('/')
       ? props.initialPath.slice(0, props.initialPath.lastIndexOf('/'))
       : '')
-  const [folder, enter] = useState(initialDir)
-  const [file, open] = useState(props.initialPath ?? '')
+  const folder = position?.owner === owner ? position.folder : initialDir
+  const file = position?.owner === owner ? position.file : props.initialPath ?? ''
+  const enter = useCallback((path: string) => move({ owner, folder: path, file: '' }), [owner, move])
+  const open = useCallback((path: string) => move({ owner, folder, file: path }), [owner, folder, move])
   const [query, type] = useState('')
   const [search, find] = useState('')
   const { t, c } = useKit()
@@ -400,7 +446,7 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
       type('')
       find('')
     } else open(item.path)
-  }, [])
+  }, [enter, open])
   const renderEntry = useCallback(
     ({ item }: { item: Entry }) => (
       <FileEntry
@@ -428,23 +474,14 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
     return () => {
       goBack.current = null
     }
-  }, [split, file, folder, query])
-  const listing = useLoad(
-    async () => {
-      const response = object(
-        await (search
-          ? dock('dock_fs_search', { query: search, maxResults: 300 })
-          : dock('dock_fs_list', { path: folder, maxResults: 1000 })),
-      )
-      const entries = rows(response.entries).map((r) => {
-        check(typeof r.path === 'string' && (r.kind === 'file' || r.kind === 'dir'))
-        return { path: r.path, title: r.path.slice(r.path.lastIndexOf('/') + 1), dir: r.kind === 'dir' }
-      })
-      if (!search) entries.sort((a, b) => Number(b.dir) - Number(a.dir))
-      return { more: !!(response.hasMore || response.truncated), entries }
-    },
-    [dock, folder, search],
-    online,
+  }, [split, file, folder, query, enter, open])
+  const listing = useFileListing(
+    props.hostId,
+    props.conversationId,
+    workdir,
+    folder,
+    search,
+    online && (split || !file),
   )
   const listPane = (
     <View
@@ -476,7 +513,9 @@ function Files({ dock, props, goBack, online, cap }: Navigable) {
         {!!listing.data && (
           <FlatList
             key={JSON.stringify([folder, search])}
-            data={listing.data?.entries}
+            data={listing.data.entries}
+            refreshing={listing.busy}
+            onRefresh={online ? listing.reload : undefined}
             keyExtractor={entryKey}
             contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
             initialNumToRender={14}

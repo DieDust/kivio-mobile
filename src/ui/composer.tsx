@@ -712,6 +712,7 @@ export function Composer({
 
   // T3 ComposerCommandPopover: translucent glass card + micro uppercase label + single-line 38px rows,
   // mounted in Conversation's floating overlay host so opening / or @ never shifts the chat list.
+  const popoverMaxH = Math.min(184, Math.max(84, Math.round((viewport || 320) - 110)))
   const groupTitle = activeToken ? popoverGroupLabel(activeToken.trigger, mentionItems, zh) : ''
   const popoverCard =
     popoverVisible && activeToken ? (
@@ -754,7 +755,7 @@ export function Composer({
         {slashOpen ? (
           slashItems.length > 0 ? (
             <ScrollView
-              style={{ maxHeight: 184 }}
+              style={{ maxHeight: popoverMaxH }}
               keyboardShouldPersistTaps="always"
               showsVerticalScrollIndicator={false}
               directionalLockEnabled
@@ -831,7 +832,7 @@ export function Composer({
           )
         ) : mentionItems.length > 0 ? (
           <ScrollView
-            style={{ maxHeight: 184 }}
+            style={{ maxHeight: popoverMaxH }}
             keyboardShouldPersistTaps="always"
             showsVerticalScrollIndicator={false}
             directionalLockEnabled

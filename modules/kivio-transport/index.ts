@@ -16,6 +16,8 @@ export interface Descriptor {
   platform: { os: string; arch: string; machine?: string | null }
   capabilities: Record<string, unknown>
   scopes?: string[]
+  /** Negotiated on this socket's verified hello only. */
+  workspaceWatch?: boolean
 }
 
 /** Rotates on re-pair, not on reconnection or token renewal. Use id as storage partition. */
@@ -68,7 +70,9 @@ export interface Transport {
   /** Resolves after verified hello. Caller chooses unique generation per connection attempt. */
   connect(id: string, generation: string): Promise<Descriptor>
   disconnect(id: string, generation: string): Promise<void>
+  checkConnection?(id: string, generation: string): Promise<void>
   subscribe(id: string, generation: string, resumeFrom?: number, includeAll?: boolean): Promise<void>
+  workspaceWatch?(id: string, generation: string, watchId: number, workdir: string, paths: string[]): Promise<void>
   ack(id: string, generation: string, sequence: number): Promise<void>
   onEvent(listener: (event: TransportEvent) => void): () => void
   shell(id: string, generation: string, resumeFrom?: number, includeAll?: boolean): Promise<unknown>
@@ -76,6 +80,7 @@ export interface Transport {
   read(key: string): Promise<string | null>
   write(key: string, value: string): Promise<void>
   removeFile(key: string): Promise<void>
+  fetchPreview?(base: string, path: string): Promise<string>
 }
 
 type Bridge = {
@@ -124,13 +129,17 @@ export const transport: Transport = {
   remove: (id, revoke) => call('remove', { id, revoke }),
   connect: (id, generation) => call('connect', { id, generation }),
   disconnect: (id, generation) => call('disconnect', { id, generation }),
+  checkConnection: (id, generation) => call('checkConnection', { id, generation }),
   subscribe: (id, generation, resumeFrom, includeAll) => call('subscribe', { id, generation, resumeFrom, includeAll }),
+  workspaceWatch: (id, generation, watchId, workdir, paths) =>
+    call('workspaceWatch', { id, generation, watchId, workdir, paths }),
   ack: (id, generation, sequence) => call('ack', { id, generation, sequence }),
   shell: (id, generation, resumeFrom, includeAll) => call('shell', { id, generation, resumeFrom, includeAll }),
   rpc: (id, generation, cmd, args, commandId) => call('rpc', { id, generation, cmd, args, commandId }),
   read: key => call('read', { key }),
   write: (key, value) => call('write', { key, value }),
   removeFile: key => call('removeFile', { key }),
+  fetchPreview: (base, path) => call('fetchPreview', { base, path }),
   onEvent(listener) {
     const subscription = getBridge().addListener('frame', event => {
       let frame: Record<string, unknown>
@@ -146,6 +155,31 @@ export const transport: Transport = {
 }
 
 export { parsePairingUrl } from './pairing'
+
+export type NetworkProxyMode = 'system' | 'none' | 'custom'
+export type NetworkProxyConfig = {
+  mode: NetworkProxyMode
+  url: string
+  bypass: string
+}
+export type NetworkProxyTestResult = {
+  latencyMs: number
+}
+
+export function getNetworkProxy(): Promise<NetworkProxyConfig> {
+  return call('networkProxyGet')
+}
+
+export function setNetworkProxy(config: NetworkProxyConfig): Promise<NetworkProxyConfig> {
+  return call('networkProxySet', config)
+}
+
+export function testNetworkProxy(
+  config: NetworkProxyConfig,
+  target?: string,
+): Promise<NetworkProxyTestResult> {
+  return call('networkProxyTest', target ? { ...config, target } : config)
+}
 
 export type PushState = {
   distributors: string[]

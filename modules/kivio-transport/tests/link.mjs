@@ -37,7 +37,7 @@ if (!swift && !android) execFileSync('keytool', [
   '-storetype', 'JKS', '-keystore', trust, '-storepass:env', 'LAB_PASS', '-noprompt',
 ], { env: { ...process.env, LAB_PASS: randomUUID() }, stdio: 'ignore' })
 
-const server = spawn(resolve(process.argv[3]), [], {
+const startRelay = () => spawn(resolve(process.argv[3]), [], {
   cwd: root, stdio: 'ignore', env: {
     PATH: process.env.PATH, HOME: root, TMPDIR: root,
     KIVIO_LINK_UNIFIEDPUSH_PREFIX: central ? prefix : '',
@@ -48,6 +48,7 @@ const server = spawn(resolve(process.argv[3]), [], {
     KIVIO_LINK_SIGNING_KEY_PATH: join(root, 'private/key.json'),
   },
 })
+let server = startRelay()
 let java
 process.on('exit', () => {
   java?.kill('SIGKILL')
@@ -102,6 +103,51 @@ for (let i = 0; i < 160; i++) {
   await sleep(100)
 }
 console.log('PASS real self-hosted Link server, two reverse tunnels online')
+if (process.env.KIVIO_LINK_RESTART_LAB === '1') {
+  // Stop only the disposable loopback child. Keep both hosts, their grants
+  // and the temporary relay database in place for the entire experiment.
+  const status = async () => {
+    const response = await fetch(internal + '/api/v1/status', { signal: AbortSignal.timeout(2_000) })
+    assert.ok(response.ok)
+    return response.json()
+  }
+  const before = await status()
+  const restart = async () => {
+    const exit = once(server, 'exit')
+    assert.ok(server.kill('SIGKILL'))
+    await exit
+    const started = performance.now()
+    server = startRelay()
+    while (performance.now() - started < 15_000) {
+      assert.equal(server.exitCode, null, 'The test relay exited')
+      const current = await status().catch(() => null)
+      if (current?.activeTunnels === 2) {
+        assert.notEqual(current.startedAt, before.startedAt)
+        assert.equal(current.cloudMintKeyThumbprint, before.cloudMintKeyThumbprint)
+        return Math.round(performance.now() - started)
+      }
+      await sleep(100)
+    }
+    assert.fail('Timed out waiting for both reverse tunnels after a lab restart')
+  }
+  const flaps = []
+  for (let i = 0; i < 3; i++) {
+    flaps.push(await restart())
+    await sleep(250)
+  }
+  // Allow one full 25-second heartbeat after the last handshake.
+  await sleep(30_000)
+  assert.equal((await status()).activeTunnels, 2)
+  const recovered = await restart()
+  console.log('CHECK temporary Link restarts, both tunnels ready (ms)', flaps, 'after stable interval', recovered)
+  assert.ok(recovered < 4_000, 'Stable tunnels retained the previous reconnect delay')
+  const response = await fetch(internal + '/api/v1/environments', {
+    headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(5_000),
+  })
+  assert.ok(response.ok)
+  assert.equal((await response.json()).environments.filter(row => row.status === 'online').length, 2)
+  console.log('PASS temporary relay recovery, original grants, two hosts online')
+}
 if (ui) {
   const { createInterface } = await import('node:readline')
   process.env.TEST_SERIAL = android

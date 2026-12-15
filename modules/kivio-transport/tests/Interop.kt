@@ -4,6 +4,25 @@ import org.json.JSONObject
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
+// Send the probe before the shell subscription. After the snapshot arrives,
+// advance a monotonic test clock to the original deadline. Without the matching
+// probe_ack sent on that socket the stream must have timed out.
+internal class ProbeClock {
+  @Volatile private var now = 0L
+  fun time() = now
+  fun subscribe(stream: Stream, queue: LinkedBlockingQueue<JSONObject>, deadlineMs: Long) {
+    stream.tick(checkRoute = true)
+    stream.subscribe(null, true)
+    check(queue.poll(12, TimeUnit.SECONDS)?.text("type") == "shell_snapshot")
+    repeat(3) {
+      now += deadlineMs / 3
+      stream.tick()
+    }
+    stream.checkCurrent()
+    println("PASS native ServerProbe, matching acknowledgement and shell on one socket")
+  }
+}
+
 fun main() {
   val wire = Wire()
   val hosts = mutableListOf<Pair<JSONObject, Stream>>()
@@ -33,11 +52,11 @@ fun main() {
       val token=renewed.text("access")
       val ticket=JSONObject(wire.request(base,"/api/v1/auth/ws-ticket",JSONObject(),key,token).text).text("ticket")
       val queue=LinkedBlockingQueue<JSONObject>()
-      val ws=Stream(host.text("id"),id(),{true},{_,_->},{_,_,data->queue.offer(JSONObject(data))})
+      val clock = ProbeClock()
+      val ws = Stream(host.text("id"), id(), { true }, { _, _ -> }, { _, _, data -> queue.offer(JSONObject(data)) }, clock::time)
       hosts.add(host to ws)
-      ws.open(wire,host,ticket)
-      ws.subscribe(null,true)
-      check(queue.poll(12, TimeUnit.SECONDS)?.text("type") == "shell_snapshot")
+      ws.open(wire.client,host,ticket)
+      clock.subscribe(ws, queue, 18_000L)
       fun rpc(cmd: String, args: JSONObject, commandId: String? = null): String {
         val body=json("cmd" to cmd,"args" to args)
         if(commandId != null)body.put("commandId",commandId)

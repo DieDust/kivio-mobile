@@ -48,6 +48,12 @@ actor Hub {
       devices = hosts
       account = value["link"] as? Row
     }
+    if let proxyRaw = try? files.readAuthFile("network-proxy"),
+      let proxyObj = try? object(proxyRaw),
+      let proxyCfg = try? NetworkProxyConfig.from(proxyObj)
+    {
+      try? wire.configureProxy(proxyCfg)
+    }
     loaded = true
   }
 
@@ -152,7 +158,11 @@ actor Hub {
       if let failure = error as? Fault {
         reason = failure
       } else if let network = error as? URLError {
-        reason = Fault((-1206 ... -1200).contains(network.errorCode) ? "HTTPS" : "NETWORK")
+        if network.code == .userAuthenticationRequired {
+          reason = Fault("PROXY_AUTH", 407)
+        } else {
+          reason = Fault((-1206 ... -1200).contains(network.errorCode) ? "HTTPS" : "NETWORK")
+        }
       } else {
         reason = Fault("INVALID")
       }
@@ -178,6 +188,26 @@ actor Hub {
     }
     switch action {
     case "catalog": return try catalog()
+    case "networkProxyGet": return wire.currentProxy().row
+    case "networkProxySet":
+      let next = try NetworkProxyConfig.from(p)
+      try files.writeAuthFile("network-proxy", value: try raw(next.row))
+      try wire.configureProxy(next)
+      for active in Array(sessions.values) { ended(active, revoked: false) }
+      return next.row
+    case "networkProxyTest":
+      let candidate = try NetworkProxyConfig.from(p)
+      let target: String
+      if let explicit = p["target"] as? String, !explicit.isEmpty {
+        target = try secureBase(explicit) + "/api/v1/status"
+      } else if let relay = account?["relay"] as? String, let clean = try? secureBase(relay) {
+        target = clean + "/api/v1/status"
+      } else {
+        target = "https://link.kivio-desktop.xyz/api/v1/status"
+      }
+      let latencyMs = try await wire.testProxy(candidate, target: target)
+      return ["latencyMs": latencyMs]
+    case "fetchPreview": return try await wire.fetchPreview(base(), p.text("path"))
     case "verificationCode": return try Proof(stored: device(id).text("proof")).verification
     case "probe": return try await wire.probe(base())
     case "pair": return try await pair(p)
@@ -193,7 +223,7 @@ actor Hub {
     case "connect": return try await connect(id, generation)
     case "disconnect":
       if sessions[id]?.generation == generation { close(id) }
-    case "ack", "subscribe", "shell", "rpc":
+    case "ack", "subscribe", "workspaceWatch", "checkConnection", "shell", "rpc":
       guard let stream = sessions[id], stream.generation == generation, stream.ready else {
         throw Fault("STALE")
       }

@@ -1,5 +1,8 @@
 package app.kivio.transport
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.concurrent.LinkedBlockingQueue
@@ -13,6 +16,39 @@ private class InMemoryStore : AuthorizationStore {
     val result = block(snapshot)
     contents = snapshot.toString()
     return result
+  }
+}
+
+// Inspect the wire size before OkHttp transparently inflates the normal response.
+private fun catalogProbe(wire: Wire, origin: String, key: ProofKey, access: String): String {
+  val url = endpoint(origin, "/api/v1/rpc")
+  val body = json("cmd" to "get_model_database", "args" to JSONObject())
+  val request = Request.Builder().url(url)
+    .header("X-Remote-Client", "1").header("Accept", "application/json")
+    .header("Authorization", "DPoP $access").header("DPoP", key.proof(url, "POST", access))
+    .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+  var compressed = 0L
+  val client = wire.client.newBuilder().addNetworkInterceptor { chain ->
+    val reply = chain.proceed(chain.request())
+    check(reply.header("Content-Encoding") == "gzip") { "Missing model gzip response" }
+    compressed = reply.peekBody(8L * 1024 * 1024).contentLength()
+    reply
+  }.build()
+  return client.newCall(request).execute().use { response ->
+    check(response.isSuccessful)
+    val decoded = checkNotNull(response.body).bytes()
+    val snapshot = JSONObject(decoded.decodeToString())
+    check(compressed in 1L until decoded.size.toLong() && snapshot.getJSONObject("database").length() > 0)
+    // The compressed catalog can fit into a single 256 KiB window. Repeat
+    // without compression to exercise actual replenishment on larger reads.
+    val plain = request.newBuilder().header("Accept-Encoding", "identity")
+      .header("DPoP", key.proof(url, "POST", access)).build()
+    wire.client.newCall(plain).execute().use { full ->
+      check(full.isSuccessful && full.header("Content-Encoding") == null)
+      check(checkNotNull(full.body).bytes().contentEquals(decoded))
+    }
+    println("PASS Link catalog gzip decoded=${decoded.size} wire=$compressed bytes, identity response matched")
+    snapshot.text("snapshotId")
   }
 }
 
@@ -74,9 +110,10 @@ fun main() {
       }
       val ticket = JSONObject(post("/api/v1/auth/ws-ticket", JSONObject())).text("ticket")
       val queue = LinkedBlockingQueue<JSONObject>()
-      val stream = Stream(host.text("id"), id(), { true }, { _, _ -> }, { _, _, data -> queue.offer(JSONObject(data)) })
+      val clock = ProbeClock()
+      val stream = Stream(host.text("id"), id(), { true }, { _, _ -> }, { _, _, data -> queue.offer(JSONObject(data)) }, clock::time)
       streams.add(stream)
-      stream.open(wire, host, ticket)
+      stream.open(wire.client, host, ticket)
       val direct = store.update { vault ->
         vault.newHost("direct", secureBase(target.text("direct")), env, host.text("label"))
       }
@@ -89,9 +126,40 @@ fun main() {
         vault.bindIdentity(vault.host(direct.text("id")).put("grant", direct.getJSONObject("grant")), directKey)
       }
       println("PASS Link and direct share a pinned Host key with independent DPoP keys")
-      stream.subscribe(null, true)
-      check(queue.poll(12, TimeUnit.SECONDS)?.text("type") == "shell_snapshot")
+      clock.subscribe(stream, queue, 30_000L)
       check(rpc("chat_get_projects").contains("proj_shared"))
+      if (System.getenv("KIVIO_LAB_WATCH") == "1") {
+        check(stream.workspaceWatch)
+        val project = JSONObject(rpc("chat_get_projects")).getJSONArray("projects").objects().single { it.text("id") == "proj_shared" }
+        val workdir = project.text("root_path")
+        val path = "src/native-watch.txt"
+        fun awaitChange(state: String) {
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+          while (true) {
+            val event = queue.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+              ?: error("Workspace watch timed out awaiting $state")
+            if (event.optString("type") != "workspace_activity") continue
+            check(event.getInt("id") == 1 && event.text("state") == state)
+            return
+          }
+        }
+        stream.watch(json("watchId" to 1, "workdir" to workdir, "paths" to JSONArray(listOf("src"))))
+        try {
+          awaitChange("ready")
+          rpc("dock_fs_create", json("workdir" to workdir, "path" to path, "kind" to "file"), id())
+          awaitChange("changed")
+          val entries = JSONObject(rpc("dock_fs_list", json("workdir" to workdir, "path" to "src"))).getJSONArray("entries")
+          check(entries.objects().any { it.text("path") == path })
+        } finally {
+          stream.watch(json("watchId" to 0))
+        }
+        println("PASS JVM Link watch ready, live file creation, authorized listing and unwatch")
+      }
+      if (System.getenv("KIVIO_LINK_CATALOG_LAB") == "1") {
+        val snapshot = catalogProbe(wire, origin, key, access)
+        check(rpc("get_model_database", json("knownSnapshotId" to snapshot)) == "null")
+        println("PASS Link matching snapshot returned null")
+      }
       if (descriptor.getJSONObject("capabilities").optBoolean("unifiedPush")) {
         fun action(cmd: String, args: JSONObject) = rpc(cmd, args.put("nativeUnifiedPush", true).put("linkManaged", managed))
         val endpoint = "https://push.example.invalid:18457/lab/" + id()

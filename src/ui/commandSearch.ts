@@ -53,6 +53,7 @@ export function findCommands(
   add({ name: 'pair' }, '直接配对', 'Pair directly', '扫码 连接 二维码 QR connect')
   add({ name: 'link' }, 'Kivio Link', 'Kivio Link', '登录 账号 login account')
   add({ name: 'notifications' }, '通知与活动', 'Notifications and activity', '推送 push')
+  add({ name: 'proxy' }, '网络代理', 'Network proxy', '代理 http socks5 clash vpn proxy')
   if (hosts.length) {
     add({ name: 'receipts' }, '交付记录', 'Delivery history', '回执 发送 消息 receipts')
     add({ name: 'feed', section: 'inbox' }, '收件箱', 'Inbox')

@@ -400,13 +400,19 @@ export interface BotItem {
   links: BotItemLink[]
 }
 
+export type FileLocation = { workdir: string; conversationId: string; path: string; search: string }
+export type FileEntry = { path: string; title: string; dir: boolean }
+export type FileResult =
+  | { data: { entries: FileEntry[]; more: boolean }; error?: never }
+  | { data?: never; error: unknown }
+
 /** All timestamps are epoch milliseconds. Keys are authorization-scoped, never route or device labels. */
 export interface Mobile {
   subscribe(listener: () => void): () => void
   snapshot(): State
   start(): Promise<void>
   stop(): void
-  setActive(foreground: boolean, connected?: boolean): void
+  setActive(foreground: boolean, connected?: boolean, networkType?: string): void
   refresh(): Promise<void>
   loadAll(key: string): Promise<void>
   selectRoute(key: string): void
@@ -489,6 +495,7 @@ export interface Mobile {
       description?: string
     }[]
   >
+  watchFiles(key: string, location: FileLocation, show: (result: FileResult) => void): () => void
   development(
     key: string,
     cmd: `dock_${string}` | 'chat_get_turn_diff',

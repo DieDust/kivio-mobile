@@ -8,15 +8,18 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 
 class KivioTransportModule : Module() {
   private val io = Executors.newFixedThreadPool(10)
   private val storage = Executors.newSingleThreadExecutor()
-  private val timer = Executors.newSingleThreadScheduledExecutor()
+  private val timer = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
   private val files by lazy { PrivateFiles.shared(checkNotNull(appContext.reactContext).noBackupFilesDir) }
   private val wire = Wire()
+  private val proxyLoaded = AtomicBoolean(false)
   private val push by lazy { UnifiedPush(checkNotNull(appContext.reactContext).applicationContext, files, wire) }
   private val accounts by lazy { Accounts(files, wire, ::close, ::detach) }
   private val sessions = ConcurrentHashMap<String, Stream>()
@@ -24,6 +27,16 @@ class KivioTransportModule : Module() {
   private val timerLock = Any()
   private var tickTask: ScheduledFuture<*>? = null
   private var pushTask: ScheduledFuture<*>? = null
+
+  private fun ensureProxyLoaded() {
+    if (proxyLoaded.compareAndSet(false, true)) {
+      runCatching {
+        files.loadProxy()?.let { raw ->
+          wire.configureProxy(NetworkProxyConfig.from(JSONObject(raw)))
+        }
+      }
+    }
+  }
 
   private fun syncTimers() {
     synchronized(timerLock) {
@@ -102,7 +115,7 @@ class KivioTransportModule : Module() {
         "remove" -> { close(hostId); null }
         else -> sessions[hostId]?.takeIf { it.generation == generation }
       }
-      val queue = if (operation in listOf("read", "write", "removeFile", "catalog", "ack", "subscribe")) storage else io
+      val queue = if (operation in listOf("read", "write", "removeFile", "catalog", "networkProxyGet", "networkProxySet", "ack", "subscribe", "workspaceWatch", "checkConnection")) storage else io
       queue.execute {
         val response = try {
           val value = execute(operation, params, stream)
@@ -135,8 +148,7 @@ class KivioTransportModule : Module() {
       }
       timer.shutdownNow()
       sessions.keys.toList().forEach(::close)
-      wire.client.dispatcher.cancelAll()
-      wire.client.connectionPool.evictAll()
+      wire.close()
       storage.shutdown()
       io.shutdownNow()
     }
@@ -145,11 +157,34 @@ class KivioTransportModule : Module() {
   private fun execute(action: String, params: JSONObject, stream: Stream?): Any? {
     fun base() = secureBase(params.text("base"))
     fun resume() = if (params.has("resumeFrom")) params.getLong("resumeFrom").also { if (it < 0) fail("INVALID") } else null
+    if (action !in setOf("read", "write", "removeFile")) ensureProxyLoaded()
     when (action) {
       "read" -> return files.load(params.text("key"))
       "write" -> return files.save(params.text("key"), params.getString("value"))
       "removeFile" -> return files.save(params.text("key"), null)
       "catalog" -> return files.vault().catalog()
+      "networkProxyGet" -> return wire.currentProxy().toJson()
+      "networkProxySet" -> {
+        val next = NetworkProxyConfig.from(params)
+        files.saveProxy(next.toJson().toString())
+        wire.configureProxy(next)
+        sessions.values.toList().forEach { it.stop() }
+        return next.toJson()
+      }
+      "networkProxyTest" -> {
+        val candidate = NetworkProxyConfig.from(params)
+        val explicit = (params.opt("target") as? String)?.trim().orEmpty()
+        val target = when {
+          explicit.isNotEmpty() -> secureBase(explicit) + "/api/v1/status"
+          else -> {
+            val relay = runCatching { files.vault().optJSONObject("link")?.optString("relay") }.getOrNull()
+            val clean = relay?.let { runCatching { secureBase(it) }.getOrNull() }
+            (clean ?: "https://link.kivio-desktop.xyz") + "/api/v1/status"
+          }
+        }
+        return json("latencyMs" to wire.testProxy(candidate, target))
+      }
+      "fetchPreview" -> return wire.fetchPreview(base(), params.text("path"))
       "verificationCode" -> return files.vault().host(params.text("id")).key().verificationCode
       "pushState" -> return push.state()
       "enablePush" -> {
@@ -174,7 +209,9 @@ class KivioTransportModule : Module() {
     stream.checkCurrent()
     when (action) {
       "connect" -> return connect(stream)
+      "checkConnection" -> return stream.tick(checkRoute = true)
       "subscribe" -> return stream.subscribe(resume(), params.optBoolean("includeAll"))
+      "workspaceWatch" -> return stream.watch(params)
       "ack" -> return stream.ack(params.getLong("sequence"))
       "shell" -> {
         val query = listOfNotNull(resume()?.let { "resumeFrom=$it" },
@@ -325,9 +362,8 @@ class KivioTransportModule : Module() {
     }
     if (pin != null) descriptor.put("hostKeyId", pin)
     descriptor.put("subjectId", subject)
-    stream.open(wire, host, ticket)
-    val delay = (grant.getLong("expires") - System.currentTimeMillis() - 110000L).coerceAtLeast(10000L)
-    timer.schedule({ renew(stream) }, delay, TimeUnit.MILLISECONDS)
+    stream.open(wire.webSocketFactory(base), host, ticket)
+    stream.scheduleRenewal(timer, grant.getLong("expires"), ::renew)
     stream.checkCurrent()
     push.relay.configure(host, descriptor.getJSONObject("capabilities"))
     stream.checkCurrent()
@@ -338,7 +374,7 @@ class KivioTransportModule : Module() {
         else push.disable(stream.hostId, host.getJSONObject("push").text("token"))
       }
     }
-    return descriptor.put("scopes", grant.getJSONArray("scopes"))
+    return descriptor.put("scopes", grant.getJSONArray("scopes")).put("workspaceWatch", stream.workspaceWatch)
   }
 
   private fun renew(stream: Stream) {
@@ -346,9 +382,7 @@ class KivioTransportModule : Module() {
     io.execute {
       try {
         val updated = fresh(stream)
-        val expires = updated.getJSONObject("grant").getLong("expires")
-        val delay = (expires - System.currentTimeMillis() - 110000L).coerceAtLeast(10000L)
-        timer.schedule({ renew(stream) }, delay, TimeUnit.MILLISECONDS)
+        stream.scheduleRenewal(timer, updated.getJSONObject("grant").getLong("expires"), ::renew)
       } catch (e: Exception) {
         stream.stop(revoked = (e as? Failure)?.code == "REVOKED")
       }
@@ -371,6 +405,7 @@ class KivioTransportModule : Module() {
         binary = body != null, current = stream::checkCurrent)
     } catch (e: Failure) {
       if (e.code == "SESSION" || e.code == "REVOKED") {
+        stream.checkCurrent()
         val current = files.vault().host(stream.hostId).getJSONObject("grant")
         if (current.text("access") == grant.text("access")) {
           if (e.code == "SESSION") {

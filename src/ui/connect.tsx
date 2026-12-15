@@ -23,6 +23,7 @@ import {
   CircleAlert,
   Clock3,
   ExternalLink,
+  Globe,
   Inbox,
   Link2,
   LogOut,
@@ -37,10 +38,21 @@ import {
 import { FocusablePressable as Pressable } from './gestures'
 import {
   defaultLink,
+  getNetworkProxy,
   parsePairingUrl,
+  setNetworkProxy,
+  testNetworkProxy,
   transport,
   type DeviceAuth,
+  type NetworkProxyConfig,
+  type NetworkProxyMode,
 } from '../../modules/kivio-transport'
+import {
+  DEFAULT_NETWORK_PROXY,
+  formatProxySummary,
+  isProxyAddressValid,
+  normalizeProxyConfig,
+} from '../core/networkProxy'
 import { stage } from '../stage'
 import { mobile, type Host } from '../core'
 import { platform } from './catalog'
@@ -1073,6 +1085,11 @@ function ConnectionStatus({ host }: { host: Host }) {
   )
 }
 
+const proxyListeners = new Set<(config: NetworkProxyConfig) => void>()
+function notifyProxyListeners(config: NetworkProxyConfig) {
+  for (const listener of proxyListeners) listener(config)
+}
+
 export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const state = useDirectory()
   const { open, back, selection } = useFlow()
@@ -1084,6 +1101,21 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   })
   const logout = useAction()
   const { busy, run } = useAction()
+  const [proxySummary, setProxySummary] = useState<NetworkProxyConfig>(DEFAULT_NETWORK_PROXY)
+  useEffect(() => {
+    let active = true
+    getNetworkProxy()
+      .then((cfg) => {
+        if (active) setProxySummary(normalizeProxyConfig(cfg))
+      })
+      .catch(() => {})
+    const onUpdate = (cfg: NetworkProxyConfig) => setProxySummary(cfg)
+    proxyListeners.add(onUpdate)
+    return () => {
+      active = false
+      proxyListeners.delete(onUpdate)
+    }
+  }, [])
   return (
     <>
       <Header title={t('设置', 'Settings')} onBack={asTab ? undefined : back} />
@@ -1149,6 +1181,15 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           iconColor={c.accent}
           selected={selection?.name === 'pair' || undefined}
           onPress={() => open({ name: 'pair' })}
+        />
+        <Section title={t('网络', 'Network')} />
+        <Row
+          title={t('网络代理', 'Network proxy')}
+          subtitle={formatProxySummary(proxySummary, t)}
+          icon={Globe}
+          chevron
+          selected={selection?.name === 'proxy' || undefined}
+          onPress={() => open({ name: 'proxy' })}
         />
         <Section title={t('活动与记录', 'Activity and history')} />
         <Row
@@ -1771,6 +1812,250 @@ export function Notifications() {
             ))}
           </>
         )}
+      </ScrollView>
+    </>
+  )
+}
+
+const PROXY_MODES: readonly NetworkProxyMode[] = ['system', 'none', 'custom']
+
+export function NetworkProxy() {
+  const { back } = useFlow()
+  const { t, c, feedback, notice, reduceMotion } = useKit()
+  const directory = useDirectory()
+  const [saved, setSaved] = useState<NetworkProxyConfig>(DEFAULT_NETWORK_PROXY)
+  const [draft, setDraft] = useState<NetworkProxyConfig>(DEFAULT_NETWORK_PROXY)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testOutcome, setTestOutcome] = useState<{
+    key: string
+    ok: boolean
+    text: string
+  } | null>(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    getNetworkProxy()
+      .then((cfg) => {
+        if (!mounted.current) return
+        const clean = normalizeProxyConfig(cfg)
+        setSaved(clean)
+        setDraft(clean)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted.current) setLoading(false)
+      })
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const custom = draft.mode === 'custom'
+  const trimmedUrl = draft.url.trim()
+  const trimmedBypass = draft.bypass.trim()
+  const urlInvalid = custom && !isProxyAddressValid(trimmedUrl)
+  const normalizedDraft: NetworkProxyConfig = {
+    mode: draft.mode,
+    url: trimmedUrl,
+    bypass: trimmedBypass,
+  }
+  const draftKey = JSON.stringify(normalizedDraft)
+  const dirty =
+    normalizedDraft.mode !== saved.mode ||
+    normalizedDraft.url !== saved.url ||
+    normalizedDraft.bypass !== saved.bypass
+  const testTarget = directory.account?.relay || defaultLink
+
+  const handleModeChange = (index: number) => {
+    const mode = PROXY_MODES[index] ?? 'system'
+    if (mode === draft.mode) return
+    animateLayout(reduceMotion)
+    feedback('select')
+    setDraft((prev) => ({ ...prev, mode }))
+  }
+
+  const handleTest = async () => {
+    if (testing || urlInvalid) return
+    Keyboard.dismiss()
+    setTesting(true)
+    setTestOutcome(null)
+    try {
+      const outcome = await testNetworkProxy(normalizedDraft, testTarget)
+      if (!mounted.current) return
+      feedback('confirm')
+      setTestOutcome({
+        key: draftKey,
+        ok: true,
+        text: t(`连接成功 · ${outcome.latencyMs} ms`, `Connected · ${outcome.latencyMs} ms`),
+      })
+    } catch (e) {
+      if (!mounted.current) return
+      setTestOutcome({
+        key: draftKey,
+        ok: false,
+        text: `${t('代理测试失败', 'Proxy test failed')}: ${problem(e, t)}`,
+      })
+    } finally {
+      if (mounted.current) setTesting(false)
+    }
+  }
+
+  const handleSave = async () => {
+    if (saving || !dirty || urlInvalid) return
+    Keyboard.dismiss()
+    setSaving(true)
+    try {
+      const applied = normalizeProxyConfig(await setNetworkProxy(normalizedDraft))
+      if (!mounted.current) return
+      setSaved(applied)
+      setDraft(applied)
+      notifyProxyListeners(applied)
+      feedback('confirm')
+      notice(t('已应用网络代理，正在重新连接', 'Network proxy applied. Reconnecting'))
+      void mobile.refresh().catch(() => {})
+    } catch (e) {
+      if (!mounted.current) return
+      notice(problem(e, t))
+    } finally {
+      if (mounted.current) setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <Header title={t('网络代理', 'Network proxy')} onBack={back} />
+      <ScrollView
+        contentContainerStyle={[layout.settings, { paddingBottom: 36 }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      >
+        <Section title={t('代理模式', 'Proxy mode')} />
+        <Segments
+          variant="pill"
+          items={[t('系统代理', 'System proxy'), t('不使用代理', 'No proxy'), t('自定义代理', 'Custom proxy')]}
+          index={Math.max(0, PROXY_MODES.indexOf(draft.mode))}
+          onChange={handleModeChange}
+        />
+        <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 8 }}>
+          {draft.mode === 'system'
+            ? t(
+                '跟随手机当前 Wi-Fi 代理与系统 VPN 路由。',
+                'Follows the device Wi-Fi proxy and system VPN routing.',
+              )
+            : draft.mode === 'none'
+              ? t(
+                  'Kivio 连接跳过系统 HTTP/SOCKS 代理直连（系统级 TUN VPN 仍由系统控制）。',
+                  'Bypasses system HTTP/SOCKS proxies (OS-level TUN VPN routing remains system-controlled).',
+                )
+              : t(
+                  '通过指定的 HTTP / HTTPS / SOCKS5 代理转发 Kivio 的网络请求与实时连接。',
+                  'Routes Kivio HTTPS requests and live connections through the proxy below.',
+                )}
+        </Txt>
+
+        {custom && (
+          <View style={[layout.group, { marginTop: 16 }]}>
+            <Field
+              label={t('代理地址', 'Proxy address')}
+              value={draft.url}
+              onChangeText={(url) => setDraft((prev) => ({ ...prev, url }))}
+              placeholder="http://127.0.0.1:7890"
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              keyboardType="url"
+              returnKeyType="next"
+              style={styles.mono}
+            />
+            {urlInvalid && trimmedUrl.length > 0 ? (
+              <Txt kind="meta" style={{ color: c.danger, marginTop: -4 }}>
+                {t('格式应为 协议://主机:端口（支持 http、https、socks5、socks5h）', 'Expected scheme://host:port (http, https, socks5, or socks5h)')}
+              </Txt>
+            ) : (
+              <Txt kind="meta" style={{ color: c.muted, marginTop: -4 }}>
+                {t(
+                  '支持 http、https、socks5、socks5h，可写账号密码，如 socks5://user:pass@127.0.0.1:1080',
+                  'Supports http, https, socks5, socks5h, with optional credentials, e.g. socks5://user:pass@127.0.0.1:1080',
+                )}
+              </Txt>
+            )}
+
+            <Field
+              label={t('不走代理的地址', 'Bypass list')}
+              value={draft.bypass}
+              onChangeText={(bypass) => setDraft((prev) => ({ ...prev, bypass }))}
+              placeholder="*.corp.local, 192.168.0.0/16"
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              returnKeyType="done"
+              style={styles.mono}
+            />
+            <Txt kind="meta" style={{ color: c.muted, marginTop: -4 }}>
+              {t(
+                '逗号或空格分隔，如 *.corp.local, 192.168.0.0/16。本机回环地址始终自动绕过。',
+                'Comma or space separated, e.g. *.corp.local, 192.168.0.0/16. Loopback addresses are always bypassed.',
+              )}
+            </Txt>
+          </View>
+        )}
+
+        <Section title={t('测试与生效', 'Test and apply')} />
+        <View style={layout.group}>
+          <SurfaceCard style={{ gap: 10 }}>
+            <View style={{ gap: 2 }}>
+              <Txt style={{ fontSize: 15, fontWeight: '500' }}>{t('测试连接', 'Test connection')}</Txt>
+              <Txt kind="meta">
+                {t(
+                  `使用上方当前设置（无需先保存）探测 ${testTarget.replace(/^https:\/\//, '')}。`,
+                  `Probes ${testTarget.replace(/^https:\/\//, '')} with the settings above without saving first.`,
+                )}
+              </Txt>
+            </View>
+            {testOutcome?.key === draftKey && (
+              <Txt
+                kind="meta"
+                style={{
+                  color: testOutcome.ok ? c.success : c.danger,
+                  fontWeight: '500',
+                }}
+              >
+                {testOutcome.text}
+              </Txt>
+            )}
+            <Button
+              label={testing ? t('测试中…', 'Testing…') : t('测试代理连接', 'Test connection')}
+              icon={RefreshCw}
+              busy={testing}
+              disabled={loading || testing || urlInvalid}
+              onPress={() => void handleTest()}
+            />
+          </SurfaceCard>
+
+          <Button
+            variant="primary"
+            label={
+              saving
+                ? t('正在应用…', 'Applying…')
+                : dirty
+                  ? t('保存并应用', 'Save and apply')
+                  : t('已是当前生效配置', 'Active configuration')
+            }
+            busy={saving}
+            disabled={loading || saving || !dirty || urlInvalid}
+            onPress={() => void handleSave()}
+          />
+        </View>
+
+        <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 14, lineHeight: 19 }}>
+          {t(
+            '作用于本机 Kivio 连接 Kivio Link 与电脑的 HTTPS / WebSocket 通信及 Bot 页面预览。Google / GitHub 外部浏览器登录页和外链网页仍遵循手机系统网络设置。代理配置仅存于本机应用私有目录（不参与系统备份），不同步云端。',
+            'Applies to Kivio Link, direct computer HTTPS/WebSocket traffic, and Bot Page previews on this device. External browser sign-in sheets (Google / GitHub) and external web links continue to follow system network settings. Proxy settings are stored privately on this device only.',
+          )}
+        </Txt>
       </ScrollView>
     </>
   )

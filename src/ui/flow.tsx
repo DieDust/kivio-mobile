@@ -30,7 +30,7 @@ export type Target = {
 }
 type Entity = { hostId: string }
 export type Page =
-  | { name: 'settings' | 'link' | 'pair' | 'notifications' | 'choose' | 'runs' | 'receipts' | 'usage' }
+  | { name: 'settings' | 'link' | 'pair' | 'notifications' | 'proxy' | 'choose' | 'runs' | 'receipts' | 'usage' }
   | { name: 'feed'; section: 'inbox' | 'pending' | 'running' | 'results' }
   | ({ name: 'device' } & Entity)
   | ({ name: 'reminder'; notificationId: string } & Entity)
@@ -102,6 +102,11 @@ export function problem(e: unknown, t: Translate) {
       return t('版本不兼容，请更新应用和电脑端。', 'Incompatible version. Update the app and computer.')
     case 'STALE':
       return t('内容已经改变，请刷新后核对。', 'The content changed. Refresh before continuing.')
+    case 'PROXY_AUTH':
+      return t(
+        '代理认证失败，请检查代理账号和密码。',
+        'Proxy authentication failed. Check the username and password.',
+      )
     case 'NETWORK':
     case 'OFFLINE':
       return t(

@@ -11,7 +11,20 @@ android="$ANDROID_HOME/platforms/android-37.0/android.jar"
 test -e "$lib/kotlin-stdlib-2.3.0.jar" && test -e "$android" || { echo 'Install Android 37.0 and Gradle 9.4.1 first'; exit 1; }
 while read -r digest artifact; do
   file="$testdir/${artifact##*/}"
-  curl -fsS --max-time 45 --retry 2 -o "$file" "https://maven-central.storage-download.googleapis.com/maven2/$artifact"
+  # Android builds usually already have these jars. Check the pinned digest
+  # before trusting either the local Gradle cache or a network download.
+  group=${artifact%/*/*/*}
+  cache="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1/${group//\//.}"
+  path=${artifact#"$group/"}
+  for jar in "$cache/${path%/*}"/*/"${artifact##*/}"; do
+    if [[ -f "$jar" ]] && echo "$digest  $jar" | shasum -a 256 -c - >/dev/null; then
+      cp "$jar" "$file"
+      break
+    fi
+  done
+  if [[ ! -e "$file" ]]; then
+    curl -fsS --max-time 45 --retry 2 -o "$file" "https://maven-central.storage-download.googleapis.com/maven2/$artifact"
+  fi
   echo "$digest  $file" | shasum -a 256 -c - >/dev/null
 done <<'JARS'
 66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9 org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar
@@ -29,6 +42,10 @@ java -Xmx768m -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib
   "$module"/android/src/test/java/app/kivio/transport/*Test.kt "$module/tests/Interop.kt" "$module/tests/LinkInterop.kt"
 export TEST_CLASSPATH="$testdir/compiled:$classpath"
 java -cp "$TEST_CLASSPATH" org.junit.runner.JUnitCore app.kivio.transport.TransportTest app.kivio.transport.PushLeaseTest
+if [[ "$(uname -s)" == Darwin ]]; then
+  swiftc -swift-version 5 -parse-as-library "$module"/ios/*.swift "$module/tests/StreamTest.swift" -o "$testdir/stream-test"
+  "$testdir/stream-test"
+fi
 if [[ $# -gt 0 ]]; then
   export KIVIO_TEST_CERT="$testdir/loopback.pem"
   node "$module/tests/live.mjs" "$1"

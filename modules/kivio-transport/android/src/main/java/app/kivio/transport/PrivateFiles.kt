@@ -21,6 +21,7 @@ internal class PrivateFiles private constructor(noBackup: File) : AuthorizationS
   private val credentials = File(noBackup, "kivio-auth")
   private val data = File(noBackup, "kivio-data")
   private val auth = File(credentials, "authorizations.json")
+  private val proxy = File(credentials, "network-proxy.json")
   private val fileLock = Any()
 
   private fun ensure(dir: File) {
@@ -75,6 +76,9 @@ internal class PrivateFiles private constructor(noBackup: File) : AuthorizationS
     replace(auth, snapshot.toString())
     return result
   }
+
+  @Synchronized fun loadProxy(): String? = read(proxy)
+  @Synchronized fun saveProxy(value: String?) = replace(proxy, value)
 
   private fun business(key: String) = File(data, key.sha256() + ".json")
   fun load(key: String) = synchronized(fileLock) { read(business(key)) }

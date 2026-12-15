@@ -1774,7 +1774,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               style={{
                 position: 'absolute',
                 bottom: 6,
-                end: 12,
+                end: 16 + extraPad,
                 opacity: jumpFab.progress,
                 transform: [
                   {

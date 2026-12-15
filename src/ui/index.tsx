@@ -84,7 +84,7 @@ import {
   type Target,
 } from './flow'
 import { countPending } from './feed'
-import { DeviceDetails, LinkAccount, Notifications, Pair, Settings } from './connect'
+import { DeviceDetails, LinkAccount, NetworkProxy, Notifications, Pair, Settings } from './connect'
 import { Home, FeedList } from './home'
 import { NewConversation, Workspace } from './workspace'
 import { getComposeMemory, hydrateComposeMemory } from './composeMemory'
@@ -1122,8 +1122,8 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
                   icon: navigationGlyphs.Settings,
                   title: t('设备与偏好设置', 'Settings and devices'),
                   body: t(
-                    '在左侧点选电脑、通知活动或模型用量查看详细信息。',
-                    'Choose a computer, notifications, or usage on the left to inspect details.',
+                    '在左侧点选电脑、网络代理、通知活动或模型用量查看详细信息。',
+                    'Choose a computer, network proxy, notifications, or usage on the left to inspect details.',
                   ),
                   canCompose: false,
                 }
@@ -1203,6 +1203,8 @@ function Detail({ page: p }: { page: Page }) {
       return <Pair />
     case 'notifications':
       return <Notifications />
+    case 'proxy':
+      return <NetworkProxy />
     case 'feed':
       return <FeedList section={p.section} />
     case 'choose':

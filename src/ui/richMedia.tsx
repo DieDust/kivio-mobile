@@ -11,13 +11,13 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
 import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react-native'
 import { mobile, type Artifact, type HtmlRenderRef } from '../core'
 import { observeEscape } from '../system'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, IconButton, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
+import { IconButton, SurfaceCard, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import type { FileLink } from './markdown'
 import { MediaLruCache, buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
 export { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
@@ -48,12 +48,13 @@ export function ImageLightBox({
 }) {
   const { t, feedback } = useKit()
   const { width, height } = useWindowDimensions()
+  const insets = useSafeAreaInsets()
   const [androidZoomed, setAndroidZoomed] = useState(false)
   const lastTapRef = useRef(0)
   useEffect(() => observeEscape(onClose), [onClose])
 
-  const baseW = Math.max(200, width - 24)
-  const baseH = Math.max(240, height - 140)
+  const baseW = Math.max(160, width - insets.left - insets.right - 24)
+  const baseH = Math.max(160, height - insets.top - insets.bottom - 92)
   const toggleZoom = () => {
     feedback('select')
     setAndroidZoomed((z) => !z)
@@ -376,11 +377,16 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
         <Modal
           visible
           animationType="slide"
+          statusBarTranslucent
+          navigationBarTranslucent
           presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
           supportedOrientations={[...ALL_ORIENTATIONS]}
           onRequestClose={() => setFullscreen(false)}
         >
-          <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+          <SafeAreaView
+            edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
+            style={{ flex: 1, backgroundColor: c.bg }}
+          >
             <View
               style={[
                 styles.row,
@@ -424,7 +430,9 @@ export function CodePreviewSheet({
   source: string
   onClose: () => void
 }) {
-  const { t } = useKit()
+  const { c, t } = useKit()
+  useEffect(() => observeEscape(onClose), [onClose])
+  const title = kind === 'svg' ? t('SVG 预览', 'SVG preview') : t('HTML 预览', 'HTML preview')
   const html = useMemo(
     () =>
       kind === 'svg'
@@ -433,11 +441,39 @@ export function CodePreviewSheet({
     [kind, source],
   )
   return (
-    <Sheet title={kind === 'svg' ? t('SVG 预览', 'SVG preview') : t('HTML 预览', 'HTML preview')} close={onClose}>
-      <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
-        <HtmlCardWebView html={html} title={kind.toUpperCase()} initialHeight={360} inline />
-      </View>
-    </Sheet>
+    <Modal
+      visible
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      supportedOrientations={[...ALL_ORIENTATIONS]}
+      onRequestClose={onClose}
+    >
+      <SafeAreaView
+        edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
+        style={{ flex: 1, backgroundColor: c.bg }}
+      >
+        <View
+          style={[
+            styles.row,
+            {
+              paddingStart: 18,
+              paddingEnd: 8,
+              minHeight: 52,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          <Txt kind="title" numberOfLines={1} style={{ flex: 1, fontSize: 16 }}>
+            {title}
+          </Txt>
+          <IconButton icon={X} label={t('关闭', 'Close')} onPress={onClose} />
+        </View>
+        <HtmlCardWebView html={html} title={title} initialHeight={420} inline={false} />
+      </SafeAreaView>
+    </Modal>
   )
 }
 
@@ -461,6 +497,8 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
   onFallbackPress?: () => void
 }) {
   const { c, t, feedback } = useKit()
+  const { detailWidth } = useLayoutMetrics()
+  const tileSize = Math.min(size, Math.max(112, Math.min(detailWidth, 780) - 84))
   const thumbKey = path ? `${hostId}:thumb:${conversationId}:${path}` : ''
   const [thumb, setThumb] = useState<string | undefined>(() => inlineUri || (thumbKey ? readMediaCache(thumbKey) : undefined))
   const [failed, setFailed] = useState(false)
@@ -552,8 +590,9 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
         accessibilityLabel={t('查看图片 ', 'View image ') + name}
         onPress={openFull}
         style={({ pressed }) => ({
-          width: size,
-          height: size,
+          width: tileSize,
+          height: tileSize,
+          maxWidth: '100%',
           borderRadius: 14,
           borderCurve: 'continuous',
           overflow: 'hidden',

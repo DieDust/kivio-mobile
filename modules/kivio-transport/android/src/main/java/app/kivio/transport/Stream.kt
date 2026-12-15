@@ -6,6 +6,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,17 +58,24 @@ internal class Stream(
   val hostId: String, val generation: String,
   private val current: (Stream) -> Boolean,
   private val closed: (Stream, Boolean) -> Unit,
-  private val deliver: (String, String, String) -> Unit
+  private val deliver: (String, String, String) -> Unit,
+  private val clock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) : WebSocketListener() {
   private val ready = CountDownLatch(1)
   private val parts = Parts()
   private val ended = AtomicBoolean(false)
+  private var renewal: ScheduledFuture<*>? = null
   private lateinit var environment: String
   private lateinit var session: String
   @Volatile private var socket: WebSocket? = null
   @Volatile private var handshakeFailure = "NETWORK"
-  @Volatile private var receivedAt = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-  @Volatile private var pingAt = 0L
+  private var receivedAt = clock()
+  private var lastTick = receivedAt
+  private var probeAt: Long? = null
+  private var probeId = 0L
+  private var replyTimeout = 18_000L
+  @Volatile var workspaceWatch = false
+    private set
   @Volatile var active = false
     private set
 
@@ -74,8 +83,9 @@ internal class Stream(
     if (ended.get() || !current(this)) fail("STALE")
   }
 
-  fun open(wire: Wire, host: JSONObject, ticket: String) {
+  fun open(client: WebSocket.Factory, host: JSONObject, ticket: String) {
     checkCurrent()
+    replyTimeout = if (host.isLink()) 30_000L else 18_000L
     environment = host.text("environmentId")
     session = host.getJSONObject("grant").text("sessionId")
     val target = endpoint(host.text("base"), "/ws/v1")
@@ -83,10 +93,17 @@ internal class Stream(
     val request = Request.Builder().url(target.newBuilder()
       .addQueryParameter("ticket", ticket).addQueryParameter("dpop", proof)
       .addQueryParameter("ackWindow", "16").addQueryParameter("frameParts", "1").build()).build()
-    socket = wire.client.newWebSocket(request, this)
+    socket = client.newWebSocket(request, this)
     if (ended.get()) socket?.cancel()
     if (!ready.await(14, TimeUnit.SECONDS) || !active) fail(handshakeFailure)
     checkCurrent()
+  }
+
+  @Synchronized fun scheduleRenewal(timer: ScheduledExecutorService, expires: Long, renew: (Stream) -> Unit) {
+    val delay = (expires - System.currentTimeMillis() - 110000L).coerceAtLeast(10000L)
+    if (ended.get()) return
+    renewal?.cancel(false)
+    renewal = timer.schedule({ renew(this) }, delay, TimeUnit.MILLISECONDS)
   }
 
   fun subscribe(resume: Long?, includeAll: Boolean) {
@@ -100,6 +117,19 @@ internal class Stream(
     send(json("type" to "shell_ack", "sequence" to sequence))
   }
 
+  fun watch(params: JSONObject) {
+    checkCurrent()
+    if (!workspaceWatch) fail("UPGRADE")
+    val id = params.opt("watchId") as? Number ?: fail("INVALID")
+    if (id.toLong() !in 0..9_007_199_254_740_991L || id.toDouble() != id.toLong().toDouble()) fail("INVALID")
+    if (id.toLong() == 0L) return send(json("type" to "workspace_unwatch"))
+    val paths = params.optJSONArray("paths") ?: fail("INVALID")
+    val dir = params.text("workdir")
+    if (dir.toByteArray().size > 4096 || paths.length() > 16 ||
+      (0 until paths.length()).any { (paths.opt(it) as? String)?.toByteArray()?.size !in 0..4096 }) fail("INVALID")
+    send(json("type" to "workspace_watch", "id" to id.toLong(), "workdir" to dir, "paths" to paths))
+  }
+
   private fun send(frame: JSONObject) {
     checkCurrent()
     if (!active || socket?.send(frame.toString()) != true) {
@@ -108,24 +138,34 @@ internal class Stream(
     }
   }
 
-  fun tick() {
+  @Synchronized fun tick(checkRoute: Boolean = false) {
     if (!active || ended.get()) return
-    val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-    val sent = pingAt
-    // Never declare a timeout just because Android suspended timers.
-    if (sent != 0L && now - sent in 18000L..40000L) stop()
-    else if (now - receivedAt >= 20000 && (sent == 0L || now - sent > 40000)) {
-      pingAt = now
-      send(json("_tag" to "Ping"))
+    val now = clock()
+    // A missed timer after suspension invalidates the old probe, not the socket.
+    val resumed = now - lastTick >= 15_000L
+    lastTick = now
+    val pending = probeAt
+    if (!resumed && pending != null) {
+      if (now - pending >= replyTimeout) stop()
+    } else if (resumed || checkRoute || now - receivedAt >= 5_000L) {
+      probeAt = now
+      val id = (++probeId).toString()
+      send(json("_tag" to "ServerProbe", "type" to "probe", "probeId" to id, "id" to id))
     }
   }
 
   override fun onMessage(webSocket: WebSocket, text: String) {
     try {
       checkCurrent()
-      receivedAt = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-      pingAt = 0
-      val frame = parts.decode(text) ?: return
+      val frame = parts.decode(text)
+      synchronized(this) {
+        receivedAt = clock()
+        // A busy inbound stream can coexist with a broken uplink.
+        if (probeAt != null && frame != null &&
+          (frame.opt("_tag") == "ServerProbeAck" || frame.opt("type") == "probe_ack") &&
+          (frame.opt("probeId") ?: frame.opt("id")) == probeId.toString()) probeAt = null
+      }
+      if (frame == null) return
       val type = frame.optString("type")
       val data = if (text.contains("\"shell_chunk\"") || text.contains("\"FramePart\"")) frame.toString() else text
       if (!active) {
@@ -135,12 +175,14 @@ internal class Stream(
         for (name in EVENTS) {
           if (!webSocket.send(json("type" to "listen", "event" to name).toString())) fail("NETWORK")
         }
+        workspaceWatch = frame.opt("workspaceWatch") == true
         active = true
         ready.countDown()
         return
       }
       when (type) {
         "session_revoked" -> stop(revoked = frame.optString("reason") != "session_expired")
+        "workspace_activity" -> if (workspaceWatch) deliver(hostId, generation, data)
         "tauri_event" -> if (frame.optString("event") in EVENTS) deliver(hostId, generation, data)
         "chat_protocol", "shell_snapshot", "shell_events", "shell_changes",
         "shell_ancestor_backfill", "shell_event", "shell_reset", "shell_error" ->
@@ -159,6 +201,7 @@ internal class Stream(
 
   fun stop(revoked: Boolean = false, notify: Boolean = true) {
     if (!ended.compareAndSet(false, true)) return
+    synchronized(this) { renewal?.cancel(false) }
     ready.countDown()
     socket?.cancel()
     if (notify && active) closed(this, revoked)

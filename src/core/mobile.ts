@@ -48,6 +48,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   let sequence = 0
   let foreground = true
   let connected = true
+  let network: string | undefined
   let detach: (() => void) | undefined
   const hosts = new Map<string, Session>()
   const closing = new Map<string, Promise<void>>()
@@ -146,12 +147,12 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     update({ account: c.account, ready: true, error: undefined })
     await Promise.all(cleared)
   }
-  async function refresh() {
+  async function refresh(refreshSessions = true) {
     const n = ++sequence
     try {
       const local = validCatalog(await native.catalog())
       if (n !== sequence) return
-      await apply(local, true)
+      await apply(local, refreshSessions)
       if (!local.account || n !== sequence || !foreground || !connected) return
       const cloud = validCatalog(await native.refreshLink())
       if (n === sequence) await apply(cloud, false)
@@ -181,14 +182,22 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       hosts.clear()
       update({ ready: false, account: null })
     },
-    setActive(active, reachable = true) {
-      if (foreground === active && connected === reachable) return
+    setActive(active, reachable = true, networkType) {
+      const route = reachable && networkType && networkType !== 'unknown' && networkType !== 'none'
+        ? networkType : undefined
+      const changed = route && network && route !== network
+      if (route || !reachable) network = route
+      if (foreground === active && connected === reachable) {
+        if (active && reachable && changed) hosts.forEach((s) => s.checkRoute())
+        return
+      }
       foreground = active
       connected = reachable
       hosts.forEach((s) => s.setActive(active, reachable))
-      if (active && reachable && detach) void refresh().catch(ignored)
+      // setActive already initiated exactly one attempt per eligible session.
+      if (active && reachable && detach) void refresh(false).catch(ignored)
     },
-    refresh,
+    refresh: () => refresh(),
     loadAll: (key) => session(key).resync(true),
     selectRoute(key) {
       const next = session(key).view()
@@ -691,6 +700,14 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         return []
       }
     },
+    watchFiles(key, location, show) {
+      const s = hosts.get(key)
+      if (stage < 2 || !s || s.state.status !== 'online') {
+        show({ error: new Error(stage < 2 ? 'DENIED' : 'OFFLINE') })
+        return ignored
+      }
+      return s.watchFiles(location, show)
+    },
     async development(key, cmd, args) {
       const s = session(key)
       check(stage >= 2, 'DENIED')
@@ -747,6 +764,9 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         )
         const rel = str(signed.relativeUrl ?? signed.relative_url)
         check(rel && rel.startsWith('/api/v1/preview/signed/'))
+        if (native.fetchPreview) {
+          return await native.fetchPreview(s.state.base, rel)
+        }
         const target = s.state.base.replace(/\/+$/, '') + rel
         const resp = await fetch(target)
         check(resp.ok, 'NETWORK')

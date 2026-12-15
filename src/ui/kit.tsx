@@ -498,15 +498,19 @@ export function FilterPill({
   icon: Icon,
   active,
   chevron = true,
+  maxWidth,
   onPress,
 }: {
   label: string
   icon?: LucideIcon
   active?: boolean
   chevron?: boolean
+  maxWidth?: number
   onPress: () => void
 }) {
   const { c, feedback, reduceMotion } = useKit()
+  const { width } = useWindowDimensions()
+  const textMax = maxWidth ?? (width < 380 ? 104 : 128)
   const press = usePress(() => {
     feedback('select')
     onPress()
@@ -542,7 +546,7 @@ export function FilterPill({
         ]}
       >
         {Icon && <Icon size={13} color={fg} strokeWidth={1.75} />}
-        <Txt kind="meta" numberOfLines={1} style={{ color: fg, fontWeight: '500', maxWidth: 128 }}>
+        <Txt kind="meta" numberOfLines={1} style={{ color: fg, fontWeight: '500', maxWidth: textMax }}>
           {label}
         </Txt>
         {chevron && <ChevronDown size={12} color={fg} strokeWidth={1.75} />}
@@ -1377,7 +1381,10 @@ export function Segments({
   }
   const slider = useSegmentTrack(items.length, index, reduceMotion, choose, () => feedback('select'))
   const { width, fontScale } = useWindowDimensions()
-  const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 290
+  const paneWidth = useContext(ListPaneWidth) ?? width
+  const perPill = (paneWidth - (noMargin ? 0 : 40) - 6) / Math.max(1, items.length)
+  const compact =
+    paneWidth / fontScale < 290 || (variant === 'pill' && items.length >= 3 && perPill / fontScale < 96)
   if (variant === 'pill')
     return (
       <View
@@ -1433,7 +1440,7 @@ export function Segments({
                 flexBasis: compact ? '100%' : 0,
                 minWidth: touch,
                 minHeight: touch - 8,
-                paddingHorizontal: 10,
+                paddingHorizontal: compact ? 10 : 6,
                 paddingVertical: 7,
                 opacity: pressed ? 0.6 : 1,
               },
@@ -1441,6 +1448,9 @@ export function Segments({
           >
             <Txt
               kind="label"
+              numberOfLines={compact ? 2 : 1}
+              adjustsFontSizeToFit={!compact}
+              minimumFontScale={0.82}
               style={{
                 textAlign: 'center',
                 fontWeight: index === i ? '600' : '500',
@@ -1659,8 +1669,14 @@ export function Sheet({
           flex: 1,
           justifyContent: asDialog ? (switcher ? 'flex-start' : 'center') : 'flex-end',
           paddingHorizontal: asDialog ? 24 : 0,
-          paddingTop: asDialog ? (switcher ? Math.min(84, Math.round(height * 0.1)) : 24) : 0,
-          paddingBottom: asDialog ? 24 : 0,
+          paddingTop: asDialog
+            ? keyboardOpen
+              ? 16
+              : switcher
+                ? Math.min(84, Math.round(height * 0.1))
+                : 24
+            : 0,
+          paddingBottom: asDialog ? (keyboardOpen ? 12 : 24) : 0,
         }}
       >
         <Animated.View
@@ -1682,8 +1698,17 @@ export function Sheet({
           onAccessibilityEscape={drag.dismiss}
           style={{
             backgroundColor: c.elevated,
-            height: switcher ? (asDialog ? Math.min(540, Math.round(height * 0.72)) : '86%') : undefined,
-            maxHeight: asDialog ? Math.min(680, Math.round(height * 0.84)) : '92%',
+            height: switcher ? (asDialog ? '100%' : '86%') : undefined,
+            maxHeight: asDialog
+              ? switcher
+                ? Math.min(540, Math.round(height * 0.72))
+                : keyboardOpen
+                  ? '100%'
+                  : Math.min(680, Math.round(height * 0.84))
+              : keyboardOpen
+                ? '96%'
+                : '92%',
+            flexShrink: 1,
             borderTopLeftRadius: asDialog ? 24 : 28,
             borderTopRightRadius: asDialog ? 24 : 28,
             borderBottomLeftRadius: asDialog ? 24 : 0,

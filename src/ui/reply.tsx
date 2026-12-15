@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useState } from 'r
 import { Alert, Image, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { Check, CheckSquare, Code, Copy, Eye, Square, WrapText } from 'lucide-react-native'
-import { IconButton, Txt, styles, useKit } from './kit'
+import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
 import { createReader, fileLink, imageLink, tableRows, webLink, type Block, type FileLink, type ImageLink } from './markdown'
 import { formatCodeLanguage, highlightCode, syntaxColors } from './codeHighlight'
@@ -245,9 +245,13 @@ function splitListSegments(raw: string): TextSegment[] {
 
 function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
   const { c, t, feedback } = useKit()
+  const { detailWidth } = useLayoutMetrics()
   const imgCtx = useContext(ReplyImageContext)
   const onOpenFile = useContext(ReplyFileHandlerContext)
   const [open, setOpen] = useState(false)
+  const clampedW = Math.min(360, Math.max(170, Math.min(detailWidth, 780) - 96))
+  const clampedH = Math.round((clampedW * 180) / 260)
+  const hostTileSize = Math.min(260, Math.max(150, Math.min(detailWidth, 780) - 96))
 
   if (image.kind === 'host' && image.path) {
     const baseName = image.alt || image.path.split(/[\\/]/).filter(Boolean).pop() || t('图片', 'Image')
@@ -270,7 +274,7 @@ function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
           name={baseName}
           path={image.path}
           online={imgCtx.online}
-          size={210}
+          size={hostTileSize}
           onFallbackPress={fallbackFile}
         />
       )
@@ -319,13 +323,14 @@ function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
           borderColor: c.border,
           backgroundColor: c.surface,
           alignSelf: 'flex-start',
+          maxWidth: '100%',
           opacity: pressed ? 0.88 : 1,
         })}
       >
         <Image
           source={{ uri: image.src }}
           resizeMode="contain"
-          style={{ width: 260, height: 180 }}
+          style={{ width: clampedW, height: clampedH }}
         />
       </Pressable>
       {open && <ImageLightBox uri={image.src} title={image.alt} onClose={() => setOpen(false)} />}

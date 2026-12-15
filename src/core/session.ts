@@ -1,6 +1,7 @@
 import type { Host as Registration, Transport, TransportEvent } from '../../modules/kivio-transport'
 import type { ChatProtocolEvent } from '../generated/chatProtocol'
-import type { Agent, Chat, Host, Pending } from './types'
+import { observeFiles } from './files'
+import type { Agent, Chat, FileLocation, FileResult, Host, Pending } from './types'
 import { check, errorCode, object, reason, str, record, id, type Row } from './decode'
 import { applyDirectory, orderThreads, pins, type Pins, type Shell } from './directory'
 import {
@@ -81,6 +82,7 @@ export class Session {
   private connected = true
   private retired = false
   private attempt = 0
+  private connecting?: Promise<void>
   private full = false
   private priorWrite = false
   private restricted?: 'login' | 'approval' | 'mismatch'
@@ -113,6 +115,10 @@ export class Session {
   private timeZone?: string
   private models: Agent['models'] = []
   private fetchingModels?: Promise<void>
+  private agentReads = new Map<string | undefined, Promise<Agent[]>>()
+  private fileView?: ReturnType<typeof observeFiles>
+  private watchId = 0
+  private watchWrites = Promise.resolve()
   private dockFlags = new Map<string, Row>()
   constructor(
     r: Registration,
@@ -320,6 +326,9 @@ export class Session {
       this.patch({ error: '离线缓存不可用，正在重新加载' })
     }
   }
+  private get needsIntervention() {
+    return this.restricted === 'login' || this.restricted === 'mismatch' || this.state.status === 'upgrade'
+  }
   async start() {
     if (this.retired) return
     await Promise.all([
@@ -327,13 +336,15 @@ export class Session {
       this.journal.load().catch(() => this.patch({ error: '本地记录不可用，已暂停发送' })),
     ])
     this.restoring = false
-    if (this.foreground && this.connected && !this.retired && !this.generation) void this.connect()
+    if (this.foreground && this.connected && !this.retired && !this.generation && !this.needsIntervention)
+      void this.connect()
     else this.patch({})
   }
   private suspend(saveCache = true) {
     if (saveCache && this.timers.has('cache')) this.flushCache()
     const prev = this.generation
     this.generation = ''
+    this.connecting = undefined
     this.directorySequence = -1
     this.opening.clear()
     this.paging.clear()
@@ -341,6 +352,10 @@ export class Session {
     this.pendingReads.clear()
     this.preview = undefined
     this.fetchingModels = undefined
+    this.agentReads.clear()
+    this.fileView?.stop()
+    this.fileView = undefined
+    this.watchWrites = Promise.resolve()
     this.dockFlags.clear()
     this.shellBatch = []
     this.timers.forEach(clearTimeout)
@@ -355,11 +370,26 @@ export class Session {
     if (this.retired || (active === this.foreground && connected === this.connected)) return
     this.foreground = active
     this.connected = connected
-    if (active && connected) void this.connect()
-    else {
+    if (active && connected) {
+      if (!this.needsIntervention) void this.connect()
+    } else {
       this.suspend()
-      this.patch({ status: 'offline', full: false, writable: false, canStop: false, inboxReady: false })
+      if (!this.needsIntervention)
+        this.patch({ status: 'offline', full: false, writable: false, canStop: false, inboxReady: false })
       if (active) void this.expire()
+    }
+  }
+  checkRoute() {
+    if (this.retired || !this.foreground || !this.connected || this.connecting) return
+    if (this.state.status === 'offline' && !this.restricted) {
+      void this.connect()
+    } else if (this.state.status === 'online') {
+      // A Wi-Fi/cellular handoff can leave isConnected true. Probe the existing
+      // socket; do not interrupt its pending writes or create a second retry loop.
+      const g = this.generation
+      void this.native.checkConnection?.(this.key, g).catch((err) => {
+        if (this.live(g)) this.lost(err)
+      })
     }
   }
   async close(clear: boolean, previous?: Promise<void>) {
@@ -423,16 +453,26 @@ export class Session {
       error: reason(error),
     })
     void this.expire()
-    if (status === 'offline' || status === 'approval') {
-      const backoff = status === 'approval' ? 5000 : Math.min(30000, 1000 * 2 ** Math.min(this.attempt++, 5))
-      this.timer('reconnect', backoff + Math.random() * 400, () => void this.connect())
+    if (status === 'approval') {
+      this.timer('reconnect', 5000, () => void this.connect())
+    } else if (status === 'offline' && !this.needsIntervention) {
+      const limit = Math.min(30000, 1000 * 2 ** Math.min(this.attempt++, 5))
+      this.timer('reconnect', Math.round(limit * (0.5 + Math.random() / 2)), () => void this.connect())
     }
   }
-  async connect() {
-    if (this.retired || !this.foreground || !this.connected || this.restoring) return
+  connect() {
+    if (this.connecting) return this.connecting
+    if (this.retired || !this.foreground || !this.connected || this.restoring) return Promise.resolve()
     this.suspend()
     void this.expire()
     const g = (this.generation = this.uuid())
+    const job = this.openConnection(g).finally(() => {
+      if (this.live(g)) this.connecting = undefined
+    })
+    if (this.live(g)) this.connecting = job
+    return job
+  }
+  private async openConnection(g: string) {
     this.patch({
       status: this.restricted ?? 'connecting',
       taskListChecked: false,
@@ -485,7 +525,10 @@ export class Session {
         if (!this.live(g)) return
       }
       this.access = access
-      const capabilities = { ...d.capabilities }
+      const capabilities: Host['capabilities'] = {
+        ...d.capabilities,
+        workspaceWatch: this.full && d.workspaceWatch === true,
+      }
       // A new grant may expose a different catalog, even on the same host.
       this.models = []
       this.timeZone = undefined
@@ -521,19 +564,30 @@ export class Session {
       this.timer('watch', 4500, () => void this.resync())
       await this.native.subscribe(this.key, g, cursor)
       if (!this.live(g)) return
-      this.attempt = 0
       this.lookupAttempt = 0
-      this.backgroundData()
+      const resume = this.focus ? this.open(this.focus).catch(drop) : undefined
+      void this.inbox().catch(drop)
       void this.reconcile().catch(drop)
       void this.expire()
-      if (this.focus) void this.open(this.focus).catch(drop)
+      if (resume) {
+        // Let the visible chat use the first Link round trip. A stuck chat
+        // must not prevent the rest of the device from becoming usable.
+        this.timer('backgroundData', 1500, () => this.backgroundData(true))
+        void resume.then(() => {
+          if (!this.live(g) || !this.timers.has('backgroundData')) return
+          clearTimeout(this.timers.get('backgroundData'))
+          this.timers.delete('backgroundData')
+          this.backgroundData(true)
+        })
+      } else this.backgroundData(true)
       this.timer('periodic', 45000, this.periodic)
     } catch (error) {
       if (this.live(g)) this.lost(error)
     }
   }
   private periodic = () => {
-    this.backgroundData()
+    void this.inbox().catch(drop)
+    this.backgroundData(false)
     this.timer('periodic', 45000, this.periodic)
   }
   private updateModels() {
@@ -553,7 +607,16 @@ export class Session {
       })
     return this.fetchingModels
   }
-  async agents(projectId?: string) {
+  agents(projectId?: string) {
+    const current = this.agentReads.get(projectId)
+    if (current) return current
+    const request = this.readAgents(projectId).finally(() => {
+      if (this.agentReads.get(projectId) === request) this.agentReads.delete(projectId)
+    })
+    this.agentReads.set(projectId, request)
+    return request
+  }
+  private async readAgents(projectId?: string) {
     const g = this.generation
     const rpc = this.request()
     if (!this.models.length || this.fetchingModels) await this.updateModels().catch(drop)
@@ -561,11 +624,10 @@ export class Session {
     check(this.live(g), 'STALE')
     return result
   }
-  private backgroundData() {
+  private backgroundData(initial: boolean) {
     const g = this.generation
     const rpc = this.request()
-    void this.updateModels().catch(drop)
-    void this.inbox().catch(drop)
+    if (!initial || !this.models.length) void this.updateModels().catch(drop)
     void this.tasks().catch(drop)
     void rpc('chat_get_conversation_pins')
       .then((raw) => {
@@ -599,6 +661,32 @@ export class Session {
           this.lost(error)
         throw error
       }
+    }
+  }
+  watchFiles(location: FileLocation, show: (result: FileResult) => void) {
+    const g = this.generation
+    this.fileView?.stop()
+    const watchId = ++this.watchId
+    const { workdir, path, search } = location
+    const track = !search && this.state.full && this.dockFlags.has(workdir)
+    const supported = track && this.state.capabilities.workspaceWatch === true && this.native.workspaceWatch
+    // Native bridge requests may run concurrently. A late unwatch would cancel
+    // the next directory because the Host has one subscription per socket.
+    const control = (enabled: boolean) => {
+      this.watchWrites = this.watchWrites
+        .then(() => {
+          if (!this.live(g) || (enabled && this.watchId !== watchId)) return
+          return this.native.workspaceWatch!(this.key, g, enabled ? watchId : 0, workdir, path ? [path] : [])
+        })
+        .catch(() => {
+          if (enabled && this.live(g)) this.fileView?.receive(watchId, 'unavailable')
+        })
+    }
+    const view = observeFiles(this.request(), location, show, watchId, track, supported ? control : undefined)
+    this.fileView = view
+    return () => {
+      view.stop()
+      if (this.fileView === view) this.fileView = undefined
     }
   }
   // Host grants depend on the proof key and canonical workspace. Never
@@ -648,6 +736,10 @@ export class Session {
       )
         this.lookupAfterRun(entry.id)
     }
+    // Sending subscribe does not prove that the host can sustain a connection.
+    // A disconnect cancels this timer together with all work of this generation.
+    if (this.attempt && !this.state.directoryReady)
+      this.timer('healthy', 25000, () => { this.attempt = 0 })
     this.directory = shell
     this.cachedAt = Date.now()
     this.patch({
@@ -728,6 +820,8 @@ export class Session {
     const type = str(frame.type)
     if (type === 'session_revoked' || type === 'disconnected') {
       this.lost(failure(type === 'session_revoked' ? 'REVOKED' : 'NETWORK'))
+    } else if (type === 'workspace_activity') {
+      this.fileView?.receive(frame.id, frame.state)
     } else if (type?.startsWith('shell_')) {
       if (this.recovering) return
       if (type === 'shell_event') {

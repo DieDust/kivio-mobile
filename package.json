@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test 'src/**/*.test.ts'",
     "protocol:generate": "node scripts/protocol.mjs",
+    "protocol:check": "node scripts/protocol.mjs --check",
     "android:apk": "bash scripts/apk.sh",
     "ios:generate": "expo prebuild -p ios --no-install",
     "ios:simulator": "bash scripts/ios.sh simulator"

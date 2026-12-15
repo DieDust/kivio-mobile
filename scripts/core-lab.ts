@@ -35,6 +35,7 @@ async function main() {
   }
   const files = new Map<string, string>()
   const sockets = new Map<string, WebSocket>()
+  const workspaceEvents: string[] = []
   let broadcast: (event: TransportEvent) => void = () => {}
   let loseCreate = false,
     createCount = 0
@@ -62,6 +63,7 @@ async function main() {
     async connect(id, generation) {
       const lab = server(id)
       const d = await lab.descriptor()
+      let workspaceWatch = false
       const socket = (await lab.socket()) as WebSocket
       sockets.set(id, socket)
       await new Promise<void>((resolve, reject) => {
@@ -72,6 +74,7 @@ async function main() {
             clearTimeout(timer)
             assert.equal(frame.environmentId, d.environmentId)
             assert.equal(frame.protocolVersion, 1)
+            workspaceWatch = frame.workspaceWatch === true
             for (const event of [
               'device-notifications-changed',
               'bots-changed',
@@ -83,12 +86,15 @@ async function main() {
             ])
               socket.send(JSON.stringify({ type: 'listen', event }))
             resolve()
-          } else broadcast({ id, generation, frame })
+          } else {
+            if (id === 'A' && frame.type === 'workspace_activity') workspaceEvents.push(frame.state)
+            broadcast({ id, generation, frame })
+          }
         }
         socket.onerror = () => reject(new Error('Socket failed'))
         socket.onclose = () => broadcast({ id, generation, frame: { type: 'disconnected' } })
       })
-      return { ...d, scopes: lab.scopes, subjectId: lab.subjectId, hostKeyId: await pin(lab) }
+      return { ...d, workspaceWatch, scopes: lab.scopes, subjectId: lab.subjectId, hostKeyId: await pin(lab) }
     },
     async disconnect(id) {
       sockets.get(id)?.close()
@@ -98,6 +104,12 @@ async function main() {
     },
     async subscribe(id, g, resumeFrom) {
       sockets.get(id)?.send(JSON.stringify({ type: 'subscribe_shell', ackWindow: 16, resumeFrom }))
+    },
+    async workspaceWatch(id, g, watchId, workdir, paths) {
+      const frame = watchId
+        ? { type: 'workspace_watch', id: watchId, workdir, paths }
+        : { type: 'workspace_unwatch' }
+      sockets.get(id)!.send(JSON.stringify(frame))
     },
     async ack(id, g, sequence) {
       sockets.get(id)?.send(JSON.stringify({ type: 'shell_ack', sequence }))
@@ -468,6 +480,30 @@ async function main() {
   assert.ok(diff.patch.includes('+  return reconcile('))
   await assert.rejects(mobile.development('B', 'dock_fs_list', { workdir }))
   console.log('PASS Host-authorized directory, file, Git Diff and cross-device directory boundary')
+  if (process.env.KIVIO_LAB_WATCH === '1') {
+    assert.equal(host('A').capabilities.workspaceWatch, true)
+    assert.equal(typeof workdir, 'string')
+    const location = { workdir: String(workdir), conversationId: c, path: 'src', search: '' }
+    let files: string[] = []
+    const stop = mobile.watchFiles('A', location, ({ data }) => {
+      files = data?.entries.map((item) => item.path) ?? []
+    })
+    try {
+      await wait('file watch ready', () => workspaceEvents.includes('ready') && files.includes('src/delivery.ts'))
+      // A separate authorized caller changes only this temporary fixture. Require
+      // a real change frame as well as the refreshed list, before any fallback poll.
+      const path = 'src/watch.txt'
+      await server('A').rpc('dock_fs_create', { workdir, path, kind: 'file' }, randomUUID())
+      await wait('file added', () => workspaceEvents.includes('changed') && files.includes(path))
+      const toPath = 'src/renamed.txt'
+      await server('A').rpc('dock_fs_rename', { workdir, fromPath: path, toPath }, randomUUID())
+      await wait('file renamed', () => !files.includes(path) && files.includes(toPath))
+      assert.ok(!workspaceEvents.includes('unavailable'))
+    } finally {
+      stop()
+    }
+    console.log('PASS authenticated mobile workspace watch, real Host creation and rename')
+  }
   if (process.env.KIVIO_LAB_PREVIEW === '1') {
     assert.equal(caps.projectPreview, true)
     const testPage = createServer((req, res) => {
