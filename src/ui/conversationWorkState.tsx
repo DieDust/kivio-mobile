@@ -1,12 +1,15 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
+import * as Clipboard from 'expo-clipboard'
 import {
   Check,
   CheckCircle2,
   ChevronRight,
   Circle,
   CircleDot,
+  Copy,
   Cpu,
+  Eraser,
   FileText,
   ListTodo,
   Sparkles,
@@ -28,7 +31,7 @@ import { Button, Row, Section, Sheet, SurfaceCard, Txt, animateLayout, styles, u
 import { Loading, join, useAction, useLoad } from './flow'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
-import { formatTokenCount } from './richMediaUtils'
+import { formatTokenCount, goalStatusInfo } from './richMediaUtils'
 export { formatTokenCount } from './richMediaUtils'
 
 export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usage: ContextUsage }) {
@@ -80,14 +83,16 @@ export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usag
 export const CompactionDivider = memo(function CompactionDivider({ marker }: { marker: CompactionMarker }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const [open, setOpen] = useState(false)
-  const label =
-    marker.beforeTokens && marker.afterTokens
+  const isClear = marker.kind === 'clear'
+  const label = isClear
+    ? t('上下文已清空', 'Context cleared')
+    : marker.beforeTokens && marker.afterTokens
       ? t(
           `上下文已压缩 · ${formatTokenCount(marker.beforeTokens)} → ${formatTokenCount(marker.afterTokens)}`,
           `Context compacted · ${formatTokenCount(marker.beforeTokens)} → ${formatTokenCount(marker.afterTokens)}`,
         )
       : t('上下文已压缩', 'Context compacted')
-  const expandable = Boolean(marker.summary?.trim())
+  const expandable = !isClear && Boolean(marker.summary?.trim())
 
   return (
     <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4, gap: 6 }}>
@@ -116,7 +121,11 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
             },
           ]}
         >
-          <Sparkles size={12} strokeWidth={1.85} color={c.indigo} />
+          {isClear ? (
+            <Eraser size={12} strokeWidth={1.85} color={c.muted} />
+          ) : (
+            <Sparkles size={12} strokeWidth={1.85} color={c.indigo} />
+          )}
           <Txt kind="meta" style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'] }}>
             {label}
           </Txt>
@@ -143,8 +152,14 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   plan?: PlanState
   goal?: GoalState
 }) {
-  const { c, t, feedback } = useKit()
+  const { c, t, feedback, notice } = useKit()
   const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
+  const [copiedPlan, setCopiedPlan] = useState(false)
+  useEffect(() => {
+    if (!copiedPlan) return
+    const timer = setTimeout(() => setCopiedPlan(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copiedPlan])
   const hasTodos = Boolean(todos && todos.length > 0)
   const hasPlan = Boolean(plan?.plan?.trim())
   const hasGoal = Boolean(goal && (goal.objective?.trim() || goal.criteria.length > 0))
@@ -155,6 +170,17 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   const activeTodo = todos?.find((x) => x.status === 'in_progress')
   const goalDone = goal?.criteria.filter((x) => x.verified).length ?? 0
   const goalTotal = goal?.criteria.length ?? 0
+  const goalMeta = goal ? goalStatusInfo(goal.status, t) : undefined
+  const goalColor =
+    goalMeta?.tone === 'success'
+      ? c.success
+      : goalMeta?.tone === 'danger'
+        ? c.danger
+        : goalMeta?.tone === 'warning'
+          ? c.warning
+          : goalMeta?.tone === 'muted'
+            ? c.muted
+            : c.accent
 
   return (
     <>
@@ -235,7 +261,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 borderCurve: 'continuous',
                 backgroundColor: pressed ? c.hover : c.surface,
                 borderWidth: StyleSheet.hairlineWidth,
-                borderColor: goal.status === 'achieved' ? c.success : c.border,
+                borderColor: goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border,
                 maxWidth: 240,
               },
             ]}
@@ -243,7 +269,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
             <Target
               size={13}
               strokeWidth={1.85}
-              color={goal.status === 'achieved' ? c.success : c.accent}
+              color={goalColor}
             />
             <Txt
               kind="meta"
@@ -364,9 +390,9 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 <Txt kind="label" selectable style={{ lineHeight: 21 }}>
                   {goal.objective}
                 </Txt>
-                {(goal.status || goal.progressSummary || goal.statusReason) && (
-                  <Txt kind="meta" style={{ paddingTop: 4 }}>
-                    {join(goal.status, goal.progressSummary, goal.statusReason)}
+                {(goalMeta?.label || goal.progressSummary || goal.statusReason) && (
+                  <Txt kind="meta" style={{ paddingTop: 4, color: goalMeta?.tone === 'danger' ? c.danger : c.muted }}>
+                    {join(goalMeta?.label, goal.progressSummary, goal.statusReason)}
                   </Txt>
                 )}
               </SurfaceCard>
@@ -413,7 +439,23 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
 
       {sheet === 'plan' && plan?.plan && (
         <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setSheet(null)}>
-          <View style={styles.pad}>
+          <View style={[styles.pad, { gap: 12 }]}>
+            <View style={[styles.row, { justifyContent: 'flex-end' }]}>
+              <Button
+                variant="secondary"
+                icon={copiedPlan ? Check : Copy}
+                label={copiedPlan ? t('已复制方案', 'Copied plan') : t('复制方案', 'Copy plan')}
+                onPress={() => {
+                  Clipboard.setStringAsync(plan.plan!)
+                    .then(() => {
+                      setCopiedPlan(true)
+                      feedback('confirm')
+                      notice(t('已复制执行方案', 'Plan copied'))
+                    })
+                    .catch(() => notice(t('复制失败', 'Could not copy')))
+                }}
+              />
+            </View>
             <Reply body={plan.plan} />
           </View>
         </Sheet>
@@ -438,6 +480,8 @@ export function RuntimePickerSheet({
   currentAgentName,
   currentModel,
   currentReasoning,
+  runtimeLocked,
+  running,
   close,
 }: {
   host: Host
@@ -447,6 +491,8 @@ export function RuntimePickerSheet({
   currentAgentName?: string
   currentModel?: string
   currentReasoning?: string
+  runtimeLocked?: boolean
+  running?: boolean
   close: () => void
 }) {
   const { c, t, feedback, notice } = useKit()
@@ -483,7 +529,7 @@ export function RuntimePickerSheet({
   const isExternal = Boolean(resolvedAgent && resolvedAgent.id !== 'builtin' && resolvedAgent.id !== 'chat')
 
   const apply = () => {
-    if (!resolvedAgent || resolvedAgent.unavailable || !mobile.setRuntime) return
+    if (running || !resolvedAgent || resolvedAgent.unavailable || !mobile.setRuntime) return
     run(async () => {
       fail('')
       await mobile.setRuntime!(h.key, conversationId, {
@@ -500,6 +546,22 @@ export function RuntimePickerSheet({
 
   return (
     <Sheet title={t('切换代理与模型', 'Switch agent & model')} close={close}>
+      {running && (
+        <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 20, paddingTop: 10 }}>
+          {t(
+            '当前对话正在生成回复，请等待完成或停止后再切换代理与模型。',
+            'Wait for the active turn to finish or stop it before switching agent or model.',
+          )}
+        </Txt>
+      )}
+      {!running && runtimeLocked && (
+        <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 10 }}>
+          {t(
+            '此对话已绑定当前代理，可调整模型或思考强度；如需更换代理请新建对话。',
+            'This conversation is bound to its current agent. You can switch model or reasoning effort, or start a new thread to change agents.',
+          )}
+        </Txt>
+      )}
       <Loading state={list} />
       {!!list.data?.length && (
         <>
@@ -512,12 +574,14 @@ export function RuntimePickerSheet({
           >
             {list.data.map((a) => {
               const active = a.id === resolvedAgent?.id
+              const lockedOut = Boolean(runtimeLocked && !active)
+              const disabled = Boolean(a.unavailable || lockedOut || busy || running)
               return (
                 <Pressable
                   key={a.id}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: active, disabled: !!a.unavailable }}
-                  disabled={!!a.unavailable || busy}
+                  accessibilityState={{ selected: active, disabled }}
+                  disabled={disabled}
                   onPress={() => {
                     feedback('select')
                     setSelectedAgentId(a.id)
@@ -535,7 +599,7 @@ export function RuntimePickerSheet({
                       backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
                       borderWidth: 1,
                       borderColor: active ? c.softLine : c.border,
-                      opacity: a.unavailable ? 0.45 : 1,
+                      opacity: a.unavailable || lockedOut ? 0.45 : 1,
                     },
                   ]}
                 >
@@ -640,7 +704,7 @@ export function RuntimePickerSheet({
         <Button
           label={t('应用设置', 'Apply changes')}
           busy={busy}
-          disabled={!resolvedAgent || !!resolvedAgent.unavailable || list.busy}
+          disabled={running || !resolvedAgent || !!resolvedAgent.unavailable || list.busy}
           onPress={apply}
         />
       </View>

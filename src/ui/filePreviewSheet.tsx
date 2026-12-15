@@ -6,6 +6,7 @@ import { mobile, type Host } from '../core'
 import { continueFile, filePage, workspaceAccess, type Page } from '../development/diff'
 import { relativePathInRoot, type FileLink } from './markdown'
 import { Reply, ReplyFileHandlerContext } from './reply'
+import { decodeDataUrlText, isTextDataUrl } from './richMediaUtils'
 import { Button, Empty, IconButton, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 import { Loading, join, useAction, useLoad } from './flow'
 
@@ -67,21 +68,48 @@ export function FilePreviewSheet({
   const root = ws.data?.workdir
   const canPage = ws.data?.cap?.filePages === true
   const relPath = useMemo(() => (root ? relativePathInRoot(link.path, root) : undefined), [root, link.path])
-  const readableFile = Boolean(online && root && relPath && !link.isDir)
+  const readableWorkspaceFile = Boolean(online && root && relPath && !link.isDir)
+  const fallbackAttachment = Boolean(
+    online &&
+      !ws.busy &&
+      !readableWorkspaceFile &&
+      !link.isDir &&
+      !link.path.startsWith('memory://') &&
+      !!mobile.readAttachment,
+  )
+  const readableFile = readableWorkspaceFile || fallbackAttachment
 
   const doc = useLoad(
     async () => {
-      if (!root || !relPath) return undefined
-      const raw = await mobile.development(
-        host.key,
-        canPage ? 'dock_fs_page' : 'dock_fs_read',
-        canPage
-          ? { workdir: root, path: relPath, offset: 0, conversationId }
-          : { workdir: root, path: relPath, conversationId },
-      )
-      return filePage(raw, canPage, 0)
+      if (readableWorkspaceFile && root && relPath) {
+        const raw = await mobile.development(
+          host.key,
+          canPage ? 'dock_fs_page' : 'dock_fs_read',
+          canPage
+            ? { workdir: root, path: relPath, offset: 0, conversationId }
+            : { workdir: root, path: relPath, conversationId },
+        )
+        return filePage(raw, canPage, 0)
+      }
+      if (fallbackAttachment && mobile.readAttachment) {
+        try {
+          const res = await mobile.readAttachment(host.key, {
+            conversationId,
+            path: link.path,
+          })
+          if (!isTextDataUrl(res.data, link.displayName)) {
+            return { text: '', next: 0, size: 0, binary: true, version: undefined } satisfies Page
+          }
+          const decoded = decodeDataUrlText(res.data)
+          if (decoded === undefined) return undefined
+          return { text: decoded, next: decoded.length, size: decoded.length, binary: false, version: undefined } satisfies Page
+        } catch {
+          return undefined
+        }
+      }
+      return undefined
     },
-    [host.key, conversationId, root, relPath, canPage],
+    [host.key, conversationId, root, relPath, canPage, readableWorkspaceFile, fallbackAttachment, link.path, link.displayName],
     readableFile,
   )
 
@@ -234,7 +262,7 @@ export function FilePreviewSheet({
 
         {online && ws.busy && !root && <Loading state={ws} />}
 
-        {online && !ws.busy && (!root || relPath === undefined) && (
+        {online && !ws.busy && !doc.busy && !first && (!root || relPath === undefined) && (
           <Empty
             icon={link.isDir ? Folder : FileText}
             title={
@@ -243,8 +271,8 @@ export function FilePreviewSheet({
                 : t('位于当前工作区外', 'Outside current workspace')
             }
             body={t(
-              '为保护安全，远程仅直接读取当前对话工作区内的文件。你可以复制路径在电脑上打开。',
-              'Remote reading is scoped to the active conversation workspace. Copy the path to open it on your computer.',
+              '为保护安全，远程仅直接读取当前对话工作区或对话产物内的文件。你可以复制路径在电脑上打开。',
+              'Remote reading is scoped to the active conversation workspace and artifacts. Copy the path to open it on your computer.',
             )}
           />
         )}

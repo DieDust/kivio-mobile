@@ -42,6 +42,9 @@ export function decodeDataUrlText(dataUrl: string): string | undefined {
 
 /** Build theme CSS + Kivio sendPrompt / auto-height bridge injected into sandboxed HTML cards. */
 export function buildThemedHtml(rawHtml: string, c: typeof light, dark: boolean, inline: boolean): string {
+  const charts = dark
+    ? ['#2dd4bf', '#fbbf24', '#c084fc', '#fb7185', '#a3e635']
+    : ['#0d9488', '#d97706', '#9333ea', '#e11d48', '#65a30d']
   const vars = [
     `--background:${c.card}`,
     `--foreground:${c.text}`,
@@ -63,16 +66,25 @@ export function buildThemedHtml(rawHtml: string, c: typeof light, dark: boolean,
     `--destructive:${c.danger}`,
     `--destructive-foreground:#ffffff`,
     `--warning:${c.warning}`,
+    `--warning-foreground:${dark ? '#fbbf24' : '#92400e'}`,
     `--success:${c.success}`,
+    `--success-foreground:${dark ? '#34d399' : '#047857'}`,
     `--info:${c.sky}`,
+    `--info-foreground:${dark ? '#60a5fa' : '#1d4ed8'}`,
     `--code-background:${c.surface}`,
     `--code-foreground:${c.text}`,
-    `--radius:0.75rem`,
+    `--chart-1:${c.accent}`,
+    `--chart-2:${charts[0]}`,
+    `--chart-3:${charts[1]}`,
+    `--chart-4:${charts[2]}`,
+    `--chart-5:${charts[3]}`,
+    `--chart-6:${charts[4]}`,
+    `--radius:0.625rem`,
     `--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif`,
     `--font-mono:ui-monospace,Menlo,Consolas,monospace`,
   ].join(';')
-  const themeStyle = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style id="kivio-mobile-theme">:root{color-scheme:${dark ? 'dark' : 'light'};${vars}}*{box-sizing:border-box}html{margin:0;padding:${inline ? '10px' : '14px'};background:transparent}body{margin:0;background:transparent;color:var(--foreground);font:14px/1.6 var(--font-sans);overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}a{color:var(--accent)}</style>`
-  const bridgeScript = `<script>(function(){function post(m){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(m));}catch(e){}}window.sendPrompt=function(text){if(typeof text==='string'&&text.trim())post({type:'kivio_send_prompt',text:text.trim().slice(0,4000)});};window.kivioSendPrompt=window.sendPrompt;var lastH=0;function measure(){var d=document.documentElement,b=document.body;var h=Math.ceil(Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0));if(h>20&&Math.abs(h-lastH)>2){lastH=h;post({type:'kivio_height',height:h});}}window.addEventListener('load',function(){measure();setTimeout(measure,160);});if(window.ResizeObserver){try{var ro=new ResizeObserver(measure);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}catch(e){}}document.addEventListener('click',function(ev){var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(a&&/^https?:\\/\\//i.test(a.getAttribute('href')||'')){ev.preventDefault();post({type:'kivio_open_url',url:a.href});}});setTimeout(measure,60);})();</script>`
+  const themeStyle = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style id="kivio-mobile-theme">:root{color-scheme:${dark ? 'dark' : 'light'};${vars}}*{box-sizing:border-box}html{margin:0;padding:${inline ? '10px' : '14px'};background:transparent}body{margin:0;background:transparent;color:var(--foreground);font:14px/1.6 var(--font-sans);overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}a{color:var(--accent)}::selection{background:${c.soft}}</style>`
+  const bridgeScript = `<script>(function(){function post(m){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(m));}catch(e){}}function sendPrompt(text){if(typeof text==='string'&&text.trim())post({type:'kivio_send_prompt',text:text.trim().slice(0,4000)});}function bindBridge(){window.sendPrompt=sendPrompt;window.kivioSendPrompt=sendPrompt;window.kivio=Object.assign(window.kivio||{},{sendPrompt:sendPrompt});}bindBridge();window.addEventListener('message',function(ev){var d=ev&&ev.data;if(!d||typeof d!=='object')return;if(d.kivioHtmlPreview==='prompt'&&typeof d.value==='string')sendPrompt(d.value);else if(d.kivioHtmlPreview==='open'&&typeof d.value==='string'&&/^https:\\/\\//i.test(d.value))post({type:'kivio_open_url',url:d.value});});var last=-1,lastVh=-1,lastD=0,frozen=false;function measure(){var root=document.documentElement;if(!document.body||frozen)return;var height=root.getBoundingClientRect().height;if(root.scrollHeight>root.clientHeight)height=Math.max(height,root.scrollHeight);var h=Math.ceil(height),vh=window.innerHeight,d=h-vh;if(d>0&&d===lastD&&vh!==lastVh&&lastVh>=0){frozen=true;root.style.overflowY='auto';post({type:'kivio_height',height:520});return;}lastVh=vh;lastD=d;if(h>20&&Math.abs(h-last)>2){last=h;post({type:'kivio_height',height:h});}}document.addEventListener('DOMContentLoaded',function(){bindBridge();if(window.ResizeObserver){try{var ro=new ResizeObserver(measure);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}catch(e){}}measure();});window.addEventListener('load',function(){bindBridge();measure();setTimeout(measure,160);});document.addEventListener('click',function(ev){var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(a&&/^https?:\\/\\//i.test(a.getAttribute('href')||'')){ev.preventDefault();post({type:'kivio_open_url',url:a.href});}},true);setTimeout(measure,60);})();</script>`
 
   if (/<head[\s>]/i.test(rawHtml)) {
     return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${themeStyle}${bridgeScript}`)
@@ -84,10 +96,37 @@ export function buildThemedHtml(rawHtml: string, c: typeof light, dark: boolean,
 }
 
 export function isImageName(name: string, mimeType?: string): boolean {
+  const mime = mimeType?.trim().toLowerCase()
   return (
-    Boolean(mimeType && mimeType.toLowerCase().startsWith('image/')) ||
+    mime === 'image' ||
+    Boolean(mime && mime.startsWith('image/')) ||
     /\.(?:png|jpe?g|webp|gif|heic)$/i.test(name)
   )
+}
+
+export function isTextDataUrl(dataUrl: string, fileName?: string): boolean {
+  const comma = dataUrl.indexOf(',')
+  const header = (comma >= 0 ? dataUrl.slice(0, comma) : dataUrl).toLowerCase()
+  if (
+    header.startsWith('data:text/') ||
+    header.startsWith('data:application/json') ||
+    header.startsWith('data:application/xml') ||
+    header.startsWith('data:application/javascript') ||
+    header.startsWith('data:application/x-javascript') ||
+    header.startsWith('data:application/typescript') ||
+    header.startsWith('data:application/x-yaml') ||
+    header.startsWith('data:application/yaml') ||
+    header.startsWith('data:application/toml') ||
+    header.startsWith('data:image/svg+xml')
+  ) {
+    return true
+  }
+  if (header.startsWith('data:application/octet-stream') && fileName) {
+    return /\.(?:md|markdown|mdx|txt|json|jsonl|ya?ml|toml|csv|tsv|xml|html?|css|scss|js|jsx|ts|tsx|mjs|cjs|py|rs|go|java|kt|swift|c|h|cpp|hpp|sh|bash|zsh|sql|log|ini|conf|env)$/i.test(
+      fileName,
+    )
+  }
+  return false
 }
 
 export function formatTokenCount(n?: number): string {
@@ -95,4 +134,30 @@ export function formatTokenCount(n?: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}K`
   return String(Math.round(n))
+}
+
+export type GoalTone = 'success' | 'danger' | 'warning' | 'accent' | 'muted'
+
+export function goalStatusInfo(
+  status: string,
+  t: (zh: string, en: string) => string,
+): { label: string; tone: GoalTone } {
+  switch (status.trim().toLowerCase()) {
+    case 'completed':
+      return { label: t('已完成', 'Completed'), tone: 'success' }
+    case 'verifying':
+      return { label: t('验证中', 'Verifying'), tone: 'accent' }
+    case 'active':
+      return { label: t('进行中', 'Active'), tone: 'accent' }
+    case 'waiting':
+      return { label: t('等待输入', 'Waiting'), tone: 'warning' }
+    case 'paused':
+      return { label: t('已暂停', 'Paused'), tone: 'warning' }
+    case 'blocked':
+      return { label: t('已受阻', 'Blocked'), tone: 'danger' }
+    case 'cancelled':
+      return { label: t('已取消', 'Cancelled'), tone: 'muted' }
+    default:
+      return { label: status, tone: 'muted' }
+  }
 }

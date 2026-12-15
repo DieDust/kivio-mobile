@@ -409,6 +409,7 @@ const MessageRow = memo(function MessageRow({
   gap,
   animateEntry,
   onOpenFile,
+  onOpenMemoryAttachment,
   onSendPrompt,
   onQuote,
 }: {
@@ -427,6 +428,7 @@ const MessageRow = memo(function MessageRow({
   gap: number
   animateEntry: boolean
   onOpenFile: (link: FileLink) => void
+  onOpenMemoryAttachment?: (att: { name: string; content: string }) => void
   onSendPrompt?: (prompt: string) => void
   onQuote?: (content: string) => void
 }) {
@@ -726,8 +728,12 @@ const MessageRow = memo(function MessageRow({
             />
           )}
           {!!m.attachments?.length && (() => {
-            const imgAtts = m.attachments.filter((f) => isImageName(f.name, f.mimeType) && !!f.path)
-            const fileAtts = m.attachments.filter((f) => !(isImageName(f.name, f.mimeType) && !!f.path))
+            const imgAtts = m.attachments.filter(
+              (f) => isImageName(f.name, f.mimeType) && !!f.path && !f.path.startsWith('memory://'),
+            )
+            const fileAtts = m.attachments.filter(
+              (f) => !(isImageName(f.name, f.mimeType) && !!f.path && !f.path.startsWith('memory://')),
+            )
             return (
               <View style={{ gap: 6 }}>
                 {imgAtts.length > 0 && (
@@ -745,34 +751,45 @@ const MessageRow = memo(function MessageRow({
                     ))}
                   </View>
                 )}
-                {fileAtts.map((f, i) => (
-                  <Pressable
-                    key={`${f.path || f.name}-${i}`}
-                    disabled={!f.path}
-                    accessibilityRole={f.path ? 'button' : 'text'}
-                    onPress={() => {
-                      if (!f.path) return
-                      feedback('select')
-                      onOpenFile({
-                        label: f.name,
-                        path: f.path,
-                        displayName: f.name,
-                        isDir: false,
-                        rawTarget: f.path,
-                      })
-                    }}
-                    style={styles.row}
-                  >
-                    <Paperclip size={15} strokeWidth={1.75} color={f.path ? c.accent : c.muted} />
-                    <Txt
-                      kind="meta"
-                      selectable={!f.path}
-                      style={{ flexShrink: 1, color: f.path ? c.accent : c.muted }}
+                {fileAtts.map((f, i) => {
+                  const isMemory = Boolean(f.path?.startsWith('memory://'))
+                  const canOpenMemory = isMemory && Boolean(f.content && onOpenMemoryAttachment)
+                  const canOpenDisk = !isMemory && Boolean(f.path)
+                  const clickable = canOpenMemory || canOpenDisk
+                  return (
+                    <Pressable
+                      key={`${f.path || f.name}-${i}`}
+                      disabled={!clickable}
+                      accessibilityRole={clickable ? 'button' : 'text'}
+                      onPress={() => {
+                        if (canOpenMemory && f.content) {
+                          feedback('select')
+                          onOpenMemoryAttachment?.({ name: f.name, content: f.content })
+                          return
+                        }
+                        if (!canOpenDisk || !f.path) return
+                        feedback('select')
+                        onOpenFile({
+                          label: f.name,
+                          path: f.path,
+                          displayName: f.name,
+                          isDir: f.mimeType === 'folder',
+                          rawTarget: f.path,
+                        })
+                      }}
+                      style={styles.row}
                     >
-                      {f.name}
-                    </Txt>
-                  </Pressable>
-                ))}
+                      <Paperclip size={15} strokeWidth={1.75} color={clickable ? c.accent : c.muted} />
+                      <Txt
+                        kind="meta"
+                        selectable={!clickable}
+                        style={{ flexShrink: 1, color: clickable ? c.accent : c.muted }}
+                      >
+                        {f.name}
+                      </Txt>
+                    </Pressable>
+                  )
+                })}
               </View>
             )
           })()}
@@ -1187,6 +1204,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [recording, setRecording] = useState(false)
   const [composerPopover, setComposerPopover] = useState<ReactNode>(null)
   const [previewFile, setPreviewFile] = useState<FileLink | null>(null)
+  const [memoryAttachment, setMemoryAttachment] = useState<{ name: string; content: string } | null>(null)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
   const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
   useFocusEffect(
@@ -1508,6 +1526,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           liveActivity={m.streaming ? turn.activity : undefined}
           animateEntry={animateEntry}
           onOpenFile={setPreviewFile}
+          onOpenMemoryAttachment={setMemoryAttachment}
           onSendPrompt={handleSendPrompt}
           onQuote={!chat?.archived ? handleQuote : undefined}
         />
@@ -1935,7 +1954,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             <Row
               icon={Cpu}
               title={t('切换代理与模型', 'Switch agent & model')}
-              subtitle={join(agent, chat?.model, chat?.reasoningEffort)}
+              subtitle={join(
+                agent,
+                chat?.model,
+                chat?.reasoningEffort,
+                chat?.runId ? t('运行中', 'Running') : undefined,
+              )}
               onPress={() => {
                 show(false)
                 setRuntimeOpen(true)
@@ -1961,8 +1985,36 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           currentAgentName={agent}
           currentModel={chat?.model}
           currentReasoning={chat?.reasoningEffort}
+          runtimeLocked={chat?.runtimeLocked}
+          running={Boolean(chat?.runId)}
           close={() => setRuntimeOpen(false)}
         />
+      )}
+      {memoryAttachment && (
+        <Sheet title={memoryAttachment.name} close={() => setMemoryAttachment(null)}>
+          <View style={[styles.pad, { gap: 12 }]}>
+            <View style={[styles.row, { justifyContent: 'flex-end' }]}>
+              <Button
+                variant="secondary"
+                icon={Copy}
+                label={t('复制内容', 'Copy text')}
+                onPress={() => {
+                  Clipboard.setStringAsync(memoryAttachment.content)
+                    .then(() => {
+                      feedback('confirm')
+                      notice(t('已复制内容', 'Content copied'))
+                    })
+                    .catch(() => notice(t('复制失败', 'Could not copy')))
+                }}
+              />
+            </View>
+            <SurfaceCard style={{ padding: 14 }}>
+              <Txt selectable style={{ lineHeight: 21 }}>
+                {memoryAttachment.content}
+              </Txt>
+            </SurfaceCard>
+          </View>
+        </Sheet>
       )}
       {previewFile && (
         <FilePreviewSheet

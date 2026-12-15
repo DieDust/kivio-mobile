@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Message, Pending } from '../core/types'
-import { applyEvent, readWindow } from '../core/chat'
+import { applyEvent, readWindow, recover } from '../core/chat'
 import {
   SHIMMER_CYCLE_MS,
   SHIMMER_SWEEP_MS,
@@ -553,4 +553,135 @@ test('readWindow and applyEvent parse html_render, artifacts, todos, plan, goal,
   assert.equal(win.chat.compactions?.length, 1)
   assert.equal(win.chat.compactions?.[0]?.afterMessageId, 'm1')
   assert.equal(win.chat.compactions?.[0]?.afterTokens, 34_000)
+})
+
+test('readWindow parses real Host snake_case todo/plan/context/clear/attachment/runtime_locked and recover preserves artifacts & compaction', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 1,
+      conversation: {
+        id: 'c3',
+        title: 'Snake Host',
+        revision: 5,
+        updated_at: 1_700_000_000_000,
+        runtime_locked: true,
+        agent_todo_state: {
+          items: [{ id: 'td1', content: '核对协议', status: 'in_progress' }],
+          updated_at: 1_700_000_000_000,
+        },
+        agent_plan_state: {
+          mode: 'plan',
+          status: 'draft',
+          plan: '## 方案正文',
+          updated_at: 1_700_000_000_000,
+        },
+        context_state: {
+          reported_context_tokens: 91_500,
+          context_window_tokens: 200_000,
+          compaction_boundaries: [
+            {
+              id: 'cb-1',
+              source_until_message_id: 'm1',
+              display_after_message_id: 'm1',
+              token_estimate_before: 140_000,
+              token_estimate_after: 38_000,
+              summary_content: '压缩早期上下文',
+              trigger: 'auto',
+              created_at: 1_700_000_000_000,
+            },
+          ],
+          clear_boundaries: [
+            {
+              id: 'cl-1',
+              source_until_message_id: 'm1',
+              created_at: 1_700_000_010_000,
+            },
+          ],
+        },
+        messages: [
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: '已处理',
+            timestamp: 1_700_000_000_000,
+            attachments: [
+              { id: 'a1', type: 'image', name: 'Clipboard', path: 'clip.png' },
+              { id: 'a2', type: 'file', name: 'pasted.txt', path: 'memory://paste-1', content: '长文本正文' },
+              { id: 'a3', type: 'folder', name: 'src', path: '/repo/src' },
+            ],
+            artifacts: [{ id: 'art-9', name: 'report.md', mime_type: 'text/markdown', path: '/data/artifacts/report.md' }],
+          },
+        ],
+      },
+    },
+    'c3',
+  )
+
+  assert.equal(win.chat.runtimeLocked, true)
+  assert.equal(win.chat.todos?.[0]?.content, '核对协议')
+  assert.equal(win.chat.plan?.plan, '## 方案正文')
+  assert.equal(win.chat.contextUsage?.usedTokens, 91_500)
+  assert.equal(win.chat.contextUsage?.contextWindowTokens, 200_000)
+  assert.equal(win.chat.compactions?.length, 2)
+  assert.equal(win.chat.compactions?.[0]?.kind, 'compaction')
+  assert.equal(win.chat.compactions?.[0]?.afterTokens, 38_000)
+  assert.equal(win.chat.compactions?.[1]?.kind, 'clear')
+  assert.equal(win.chat.compactions?.[1]?.afterMessageId, 'm1')
+  assert.equal(win.chat.messages[0]?.attachments?.[1]?.content, '长文本正文')
+  assert.equal(win.chat.messages[0]?.attachments?.[2]?.mimeType, 'folder')
+
+  // Simulate reconnect snapshot recovery on an existing message with artifacts/attachments and a new compaction boundary
+  const recovered = recover(win, {
+    protocolVersion: 1,
+    conversationRevision: 5,
+    missingRunIds: [],
+    runs: [
+      {
+        kind: 'snapshot',
+        snapshot: {
+          protocolVersion: 1,
+          conversationId: 'c3',
+          runId: 'r9',
+          messageId: 'm1',
+          lastSeq: 3,
+          baseRevision: 5,
+          recovery: null,
+          status: 'running',
+          content: '继续流式输出',
+          reasoning: '',
+          segments: [],
+          tools: [],
+          contextUsage: null,
+          subagents: [],
+          compaction: {
+            type: 'compaction_updated',
+            phase: 'completed',
+            trigger: 'auto',
+            boundary: {
+              id: 'cb-2',
+              sourceUntilMessageId: 'm1',
+              displayAfterMessageId: 'm1',
+              tokenEstimateBefore: 160_000,
+              tokenEstimateAfter: 42_000,
+              summaryContent: '二次压缩',
+              trigger: 'auto',
+              createdAt: 1_700_000_020_000,
+            },
+          },
+          todoState: null,
+          planState: null,
+          pendingInteractions: [],
+          warnings: [],
+          statusNote: null,
+          terminal: null,
+        },
+      },
+    ],
+  })
+  assert.equal(recovered, true)
+  assert.equal(win.chat.messages[0]?.artifacts?.[0]?.name, 'report.md')
+  assert.equal(win.chat.messages[0]?.attachments?.[1]?.content, '长文本正文')
+  assert.equal(win.chat.compactions?.some((c) => c.id === 'cb-2' && c.afterTokens === 42_000), true)
 })

@@ -13,7 +13,7 @@ import {
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
-import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X } from 'lucide-react-native'
+import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react-native'
 import { mobile, type Artifact, type HtmlRenderRef } from '../core'
 import { observeEscape } from '../system'
 import { FocusablePressable as Pressable } from './gestures'
@@ -51,9 +51,29 @@ export function ImageLightBox({
   title?: string
   onClose: () => void
 }) {
-  const { t } = useKit()
+  const { t, feedback } = useKit()
   const { width, height } = useWindowDimensions()
+  const [androidZoomed, setAndroidZoomed] = useState(false)
+  const lastTapRef = useRef(0)
   useEffect(() => observeEscape(onClose), [onClose])
+
+  const baseW = Math.max(200, width - 24)
+  const baseH = Math.max(240, height - 140)
+  const toggleZoom = () => {
+    feedback('select')
+    setAndroidZoomed((z) => !z)
+  }
+  const handleImagePress = () => {
+    if (Platform.OS !== 'android') return
+    const now = Date.now()
+    if (now - lastTapRef.current < 320) {
+      lastTapRef.current = 0
+      toggleZoom()
+    } else {
+      lastTapRef.current = now
+    }
+  }
+
   return (
     <Modal
       visible
@@ -72,6 +92,7 @@ export function ImageLightBox({
                 paddingHorizontal: 16,
                 paddingVertical: 10,
                 justifyContent: 'space-between',
+                gap: 4,
               },
             ]}
           >
@@ -82,32 +103,63 @@ export function ImageLightBox({
             >
               {title || t('图片预览', 'Image preview')}
             </Txt>
+            {Platform.OS === 'android' && (
+              <IconButton
+                icon={androidZoomed ? ZoomOut : ZoomIn}
+                color="#f5f5f7"
+                label={androidZoomed ? t('还原尺寸', 'Reset zoom') : t('放大查看', 'Zoom in')}
+                onPress={toggleZoom}
+              />
+            )}
             <IconButton icon={X} color="#f5f5f7" label={t('关闭', 'Close')} onPress={onClose} />
           </View>
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{
-              flexGrow: 1,
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: 12,
-            }}
-            maximumZoomScale={4}
-            minimumZoomScale={1}
-            bouncesZoom
-            showsHorizontalScrollIndicator={false}
-            showsVerticalScrollIndicator={false}
-            centerContent
-          >
-            <Image
-              source={{ uri }}
-              resizeMode="contain"
-              style={{
-                width: Math.max(200, width - 24),
-                height: Math.max(240, height - 140),
+          {Platform.OS === 'android' && androidZoomed ? (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ flexGrow: 1 }}
+              showsHorizontalScrollIndicator={false}
+              showsVerticalScrollIndicator={false}
+            >
+              <ScrollView
+                horizontal
+                nestedScrollEnabled
+                contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 12 }}
+                showsHorizontalScrollIndicator={false}
+              >
+                <Pressable accessibilityRole="button" accessibilityLabel={t('双击缩放', 'Double tap to zoom')} onPress={handleImagePress}>
+                  <Image
+                    source={{ uri }}
+                    resizeMode="contain"
+                    style={{ width: Math.round(baseW * 2.2), height: Math.round(baseH * 2.2) }}
+                  />
+                </Pressable>
+              </ScrollView>
+            </ScrollView>
+          ) : (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{
+                flexGrow: 1,
+                justifyContent: 'center',
+                alignItems: 'center',
+                padding: 12,
               }}
-            />
-          </ScrollView>
+              maximumZoomScale={4}
+              minimumZoomScale={1}
+              bouncesZoom
+              showsHorizontalScrollIndicator={false}
+              showsVerticalScrollIndicator={false}
+              centerContent
+            >
+              {Platform.OS === 'android' ? (
+                <Pressable accessibilityRole="button" accessibilityLabel={t('双击缩放', 'Double tap to zoom')} onPress={handleImagePress}>
+                  <Image source={{ uri }} resizeMode="contain" style={{ width: baseW, height: baseH }} />
+                </Pressable>
+              ) : (
+                <Image source={{ uri }} resizeMode="contain" style={{ width: baseW, height: baseH }} />
+              )}
+            </ScrollView>
+          )}
         </SafeAreaView>
       </View>
     </Modal>
@@ -139,7 +191,7 @@ export function HtmlCardWebView({
       try {
         const msg = JSON.parse(event.nativeEvent.data) as Record<string, unknown>
         if (msg.type === 'kivio_height' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
-          const clamped = Math.min(inline ? 680 : 1600, Math.max(88, Math.ceil(msg.height) + 8))
+          const clamped = Math.min(inline ? 680 : 1600, Math.max(88, Math.ceil(msg.height)))
           setMeasured(clamped)
         } else if (msg.type === 'kivio_send_prompt' && typeof msg.text === 'string' && msg.text.trim()) {
           if (onSendPrompt) {

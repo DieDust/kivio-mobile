@@ -32,6 +32,7 @@ function RichSpan({
 }) {
   const { c, t, feedback, notice } = useKit()
   const onOpenFile = useContext(ReplyFileHandlerContext)
+  const [inlineLightBox, setInlineLightBox] = useState<{ uri: string; title?: string } | null>(null)
   const open = (url: string) =>
     Alert.alert(t('在浏览器打开？', 'Open in browser?'), url, [
       { text: t('取消', 'Cancel'), style: 'cancel' },
@@ -57,6 +58,7 @@ function RichSpan({
     ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
     : undefined
   return (
+    <>
     <Txt
       kind={headingLevel ? 'title' : 'body'}
       selectable
@@ -71,10 +73,12 @@ function RichSpan({
             return (
               <Text
                 key={i}
-                accessibilityRole="link"
+                accessibilityRole="button"
                 onPress={() => {
-                  if (img.kind === 'web') open(img.src)
-                  else if (img.path) {
+                  feedback('select')
+                  if (img.kind === 'web' || img.kind === 'data') {
+                    setInlineLightBox({ uri: img.src, title: img.alt })
+                  } else if (img.path) {
                     openFile({
                       label: img.alt || 'image',
                       path: img.path,
@@ -165,6 +169,14 @@ function RichSpan({
         return part
       })}
     </Txt>
+    {inlineLightBox && (
+      <ImageLightBox
+        uri={inlineLightBox.uri}
+        title={inlineLightBox.title}
+        onClose={() => setInlineLightBox(null)}
+      />
+    )}
+    </>
   )
 }
 

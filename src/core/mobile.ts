@@ -775,11 +775,15 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           conversationId: cid,
         })
         if (!remote && (input.model || input.providerId)) {
-          await s.request(true)('chat_update_conversation', {
-            conversationId: cid,
-            ...(input.model ? { model: input.model } : {}),
-            ...(input.providerId ? { providerId: input.providerId } : {}),
-          })
+          await s.request(true)(
+            'chat_update_conversation',
+            {
+              conversationId: cid,
+              ...(input.model ? { model: input.model } : {}),
+              ...(input.providerId ? { providerId: input.providerId } : {}),
+            },
+            s.uuid(),
+          )
         }
         await s.open(cid)
         void s.resync()

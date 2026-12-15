@@ -95,13 +95,14 @@ function parsePlan(raw: unknown): PlanState | undefined {
   const doc = record(raw.document) ? raw.document : undefined
   const plan = str(raw.plan)
   if (mode === 'act' && status === 'empty' && !plan) return undefined
+  const rawUpdated = raw.updatedAt ?? raw.updated_at
   return {
     mode,
     status,
     plan,
     title: doc ? str(doc.title) : undefined,
     path: doc ? str(doc.path) : undefined,
-    updatedAt: typeof raw.updatedAt === 'number' ? time(raw.updatedAt) : Date.now(),
+    updatedAt: typeof rawUpdated === 'number' ? time(rawUpdated) : Date.now(),
   }
 }
 
@@ -122,6 +123,7 @@ function parseGoal(raw: unknown): GoalState | undefined {
         }))
         .filter((c) => !!c.text)
     : []
+  const rawUpdated = raw.updatedAt ?? raw.updated_at
   return {
     id: goalId,
     objective,
@@ -129,27 +131,25 @@ function parseGoal(raw: unknown): GoalState | undefined {
     criteria,
     progressSummary: str(raw.progressSummary ?? raw.progress_summary),
     statusReason: str(raw.statusReason ?? raw.status_reason),
-    updatedAt: typeof raw.updatedAt === 'number' ? time(raw.updatedAt) : Date.now(),
+    updatedAt: typeof rawUpdated === 'number' ? time(rawUpdated) : Date.now(),
   }
 }
 
 function parseContextUsage(raw: unknown): ContextUsage | undefined {
   if (!record(raw)) return undefined
-  const used =
-    typeof raw.usedTokens === 'number'
-      ? raw.usedTokens
-      : typeof raw.reportedContextTokens === 'number'
-        ? raw.reportedContextTokens
-        : typeof raw.estimatedInputTokens === 'number'
-          ? raw.estimatedInputTokens
-          : undefined
+  const rawUsed =
+    raw.usedTokens ??
+    raw.reportedContextTokens ??
+    raw.reported_context_tokens ??
+    raw.estimatedInputTokens ??
+    raw.estimated_input_tokens
+  const used = typeof rawUsed === 'number' ? rawUsed : undefined
   if (used === undefined || !Number.isFinite(used) || used < 0) return undefined
-  const windowTokens =
-    typeof raw.contextWindowTokens === 'number' && raw.contextWindowTokens > 0
-      ? raw.contextWindowTokens
-      : undefined
-  const cacheRead =
-    typeof raw.cacheReadTokens === 'number' && raw.cacheReadTokens > 0 ? raw.cacheReadTokens : undefined
+  const rawWindow = raw.contextWindowTokens ?? raw.context_window_tokens
+  const windowTokens = typeof rawWindow === 'number' && rawWindow > 0 ? rawWindow : undefined
+  const rawCache = raw.cacheReadTokens ?? raw.cache_read_tokens
+  const cacheRead = typeof rawCache === 'number' && rawCache > 0 ? rawCache : undefined
+  if (used === 0 && !windowTokens) return undefined
   return {
     usedTokens: Math.round(used),
     ...(windowTokens ? { contextWindowTokens: Math.round(windowTokens) } : {}),
@@ -161,14 +161,58 @@ function parseCompactionMarker(raw: unknown): CompactionMarker | undefined {
   if (!record(raw)) return undefined
   const markerId = str(raw.id)
   if (!markerId) return undefined
+  const before = raw.tokenEstimateBefore ?? raw.token_estimate_before
+  const after = raw.tokenEstimateAfter ?? raw.token_estimate_after
+  const created = raw.createdAt ?? raw.created_at
   return {
     id: markerId,
-    afterMessageId: str(raw.displayAfterMessageId ?? raw.sourceUntilMessageId),
-    beforeTokens: typeof raw.tokenEstimateBefore === 'number' ? Math.round(raw.tokenEstimateBefore) : 0,
-    afterTokens: typeof raw.tokenEstimateAfter === 'number' ? Math.round(raw.tokenEstimateAfter) : 0,
-    summary: str(raw.summaryContent)?.slice(0, 600),
-    createdAt: typeof raw.createdAt === 'number' ? time(raw.createdAt) : Date.now(),
+    kind: 'compaction',
+    afterMessageId: str(
+      raw.displayAfterMessageId ??
+        raw.display_after_message_id ??
+        raw.sourceUntilMessageId ??
+        raw.source_until_message_id,
+    ),
+    beforeTokens: typeof before === 'number' ? Math.round(before) : 0,
+    afterTokens: typeof after === 'number' ? Math.round(after) : 0,
+    summary: str(raw.summaryContent ?? raw.summary_content)?.slice(0, 600),
+    createdAt: typeof created === 'number' ? time(created) : Date.now(),
   }
+}
+
+function parseClearMarker(raw: unknown): CompactionMarker | undefined {
+  if (!record(raw)) return undefined
+  const markerId = str(raw.id)
+  if (!markerId) return undefined
+  const created = raw.createdAt ?? raw.created_at
+  return {
+    id: markerId,
+    kind: 'clear',
+    afterMessageId: str(raw.sourceUntilMessageId ?? raw.source_until_message_id),
+    beforeTokens: 0,
+    afterTokens: 0,
+    createdAt: typeof created === 'number' ? time(created) : Date.now(),
+  }
+}
+
+function parseTimelineBoundaries(ctxState: Row | undefined): CompactionMarker[] | undefined {
+  if (!ctxState) return undefined
+  const rawCompactions = ctxState.compactionBoundaries ?? ctxState.compaction_boundaries
+  const rawClears = ctxState.clearBoundaries ?? ctxState.clear_boundaries
+  const list: CompactionMarker[] = []
+  if (Array.isArray(rawCompactions)) {
+    for (const item of rawCompactions) {
+      const m = parseCompactionMarker(item)
+      if (m) list.push(m)
+    }
+  }
+  if (Array.isArray(rawClears)) {
+    for (const item of rawClears) {
+      const m = parseClearMarker(item)
+      if (m) list.push(m)
+    }
+  }
+  return list.length ? list : undefined
 }
 
 function tool(raw: unknown): Tool {
@@ -214,6 +258,7 @@ function messages(raw: unknown) {
           name: str(a.name ?? a.filename) ?? 'File',
           ...(str(a.path) ? { path: str(a.path) } : {}),
           ...(str(a.mimeType ?? a.mime_type ?? a.type) ? { mimeType: str(a.mimeType ?? a.mime_type ?? a.type) } : {}),
+          ...(typeof a.content === 'string' && a.content.length > 0 ? { content: a.content.slice(0, 65536) } : {}),
         })),
         ...(artifacts ? { artifacts } : {}),
         diffId: record(m.turn_diff) ? str(m.turn_diff.diffId) : undefined,
@@ -237,14 +282,9 @@ export function readWindow(raw: unknown, conversationId: string): Window {
   check(!gap || (start <= gap.start && gap.start < gap.end && gap.start - start <= list.length))
   check(start + list.length + (gap ? gap.end - gap.start : 0) === integer(result.history_total))
   const ctxState = record(c.context_state ?? c.contextState) ? (c.context_state ?? c.contextState) as Row : undefined
-  const compactions =
-    ctxState && Array.isArray(ctxState.compactionBoundaries)
-      ? ctxState.compactionBoundaries
-          .map(parseCompactionMarker)
-          .filter((item): item is CompactionMarker => !!item)
-      : undefined
-  const todos = parseTodos(c.todo_state ?? c.todoState)
-  const plan = parsePlan(c.plan_state ?? c.planState)
+  const compactions = parseTimelineBoundaries(ctxState)
+  const todos = parseTodos(c.agent_todo_state ?? c.todo_state ?? c.todoState)
+  const plan = parsePlan(c.agent_plan_state ?? c.plan_state ?? c.planState)
   const goal = parseGoal(c.goal_state ?? c.goalState)
   const contextUsage = parseContextUsage(ctxState)
   const runtimeAgentId =
@@ -252,6 +292,7 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       ? str(runtime.externalAgentId ?? runtime.external_agent_id)
       : str(runtime.kind)
   const reasoningEffort = str(runtime.externalReasoning ?? runtime.external_reasoning)
+  const runtimeLocked = c.runtime_locked === true || c.runtimeLocked === true
   return {
     runs: new Map(),
     source: str(result.history_source),
@@ -267,6 +308,7 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       ...(runtimeAgentId ? { agentId: runtimeAgentId } : {}),
       model: str(runtime.externalModel ?? runtime.external_model ?? c.model),
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(runtimeLocked ? { runtimeLocked: true } : {}),
       botId: str(c.bot_id),
       projectId: str(c.project_id),
       setId: str(c.set_id),
@@ -475,6 +517,8 @@ function restore(window: Window, s: ChatRunSnapshot) {
     createdAt: existing?.createdAt ?? chat.updatedAt,
     content: s.terminal?.full ?? s.content,
     ...(reasoning ? { reasoning } : {}),
+    ...(existing?.attachments ? { attachments: existing.attachments } : {}),
+    ...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
     error: s.terminal?.type === 'run_failed' ? s.terminal.error : undefined,
     tools: s.tools.map(tool),
   }
@@ -486,6 +530,8 @@ function restore(window: Window, s: ChatRunSnapshot) {
   const todos = parseTodos(s.todoState) ?? chat.todos
   const plan = parsePlan(s.planState) ?? chat.plan
   const contextUsage = parseContextUsage(s.contextUsage) ?? chat.contextUsage
+  const compactionMarker = parseCompactionMarker(s.compaction?.boundary)
+  const compactions = compactionMarker ? update(chat.compactions ?? [], compactionMarker) : chat.compactions
   window.chat = {
     ...chat,
     messages,
@@ -502,6 +548,7 @@ function restore(window: Window, s: ChatRunSnapshot) {
     ...(todos ? { todos } : {}),
     ...(plan ? { plan } : {}),
     ...(contextUsage ? { contextUsage } : {}),
+    ...(compactions ? { compactions } : {}),
   }
 }
 export function syncRequest(cid: string, w?: Window) {
@@ -529,11 +576,9 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     else if (event.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(event.goalState) }
     else if (event.type === 'context_updated') {
       const ctxUsage = parseContextUsage(event.contextState) ?? nextChat.contextUsage
-      const bounds = Array.isArray(event.contextState?.compactionBoundaries)
-        ? event.contextState.compactionBoundaries
-            .map(parseCompactionMarker)
-            .filter((item): item is CompactionMarker => !!item)
-        : nextChat.compactions
+      const bounds =
+        (record(event.contextState) ? parseTimelineBoundaries(event.contextState as Row) : undefined) ??
+        nextChat.compactions
       nextChat = { ...nextChat, contextUsage: ctxUsage, compactions: bounds }
     }
     w.chat = nextChat
@@ -685,11 +730,9 @@ export function recover(current: Window, result: ChatSyncResult) {
         else if (e.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(e.goalState) }
         else if (e.type === 'context_updated') {
           const ctxUsage = parseContextUsage(e.contextState) ?? nextChat.contextUsage
-          const bounds = Array.isArray(e.contextState?.compactionBoundaries)
-            ? e.contextState.compactionBoundaries
-                .map(parseCompactionMarker)
-                .filter((item): item is CompactionMarker => !!item)
-            : nextChat.compactions
+          const bounds =
+            (record(e.contextState) ? parseTimelineBoundaries(e.contextState as Row) : undefined) ??
+            nextChat.compactions
           nextChat = { ...nextChat, contextUsage: ctxUsage, compactions: bounds }
         }
       }

@@ -202,6 +202,7 @@ export interface ContextUsage {
 }
 export interface CompactionMarker {
   id: string
+  kind?: 'compaction' | 'clear'
   afterMessageId?: string
   beforeTokens: number
   afterTokens: number
@@ -228,6 +229,7 @@ export interface Chat {
   agentId?: string
   model?: string
   reasoningEffort?: string
+  runtimeLocked?: boolean
   cwd?: string
   warning?: string
   botId?: string
@@ -264,7 +266,7 @@ export interface Message {
     artifacts?: Artifact[]
     htmlRender?: HtmlRenderRef
   }[]
-  attachments?: { name: string; path?: string; mimeType?: string }[]
+  attachments?: { name: string; path?: string; mimeType?: string; content?: string }[]
   artifacts?: Artifact[]
   diffId?: string
   streaming?: boolean

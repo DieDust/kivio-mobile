@@ -225,6 +225,7 @@ export class Session {
           compactions: _compactions,
           agentId: _agentId,
           reasoningEffort: _reasoningEffort,
+          runtimeLocked: _runtimeLocked,
           ...persisted
         } = c
         return [

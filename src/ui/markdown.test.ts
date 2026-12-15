@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createReader, fileLink, imageLink, relativePathInRoot, tableRows, webLink } from './markdown'
 import { cleanPreviewText } from './catalog'
 import { formatCodeLanguage, highlightCode } from './codeHighlight'
-import { buildThemedHtml, decodeDataUrlText, formatTokenCount, isImageName } from './richMediaUtils'
+import { buildThemedHtml, decodeDataUrlText, formatTokenCount, goalStatusInfo, isImageName, isTextDataUrl } from './richMediaUtils'
 import { light, night } from './palette'
 
 const fence = '\x60'.repeat(3)
@@ -189,7 +189,12 @@ test('richMediaUtils decodes UTF-8 base64 HTML, injects Kivio theme bridge, and 
   const themed = buildThemedHtml('<div>Hello</div>', light, false, true)
   assert.ok(themed.includes('kivio-mobile-theme'))
   assert.ok(themed.includes('window.sendPrompt='))
+  assert.ok(themed.includes('window.kivio=Object.assign'))
+  assert.ok(themed.includes("d.kivioHtmlPreview==='prompt'"))
+  assert.ok(themed.includes('getBoundingClientRect().height'))
   assert.ok(themed.includes(`--accent:${light.accent}`))
+  assert.ok(themed.includes('--chart-1:') && themed.includes('--chart-6:'))
+  assert.ok(themed.includes('--warning-foreground:') && themed.includes('--success-foreground:'))
 
   const fullDoc = buildThemedHtml('<!doctype html><html><head><title>X</title></head><body>Hi</body></html>', night, true, false)
   assert.ok(fullDoc.includes('color-scheme:dark'))
@@ -197,7 +202,20 @@ test('richMediaUtils decodes UTF-8 base64 HTML, injects Kivio theme bridge, and 
 
   assert.equal(isImageName('shot.PNG'), true)
   assert.equal(isImageName('blob', 'image/webp'), true)
+  assert.equal(isImageName('Clipboard', 'image'), true)
   assert.equal(isImageName('notes.md', 'text/markdown'), false)
+
+  assert.equal(isTextDataUrl('data:text/markdown;base64,IyBoaQ=='), true)
+  assert.equal(isTextDataUrl('data:application/json;base64,e30='), true)
+  assert.equal(isTextDataUrl('data:application/octet-stream;base64,e30=', 'report.md'), true)
+  assert.equal(isTextDataUrl('data:application/pdf;base64,JVBERg==', 'doc.pdf'), false)
+
+  const zh = (z: string) => z
+  assert.deepEqual(goalStatusInfo('completed', zh), { label: '已完成', tone: 'success' })
+  assert.deepEqual(goalStatusInfo('blocked', zh), { label: '已受阻', tone: 'danger' })
+  assert.deepEqual(goalStatusInfo('paused', zh), { label: '已暂停', tone: 'warning' })
+  assert.deepEqual(goalStatusInfo('verifying', zh), { label: '验证中', tone: 'accent' })
+  assert.deepEqual(goalStatusInfo('cancelled', zh), { label: '已取消', tone: 'muted' })
 
   assert.equal(formatTokenCount(0), '0')
   assert.equal(formatTokenCount(850), '850')
