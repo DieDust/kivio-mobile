@@ -1227,6 +1227,8 @@ function Detail({ page: p }: { page: Page }) {
           conversationId={p.id}
           initial={p.initial}
           diffId={p.diffId}
+          initialPath={p.initialPath}
+          initialFolder={p.initialFolder}
           onBack={flow.back}
           onQuote={(text: string) => {
             if (quoting.current || !flow.isVisible()) return

@@ -1,11 +1,13 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { Alert, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { Check, Code, Copy } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit } from './kit'
-import { createReader, tableRows, webLink, type Block } from './markdown'
+import { createReader, fileLink, tableRows, webLink, type Block, type FileLink } from './markdown'
 import { StreamingCursor, ThinkingOrb } from './chatLoading'
 import { sanitizeStreamingInlineMarkdown } from './streamMotion'
+
+export const ReplyFileHandlerContext = createContext<((link: FileLink) => void) | undefined>(undefined)
 
 const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
@@ -17,12 +19,15 @@ function RichSpan({
   text,
   headingLevel,
   quote,
+  weight,
 }: {
   text: string
   headingLevel?: number
   quote?: boolean
+  weight?: '500' | '600'
 }) {
-  const { c, t, notice } = useKit()
+  const { c, t, feedback, notice } = useKit()
+  const onOpenFile = useContext(ReplyFileHandlerContext)
   const open = (url: string) =>
     Alert.alert(t('在浏览器打开？', 'Open in browser?'), url, [
       { text: t('取消', 'Cancel'), style: 'cancel' },
@@ -31,8 +36,18 @@ function RichSpan({
         onPress: () => Linking.openURL(url).catch(() => notice(t('无法打开链接', 'Cannot open link'))),
       },
     ])
+  const openFile = (fl: FileLink) => {
+    feedback('select')
+    if (onOpenFile) {
+      onOpenFile(fl)
+      return
+    }
+    Clipboard.setStringAsync(fl.path)
+      .then(() => notice(t('已复制路径 · ', 'Copied path · ') + fl.displayName))
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }
   const parts = text.split(
-    /(\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60|\[[^\]\n]{1,240}\]\(https:\/\/[^\s()]{1,2048}\))/gi,
+    /(\[[^\]\n]{1,240}\]\((?:https:\/\/|file:\/\/|sandbox:|\/[^\s/]|[A-Za-z]:[\\/])[^\s()]{0,2048}\)|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/gi,
   )
   const headingStyle = headingLevel
     ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
@@ -42,7 +57,7 @@ function RichSpan({
       kind={headingLevel ? 'title' : 'body'}
       selectable
       accessibilityRole={headingLevel ? 'header' : undefined}
-      style={[headingStyle, quote && { color: c.secondary }]}
+      style={[headingStyle, weight && { fontWeight: weight }, quote && { color: c.secondary }]}
     >
       {parts.map((part, i) => {
         if (i % 2 === 0) return part
@@ -69,17 +84,42 @@ function RichSpan({
             </Text>
           )
         const link = webLink(part)
-        if (!link) return part
-        return (
-          <Text
-            key={i}
-            accessibilityRole="link"
-            onPress={() => open(link.url)}
-            style={{ color: c.accent, textDecorationLine: 'underline' }}
-          >
-            {link.label}
-          </Text>
-        )
+        if (link) {
+          return (
+            <Text
+              key={i}
+              accessibilityRole="link"
+              onPress={() => open(link.url)}
+              style={{ color: c.accent, textDecorationLine: 'underline' }}
+            >
+              {link.label}
+            </Text>
+          )
+        }
+        const fl = fileLink(part)
+        if (fl) {
+          const lineSuffix =
+            fl.line && !/(?::|#L)\d+(?:-L?\d+)?$/i.test(fl.displayName)
+              ? fl.endLine && fl.endLine !== fl.line
+                ? `:${fl.line}-${fl.endLine}`
+                : `:${fl.line}`
+              : ''
+          return (
+            <Text
+              key={i}
+              accessibilityRole="button"
+              onPress={() => openFile(fl)}
+              style={{
+                color: c.accent,
+                fontWeight: '500',
+                backgroundColor: c.soft,
+              }}
+            >
+              {'\u2009' + fl.displayName + lineSuffix + '\u2009'}
+            </Text>
+          )
+        }
+        return part
       })}
     </Txt>
   )
@@ -210,9 +250,7 @@ function Table({ rows }: { rows: string[][] }) {
                   borderColor: c.border,
                 }}
               >
-                <Txt selectable accessibilityRole={i ? undefined : 'header'} kind={i ? 'body' : 'label'}>
-                  {text}
-                </Txt>
+                <RichSpan text={text} weight={i ? undefined : '600'} />
               </View>
             ))}
           </View>

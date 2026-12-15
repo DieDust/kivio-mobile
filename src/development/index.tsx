@@ -75,6 +75,8 @@ type Props = {
   onQuote: (s: string) => void
   initial?: 'files' | 'diff' | 'terminal' | 'output' | 'preview'
   diffId?: string
+  initialPath?: string
+  initialFolder?: string
 }
 type Panel = { dock: Dock; props: Props; cap: Record<string, unknown>; online: boolean }
 
@@ -376,8 +378,13 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
 }
 
 function Files({ dock, props, goBack, online, cap }: Navigable) {
-  const [folder, enter] = useState('')
-  const [file, open] = useState('')
+  const initialDir =
+    props.initialFolder ??
+    (props.initialPath && props.initialPath.includes('/')
+      ? props.initialPath.slice(0, props.initialPath.lastIndexOf('/'))
+      : '')
+  const [folder, enter] = useState(initialDir)
+  const [file, open] = useState(props.initialPath ?? '')
   const [query, type] = useState('')
   const [search, find] = useState('')
   const { t, c } = useKit()

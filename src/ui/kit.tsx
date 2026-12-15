@@ -1703,6 +1703,20 @@ export function Sheet({
             transform: [{ translateY: drag.translateY }, { scale: drag.scale }],
           }}
         >
+          {!asDialog && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: '100%',
+                marginTop: -1,
+                height: 640,
+                backgroundColor: c.elevated,
+              }}
+            />
+          )}
           <SafeAreaView
             edges={asDialog ? [] : keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
             style={toolbar ? styles.page : { flexShrink: 1 }}

@@ -82,7 +82,9 @@ import { relevantQuestions } from './routes'
 import { followThreshold } from './timeline'
 import { useTimeline } from './timelineView'
 import { botTurn } from './botTurn'
-import { Reply } from './reply'
+import { Reply, ReplyFileHandlerContext } from './reply'
+import { FilePreviewSheet } from './filePreviewSheet'
+import type { FileLink } from './markdown'
 import { Question } from './interaction'
 import { formKey, messageGap, requestKey, requestSelection, toolLabel, toolSteps } from './conversationLayout'
 import { Receipt, ReceiptActions } from './recovery'
@@ -1059,6 +1061,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [folded, remember] = useState<string>()
   const [recording, setRecording] = useState(false)
   const [composerPopover, setComposerPopover] = useState<ReactNode>(null)
+  const [previewFile, setPreviewFile] = useState<FileLink | null>(null)
   const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
   useFocusEffect(
     useCallback(() => {
@@ -1393,8 +1396,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               }}
             />
           )}
-          <FlatList
-            ref={ref}
+          <ReplyFileHandlerContext.Provider value={setPreviewFile}>
+            <FlatList
+              ref={ref}
             inverted
             style={{ flex: 1, opacity: timeline.settling ? 0 : 1 }}
             contentContainerStyle={{
@@ -1533,7 +1537,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                 )}
               </>
             }
-          />
+            />
+          </ReplyFileHandlerContext.Provider>
           {jumpFab.mounted && (
             <Animated.View
               style={{
@@ -1731,6 +1736,24 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }}
           />
         </Sheet>
+      )}
+      {previewFile && (
+        <FilePreviewSheet
+          host={h}
+          conversationId={id}
+          initialLink={previewFile}
+          onClose={() => setPreviewFile(null)}
+          onOpenInTools={({ filePath, folderPath }) =>
+            flow.open({
+              name: 'tools',
+              hostId: h.key,
+              id,
+              initial: 'files',
+              initialPath: filePath,
+              initialFolder: folderPath,
+            })
+          }
+        />
       )}
     </>
   )

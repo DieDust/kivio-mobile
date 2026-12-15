@@ -427,8 +427,11 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
   const head = nl >= 0 ? text.slice(0, nl + 1) : ''
   let tail = nl >= 0 ? text.slice(nl + 1) : text
 
-  // 1. Unfinished markdown link at tail: `[label](https://...` -> `label`
-  tail = tail.replace(/\[([^\]\n]{1,240})\]\(https?:\/\/[^\s()]*$/i, '$1')
+  // 1. Unfinished markdown link at tail: `[label](https://...` or `[label](file:///...` -> `label`
+  tail = tail.replace(
+    /\[([^\]\n]{1,240})\]\((?:https?:\/\/|file:\/\/|sandbox:|\/|[A-Za-z]:[\\/])[^\s()]*$/i,
+    '$1',
+  )
   // Strip bare trailing `[label](` before URL starts
   tail = tail.replace(/\[([^\]\n]{1,240})\]\($/i, '$1')
 

@@ -44,6 +44,8 @@ export type Page =
       id: string
       initial?: 'files' | 'diff' | 'terminal' | 'preview' | 'output'
       diffId?: string
+      initialPath?: string
+      initialFolder?: string
     } & Entity)
   | ({ name: 'task'; id: string; kind: Task['kind']; runId?: string } & Entity)
 type Flow = {

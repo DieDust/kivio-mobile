@@ -115,7 +115,7 @@ export function pendingByConversation(pending: Pending[]) {
 
 export function cleanPreviewText(input: string) {
   return input
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|\/)[^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|sandbox:|\/|[A-Za-z]:[\\/])[^)\n]*\)?/gi, '$1')
     .replace(/`([^`\n]+)`/g, '$1')
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/\s+/g, ' ')

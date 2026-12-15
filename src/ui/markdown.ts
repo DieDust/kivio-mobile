@@ -112,3 +112,103 @@ export function webLink(span: string) {
     return
   }
 }
+
+export type FileLink = {
+  label: string
+  path: string
+  displayName: string
+  isDir: boolean
+  line?: number
+  endLine?: number
+  rawTarget: string
+}
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * Parse Markdown local/host file links such as:
+ * - [INDEX.md](file:///Users/me/vault/INDEX.md)
+ * - [kit.tsx](file:///path/to/kit.tsx#L10-L25)
+ * - [app.ts](/Users/me/proj/app.ts:42:5)
+ * - [guide.md](sandbox:/path/to/guide.md)
+ * - [win.ts](file:///C:/Work/win.ts)
+ */
+export function fileLink(span: string): FileLink | undefined {
+  const match = span.match(/^\[([^\]\n]{1,240})\]\(([^()\s\n]{1,2048})\)$/)
+  if (!match) return
+  const rawLabel = match[1]!.trim()
+  const rawTarget = match[2]!.trim()
+  if (!rawLabel || !rawTarget) return
+  if (/^(?:https?|mailto|tel|javascript|data):/i.test(rawTarget)) return
+
+  let target = rawTarget
+  let line: number | undefined
+  let endLine: number | undefined
+
+  const hashMatch = target.match(/#L(\d+)(?:-L?(\d+))?$/i)
+  if (hashMatch) {
+    line = Number(hashMatch[1])
+    if (hashMatch[2]) endLine = Number(hashMatch[2])
+    target = target.slice(0, hashMatch.index)
+  } else {
+    const colonMatch = target.match(/:(\d+)(?::\d+)?$/)
+    if (colonMatch && !/^[A-Za-z]:\d+$/.test(target)) {
+      line = Number(colonMatch[1])
+      target = target.slice(0, colonMatch.index)
+    }
+  }
+
+  let normalized: string | undefined
+  if (/^file:\/\//i.test(target)) {
+    const rest = target.replace(/^file:\/\/(?:localhost)?/i, '')
+    normalized = safeDecode(rest)
+    // Windows file:///C:/... -> C:/...
+    if (/^\/[A-Za-z]:[\\/]/.test(normalized)) normalized = normalized.slice(1)
+  } else if (/^sandbox:/i.test(target)) {
+    normalized = safeDecode(target.replace(/^sandbox:\/{0,2}/i, '/'))
+  } else if (/^\/[^\s/]/.test(target) || /^[A-Za-z]:[\\/]/.test(target)) {
+    normalized = safeDecode(target)
+  }
+
+  if (!normalized) return
+  const isDir = /[\\/]$/.test(normalized)
+  const cleanLabel = rawLabel.replace(/^\*\*|\*\*$/g, '').replace(/^`|`$/g, '').trim() || rawLabel
+  const segments = normalized.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
+  const baseName = segments.at(-1) || normalized
+  const displayName = cleanLabel || baseName
+
+  return {
+    label: cleanLabel,
+    path: normalized,
+    displayName,
+    isDir,
+    line: Number.isFinite(line) && (line ?? 0) > 0 ? line : undefined,
+    endLine: Number.isFinite(endLine) && (endLine ?? 0) > 0 ? endLine : undefined,
+    rawTarget,
+  }
+}
+
+/** Resolve an absolute host file path relative to a workspace workdir, or undefined if outside. */
+export function relativePathInRoot(filePath: string, workdir: string): string | undefined {
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '')
+  const root = norm(workdir)
+  const target = norm(filePath)
+  if (!root || !target) return undefined
+
+  const isWin = /^[A-Za-z]:\//.test(root)
+  const cmpRoot = isWin ? root.toLowerCase() : root
+  const cmpTarget = isWin ? target.toLowerCase() : target
+
+  if (cmpTarget === cmpRoot) return ''
+  if (!cmpTarget.startsWith(cmpRoot + '/')) return undefined
+
+  const rel = target.slice(root.length + 1)
+  if (!rel || rel.split('/').some((seg) => seg === '..' || seg === '.')) return undefined
+  return rel
+}
