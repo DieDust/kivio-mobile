@@ -1,0 +1,30 @@
+name: iOS Sideload IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  EXPO_NO_TELEMETRY: '1'
+  EXPO_PUBLIC_KIVIO_STAGE: '4'
+jobs:
+  unsigned-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Build unsigned arm64 IPA for free Apple ID sideloading
+        run: bash scripts/ios.sh unsigned-ipa
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kivio-ios-unsigned-sideload-ipa
+          path: artifacts/*-unsigned-sideload.ipa
+          if-no-files-found: error
+          retention-days: 14

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export CI=1 EXPO_NO_TELEMETRY=1 KIVIO_BUILD=$(node -p 'require("./app.config").android.versionCode')
 export EXPO_PUBLIC_KIVIO_STAGE=$(node -p 'Math.min(4, require("./app.config").android.versionCode)')
 mode=${1:-simulator}
-case "$mode" in simulator|simulator-build|archive|check) ;; *) echo 'Use simulator, simulator-build, archive or check'; exit 2 ;; esac
+case "$mode" in simulator|simulator-build|archive|unsigned-ipa|check) ;; *) echo 'Use simulator, simulator-build, archive, unsigned-ipa or check'; exit 2 ;; esac
 npm run typecheck
 npm run ios:generate
 for file in ios/Kivio{,Widgets}/*.plist ios/Kivio{,Widgets}/*.entitlements ios/Kivio.xcodeproj/project.pbxproj; do
@@ -27,6 +27,26 @@ if [ "$mode" = archive ]; then
     xcodebuild -exportArchive -archivePath "$PWD/artifacts/Kivio.xcarchive" -exportPath "$PWD/artifacts/ios-device" -exportOptionsPlist "$KIVIO_EXPORT_OPTIONS"
     shasum -a 256 artifacts/ios-device/*.ipa
   fi
+  exit
+fi
+if [ "$mode" = unsigned-ipa ]; then
+  xcodebuild -quiet "${base[@]}" -sdk iphoneos -destination 'generic/platform=iOS' \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+  app="$PWD/artifacts/DerivedData/Build/Products/Release-iphoneos/Kivio.app"
+  test -s "$app/main.jsbundle"
+  stage_dir="$PWD/artifacts/ipa-stage"
+  rm -rf "$stage_dir"
+  mkdir -p "$stage_dir/Payload"
+  cp -R "$app" "$stage_dir/Payload/Kivio.app"
+  # Strip WidgetKit extension so free Apple ID sideloaders (Sideloadly / AltStore) sign cleanly.
+  rm -rf "$stage_dir/Payload/Kivio.app/PlugIns" "$stage_dir/Payload/Kivio.app/_CodeSignature"
+  ver=$(node -p 'require("./app.config").version')
+  ipa="$PWD/artifacts/Kivio-${ver}-${KIVIO_BUILD}-unsigned-sideload.ipa"
+  rm -f "$ipa"
+  (cd "$stage_dir" && zip -qry "$ipa" Payload)
+  rm -rf "$stage_dir"
+  shasum -a 256 "$ipa"
+  ls -lh "$ipa"
   exit
 fi
 xcodebuild -quiet "${base[@]}" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
