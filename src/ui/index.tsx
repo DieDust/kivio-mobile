@@ -576,7 +576,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         paddingHorizontal: width < 340 ? 10 : 14,
         paddingTop: 14,
         paddingBottom: 8,
-        backgroundImage: `linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, ${c.bg} 78%)`,
+        backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 78%)`,
       }}
     >
       <View
@@ -715,7 +715,7 @@ function TabPill({ color, border, shadow }: { color: string; border: string; sha
     />
   )
 }
-type Navigator = NativeStackNavigationProp<StackParams>
+type Navigator = NativeStackNavigationProp<StackParams, keyof StackParams>
 function useStackFlow(navigation: Navigator, master = false) {
   // All transitions pass here, including asynchronous create and login results.
   // A detached screen can finish its write, but must not navigate on a different tab.
@@ -755,45 +755,60 @@ function useStackFlow(navigation: Navigator, master = false) {
   }, [navigation, master])
 }
 
+const TabRootContext = React.createContext<TabName>('Home')
+
+function TabListContent({ tab }: { tab: TabName }) {
+  const filter = React.useContext(FilterContext)
+  if (tab === 'Home') return <Home />
+  if (tab === 'Bots') return <Bots />
+  if (tab === 'Workspace') return <Workspace filter={filter} />
+  if (tab === 'Settings') return <Settings asTab />
+  return <Tasks />
+}
+
 function TabStack({ route }: { route: { name: TabName } }) {
-  const { dark, reduceMotion } = useKit()
+  const { c, dark, reduceMotion } = useKit()
   const { wide } = useLayout()
   return (
-    <Stack.Navigator
-      screenOptions={{
-        headerShown: false,
-        animation: reduceMotion || wide ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
-        gestureEnabled: true,
-        fullScreenGestureEnabled: Platform.OS === 'ios',
-        // In iOS Release builds react-native-screens owns statusBarStyle per screen;
-        // bind it explicitly to Kivio's active theme so icons never turn invisible.
-        ...(Platform.OS === 'ios'
-          ? { statusBarStyle: dark ? 'light' : 'dark', statusBarAnimation: 'fade' as const }
-          : {}),
-      }}
-      layout={({ state, descriptors, children }) => (
-        <Columns
-          tab={route.name}
-          index={state.index}
-          selection={state.routes[state.index]?.params}
-          active={descriptors[state.routes[state.index]!.key]!.navigation as Navigator}
-        >
-          {children}
-        </Columns>
-      )}
-    >
-      <Stack.Screen
-        name="List"
-        component={NoSelection}
-        options={{ contentStyle: { backgroundColor: 'transparent' } }}
-      />
-      <Stack.Screen name="Detail" component={Screen} />
-    </Stack.Navigator>
+    <TabRootContext.Provider value={route.name}>
+      <Stack.Navigator
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: c.bg },
+          animation: reduceMotion || wide ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
+          gestureEnabled: true,
+          fullScreenGestureEnabled: Platform.OS === 'ios',
+          // In iOS Release builds react-native-screens owns statusBarStyle per screen;
+          // bind it explicitly to Kivio's active theme so icons never turn invisible.
+          ...(Platform.OS === 'ios'
+            ? { statusBarStyle: dark ? 'light' : 'dark', statusBarAnimation: 'fade' as const }
+            : {}),
+        }}
+        layout={
+          wide
+            ? ({ state, descriptors, children }) => (
+                <Columns
+                  tab={route.name}
+                  index={state.index}
+                  selection={state.routes[state.index]?.params}
+                  active={descriptors[state.routes[state.index]!.key]!.navigation as Navigator}
+                >
+                  {children}
+                </Columns>
+              )
+            : undefined
+        }
+      >
+        <Stack.Screen name="List" component={ListScreen} />
+        <Stack.Screen name="Detail" component={Screen} />
+      </Stack.Navigator>
+    </TabRootContext.Provider>
   )
 }
 
-// Keep a single list instance mounted throughout the lifetime of its tab. A
-// change in available width moves the detail surface, never the selected object.
+// Wide split-view layout (iPad / desktop-width): keeps a persistent sidebar list
+// beside the detail stack. On phones, ListScreen renders directly inside the native
+// stack so iOS/Android push & interactive swipe-back reveal the real list smoothly.
 function Columns({
   tab,
   index,
@@ -807,86 +822,52 @@ function Columns({
   selection?: Page
   children: React.ReactNode
 }) {
-  const { wide, sidebar } = useLayout()
-  const filter = React.useContext(FilterContext)
-  const { c, reduceMotion } = useKit()
-  const focused = useIsFocused()
-  const fade = useRef(new Animated.Value(1)).current
-  const wasFocused = useRef(focused)
-  useEffect(() => {
-    if (focused && !wasFocused.current && !reduceMotion) {
-      fade.setValue(0)
-      Animated.spring(fade, {
-        toValue: 1,
-        damping: 26,
-        stiffness: 380,
-        mass: 0.7,
-        useNativeDriver: true,
-        isInteraction: false,
-      }).start()
-    }
-    wasFocused.current = focused
-  }, [focused, reduceMotion, fade])
-
+  const { sidebar } = useLayout()
+  const { c } = useKit()
   const master = useStackFlow(active, true)
-  const context = useMemo(
-    () => ({ ...master, selection: wide ? selection : undefined }),
-    [master, selection, wide],
-  )
-  const atRoot = index === 0
-  const hideList = !wide && !atRoot
-  const hideDetail = !wide && atRoot
+  const context = useMemo(() => ({ ...master, selection }), [master, selection])
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
-      <Animated.View
-        pointerEvents={hideList ? 'none' : 'auto'}
-        accessibilityElementsHidden={hideList}
-        importantForAccessibility={hideList ? 'no-hide-descendants' : 'auto'}
-        style={[
-          wide ? { width: sidebar, borderRightWidth: 1, borderColor: c.border } : StyleSheet.absoluteFill,
-          !reduceMotion && {
-            opacity: fade.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }),
-            transform: [{ translateY: fade.interpolate({ inputRange: [0, 1], outputRange: [5, 0] }) }],
-          },
-        ]}
-      >
-        <ListAtRoot.Provider value={atRoot}>
+      <View style={{ width: sidebar, borderRightWidth: 1, borderColor: c.border }}>
+        <ListAtRoot.Provider value={index === 0}>
           <ListPaneWidth.Provider value={sidebar || null}>
             <FlowContext.Provider value={context}>
-              {tab === 'Home' ? (
-                <Home />
-              ) : tab === 'Bots' ? (
-                <Bots />
-              ) : tab === 'Workspace' ? (
-                <Workspace filter={filter} />
-              ) : tab === 'Settings' ? (
-                <Settings asTab />
-              ) : (
-                <Tasks />
-              )}
+              <TabListContent tab={tab} />
             </FlowContext.Provider>
           </ListPaneWidth.Provider>
         </ListAtRoot.Provider>
-      </Animated.View>
-      <View
-        pointerEvents={hideDetail ? 'none' : 'auto'}
-        accessibilityElementsHidden={hideDetail}
-        importantForAccessibility={hideDetail ? 'no-hide-descendants' : 'auto'}
-        style={{ flex: 1, opacity: hideDetail ? 0 : 1 }}
-      >
-        {children}
       </View>
+      <View style={{ flex: 1 }}>{children}</View>
     </View>
   )
 }
-function NoSelection() {
-  const { wide } = useLayout(),
-    { t } = useKit()
-  return wide ? (
-    <View style={[styles.page, styles.centered]}>
-      <Empty icon={MessageSquareText} title={t('选择一项工作', 'Choose an item')} />
-    </View>
-  ) : null
+
+function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>) {
+  const tab = React.useContext(TabRootContext)
+  const { wide } = useLayout()
+  const { c, t } = useKit()
+  const flow = useStackFlow(navigation, true)
+  const focused = useIsFocused()
+
+  if (wide) {
+    return (
+      <View style={[styles.page, styles.centered]}>
+        <Empty icon={MessageSquareText} title={t('选择一项工作', 'Choose an item')} />
+      </View>
+    )
+  }
+
+  return (
+    <ListAtRoot.Provider value={focused}>
+      <ListPaneWidth.Provider value={null}>
+        <FlowContext.Provider value={flow}>
+          <View style={[styles.page, { backgroundColor: c.bg }]}>
+            <TabListContent tab={tab} />
+          </View>
+        </FlowContext.Provider>
+      </ListPaneWidth.Provider>
+    </ListAtRoot.Provider>
+  )
 }
 function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Detail'>) {
   const flow = useStackFlow(navigation)

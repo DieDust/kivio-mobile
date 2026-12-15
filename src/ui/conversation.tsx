@@ -977,7 +977,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                 right: 0,
                 height: 64,
                 zIndex: 1,
-                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, transparent 100%)`,
+                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, ${tint.washEnd} 100%)`,
               }}
             />
           )}

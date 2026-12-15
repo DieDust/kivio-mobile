@@ -54,6 +54,7 @@ import {
   deviceStatus,
   freshness,
   join,
+  machine,
   source,
   stamp,
   useAction,
@@ -1099,7 +1100,7 @@ export function Home() {
           {state.hosts.map((h) => (
             <Row
               key={h.key}
-              icon={h.status === 'online' ? Laptop : CloudOff}
+              icon={h.status === 'online' ? machine(h) : CloudOff}
               iconColor={h.status === 'online' ? c.success : c.muted}
               title={h.label}
               subtitle={deviceStatus(h, t)}

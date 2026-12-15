@@ -1003,6 +1003,9 @@ export function NewConversation({
             paddingTop: 2,
             paddingBottom: tight ? 4 : 12,
             gap: 6,
+            ...(Platform.OS === 'ios'
+              ? { backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)` }
+              : {}),
           }}
         >
           {!!error && (

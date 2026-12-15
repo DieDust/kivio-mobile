@@ -2,11 +2,52 @@ import type { Translate } from './kit'
 
 export type BotTurn = { title: string; body?: string }
 
+const EXTERNAL_PLATFORMS: Record<string, [string, string]> = {
+  qq: ['QQ', 'QQ'],
+  feishu: ['飞书', 'Feishu'],
+  lark: ['Lark', 'Lark'],
+  telegram: ['Telegram', 'Telegram'],
+  discord: ['Discord', 'Discord'],
+  slack: ['Slack', 'Slack'],
+  wecom: ['企业微信', 'WeCom'],
+  wechat: ['微信', 'WeChat'],
+  dingtalk: ['钉钉', 'DingTalk'],
+  whatsapp: ['WhatsApp', 'WhatsApp'],
+  imessage: ['iMessage', 'iMessage'],
+  email: ['邮件', 'Email'],
+}
+
+function parseExternalMessage(raw: string, t: Translate): BotTurn | undefined {
+  const open = raw.indexOf('<external_message')
+  if (open < 0) return
+  const gt = raw.indexOf('>', open)
+  if (gt < 0) return
+  const close = raw.indexOf('</external_message>', gt)
+  if (close < 0) return
+  const attrs = raw.slice(open, gt)
+  const platformKey = attrs.match(/\bplatform=["']([^"']+)["']/i)?.[1]?.trim().toLowerCase()
+  const sender = attrs.match(/\bsender=["']([^"']+)["']/i)?.[1]?.trim()
+  const platform = platformKey
+    ? EXTERNAL_PLATFORMS[platformKey]
+      ? t(...EXTERNAL_PLATFORMS[platformKey]!)
+      : platformKey
+    : undefined
+  const body = raw.slice(gt + 1, close).trim()
+  return {
+    title: [t('外部消息', 'External message'), platform, sender].filter(Boolean).join(' · '),
+    body: body || undefined,
+  }
+}
+
 // Desktop emits system turns using role=user. Their transport instructions
 // belong in expandable details, separate from what the person actually wrote.
 // Parsed text is never used as an authorization, jump target or action.
 export function botTurn(text: string, t: Translate): BotTurn | undefined {
   const raw = text.trimStart()
+  if (raw.includes('<external_message')) {
+    const ext = parseExternalMessage(raw, t)
+    if (ext) return ext
+  }
   if (!raw.startsWith('[')) return
   if (raw.startsWith('[Kivio Bot: first-run setup]')) return { title: t('Bot 初始设置', 'Initial Bot setup') }
   const [head, ...lines] = raw.split(/\r?\n/)
@@ -42,5 +83,7 @@ export function botTurn(text: string, t: Translate): BotTurn | undefined {
 }
 
 export function botPreview(preview: string | undefined, t: Translate) {
-  return preview ? botTurn(preview, t)?.title || preview : undefined
+  if (!preview) return undefined
+  const turn = botTurn(preview, t)
+  return turn ? turn.body || turn.title : preview
 }

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Host, State } from '../core/types'
 import { botTurn } from './botTurn'
-import { source, rows, machineClass, makeNamedSnapshot, threadPreview } from './catalog'
+import { cleanPreviewText, source, rows, machineClass, makeNamedSnapshot, threadPreview } from './catalog'
 import { composeState, conversationTickets } from './composition'
 import {
   countPending,
@@ -189,6 +189,15 @@ test('search and manual group order isolate matching names on two hosts, includi
   assert.equal(machineClass('Mac Studio'), 'desktop')
   assert.equal(machineClass('Ubuntu Cloud Server'), 'server')
   assert.equal(machineClass('iPhone 16 Pro'), 'mobile')
+  assert.equal(
+    cleanPreviewText('已通读本地 [portal/src/](file:///Users/zmair/portal/src/) 中的 **核心代码** 与 `App.tsx`'),
+    '已通读本地 portal/src/ 中的 核心代码 与 App.tsx',
+  )
+  const extTurn = botTurn(
+    '请避免宽表格。\n<external_message platform="qq" thread="qq:c:123">\n你好\n</external_message>',
+    (zh) => zh,
+  )
+  assert.deepEqual(extTurn, { title: '外部消息 · QQ', body: '你好' })
   for (const h of [a, b]) h.threads[0].projectId = 'same-project'
   const query = rows([a, b], 0, '同名项目', new Set())
   assert.deepEqual(

@@ -4,6 +4,7 @@
 // 14% micro-tints for project monograms and semantic signals.
 export const light = {
   bg: '#fcfbf9',
+  bgZero: 'rgba(252, 251, 249, 0)',
   surface: '#f4f3ef',
   hover: '#ebe9e4',
   text: '#1c1c1e',
@@ -44,6 +45,7 @@ export const light = {
 
 export const night: typeof light = {
   bg: '#0c0c0e',
+  bgZero: 'rgba(12, 12, 14, 0)',
   surface: '#1b1b20',
   hover: '#25252c',
   text: '#f2f2f5',
@@ -148,6 +150,7 @@ export function botTint(rawColor: string | undefined, seed: string, dark: boolea
       ink: `#${toHex(r)}${toHex(g)}${toHex(b)}`,
       halo: `rgba(${r}, ${g}, ${b}, ${dark ? 0.16 : 0.11})`,
       wash: `rgba(${r}, ${g}, ${b}, ${dark ? 0.13 : 0.08})`,
+      washEnd: `rgba(${r}, ${g}, ${b}, 0)`,
     }
   }
   const entry = BOT_INKS[hashSeed(seed) % BOT_INKS.length]!
@@ -155,5 +158,6 @@ export function botTint(rawColor: string | undefined, seed: string, dark: boolea
     ink: dark ? entry.darkHex : entry.hex,
     halo: `rgba(${entry.rgb}, ${dark ? 0.16 : 0.11})`,
     wash: `rgba(${entry.rgb}, ${dark ? 0.13 : 0.08})`,
+    washEnd: `rgba(${entry.rgb}, 0)`,
   }
 }

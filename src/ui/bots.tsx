@@ -21,7 +21,7 @@ import {
   Users,
   Workflow,
 } from 'lucide-react-native'
-import { needsDeviceName } from './catalog'
+import { cleanPreviewText, needsDeviceName } from './catalog'
 import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
@@ -60,6 +60,7 @@ import {
   deviceStatus,
   freshness,
   join,
+  machine,
   stamp,
   useAction,
   useDirectory,
@@ -304,11 +305,12 @@ export function Bots() {
         const raw = e.bot!.preview
         const turn = raw && botTurn(raw, t)
         const { runningThread, pending } = findBotWork(e.host, e.bot!)
+        const previewText = turn ? turn.body || turn.title : raw
         return {
           ...e,
           runningThread,
           pending,
-          preview: ((turn && turn.title) || raw)?.replace(/\s+/g, ' ').trim(),
+          preview: previewText ? cleanPreviewText(previewText) : undefined,
           body: turn ? turn.body : undefined,
         }
       })
@@ -521,7 +523,7 @@ export function Bots() {
           {hosts.map((h) => (
             <Row
               key={h.key}
-              icon={h.status === 'online' ? Laptop : CloudOff}
+              icon={h.status === 'online' ? machine(h) : CloudOff}
               iconColor={h.status === 'online' ? c.success : c.muted}
               title={h.label}
               subtitle={join(deviceStatus(h, t), t(`${h.bots.length} 个 Bot`, `${h.bots.length} Bots`))}
@@ -672,7 +674,8 @@ function BotMessageRow({
   const { c, t } = useKit()
   const intent = b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
   const press = usePress(onOpen, intent)
-  const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), stale)
+  const statusNote = h.status !== 'online' ? deviceStatus(h, t) : undefined
+  const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), statusNote)
 
   return (
     <View
@@ -745,33 +748,31 @@ function BotMessageRow({
           )}
         </View>
 
-        <View style={{ flex: 1, gap: 3 }}>
-          <View style={[styles.row, { gap: 6 }]}>
-            <View style={[styles.row, { flex: 1, gap: 5 }]}>
-              <Txt
-                numberOfLines={1}
-                style={{
-                  flexShrink: 1,
-                  fontSize: 15,
-                  lineHeight: 21,
-                  fontWeight: unread || items > 0 ? '600' : '500',
-                  color: c.text,
-                }}
-              >
-                {b.name}
-              </Txt>
-              {!!suffix && (
-                <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 2, color: c.muted }}>
-                  {'· ' + suffix}
-                </Txt>
-              )}
-            </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <View style={[styles.row, { gap: 8 }]}>
+            <Txt
+              numberOfLines={1}
+              style={{
+                flex: 1,
+                fontSize: 15,
+                lineHeight: 21,
+                fontWeight: unread || items > 0 ? '600' : '500',
+                color: c.text,
+              }}
+            >
+              {b.name}
+            </Txt>
             {working ? (
               <RunStatus value="Working" since={workingSince} />
             ) : b.updatedAt ? (
               <Txt kind="meta">{stamp(b.updatedAt)}</Txt>
             ) : null}
           </View>
+          {!!suffix && (
+            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.muted }}>
+              {suffix}
+            </Txt>
+          )}
 
           <View style={[styles.row, { gap: 8 }]}>
             <Txt
@@ -931,7 +932,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                 paddingTop: 18,
                 paddingBottom: 16,
                 gap: 14,
-                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, transparent 100%)`,
+                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, ${tint.washEnd} 100%)`,
               }}
             >
               <View style={[styles.row, { gap: 14 }]}>

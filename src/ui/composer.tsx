@@ -888,7 +888,7 @@ export function Composer({
         paddingTop: tight ? 2 : 6,
         gap: 6,
         ...(Platform.OS === 'ios'
-          ? { backgroundImage: `linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, ${c.bg} 55%)` }
+          ? { backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)` }
           : {}),
       }}
     >

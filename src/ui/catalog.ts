@@ -113,8 +113,17 @@ export function pendingByConversation(pending: Pending[]) {
   return index
 }
 
+export function cleanPreviewText(input: string) {
+  return input
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|\/)[^)]*\)/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function threadPreview(thread: Thread, pending?: Pending, query = '') {
-  const excerpt = thread.preview?.trim()
+  const excerpt = thread.preview ? cleanPreviewText(thread.preview) : undefined
   const question = prompt(pending)
   const terms = query ? searchTerms(query) : []
   const hit = (s?: string) => {
