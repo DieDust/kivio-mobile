@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Message, Pending } from '../core/types'
+import { applyEvent, readWindow } from '../core/chat'
 import {
   SHIMMER_CYCLE_MS,
   SHIMMER_SWEEP_MS,
@@ -8,7 +9,10 @@ import {
   deriveTurnActivity,
   friendlyToolLabel,
   isToolActive,
+  reasoningSummary,
+  reasoningTail,
   safeTextPrefix,
+  sanitizeStreamingInlineMarkdown,
   shimmerProgressAt,
   shouldLoadOlderHistory,
 } from './streamMotion'
@@ -238,4 +242,127 @@ test('shouldLoadOlderHistory guards cold opens, short lists, offline, and trigge
     shouldLoadOlderHistory({ offset: 50, contentHeight: 600, viewportHeight: 800, hasMore: true, loading: false, online: true }),
     false,
   )
+})
+
+test('deriveTurnActivity supports retry, compacting, connecting, and reasoning phases', () => {
+  const retry = deriveTurnActivity({
+    runId: 'r1',
+    messages: [],
+    pending: [],
+    retryStatus: { attempt: 2, maxRetries: 5, retryAtMs: 2_000_000, reason: '429 rate limit' },
+    t: zh,
+  })
+  assert.equal(retry.phase, 'retry')
+  assert.equal(retry.label, '重试中 (2/5)')
+  assert.equal(retry.detail, '429 rate limit')
+  assert.equal(retry.retryAtMs, 2_000_000)
+
+  const compacting = deriveTurnActivity({
+    runId: 'r1',
+    messages: [],
+    pending: [],
+    compacting: true,
+    t: zh,
+  })
+  assert.equal(compacting.phase, 'compacting')
+  assert.equal(compacting.label, '正在压缩上下文')
+
+  const connecting = deriveTurnActivity({
+    runId: 'r1',
+    messages: [],
+    pending: [],
+    cliConnectingAgent: 'Claude Code',
+    t: en,
+  })
+  assert.equal(connecting.phase, 'connecting')
+  assert.equal(connecting.label, 'Starting Claude Code')
+
+  const reasoning = deriveTurnActivity({
+    runId: 'r1',
+    messages: [msg({ id: 'a1', role: 'assistant', streaming: true, reasoning: '先检查类型定义\n再看调用点' })],
+    pending: [],
+    t: zh,
+  })
+  assert.equal(reasoning.phase, 'thinking')
+  assert.equal(reasoning.hasReasoning, true)
+  assert.equal(reasoning.needsHeaderIndicator, false)
+})
+
+test('reasoningTail and reasoningSummary format live and folded reasoning cleanly', () => {
+  const raw = '\n\n# Step 1: check files\nLine 2\n\nLine 3\nLine 4\n'
+  assert.equal(reasoningTail(raw, 3), 'Line 2\nLine 3\nLine 4')
+  assert.equal(reasoningSummary(raw, zh), 'Step 1: check files')
+  assert.equal(reasoningSummary('   \n  ', zh), '思考过程')
+})
+
+test('sanitizeStreamingInlineMarkdown prevents raw unfinished delimiters from flashing', () => {
+  assert.equal(sanitizeStreamingInlineMarkdown('普通文本 **加粗中'), '普通文本 **加粗中**')
+  assert.equal(sanitizeStreamingInlineMarkdown('已闭合 **加粗** 正常'), '已闭合 **加粗** 正常')
+  assert.equal(sanitizeStreamingInlineMarkdown('调用 `usePacedText'), '调用 `usePacedText`')
+  assert.equal(
+    sanitizeStreamingInlineMarkdown('参考 [技术文档](https://kivio-desktop.xyz/docs'),
+    '参考 技术文档',
+  )
+  assert.equal(
+    sanitizeStreamingInlineMarkdown('完整 [技术文档](https://kivio-desktop.xyz/docs) 结束'),
+    '完整 [技术文档](https://kivio-desktop.xyz/docs) 结束',
+  )
+  assert.equal(sanitizeStreamingInlineMarkdown('上一行 **正常**\n第二行 *'), '上一行 **正常**\n第二行 ')
+})
+
+test('applyEvent wires reasoning_delta, compaction, status_note retry, and cli_connection lifecycle', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 0,
+      conversation: {
+        id: 'c1',
+        title: 'Test',
+        revision: 1,
+        updated_at: 1_700_000_000_000,
+        messages: [],
+      },
+    },
+    'c1',
+  )
+
+  const base = { protocolVersion: 1 as const, scope: 'run' as const, conversationId: 'c1', runId: 'r1', messageId: 'm1', baseRevision: 1 }
+
+  assert.equal(applyEvent(win, { ...base, seq: 1, type: 'run_started', recovery: null }), 'changed')
+  assert.equal(applyEvent(win, { ...base, seq: 2, type: 'cli_connection_updated', agent: 'Claude Code' }), 'changed')
+  assert.equal(win.chat.cliConnectingAgent, 'Claude Code')
+
+  assert.equal(applyEvent(win, { ...base, seq: 3, type: 'reasoning_delta', delta: '思考第一步', segment: null }), 'changed')
+  assert.equal(win.chat.cliConnectingAgent, undefined)
+  assert.equal(win.chat.messages[0]?.reasoning, '思考第一步')
+
+  assert.equal(
+    applyEvent(win, { ...base, seq: 4, type: 'compaction_updated', phase: 'running', trigger: 'auto', boundary: null }),
+    'changed',
+  )
+  assert.equal(win.chat.compacting, true)
+
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 5,
+      type: 'status_note_updated',
+      note: '触发速率限制',
+      retry: { attempt: 1, maxRetries: 3, retryAtMs: 1_700_000_005_000, reason: '429' },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.statusNote, '触发速率限制')
+  assert.equal(win.chat.retryStatus?.attempt, 1)
+
+  assert.equal(
+    applyEvent(win, { ...base, seq: 6, type: 'run_completed', full: '完成回复', conversationRevision: 2 }),
+    'settled',
+  )
+  assert.equal(win.chat.messages[0]?.content, '完成回复')
+  assert.equal(win.chat.messages[0]?.reasoning, '思考第一步')
+  assert.equal(win.chat.compacting, false)
+  assert.equal(win.chat.statusNote, undefined)
+  assert.equal(win.chat.retryStatus, undefined)
 })

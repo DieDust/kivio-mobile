@@ -212,17 +212,27 @@ export class Session {
       .sort((a, b) => Number(b.id === this.focus) - Number(a.id === this.focus) || b.updatedAt - a.updatedAt)
       .slice(0, 8)
     const compact = Object.fromEntries(
-      recent.map((c) => [
-        c.id,
-        {
-          ...c,
-          messages: c.messages.slice(-48).map((m) => ({
-            ...m,
-            tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
-          })),
-          hasMore: c.hasMore || c.messages.length > 48,
-        },
-      ]),
+      recent.map((c) => {
+        const {
+          statusNote: _statusNote,
+          retryStatus: _retryStatus,
+          compacting: _compacting,
+          cliConnectingAgent: _cliConnectingAgent,
+          ...persisted
+        } = c
+        return [
+          c.id,
+          {
+            ...persisted,
+            messages: c.messages.slice(-48).map((m) => ({
+              ...m,
+              ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
+              tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
+            })),
+            hasMore: c.hasMore || c.messages.length > 48,
+          },
+        ]
+      }),
     )
     const cache = {
       schema: 1,

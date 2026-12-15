@@ -102,7 +102,7 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
     for (const m of items(r.messages)) {
       check(typeof m.content === 'string' && Number.isFinite(m.createdAt))
       check(['user', 'assistant', 'system'].includes(id(m.role)))
-      shape(m, 'diffId error', '', 'streaming')
+      shape(m, 'diffId error reasoning', '', 'streaming')
       for (const tool of rows(m.tools ?? [])) {
         id(tool.id)
         id(tool.name)

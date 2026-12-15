@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Animated, AppState, Easing, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Animated, AppState, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { useIsFocused } from '@react-navigation/native'
-import { ChevronRight } from 'lucide-react-native'
+import { ChevronRight, Sparkles } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import { Txt, animateLayout, styles, useKit, usePresence, useRotation, useScalePress, usePress } from './kit'
 import { useElapsed } from './flow'
-import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS } from './streamMotion'
+import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS, reasoningSummary, reasoningTail } from './streamMotion'
 
 /**
  * Pause decorative looping motion whenever the screen is blurred,
@@ -518,54 +518,263 @@ export function OlderHistorySkeleton() {
  */
 export function LiveTurnIndicator({
   label,
+  detail,
   since,
+  retryAtMs,
   color,
   compact = false,
 }: {
   label: string
+  detail?: string
   since?: number
+  retryAtMs?: number
   color?: string
   compact?: boolean
 }) {
-  const { c } = useKit()
-  const elapsed = useElapsed(since, true)
+  const { c, t } = useKit()
+  const elapsed = useElapsed(since, !retryAtMs)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!retryAtMs) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [retryAtMs])
+  const retrySecs = retryAtMs ? Math.max(0, Math.ceil((retryAtMs - now) / 1000)) : 0
+  const metaText = retryAtMs
+    ? retrySecs > 0
+      ? t(`${retrySecs} 秒后`, `in ${retrySecs}s`)
+      : undefined
+    : elapsed
   const ink = color ?? c.accent
 
   return (
     <View
       accessibilityRole="text"
       accessibilityLiveRegion="polite"
-      style={[
-        styles.row,
-        {
-          gap: compact ? 7 : 9,
-          paddingVertical: compact ? 3 : 6,
-          alignSelf: 'flex-start',
-          maxWidth: '100%',
-        },
-      ]}
+      style={{ gap: 2, paddingVertical: compact ? 3 : 6, alignSelf: 'flex-start', maxWidth: '100%' }}
     >
-      <ThinkingOrb size={compact ? 15 : 18} color={ink} />
-      <ShimmerLabel
-        text={label}
-        fontSize={compact ? 13 : 14}
-        lineHeight={compact ? 18 : 20}
-        color={c.muted}
-        highlightColor={c.text}
-      />
-      {!!elapsed && (
+      <View style={[styles.row, { gap: compact ? 7 : 9, maxWidth: '100%' }]}>
+        <ThinkingOrb size={compact ? 15 : 18} color={ink} />
+        <ShimmerLabel
+          text={label}
+          fontSize={compact ? 13 : 14}
+          lineHeight={compact ? 18 : 20}
+          color={c.muted}
+          highlightColor={c.text}
+        />
+        {!!metaText && (
+          <Txt
+            kind="meta"
+            style={{
+              color: c.muted,
+              fontSize: compact ? 12 : 12.5,
+              fontVariant: ['tabular-nums'],
+              flexShrink: 0,
+            }}
+          >
+            {metaText}
+          </Txt>
+        )}
+      </View>
+      {!!detail && (
         <Txt
           kind="meta"
-          style={{
-            color: c.muted,
-            fontSize: compact ? 12 : 12.5,
-            fontVariant: ['tabular-nums'],
-          }}
+          numberOfLines={1}
+          style={{ paddingLeft: compact ? 22 : 27, fontSize: 12, lineHeight: 16, color: c.muted }}
         >
-          {elapsed}
+          {detail}
         </Txt>
       )}
     </View>
+  )
+}
+
+/**
+ * dsh-Go inspired 3-line fixed-height live reasoning window that seamlessly
+ * folds into a single-line summary pill once main answer text starts or the
+ * turn completes. Tap anytime to inspect the full thought process.
+ */
+export function ThinkingPill({
+  reasoning,
+  active,
+  since,
+  color,
+}: {
+  reasoning: string
+  active: boolean
+  since?: number
+  color?: string
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const [expanded, setExpanded] = useState(false)
+  const userToggledRef = useRef(false)
+  const wasActiveRef = useRef(active)
+  const elapsed = useElapsed(since, active)
+  const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
+  const springPress = useScalePress(reduceMotion, 0.975)
+
+  useEffect(() => {
+    const prev = wasActiveRef.current
+    wasActiveRef.current = active
+    if (prev && !active) {
+      animateLayout(reduceMotion)
+      if (!userToggledRef.current) setExpanded(false)
+    }
+  }, [active, reduceMotion])
+
+  const press = usePress(() => {
+    feedback('select')
+    animateLayout(reduceMotion)
+    userToggledRef.current = true
+    setExpanded((v) => !v)
+  })
+
+  const ink = color ?? c.accent
+  const tail = active && !expanded ? reasoningTail(reasoning, 3) : ''
+  const summary = !active ? reasoningSummary(reasoning, t) : ''
+
+  return (
+    <View style={{ gap: 6, alignSelf: active || expanded ? 'stretch' : 'flex-start', maxWidth: '100%' }}>
+      <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          {...press}
+          onPressIn={() => {
+            press.onPressIn?.()
+            springPress.onPressIn()
+          }}
+          onPressOut={springPress.onPressOut}
+          style={({ pressed }) => ({
+            borderRadius: active ? 12 : 10,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: active ? c.softLine : c.border,
+            paddingHorizontal: 11,
+            paddingVertical: active ? 8 : 6,
+            gap: active && !!tail ? 6 : 0,
+          })}
+        >
+          <View style={[styles.row, { gap: 6, minHeight: 22 }]}>
+            {active ? (
+              <ThinkingOrb size={15} color={ink} />
+            ) : (
+              <Sparkles size={13.5} strokeWidth={1.75} color={c.muted} />
+            )}
+            {active ? (
+              <ShimmerLabel
+                text={t('正在思考', 'Thinking')}
+                fontSize={13}
+                lineHeight={18}
+                color={c.secondary}
+                highlightColor={c.text}
+              />
+            ) : (
+              <Txt
+                kind="meta"
+                numberOfLines={1}
+                style={{ fontSize: 13, lineHeight: 18, fontWeight: '500', color: c.secondary, flexShrink: 1 }}
+              >
+                {summary !== t('思考过程', 'Thought process')
+                  ? `${t('思考过程', 'Thought')} · ${summary}`
+                  : summary}
+              </Txt>
+            )}
+            {active && !!elapsed && (
+              <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
+                {elapsed}
+              </Txt>
+            )}
+            <View style={{ flex: active ? 1 : 0 }} />
+            <Animated.View style={chevronStyle}>
+              <ChevronRight size={14} strokeWidth={1.75} color={c.muted} />
+            </Animated.View>
+          </View>
+          {active && !!tail && !expanded && (
+            <Txt
+              kind="meta"
+              numberOfLines={3}
+              style={{
+                fontSize: 12.5,
+                lineHeight: 18,
+                color: c.muted,
+                paddingLeft: 21,
+              }}
+            >
+              {tail}
+            </Txt>
+          )}
+        </Pressable>
+      </Animated.View>
+      {expanded && (
+        <View
+          style={{
+            backgroundColor: c.surface,
+            borderRadius: 12,
+            borderCurve: 'continuous',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+          }}
+        >
+          <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }}>
+            <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
+              {reasoning}
+            </Txt>
+          </ScrollView>
+        </View>
+      )}
+    </View>
+  )
+}
+
+/**
+ * Gentle 140ms Thinking -> First-Token hand-off reveal (inspired by dsh-Go _handOff).
+ * Keeps root wrapper stable once mounted so streaming never remounts Reply.
+ */
+export function FirstTokenHandoff({
+  animate,
+  children,
+}: {
+  animate: boolean
+  children: ReactNode
+}) {
+  const { reduceMotion } = useKit()
+  const [shouldAnimate] = useState(() => animate && !reduceMotion)
+  const progress = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current
+
+  useEffect(() => {
+    if (!shouldAnimate) return
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [shouldAnimate, progress])
+
+  if (!shouldAnimate) return <>{children}</>
+
+  return (
+    <Animated.View
+      style={{
+        opacity: progress,
+        transform: [
+          {
+            translateY: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [3, 0],
+            }),
+          },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
   )
 }
 
@@ -713,7 +922,8 @@ export function StreamingCursor() {
 
 /**
  * Lightweight entry motion ONLY for live messages arriving during the session.
- * Cold-open historical rows pass `animate={false}` so initial renders never flicker.
+ * Locks its wrapper choice on initial mount so changing `animate` after the TTL
+ * never unmounts/remounts an active streaming MessageRow subtree.
  */
 export function StreamEntryMotion({
   animate,
@@ -725,14 +935,11 @@ export function StreamEntryMotion({
   children: ReactNode
 }) {
   const { reduceMotion } = useKit()
-  const shouldAnimate = animate && !reduceMotion
+  const [shouldAnimate] = useState(() => animate && !reduceMotion)
   const progress = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current
 
   useEffect(() => {
-    if (!shouldAnimate) {
-      progress.setValue(1)
-      return
-    }
+    if (!shouldAnimate) return
     Animated.timing(progress, {
       toValue: 1,
       duration: fromUser ? 190 : 210,

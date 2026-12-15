@@ -39,14 +39,20 @@ function tool(raw: unknown): Tool {
   }
 }
 
+function isCompactingPhase(phase?: string | null): boolean {
+  return Boolean(phase && !/^(completed|done|failed|idle|cancelled)$/i.test(phase.trim()))
+}
+
 function messages(raw: unknown) {
   return unique(
     rows(raw).map((m): Message => {
       check(typeof m.content === 'string')
+      const reasoning = str(m.reasoning ?? m.thinking)
       return {
         id: id(m.id),
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
         content: m.content,
+        ...(reasoning ? { reasoning } : {}),
         createdAt: time(m.timestamp),
         tools: rows(m.tool_calls ?? []).map(tool),
         attachments: rows(m.attachments ?? []).map((a) => ({ name: str(a.name ?? a.filename) ?? 'File' })),
@@ -277,12 +283,15 @@ function restore(window: Window, s: ChatRunSnapshot) {
   window.runs.set(s.runId, { messageId: s.messageId, seq: s.lastSeq, terminal })
   const chat = window.chat
   if (terminal && !chat.messages.some((m) => m.id === s.messageId && m.streaming)) return
+  const existing = chat.messages.find((m) => m.id === s.messageId)
+  const reasoning = s.reasoning || existing?.reasoning
   const message: Message = {
     id: s.messageId,
     role: 'assistant',
     streaming: !terminal,
-    createdAt: chat.updatedAt,
+    createdAt: existing?.createdAt ?? chat.updatedAt,
     content: s.terminal?.full ?? s.content,
+    ...(reasoning ? { reasoning } : {}),
     error: s.terminal?.type === 'run_failed' ? s.terminal.error : undefined,
     tools: s.tools.map(tool),
   }
@@ -290,11 +299,20 @@ function restore(window: Window, s: ChatRunSnapshot) {
     s.terminal?.type === 'run_completed' && s.terminal.withdrawn
       ? chat.messages.filter((m) => m.id !== message.id)
       : update(chat.messages, message)
+  const runId = terminal ? Array.from(window.runs).find(([, run]) => !run.terminal)?.[0] : s.runId
   window.chat = {
     ...chat,
     messages,
-    runId: terminal ? Array.from(window.runs).find(([, run]) => !run.terminal)?.[0] : s.runId,
+    runId,
     subagents: s.subagents.map(subagent),
+    statusNote: !terminal ? (s.statusNote ?? undefined) : runId ? chat.statusNote : undefined,
+    retryStatus: !terminal ? s.retryStatus : runId ? chat.retryStatus : undefined,
+    compacting: !terminal ? isCompactingPhase(s.compaction?.phase) : runId ? chat.compacting : false,
+    cliConnectingAgent: !terminal
+      ? (s.cliConnectingAgent ?? undefined)
+      : runId
+        ? chat.cliConnectingAgent
+        : undefined,
   }
 }
 export function syncRequest(cid: string, w?: Window) {
@@ -335,24 +353,48 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
   let next: Message = message
   let terminal = false,
     subagents = chat.subagents,
-    revision = chat.revision
+    revision = chat.revision,
+    statusNote = chat.statusNote,
+    retryStatus = chat.retryStatus,
+    compacting = chat.compacting,
+    cliConnectingAgent = chat.cliConnectingAgent
   switch (event.type) {
     case 'run_started':
       next = { ...message, streaming: true }
+      statusNote = undefined
+      retryStatus = undefined
+      compacting = false
+      cliConnectingAgent = undefined
       break
     case 'text_delta':
       next = { ...message, content: message.content + event.delta }
+      cliConnectingAgent = undefined
       break
     case 'text_segment_replaced':
       next = { ...message, content: event.content }
       break
+    case 'reasoning_delta':
+      next = { ...message, reasoning: (message.reasoning ?? '') + event.delta }
+      cliConnectingAgent = undefined
+      break
     case 'tool_updated':
       next = { ...message, tools: update(message.tools ?? [], tool(event.tool)) }
+      cliConnectingAgent = undefined
       break
     case 'stream_attempt_discarded':
       return 'gap'
     case 'subagent_updated':
       subagents = update(subagents, subagent(event))
+      break
+    case 'status_note_updated':
+      statusNote = event.note ?? undefined
+      retryStatus = event.retry
+      break
+    case 'compaction_updated':
+      compacting = isCompactingPhase(event.phase)
+      break
+    case 'cli_connection_updated':
+      cliConnectingAgent = event.agent ?? undefined
       break
     case 'run_completed':
     case 'run_cancelled':
@@ -369,13 +411,32 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
   }
   w.runs.set(event.runId, { messageId: event.messageId, seq: event.seq, terminal })
   const runId = terminal ? Array.from(w.runs).find(([, r]) => !r.terminal)?.[0] : event.runId
-  if (next === message && chat.runId === runId && chat.subagents === subagents) return 'ignored'
+  if (!runId) {
+    statusNote = undefined
+    retryStatus = undefined
+    compacting = false
+    cliConnectingAgent = undefined
+  }
+  if (
+    next === message &&
+    chat.runId === runId &&
+    chat.subagents === subagents &&
+    chat.statusNote === statusNote &&
+    chat.retryStatus === retryStatus &&
+    chat.compacting === compacting &&
+    chat.cliConnectingAgent === cliConnectingAgent
+  )
+    return 'ignored'
   const withdrawn = event.type === 'run_completed' && event.withdrawn
   w.chat = {
     ...chat,
     revision,
     subagents,
     runId,
+    statusNote,
+    retryStatus,
+    compacting,
+    cliConnectingAgent,
     messages: withdrawn ? chat.messages.filter((m) => m.id !== message.id) : update(chat.messages, next),
   }
   return terminal ? 'settled' : 'changed'

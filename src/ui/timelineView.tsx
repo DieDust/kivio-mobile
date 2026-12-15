@@ -47,6 +47,7 @@ export function useTimeline(
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [missed, miss] = useState(false)
   const [highlight, show] = useState(false)
+  const [settling, setSettling] = useState(() => Boolean(target))
   const history = useRef(false)
   const [mark, setMark] = useState<{ id?: string; size: number }>()
   const exists = useMemo(() => !!target && messages.some((m) => m.id === target), [target, messages])
@@ -54,6 +55,17 @@ export function useTimeline(
     latest.current = messages
   }, [messages])
   const stop = useCallback(() => clearTimeout(timer.current), [])
+
+  // Safety fallback so anchor/bookmark settling can never keep the list hidden.
+  useEffect(() => {
+    if (!settling) return
+    if (!target || located.current || (!loading && !exists)) {
+      setSettling(false)
+      return
+    }
+    const fallback = setTimeout(() => setSettling(false), exists && !loading ? 320 : 650)
+    return () => clearTimeout(fallback)
+  }, [settling, target, loading, exists])
 
   // Resolve the stable id again on every attempt. A reply can arrive between
   // the approximate jump and the first measurement of a virtualized target.
@@ -68,10 +80,12 @@ export function useTimeline(
       located.current = true
       const inside = anchor ? Math.min(frame.height, height) / 2 : resume!.inside
       list.scrollToOffset({ offset: bookmarkOffset(frame, inside, height), animated: false })
+      setSettling(false)
       if (anchor) show(true)
       return
     }
     if (++attempts.current > 6) {
+      setSettling(false)
       miss(true)
       return
     }
@@ -145,6 +159,7 @@ export function useTimeline(
     located.current = true
     returning.current = false
     moving.current = true
+    setSettling(false)
     if (missed) miss(false)
     stop()
   }
@@ -172,6 +187,7 @@ export function useTimeline(
   function jumpLatest(animated: boolean) {
     stop()
     miss(false)
+    setSettling(false)
     located.current = true
     returning.current = true
     point.current = undefined
@@ -193,6 +209,7 @@ export function useTimeline(
     missed,
     highlight,
     exists,
+    settling,
     // Only the initial read can request a history window. Future refreshes
     // must not send the reader back after they have scrolled away.
     resumeId,

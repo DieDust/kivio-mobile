@@ -4,7 +4,8 @@ import * as Clipboard from 'expo-clipboard'
 import { Check, Code, Copy } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit } from './kit'
 import { createReader, tableRows, webLink, type Block } from './markdown'
-import { StreamingCursor } from './chatLoading'
+import { StreamingCursor, ThinkingOrb } from './chatLoading'
+import { sanitizeStreamingInlineMarkdown } from './streamMotion'
 
 const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
@@ -221,7 +222,7 @@ function Table({ rows }: { rows: string[][] }) {
   )
 }
 
-const Part = memo(function Part({ block }: { block: Block }) {
+const Part = memo(function Part({ block, active = false }: { block: Block; active?: boolean }) {
   const { c, t, feedback, notice } = useKit()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -249,7 +250,7 @@ const Part = memo(function Part({ block }: { block: Block }) {
           borderRadius: 14,
           borderCurve: 'continuous',
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: c.border,
+          borderColor: active ? c.softLine : c.border,
           overflow: 'hidden',
         }}
       >
@@ -265,7 +266,7 @@ const Part = memo(function Part({ block }: { block: Block }) {
             },
           ]}
         >
-          <Code size={15} strokeWidth={1.75} color={c.muted} />
+          {active ? <ThinkingOrb size={13} color={c.accent} /> : <Code size={15} strokeWidth={1.75} color={c.muted} />}
           <Txt kind="mono" style={{ flex: 1, fontSize: 12, color: c.muted }}>
             {block.language || t('code', 'code')}
           </Txt>
@@ -291,6 +292,7 @@ const Part = memo(function Part({ block }: { block: Block }) {
       </View>
     )
   }
+  const renderedBody = active ? sanitizeStreamingInlineMarkdown(block.body) : block.body
   if (block.kind === 'quote')
     return (
       <View
@@ -301,24 +303,27 @@ const Part = memo(function Part({ block }: { block: Block }) {
           paddingVertical: 2,
         }}
       >
-        <RichBlock text={block.body} quote />
+        <RichBlock text={renderedBody} quote />
       </View>
     )
   if (block.kind === 'heading') {
-    return <RichSpan text={block.body} headingLevel={block.level || 2} />
+    return <RichSpan text={renderedBody} headingLevel={block.level || 2} />
   }
-  return <RichBlock text={block.body} />
+  return <RichBlock text={renderedBody} />
 })
 
 export function Reply({ body, streaming = false }: { body: string; streaming?: boolean }) {
   const read = useMemo(createReader, [])
   const blocks = read(body)
+  const lastIndex = blocks.length - 1
+  const lastBlock = lastIndex >= 0 ? blocks[lastIndex] : undefined
+  const showTrailingCursor = streaming && lastBlock?.kind !== 'code'
   return (
     <View style={{ gap: 11 }}>
-      {blocks.map((block) => (
-        <Part key={block.start} block={block} />
+      {blocks.map((block, index) => (
+        <Part key={block.start} block={block} active={streaming && index === lastIndex} />
       ))}
-      {streaming && (
+      {showTrailingCursor && (
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: blocks.length ? -4 : 0 }}>
           <StreamingCursor />
         </View>

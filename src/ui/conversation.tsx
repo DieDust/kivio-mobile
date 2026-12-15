@@ -95,15 +95,18 @@ import {
   friendlyToolLabel,
   isToolActive,
   shouldLoadOlderHistory,
+  type TurnActivity,
 } from './streamMotion'
 import {
   ActiveToolCard,
   ChatSkeleton,
+  FirstTokenHandoff,
   LiveTurnIndicator,
   OlderHistorySkeleton,
   ShimmerLabel,
   StreamEntryMotion,
   ThinkingOrb,
+  ThinkingPill,
   TopSyncBar,
   useMotionActive,
 } from './chatLoading'
@@ -381,6 +384,7 @@ const MessageRow = memo(function MessageRow({
   isBot,
   receipt,
   showProgress,
+  liveActivity,
   gap,
   animateEntry,
 }: {
@@ -393,6 +397,7 @@ const MessageRow = memo(function MessageRow({
   isBot: boolean
   receipt?: Delivery
   showProgress: boolean
+  liveActivity?: TurnActivity
   gap: number
   animateEntry: boolean
 }) {
@@ -402,6 +407,7 @@ const MessageRow = memo(function MessageRow({
   const userToggledRef = useRef(false)
   const wasStreamingRef = useRef(!!m.streaming)
   const prevActiveToolCountRef = useRef(0)
+  const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
   const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
   const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
   const user = m.role === 'user'
@@ -480,8 +486,24 @@ const MessageRow = memo(function MessageRow({
   const activeToolDetail = latestActiveTool
     ? latestActiveTool.arguments?.trim() || (activeToolInfo?.known ? latestActiveTool.name : undefined)
     : undefined
-  const waitingForFirstToken = !user && !!m.streaming && !pacedContent && totalTools === 0
-  const waitingAfterTools = !user && !!m.streaming && !pacedContent && totalTools > 0 && activeTools.length === 0
+  const hasReasoning = Boolean(!user && m.reasoning?.trim())
+  const reasoningActive = hasReasoning && !!m.streaming && !pacedContent && activeTools.length === 0
+  const specialPhase =
+    liveActivity &&
+    (liveActivity.phase === 'retry' ||
+      liveActivity.phase === 'compacting' ||
+      liveActivity.phase === 'connecting')
+  const waitingForFirstToken =
+    !user && !!m.streaming && !pacedContent && totalTools === 0 && (!hasReasoning || !!specialPhase)
+  const waitingAfterTools =
+    !user && !!m.streaming && !pacedContent && totalTools > 0 && activeTools.length === 0
+  const waitColor =
+    liveActivity?.phase === 'retry'
+      ? c.warning
+      : liveActivity?.phase === 'compacting' || liveActivity?.phase === 'connecting'
+        ? c.indigo
+        : (botInk ?? c.accent)
+  const waitLabel = specialPhase ? liveActivity!.label : t('正在思考', 'Thinking')
 
   return (
     <StreamEntryMotion animate={animateEntry} fromUser={user}>
@@ -502,6 +524,14 @@ const MessageRow = memo(function MessageRow({
           </View>
         )}
         <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.bubble }]}>
+          {hasReasoning && (
+            <ThinkingPill
+              reasoning={m.reasoning!}
+              active={reasoningActive}
+              since={m.createdAt}
+              color={botInk ?? c.accent}
+            />
+          )}
           {!!m.tools?.length && (
             <>
               {m.streaming && activeToolTitle ? (
@@ -581,16 +611,20 @@ const MessageRow = memo(function MessageRow({
           )}
           {waitingForFirstToken && (
             <LiveTurnIndicator
-              label={t('正在思考', 'Thinking')}
+              label={waitLabel}
+              detail={specialPhase ? liveActivity?.detail : undefined}
               since={m.createdAt}
-              color={botInk ?? c.accent}
+              retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
+              color={waitColor}
             />
           )}
           {waitingAfterTools && (
             <LiveTurnIndicator
-              label={t('正在整理回复', 'Composing reply')}
+              label={specialPhase ? liveActivity!.label : t('正在整理回复', 'Composing reply')}
+              detail={specialPhase ? liveActivity?.detail : undefined}
               since={m.createdAt}
-              color={botInk ?? c.accent}
+              retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
+              color={waitColor}
               compact
             />
           )}
@@ -603,7 +637,9 @@ const MessageRow = memo(function MessageRow({
                 }
               />
             ) : (
-              <Reply body={pacedContent} streaming={!!m.streaming} />
+              <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
+                <Reply body={pacedContent} streaming={!!m.streaming} />
+              </FirstTokenHandoff>
             ))}
           {m.attachments?.map((f, i) => (
             <View key={i} style={styles.row}>
@@ -719,17 +755,19 @@ const Ticket = memo(function Ticket({
 }) {
   const { c } = useKit()
   return (
-    <View style={{ marginHorizontal: 20, paddingTop: 18, gap: 4 }}>
-      {!mirrored && !!d.text && (
-        <View style={[bubble, { backgroundColor: c.bubble }]}>
-          <Txt selectable>{d.text}</Txt>
+    <StreamEntryMotion animate={!mirrored} fromUser>
+      <View style={{ marginHorizontal: 20, paddingTop: 18, gap: 4 }}>
+        {!mirrored && !!d.text && (
+          <View style={[bubble, { backgroundColor: c.bubble }]}>
+            <Txt selectable>{d.text}</Txt>
+          </View>
+        )}
+        <Receipt d={d} />
+        <View style={[styles.wrap, { justifyContent: 'flex-end' }]}>
+          <ReceiptActions hostKey={hostKey} writable={writable} d={d} />
         </View>
-      )}
-      <Receipt d={d} />
-      <View style={[styles.wrap, { justifyContent: 'flex-end' }]}>
-        <ReceiptActions hostKey={hostKey} writable={writable} d={d} />
       </View>
-    </View>
+    </StreamEntryMotion>
   )
 })
 
@@ -741,6 +779,12 @@ function useTurnControls(
   messages: Message[],
   pending: Pending[],
   hasDraftContent: boolean,
+  runMeta: {
+    statusNote?: string
+    retryStatus?: Host['chats'][string]['retryStatus']
+    compacting?: boolean
+    cliConnectingAgent?: string
+  },
   details: () => void,
 ) {
   const { t, c, notice } = useKit()
@@ -765,8 +809,29 @@ function useTurnControls(
   }, [runId, canStop, run, h.key, id, notice, t])
   const stopPress = usePress(triggerStop)
   const activity = useMemo(
-    () => deriveTurnActivity({ runId, messages, pending, stopping, t }),
-    [runId, messages, pending, stopping, t],
+    () =>
+      deriveTurnActivity({
+        runId,
+        messages,
+        pending,
+        stopping,
+        statusNote: runMeta.statusNote,
+        retryStatus: runMeta.retryStatus,
+        compacting: runMeta.compacting,
+        cliConnectingAgent: runMeta.cliConnectingAgent,
+        t,
+      }),
+    [
+      runId,
+      messages,
+      pending,
+      stopping,
+      runMeta.statusNote,
+      runMeta.retryStatus,
+      runMeta.compacting,
+      runMeta.cliConnectingAgent,
+      t,
+    ],
   )
   const isWaiting = activity.phase === 'approval' || activity.phase === 'question'
   const isLive = Boolean(runId) && !isWaiting && activity.phase !== 'idle'
@@ -777,11 +842,13 @@ function useTurnControls(
   const phaseColor =
     activity.phase === 'stopping'
       ? c.danger
-      : isWaiting
+      : isWaiting || activity.phase === 'retry'
         ? c.warning
         : activity.phase === 'tool'
           ? c.sky
-          : c.accent
+          : activity.phase === 'compacting' || activity.phase === 'connecting'
+            ? c.indigo
+            : c.accent
 
   function inlineStopButton(submitting = false) {
     const disabled = !canStop || submitting
@@ -1010,6 +1077,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [menu, show] = useState(false)
   const readSeq = useRef(0)
   const contentHeightRef = useRef(0)
+  const ticketedIdsRef = useRef(new Set<string>())
   const older = useAction()
   const scope = useMemo(() => JSON.stringify([h.key, h.environmentId, id]), [h.key, h.environmentId, id])
   const messages = useMemo(() => chat?.messages.slice().reverse() || [], [chat?.messages])
@@ -1025,6 +1093,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   useEffect(() => {
     setOlderError('')
     contentHeightRef.current = 0
+    ticketedIdsRef.current.clear()
   }, [scope])
   // Seed initial loaded or cached messages so cold-open never plays entry motion,
   // while newly sent user turns and newly arrived live replies animate once only
@@ -1130,6 +1199,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     messages,
     pending,
     hasDraftContent,
+    {
+      statusNote: chat?.statusNote,
+      retryStatus: chat?.retryStatus,
+      compacting: chat?.compacting,
+      cliConnectingAgent: chat?.cliConnectingAgent,
+    },
     () => show(true),
   )
   const visible = useMemo(
@@ -1140,6 +1215,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     const d = visible.find(({ delivery }) => delivery.state === 'accepted' && !delivery.error)?.delivery
     return d?.messageId && messages.find((m) => m.role === 'user')?.id === d.messageId ? d : undefined
   }, [visible, messages])
+  // Track optimistic Ticket messageIds so when a Ticket transitions into a
+  // committed MessageRow it doesn't replay a second entrance pop.
+  for (const { delivery: d, mirrored } of visible) {
+    if (d.messageId && !mirrored) ticketedIdsRef.current.add(d.messageId)
+  }
   const read = useCallback(async () => {
     const seq = ++readSeq.current
     fail('')
@@ -1195,7 +1275,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const item = useCallback(
     ({ item: m, index }: { item: Message; index: number }) => {
       const enteredAt = knownIdsRef.current.live.get(m.id)
-      const animateEntry = enteredAt != null && Date.now() - enteredAt < 1200
+      const animateEntry =
+        enteredAt != null &&
+        Date.now() - enteredAt < 1200 &&
+        !(m.role === 'user' && ticketedIdsRef.current.has(m.id))
       return (
         <MessageRow
           m={m}
@@ -1208,19 +1291,24 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           highlight={highlight && anchor === m.id}
           receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
           showProgress={!!m.streaming && !chat?.runId}
+          liveActivity={m.streaming ? turn.activity : undefined}
           animateEntry={animateEntry}
         />
       )
     },
-    [id, h.key, anchor, highlight, bot, tint?.ink, botId, accepted, chat?.runId, messages],
+    [id, h.key, anchor, highlight, bot, tint?.ink, botId, accepted, chat?.runId, turn.activity, messages],
   )
   // Avoid stacking a duplicate floating status pill right below an already-visible
-  // in-stream Thinking / ActiveTool indicator when the user is pinned at the bottom.
+  // in-stream Thinking / ActiveTool / Retry / Compacting indicator at the bottom.
   const inlineIndicatorVisible =
     !mark &&
     !hasDraftContent &&
     h.canStop &&
-    (turn.activity.phase === 'thinking' || turn.activity.phase === 'tool')
+    (turn.activity.phase === 'thinking' ||
+      turn.activity.phase === 'tool' ||
+      turn.activity.phase === 'retry' ||
+      turn.activity.phase === 'compacting' ||
+      turn.activity.phase === 'connecting')
 
   return (
     <>
@@ -1275,7 +1363,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           <FlatList
             ref={ref}
             inverted
-            style={{ flex: 1 }}
+            style={{ flex: 1, opacity: timeline.settling ? 0 : 1 }}
             contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end', paddingVertical: 10 }}
             data={messages}
             keyExtractor={(m) => m.id}
@@ -1354,15 +1442,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             ListHeaderComponent={
               <>
                 {loading && !chat && <ChatSkeleton />}
-                {turn.activity.needsHeaderIndicator && (
-                  <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
-                    <LiveTurnIndicator
-                      label={turn.activity.label}
-                      since={thread?.updatedAt || chat?.updatedAt}
-                      color={tint?.ink ?? c.accent}
-                    />
-                  </View>
-                )}
                 {!loading && !chat && h.status === 'offline' && !pending.length && (
                   <Empty
                     icon={MessageCircle}
@@ -1370,17 +1449,34 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     body={t('可以先写草稿，重新连接后继续。', 'You can draft a message while offline.')}
                   />
                 )}
-                {chat && !messages.length && !loading && !pending.length && (
+                {chat && !messages.length && !loading && !pending.length && !chat.runId && !visible.length && (
                   <Empty icon={MessageCircle} title={t('开始对话', 'Start a conversation')} />
                 )}
-                {chat?.subagents.map((x) => (
-                  <Delegation key={JSON.stringify([x.id, x.currentTaskId])} host={h} id={id} agent={x} />
-                ))}
                 {visible.map(
                   ({ delivery: d, mirrored }) =>
                     d !== accepted && (
                       <Ticket key={d.id} hostKey={h.key} writable={h.writable} d={d} mirrored={mirrored} />
                     ),
+                )}
+                {chat?.subagents.map((x) => (
+                  <Delegation key={JSON.stringify([x.id, x.currentTaskId])} host={h} id={id} agent={x} />
+                ))}
+                {turn.activity.needsHeaderIndicator && (
+                  <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
+                    <LiveTurnIndicator
+                      label={turn.activity.label}
+                      detail={turn.activity.detail}
+                      since={thread?.updatedAt || chat?.updatedAt}
+                      retryAtMs={turn.activity.retryAtMs}
+                      color={
+                        turn.activity.phase === 'retry'
+                          ? c.warning
+                          : turn.activity.phase === 'compacting' || turn.activity.phase === 'connecting'
+                            ? c.indigo
+                            : (tint?.ink ?? c.accent)
+                      }
+                    />
+                  </View>
                 )}
                 {(!!page.fromEvent || !!page.interactionId) && !relevant.length && (
                   <RequestNotice h={h} page={page} answered={answered} />

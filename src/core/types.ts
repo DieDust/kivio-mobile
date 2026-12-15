@@ -147,6 +147,12 @@ export interface Subagent {
   waitingForInput?: boolean
   cancellable?: boolean
 }
+export interface RetryStatus {
+  attempt: number
+  maxRetries: number
+  retryAtMs: number
+  reason: string
+}
 export interface Chat {
   id: string
   title: string
@@ -165,11 +171,16 @@ export interface Chat {
   revision: number
   updatedAt: number
   archived?: boolean
+  statusNote?: string
+  retryStatus?: RetryStatus
+  compacting?: boolean
+  cliConnectingAgent?: string
 }
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
+  reasoning?: string
   createdAt: number
   tools?: { id: string; name: string; status: string; output?: string; error?: string; arguments?: string }[]
   attachments?: { name: string; path?: string }[]

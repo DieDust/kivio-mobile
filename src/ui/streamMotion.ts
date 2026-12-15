@@ -1,4 +1,4 @@
-import type { Message, Pending } from '../core/types'
+import type { Message, Pending, RetryStatus } from '../core/types'
 
 export type Translate = (zh: string, en: string) => string
 export type MessageTool = NonNullable<Message['tools']>[number]
@@ -186,15 +186,28 @@ export function friendlyToolLabel(
   }
 }
 
-export type TurnPhase = 'idle' | 'stopping' | 'approval' | 'question' | 'tool' | 'writing' | 'thinking'
+export type TurnPhase =
+  | 'idle'
+  | 'stopping'
+  | 'approval'
+  | 'question'
+  | 'retry'
+  | 'compacting'
+  | 'connecting'
+  | 'tool'
+  | 'writing'
+  | 'thinking'
 
 export interface TurnActivity {
   phase: TurnPhase
   label: string
+  detail?: string
+  retryAtMs?: number
   activeTool?: MessageTool
   activeToolCount: number
   totalToolCount: number
   hasStreamingMessage: boolean
+  hasReasoning: boolean
   /** True when the inverted list header should show an in-stream indicator (before a streaming row exists). */
   needsHeaderIndicator: boolean
 }
@@ -204,18 +217,27 @@ export function deriveTurnActivity({
   messages,
   pending,
   stopping,
+  statusNote,
+  retryStatus,
+  compacting,
+  cliConnectingAgent,
   t,
 }: {
   runId?: string
   messages: Message[]
   pending: Pending[]
   stopping?: boolean
+  statusNote?: string
+  retryStatus?: RetryStatus
+  compacting?: boolean
+  cliConnectingAgent?: string
   t: Translate
 }): TurnActivity {
   const streamingMsg = messages.find((m) => m.streaming)
   const tools = streamingMsg?.tools ?? []
   const activeTools = tools.filter(isToolActive)
   const hasStreamingMessage = Boolean(streamingMsg)
+  const hasReasoning = Boolean(streamingMsg?.reasoning?.trim())
 
   if (!runId && !streamingMsg) {
     return {
@@ -224,6 +246,7 @@ export function deriveTurnActivity({
       activeToolCount: 0,
       totalToolCount: 0,
       hasStreamingMessage: false,
+      hasReasoning: false,
       needsHeaderIndicator: false,
     }
   }
@@ -236,6 +259,7 @@ export function deriveTurnActivity({
       activeToolCount: activeTools.length,
       totalToolCount: tools.length,
       hasStreamingMessage,
+      hasReasoning,
       needsHeaderIndicator: !hasStreamingMessage,
     }
   }
@@ -248,6 +272,7 @@ export function deriveTurnActivity({
       activeToolCount: activeTools.length,
       totalToolCount: tools.length,
       hasStreamingMessage,
+      hasReasoning,
       needsHeaderIndicator: false,
     }
   }
@@ -260,7 +285,58 @@ export function deriveTurnActivity({
       activeToolCount: activeTools.length,
       totalToolCount: tools.length,
       hasStreamingMessage,
+      hasReasoning,
       needsHeaderIndicator: false,
+    }
+  }
+
+  if (retryStatus) {
+    const label =
+      retryStatus.maxRetries > 0
+        ? t(
+            `重试中 (${retryStatus.attempt}/${retryStatus.maxRetries})`,
+            `Retrying (${retryStatus.attempt}/${retryStatus.maxRetries})`,
+          )
+        : t('正在重试…', 'Retrying…')
+    return {
+      phase: 'retry',
+      label,
+      detail: statusNote?.trim() || retryStatus.reason?.trim() || undefined,
+      retryAtMs: retryStatus.retryAtMs,
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      hasReasoning,
+      needsHeaderIndicator: !hasStreamingMessage,
+    }
+  }
+
+  if (compacting) {
+    return {
+      phase: 'compacting',
+      label: t('正在压缩上下文', 'Compacting context'),
+      detail: statusNote?.trim() || undefined,
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      hasReasoning,
+      needsHeaderIndicator: !hasStreamingMessage,
+    }
+  }
+
+  if (cliConnectingAgent?.trim()) {
+    const name = cliConnectingAgent.trim()
+    return {
+      phase: 'connecting',
+      label: t(`正在连接 ${name}`, `Starting ${name}`),
+      activeTool: activeTools.at(-1),
+      activeToolCount: activeTools.length,
+      totalToolCount: tools.length,
+      hasStreamingMessage,
+      hasReasoning,
+      needsHeaderIndicator: !hasStreamingMessage,
     }
   }
 
@@ -278,6 +354,7 @@ export function deriveTurnActivity({
       activeToolCount: activeTools.length,
       totalToolCount: tools.length,
       hasStreamingMessage,
+      hasReasoning,
       needsHeaderIndicator: false,
     }
   }
@@ -286,17 +363,22 @@ export function deriveTurnActivity({
     return {
       phase: 'writing',
       label: t('正在回复', 'Writing'),
+      detail: statusNote?.trim() || undefined,
       activeToolCount: 0,
       totalToolCount: tools.length,
       hasStreamingMessage,
+      hasReasoning,
       needsHeaderIndicator: false,
     }
   }
 
-  const label =
-    streamingMsg && tools.length > 0
-      ? t('正在整理回复', 'Composing reply')
-      : t('正在思考', 'Thinking')
+  const label = statusNote?.trim()
+    ? statusNote.trim()
+    : hasReasoning
+      ? t('正在思考', 'Thinking')
+      : streamingMsg && tools.length > 0
+        ? t('正在整理回复', 'Composing reply')
+        : t('正在思考', 'Thinking')
 
   return {
     phase: 'thinking',
@@ -304,8 +386,74 @@ export function deriveTurnActivity({
     activeToolCount: 0,
     totalToolCount: tools.length,
     hasStreamingMessage,
+    hasReasoning,
     needsHeaderIndicator: !hasStreamingMessage,
   }
+}
+
+/**
+ * Extracts the freshest trailing lines of a live reasoning stream so a
+ * fixed-height 3-line ThinkingPill always tracks the model's latest thought.
+ */
+export function reasoningTail(text: string, maxLines = 3): string {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (!lines.length) return ''
+  return lines.slice(-Math.max(1, maxLines)).join('\n')
+}
+
+/**
+ * Extracts a concise single-line summary for a folded Thought Process pill.
+ */
+export function reasoningSummary(text: string, t: Translate): string {
+  const first = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s#>*\-•\d.]+/, '').trim())
+    .find(Boolean)
+  if (!first) return t('思考过程', 'Thought process')
+  const chars = Array.from(first)
+  return chars.length > 36 ? chars.slice(0, 35).join('') + '…' : chars.join('')
+}
+
+/**
+ * Prevents raw unfinished inline Markdown delimiters (`**`, `` ` ``, `[text](https://...`)
+ * from flashing on the trailing line while tokens are still streaming.
+ */
+export function sanitizeStreamingInlineMarkdown(text: string): string {
+  if (!text) return text
+  const nl = text.lastIndexOf('\n')
+  const head = nl >= 0 ? text.slice(0, nl + 1) : ''
+  let tail = nl >= 0 ? text.slice(nl + 1) : text
+
+  // 1. Unfinished markdown link at tail: `[label](https://...` -> `label`
+  tail = tail.replace(/\[([^\]\n]{1,240})\]\(https?:\/\/[^\s()]*$/i, '$1')
+  // Strip bare trailing `[label](` before URL starts
+  tail = tail.replace(/\[([^\]\n]{1,240})\]\($/i, '$1')
+
+  // 2. Unclosed inline code backtick on tail line
+  const backticks = (tail.match(/`/g) ?? []).length
+  if (backticks % 2 === 1) {
+    if (tail.endsWith('`')) tail = tail.slice(0, -1)
+    else tail = tail + '`'
+  }
+
+  // 3. Unclosed bold `**` on tail line
+  const boldMarkers = (tail.match(/\*\*/g) ?? []).length
+  if (boldMarkers % 2 === 1) {
+    if (tail.endsWith('**')) tail = tail.slice(0, -2)
+    else if (tail.endsWith('*')) tail = tail.slice(0, -1) + '**'
+    else tail = tail + '**'
+  } else if (tail.endsWith('*') && !tail.endsWith('**')) {
+    // Trailing single `*` right before second `*` arrives for `**`
+    const before = tail.slice(0, -1)
+    if (!before.trim() || /\s$/.test(before)) {
+      tail = before
+    }
+  }
+
+  return head + tail
 }
 
 export interface AutoHistoryParams {
