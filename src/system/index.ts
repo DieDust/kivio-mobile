@@ -6,6 +6,7 @@ import { transport, resolvePush } from '../../modules/kivio-transport'
 import type { State } from '../core/types'
 import type { Target } from '../ui/flow'
 import { stage } from '../stage'
+import { buildActivitySnapshot, runningChatPhaseSignature } from './activityModel'
 
 type Status = 'available' | 'denied' | 'granted' | 'unsupported'
 const native = requireNativeModule<{
@@ -16,7 +17,7 @@ const native = requireNativeModule<{
   cancelDictation(): Promise<void>
   enable(on: boolean): Promise<void>
   notificationState(): Promise<Status>
-  publish(label: string, time: string, route: string, active: boolean): Promise<void>
+  publish(label: string, time: string, route: string, active: boolean, payloadJson?: string): Promise<void>
 }>('KivioSystem')
 export function haptic(kind: 'select' | 'confirm') {
   if (AppState.currentState === 'active') void native.haptic?.(kind === 'confirm').catch(() => {})
@@ -85,10 +86,13 @@ export function activityPublisher() {
   let current = '',
     chain = Promise.resolve()
   let previous: State['hosts'] | undefined
+  let previousPhaseSig = ''
   return (state: State, force = false) => {
     if (stage < 3 || !state.ready) return
+    const phaseSig = state.hosts.map(runningChatPhaseSignature).join('|')
     if (
       !force &&
+      phaseSig === previousPhaseSig &&
       previous?.length === state.hosts.length &&
       state.hosts.every((h, i) => {
         const last = previous?.[i]
@@ -105,64 +109,27 @@ export function activityPublisher() {
     )
       return
     previous = state.hosts
-    const hosts = state.hosts.filter((h) => !['login', 'revoked', 'approval', 'mismatch'].includes(h.status))
-    const pending = hosts.flatMap((h) =>
-      h.pending.map((p) => ({
-        hostId: h.key,
-        conversationId: p.conversationId,
-        interactionId: p.interactionId,
-        runId: p.runId,
-      })),
-    )
-    const tasks = hosts.flatMap((h) =>
-      h.tasks
-        .filter((x) => x.status === 'running' || x.status === 'queued')
-        .map((x) => ({ hostId: h.key, taskId: x.id, runId: x.runId, automation: x.kind === 'automation' })),
-    )
-    const working = hosts.flatMap((h) =>
-      h.threads
-        .filter(
-          (x) => !x.archived && x.status === 'running' && !h.pending.some((p) => p.conversationId === x.id),
-        )
-        .map((x) => ({ hostId: h.key, conversationId: x.id })),
-    )
-    const target: Target | undefined = pending[0] ?? tasks[0] ?? working[0]
-    if (!target && hosts.some((h) => h.status === 'connecting' || (h.status === 'online' && !h.inboxReady)))
-      return
-    const count = working.length
+    previousPhaseSig = phaseSig
     const zh = chinese ?? getLocales()[0]?.languageCode === 'zh'
-    const when = hosts.find((h) => h.key === target?.hostId) ?? hosts[0]
-    const offline = when && when.status !== 'online'
-    const time = when?.lastSync
-      ? new Date(when.lastSync).toLocaleString(undefined, {
-          month: 'numeric',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      : ''
-    const label = pending.length
-      ? (zh ? '待回答 ' : 'Needs you · ') + pending.length
-      : tasks.length
-        ? (zh ? '工作中 ' : 'Working · ') + tasks.length
-        : count
-          ? (zh ? '工作中 ' : 'Working · ') + count
-          : zh
-            ? '打开 Kivio'
-            : 'Open Kivio'
     const background = AppState.currentState !== 'active'
-    const stamp =
-      (time && background ? (zh ? '同步于 ' : 'Synced ') : offline ? (zh ? '离线 · ' : 'Offline · ') : '') +
-      time
-    const key = JSON.stringify([target, label, stamp])
+    const snap = buildActivitySnapshot(state.hosts, zh, background)
+    if (!snap) return
+    const payloadJson = JSON.stringify(snap.payload)
+    const key = JSON.stringify([snap.target, snap.label, snap.stamp, payloadJson])
     if (key === current && !force) return
     current = key
     chain = chain
       .then(async () => {
         if (key !== current) return
-        if (target) await transport.write(routeKey, JSON.stringify(target))
+        if (snap.target) await transport.write(routeKey, JSON.stringify(snap.target))
         else await transport.removeFile(routeKey)
-        await native.publish(label, stamp, target ? await routeId(target) : '', !!target)
+        await native.publish(
+          snap.label,
+          snap.stamp,
+          snap.target ? await routeId(snap.target) : '',
+          snap.active,
+          payloadJson,
+        )
       })
       .catch(() => {
         current = ''

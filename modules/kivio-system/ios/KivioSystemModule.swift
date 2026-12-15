@@ -62,8 +62,22 @@ public final class KivioSystemModule: Module {
     AsyncFunction("notificationState") { () async -> String in
       await self.work.state()
     }
-    AsyncFunction("publish") { (label: String, time: String, route: String, active: Bool) async in
-      let item = KivioActivity.ContentState(summary: label, time: time, route: route, active: active)
+    AsyncFunction("publish") { (label: String, time: String, route: String, active: Bool, payloadJson: String?) async in
+      let decoded: KivioActivity.Payload? = payloadJson
+        .flatMap { $0.data(using: .utf8) }
+        .flatMap { try? JSONDecoder().decode(KivioActivity.Payload.self, from: $0) }
+      let item = KivioActivity.ContentState(
+        summary: decoded?.summary ?? label,
+        attention: decoded?.attention ?? "",
+        compactLabel: decoded?.compactLabel ?? "",
+        staleLabel: decoded?.staleLabel ?? "Out of date",
+        time: time,
+        route: route,
+        active: active,
+        activeCount: decoded?.activeCount ?? (active ? 1 : 0),
+        startedAt: decoded?.startedAt,
+        rows: Array((decoded?.rows ?? []).prefix(5))
+      )
       guard item.url != nil else { return }
       await self.work.update(item)
     }

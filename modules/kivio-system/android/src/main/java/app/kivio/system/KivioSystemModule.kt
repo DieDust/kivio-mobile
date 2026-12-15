@@ -100,7 +100,7 @@ class KivioSystemModule : Module() {
       store(context).edit().putBoolean("requested",true).putBoolean("enabled",enabled).apply()
       KivioWidget.update(context)
     }
-    AsyncFunction("publish") { summary:String, time:String, route:String, active:Boolean ->
+    AsyncFunction("publish") { summary:String, time:String, route:String, active:Boolean, _:String? ->
       require(route.isEmpty() || route.matches(Regex("[a-f0-9]{64}")))
       store(context).edit().putString("summary",summary).putString("time",time)
         .putString("route",route).putBoolean("active",active).apply()
