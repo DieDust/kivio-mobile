@@ -1,5 +1,18 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Animated, Easing, FlatList, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Easing,
+  FlatList,
+  Modal,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import Svg, { Circle } from 'react-native-svg'
 import {
   ArrowLeftRight,
@@ -11,6 +24,7 @@ import {
   CloudOff,
   Info,
   Laptop,
+  LayoutTemplate,
   ListChecks,
   MessageCircle,
   Plug,
@@ -20,12 +34,15 @@ import {
   Send,
   Users,
   Workflow,
+  X,
 } from 'lucide-react-native'
 import { cleanPreviewText, needsDeviceName } from './catalog'
 import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
-import { mobile, type Bot, type BotItem, type Host } from '../core'
+import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
+import { observeEscape } from '../system'
+import { HtmlCardWebView } from './richMedia'
 import { BotGlyph } from './glyphs'
 import { stage } from '../stage'
 import { FocusablePressable as Pressable } from './gestures'
@@ -862,6 +879,12 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
     [h.key, id, bot?.needsYouCount],
     !!bot && online && focused && stage >= 2,
   )
+  const pages = useLoad(
+    () => (mobile.botPages ? mobile.botPages(h.key, id).catch(() => []) : Promise.resolve([])),
+    [h.key, id],
+    !!bot && online && focused && stage >= 2,
+  )
+  const [activePage, setActivePage] = useState<BotPage | null>(null)
   const [showPeers, peers] = useState(false)
   const [manage, setManage] = useState<'memory' | 'connectors'>()
   const allowed = !!bot && keepMemoryOpen(h)
@@ -911,6 +934,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
               run(async () => {
                 await mobile.refresh()
                 items.reload()
+                pages.reload()
                 jobs.reload()
               })
             }
@@ -1024,6 +1048,27 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                   <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
                     {online ? t('暂无事项', 'No items') : t('请连接电脑查看', 'Reconnect to view items')}
                   </Txt>
+                )}
+                {!!pages.data?.length && (
+                  <>
+                    <Section title={t('交互页面', 'Pages')} count={pages.data.length} />
+                    {pages.data.map((p) => (
+                      <Row
+                        key={p.id}
+                        icon={LayoutTemplate}
+                        title={p.title}
+                        subtitle={join(
+                          `/${p.slug}`,
+                          p.revision > 1 && `v${p.revision}`,
+                          p.updatedAt ? stamp(p.updatedAt) : undefined,
+                        )}
+                        onPress={() => {
+                          feedback('select')
+                          setActivePage(p)
+                        }}
+                      />
+                    ))}
+                  </>
                 )}
                 <Section title={t('协作', 'Collaboration')} />
                 {h.full && stage >= 3 && h.capabilities.botGroups !== true && (
@@ -1140,7 +1185,154 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       {manage === 'connectors' && h.full && online && (
         <Channels host={h} bot={bot} close={() => setManage(undefined)} />
       )}
+      {activePage && (
+        <BotPageViewerModal
+          host={h}
+          bot={bot}
+          page={activePage}
+          onClose={() => setActivePage(null)}
+        />
+      )}
     </>
+  )
+}
+
+function BotPageViewerModal({
+  host: h,
+  bot,
+  page,
+  onClose,
+}: {
+  host: Host
+  bot: Bot
+  page: BotPage
+  onClose: () => void
+}) {
+  const { c, t, feedback, notice } = useKit()
+  const flow = useFlow()
+  const [attempt, setAttempt] = useState(0)
+  const [html, setHtml] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => observeEscape(onClose), [onClose])
+
+  useEffect(() => {
+    if (!mobile.readBotPageHtml || h.status !== 'online') {
+      setLoading(false)
+      setFailed(true)
+      return
+    }
+    let active = true
+    setLoading(true)
+    setFailed(false)
+    mobile
+      .readBotPageHtml(h.key, bot.id, page.id)
+      .then((content) => {
+        if (active) setHtml(content)
+      })
+      .catch(() => {
+        if (active) setFailed(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [h.key, h.status, bot.id, page.id, attempt])
+
+  const handleSendPrompt = (prompt: string) => {
+    const clean = prompt.trim()
+    if (!clean) return
+    const targetCid = page.sourceConversationId || bot.homeConversationId
+    onClose()
+    if (!targetCid) {
+      notice(t('请先打开 Bot 主对话再发送', 'Open the Bot chat first'))
+      return
+    }
+    if (h.status === 'online' && h.writable) {
+      feedback('confirm')
+      flow.open({ name: 'chat', hostId: h.key, conversationId: targetCid })
+      void mobile.send(h.key, targetCid, clean).catch(() => {
+        void mobile.draft(h.key, targetCid, clean).catch(() => {})
+      })
+      return
+    }
+    feedback('select')
+    void mobile.draft(h.key, targetCid, clean).catch(() => {})
+    flow.open({ name: 'chat', hostId: h.key, conversationId: targetCid })
+    notice(t('已填入输入框', 'Added to input'))
+  }
+
+  return (
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      onRequestClose={onClose}
+    >
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+        <View
+          style={[
+            styles.row,
+            {
+              paddingStart: 18,
+              paddingEnd: 8,
+              minHeight: 52,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              gap: 4,
+            },
+          ]}
+        >
+          <View style={{ flex: 1, gap: 1 }}>
+            <Txt kind="title" numberOfLines={1} style={{ fontSize: 16 }}>
+              {page.title}
+            </Txt>
+            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5 }}>
+              {join(bot.name, `/${page.slug}`, page.revision > 1 && `v${page.revision}`)}
+            </Txt>
+          </View>
+          <IconButton
+            icon={RefreshCw}
+            size={17}
+            color={c.muted}
+            label={t('重新加载', 'Reload')}
+            onPress={() => setAttempt((n) => n + 1)}
+          />
+          <IconButton icon={X} label={t('关闭', 'Close')} onPress={onClose} />
+        </View>
+        {html ? (
+          <HtmlCardWebView
+            html={html}
+            title={page.title}
+            initialHeight={page.height}
+            inline={false}
+            onSendPrompt={handleSendPrompt}
+          />
+        ) : loading ? (
+          <View style={[styles.centered, { flex: 1, gap: 10 }]}>
+            <ActivityIndicator size="small" color={c.accent} />
+            <Txt kind="meta">{t('正在加载 Bot 页面…', 'Loading Bot page…')}</Txt>
+          </View>
+        ) : (
+          <View style={[styles.centered, { flex: 1, padding: 24, gap: 12 }]}>
+            <Txt kind="meta" style={{ textAlign: 'center', color: c.muted }}>
+              {failed
+                ? t('暂未能读取此页面，请确认电脑在线并已更新。', 'Could not load this page. Make sure your computer is online and up to date.')
+                : t('页面暂无内容', 'Empty page')}
+            </Txt>
+            <Button
+              variant="secondary"
+              icon={RefreshCw}
+              label={t('重试', 'Retry')}
+              onPress={() => setAttempt((n) => n + 1)}
+            />
+          </View>
+        )}
+      </SafeAreaView>
+    </Modal>
   )
 }
 

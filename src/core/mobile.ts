@@ -698,5 +698,92 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (cmd.startsWith('dock_terminal_') || cmd === 'dock_project_preview') check(stage >= 3, 'DENIED')
       return s.development(cmd, args, terminal.has(cmd), transient.has(cmd))
     },
+    async readAttachment(key, args) {
+      const body = object(
+        await session(key).request()('chat_read_attachment', {
+          conversationId: args.conversationId ?? null,
+          path: args.path,
+          ...(args.thumbnail ? { thumbnail: true } : {}),
+          ...(args.workspaceRelative ? { workspaceRelative: true } : {}),
+        }),
+      )
+      check(body.success === true && typeof body.data === 'string')
+      return { data: body.data, ...(str(body.path) ? { path: str(body.path) } : {}) }
+    },
+    async botPages(key, botId) {
+      const raw = await session(key).request()('bots_list_pages', { botId })
+      return rows(raw).flatMap((r) => {
+        const pageId = str(r.id)
+        const slug = str(r.slug)
+        if (!pageId || !slug) return []
+        return [
+          {
+            id: pageId,
+            botId: str(r.botId ?? r.bot_id) ?? botId,
+            slug,
+            title: str(r.title)?.trim() || slug,
+            height:
+              typeof r.height === 'number' && Number.isFinite(r.height)
+                ? Math.min(2000, Math.max(120, Math.round(r.height)))
+                : 420,
+            revision: typeof r.revision === 'number' ? Math.round(r.revision) : 1,
+            sourceConversationId: str(r.sourceConversationId ?? r.source_conversation_id),
+            updatedAt: typeof (r.updatedAt ?? r.updated_at) === 'number' ? time(r.updatedAt ?? r.updated_at) : 0,
+          },
+        ]
+      })
+    },
+    async readBotPageHtml(key, botId, pageId) {
+      const s = session(key)
+      id(botId)
+      id(pageId)
+      const rpc = s.request()
+      const preview = object(await rpc('bots_open_page_preview', { botId, pageId }))
+      const previewId = str(preview.id)
+      check(previewId && previewId.length > 0)
+      try {
+        const signed = object(
+          await rpc('remote_sign_asset_url', { path: `preview:${previewId}`, download: false }),
+        )
+        const rel = str(signed.relativeUrl ?? signed.relative_url)
+        check(rel && rel.startsWith('/api/v1/preview/signed/'))
+        const target = s.state.base.replace(/\/+$/, '') + rel
+        const resp = await fetch(target)
+        check(resp.ok, 'NETWORK')
+        return await resp.text()
+      } finally {
+        void rpc('release_html_preview', { id: previewId }).catch(ignored)
+      }
+    },
+    async setRuntime(key, cid, input) {
+      const s = session(key)
+      id(cid)
+      return s.exclusive('runtime:' + cid, async () => {
+        const remote = input.agentId !== 'builtin' && input.agentId !== 'chat'
+        const kind = remote ? 'external' : input.agentId
+        const agentRuntime = remote
+          ? {
+              kind,
+              externalAgentId: id(input.agentId),
+              ...(input.model ? { externalModel: input.model } : {}),
+              ...(input.reasoning ? { externalReasoning: input.reasoning } : {}),
+            }
+          : { kind }
+        await s.write({
+          command: 'chat_set_agent_runtime',
+          args: { conversationId: cid, agentRuntime },
+          conversationId: cid,
+        })
+        if (!remote && (input.model || input.providerId)) {
+          await s.request(true)('chat_update_conversation', {
+            conversationId: cid,
+            ...(input.model ? { model: input.model } : {}),
+            ...(input.providerId ? { providerId: input.providerId } : {}),
+          })
+        }
+        await s.open(cid)
+        void s.resync()
+      })
+    },
   }
 }

@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createReader, fileLink, relativePathInRoot, tableRows, webLink } from './markdown'
+import { createReader, fileLink, imageLink, relativePathInRoot, tableRows, webLink } from './markdown'
 import { cleanPreviewText } from './catalog'
+import { formatCodeLanguage, highlightCode } from './codeHighlight'
+import { buildThemedHtml, decodeDataUrlText, formatTokenCount, isImageName } from './richMediaUtils'
+import { light, night } from './palette'
 
 const fence = '\x60'.repeat(3)
 test('every streamed prefix produces the same text blocks as a cold parse, including partial fence and emoji', () => {
@@ -123,4 +126,82 @@ test('cleanPreviewText strips both complete and truncated file:// markdown links
     cleanPreviewText('更新 [INDEX.md](file:///Users/zmair/INDEX.md) 与 **摘要**'),
     '更新 INDEX.md 与 摘要',
   )
+})
+
+test('horizontal rules parse identically across streamed prefixes and cold reads', () => {
+  const input = ['上一段', '', '---', '', '***', '', '下一段'].join('\n')
+  const stream = createReader()
+  for (let i = 0; i <= input.length; i++) {
+    const prefix = input.slice(0, i)
+    assert.deepEqual(stream(prefix), createReader()(prefix))
+  }
+  assert.deepEqual(
+    stream(input).map((b) => b.kind),
+    ['text', 'hr', 'hr', 'text'],
+  )
+})
+
+test('imageLink classifies HTTPS, data URLs, and host image paths while rejecting unsafe schemes', () => {
+  assert.deepEqual(imageLink('![Diagram](https://cdn.example.com/a.png)'), {
+    alt: 'Diagram',
+    src: 'https://cdn.example.com/a.png',
+    kind: 'web',
+  })
+  assert.equal(imageLink('![Inline](data:image/png;base64,iVBORw0KGgo=)')?.kind, 'data')
+  assert.deepEqual(imageLink('![Chart](file:///Users/zmair/charts/demo%201.png)'), {
+    alt: 'Chart',
+    src: 'file:///Users/zmair/charts/demo%201.png',
+    kind: 'host',
+    path: '/Users/zmair/charts/demo 1.png',
+  })
+  assert.deepEqual(imageLink('![Shot](sandbox:/out/shot.webp)'), {
+    alt: 'Shot',
+    src: 'sandbox:/out/shot.webp',
+    kind: 'host',
+    path: '/out/shot.webp',
+  })
+  assert.equal(imageLink('![Bad](http://insecure.example/a.png)'), undefined)
+  assert.equal(imageLink('![XSS](javascript:alert(1))'), undefined)
+  assert.equal(imageLink('![Svg](data:text/html;base64,PHNjcmlwdD4=)'), undefined)
+})
+
+test('highlightCode tokenizes keywords, comments, strings, numbers and respects size cap', () => {
+  assert.equal(formatCodeLanguage('tsx'), 'TSX')
+  assert.equal(formatCodeLanguage(''), 'code')
+  const tokens = highlightCode('const x = 42 // note\nreturn "ok"', 'ts')
+  assert.equal(tokens.map((t) => t.text).join(''), 'const x = 42 // note\nreturn "ok"')
+  assert.ok(tokens.some((t) => t.kind === 'keyword' && t.text === 'const'))
+  assert.ok(tokens.some((t) => t.kind === 'number' && t.text === '42'))
+  assert.ok(tokens.some((t) => t.kind === 'comment' && t.text.includes('// note')))
+  assert.ok(tokens.some((t) => t.kind === 'string' && t.text === '"ok"'))
+
+  const huge = 'a'.repeat(20_000)
+  const fallback = highlightCode(huge, 'ts')
+  assert.deepEqual(fallback, [{ kind: 'plain', text: huge }])
+})
+
+test('richMediaUtils decodes UTF-8 base64 HTML, injects Kivio theme bridge, and formats token counts', () => {
+  const html = '<div>你好 Kivio ✨</div>'
+  const b64 = Buffer.from(html, 'utf8').toString('base64')
+  assert.equal(decodeDataUrlText(`data:text/html;charset=utf-8;base64,${b64}`), html)
+  assert.equal(decodeDataUrlText('data:text/html,%3Cp%3Ehi%3C%2Fp%3E'), '<p>hi</p>')
+
+  const themed = buildThemedHtml('<div>Hello</div>', light, false, true)
+  assert.ok(themed.includes('kivio-mobile-theme'))
+  assert.ok(themed.includes('window.sendPrompt='))
+  assert.ok(themed.includes(`--accent:${light.accent}`))
+
+  const fullDoc = buildThemedHtml('<!doctype html><html><head><title>X</title></head><body>Hi</body></html>', night, true, false)
+  assert.ok(fullDoc.includes('color-scheme:dark'))
+  assert.ok(fullDoc.includes('<title>X</title>'))
+
+  assert.equal(isImageName('shot.PNG'), true)
+  assert.equal(isImageName('blob', 'image/webp'), true)
+  assert.equal(isImageName('notes.md', 'text/markdown'), false)
+
+  assert.equal(formatTokenCount(0), '0')
+  assert.equal(formatTokenCount(850), '850')
+  assert.equal(formatTokenCount(12_400), '12.4K')
+  assert.equal(formatTokenCount(125_000), '125K')
+  assert.equal(formatTokenCount(1_500_000), '1.5M')
 })

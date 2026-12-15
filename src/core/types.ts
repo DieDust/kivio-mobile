@@ -153,6 +153,71 @@ export interface RetryStatus {
   retryAtMs: number
   reason: string
 }
+export interface HtmlRenderRef {
+  attachmentId: string
+  title: string
+  height: number
+}
+export interface Artifact {
+  id?: string
+  name: string
+  mimeType: string
+  dataUrl?: string
+  sizeBytes?: number
+  path?: string
+}
+export interface TodoItem {
+  id: string
+  content: string
+  description?: string
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
+}
+export interface PlanState {
+  mode: 'act' | 'plan'
+  status: 'empty' | 'draft' | 'approved'
+  plan?: string
+  title?: string
+  path?: string
+  updatedAt: number
+}
+export interface GoalCriterion {
+  id: string
+  text: string
+  verified: boolean
+  evidence?: string
+}
+export interface GoalState {
+  id: string
+  objective: string
+  status: string
+  criteria: GoalCriterion[]
+  progressSummary?: string
+  statusReason?: string
+  updatedAt: number
+}
+export interface ContextUsage {
+  usedTokens: number
+  contextWindowTokens?: number
+  cacheReadTokens?: number
+}
+export interface CompactionMarker {
+  id: string
+  afterMessageId?: string
+  beforeTokens: number
+  afterTokens: number
+  summary?: string
+  createdAt: number
+}
+export interface BotPage {
+  id: string
+  botId: string
+  slug: string
+  title: string
+  height: number
+  revision: number
+  sourceConversationId?: string
+  updatedAt: number
+}
 export interface Chat {
   id: string
   title: string
@@ -160,7 +225,9 @@ export interface Chat {
   hasMore: boolean
   runId?: string
   agent?: string
+  agentId?: string
   model?: string
+  reasoningEffort?: string
   cwd?: string
   warning?: string
   botId?: string
@@ -175,6 +242,11 @@ export interface Chat {
   retryStatus?: RetryStatus
   compacting?: boolean
   cliConnectingAgent?: string
+  todos?: TodoItem[]
+  plan?: PlanState
+  goal?: GoalState
+  contextUsage?: ContextUsage
+  compactions?: CompactionMarker[]
 }
 export interface Message {
   id: string
@@ -182,8 +254,18 @@ export interface Message {
   content: string
   reasoning?: string
   createdAt: number
-  tools?: { id: string; name: string; status: string; output?: string; error?: string; arguments?: string }[]
-  attachments?: { name: string; path?: string }[]
+  tools?: {
+    id: string
+    name: string
+    status: string
+    output?: string
+    error?: string
+    arguments?: string
+    artifacts?: Artifact[]
+    htmlRender?: HtmlRenderRef
+  }[]
+  attachments?: { name: string; path?: string; mimeType?: string }[]
+  artifacts?: Artifact[]
   diffId?: string
   streaming?: boolean
   error?: string
@@ -410,4 +492,15 @@ export interface Mobile {
     cmd: `dock_${string}` | 'chat_get_turn_diff',
     args: Record<string, unknown>,
   ): Promise<unknown>
+  readAttachment?(
+    key: string,
+    args: { conversationId?: string; path: string; thumbnail?: boolean; workspaceRelative?: boolean },
+  ): Promise<{ data: string; path?: string }>
+  botPages?(key: string, botId: string): Promise<BotPage[]>
+  readBotPageHtml?(key: string, botId: string, pageId: string): Promise<string>
+  setRuntime?(
+    key: string,
+    conversationId: string,
+    input: { agentId: string; model?: string; providerId?: string; reasoning?: string },
+  ): Promise<void>
 }

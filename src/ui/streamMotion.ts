@@ -442,6 +442,13 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
     else tail = tail + '`'
   }
 
+  // 2b. Unclosed strikethrough `~~` on tail line
+  const tildes = (tail.match(/~~/g) ?? []).length
+  if (tildes % 2 === 1) {
+    if (tail.endsWith('~~')) tail = tail.slice(0, -2)
+    else tail = tail + '~~'
+  }
+
   // 3. Unclosed bold `**` on tail line
   const boldMarkers = (tail.match(/\*\*/g) ?? []).length
   if (boldMarkers % 2 === 1) {

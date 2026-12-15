@@ -1,0 +1,646 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Linking,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
+import { WebView, type WebViewMessageEvent } from 'react-native-webview'
+import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X } from 'lucide-react-native'
+import { mobile, type Artifact, type HtmlRenderRef } from '../core'
+import { observeEscape } from '../system'
+import { FocusablePressable as Pressable } from './gestures'
+import { Button, IconButton, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
+import type { FileLink } from './markdown'
+import { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
+export { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
+
+// Small in-memory LRU cache so scrolling FlatList never refetches attachments or HTML cards.
+const mediaCache = new Map<string, string>()
+const MAX_MEDIA_CACHE = 48
+function readMediaCache(key: string): string | undefined {
+  const hit = mediaCache.get(key)
+  if (hit !== undefined) {
+    mediaCache.delete(key)
+    mediaCache.set(key, hit)
+  }
+  return hit
+}
+function writeMediaCache(key: string, value: string) {
+  mediaCache.delete(key)
+  mediaCache.set(key, value)
+  if (mediaCache.size > MAX_MEDIA_CACHE) {
+    const oldest = mediaCache.keys().next().value
+    if (oldest !== undefined) mediaCache.delete(oldest)
+  }
+}
+
+export function ImageLightBox({
+  uri,
+  title,
+  onClose,
+}: {
+  uri: string
+  title?: string
+  onClose: () => void
+}) {
+  const { t } = useKit()
+  const { width, height } = useWindowDimensions()
+  useEffect(() => observeEscape(onClose), [onClose])
+  return (
+    <Modal
+      visible
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={{ flex: 1, backgroundColor: 'rgba(10, 10, 14, 0.94)' }}>
+        <SafeAreaView style={{ flex: 1 }}>
+          <View
+            style={[
+              styles.row,
+              {
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+                justifyContent: 'space-between',
+              },
+            ]}
+          >
+            <Txt
+              kind="label"
+              numberOfLines={1}
+              style={{ flex: 1, color: '#f5f5f7', fontSize: 14.5 }}
+            >
+              {title || t('图片预览', 'Image preview')}
+            </Txt>
+            <IconButton icon={X} color="#f5f5f7" label={t('关闭', 'Close')} onPress={onClose} />
+          </View>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 12,
+            }}
+            maximumZoomScale={4}
+            minimumZoomScale={1}
+            bouncesZoom
+            showsHorizontalScrollIndicator={false}
+            showsVerticalScrollIndicator={false}
+            centerContent
+          >
+            <Image
+              source={{ uri }}
+              resizeMode="contain"
+              style={{
+                width: Math.max(200, width - 24),
+                height: Math.max(240, height - 140),
+              }}
+            />
+          </ScrollView>
+        </SafeAreaView>
+      </View>
+    </Modal>
+  )
+}
+
+const HTML_CARD_BASE_URL = 'https://html-render.invalid/'
+
+export function HtmlCardWebView({
+  html,
+  title,
+  initialHeight = 320,
+  inline = true,
+  onSendPrompt,
+}: {
+  html: string
+  title: string
+  initialHeight?: number
+  inline?: boolean
+  onSendPrompt?: (prompt: string) => void
+}) {
+  const { c, dark, t, notice } = useKit()
+  const webRef = useRef<WebView<object>>(null)
+  const [measured, setMeasured] = useState(Math.min(inline ? 640 : 1200, Math.max(110, initialHeight)))
+  const doc = useMemo(() => buildThemedHtml(html, c, dark, inline), [html, c, dark, inline])
+
+  const handleMessage = useCallback(
+    (event: WebViewMessageEvent) => {
+      try {
+        const msg = JSON.parse(event.nativeEvent.data) as Record<string, unknown>
+        if (msg.type === 'kivio_height' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
+          const clamped = Math.min(inline ? 680 : 1600, Math.max(88, Math.ceil(msg.height) + 8))
+          setMeasured(clamped)
+        } else if (msg.type === 'kivio_send_prompt' && typeof msg.text === 'string' && msg.text.trim()) {
+          if (onSendPrompt) {
+            onSendPrompt(msg.text.trim())
+          } else {
+            notice(t('此页面暂不可直接发送消息', 'Sending from this view is unavailable'))
+          }
+        } else if (msg.type === 'kivio_open_url' && typeof msg.url === 'string' && /^https:\/\//i.test(msg.url)) {
+          Alert.alert(t('在浏览器打开？', 'Open in browser?'), msg.url, [
+            { text: t('取消', 'Cancel'), style: 'cancel' },
+            {
+              text: t('打开', 'Open'),
+              onPress: () => Linking.openURL(msg.url as string).catch(() => notice(t('无法打开链接', 'Cannot open link'))),
+            },
+          ])
+        }
+      } catch {
+        // Ignore non-JSON postMessage payloads from page scripts.
+      }
+    },
+    [inline, onSendPrompt, notice, t],
+  )
+
+  return (
+    <View style={inline ? { height: measured, width: '100%' } : { flex: 1, minHeight: 360 }}>
+      <WebView<object>
+        ref={webRef}
+        source={{ html: doc, baseUrl: HTML_CARD_BASE_URL }}
+        accessibilityLabel={title}
+        originWhitelist={['*']}
+        incognito
+        javaScriptEnabled
+        domStorageEnabled={false}
+        allowFileAccess={false}
+        setSupportMultipleWindows={false}
+        setBuiltInZoomControls={false}
+        mixedContentMode="never"
+        allowsInlineMediaPlayback
+        scrollEnabled={!inline || measured >= 680}
+        nestedScrollEnabled={inline && measured >= 680}
+        bounces={!inline}
+        overScrollMode={inline ? 'never' : 'always'}
+        showsHorizontalScrollIndicator={false}
+        style={{ flex: 1, backgroundColor: 'transparent' }}
+        onContentProcessDidTerminate={() => webRef.current?.reload()}
+        onRenderProcessGone={() => webRef.current?.reload()}
+        onMessage={handleMessage}
+        onShouldStartLoadWithRequest={(req) => {
+          if (req.url === 'about:blank' || req.url === HTML_CARD_BASE_URL || req.url.startsWith('data:')) return true
+          if (/^https:\/\//i.test(req.url)) {
+            Alert.alert(t('在浏览器打开？', 'Open in browser?'), req.url, [
+              { text: t('取消', 'Cancel'), style: 'cancel' },
+              {
+                text: t('打开', 'Open'),
+                onPress: () => Linking.openURL(req.url).catch(() => notice(t('无法打开链接', 'Cannot open link'))),
+              },
+            ])
+          }
+          return false
+        }}
+      />
+    </View>
+  )
+}
+
+export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
+  hostId,
+  conversationId,
+  reference,
+  online,
+  onSendPrompt,
+}: {
+  hostId: string
+  conversationId: string
+  reference: HtmlRenderRef
+  online: boolean
+  onSendPrompt?: (prompt: string) => void
+}) {
+  const { c, t } = useKit()
+  const cacheKey = `html:${hostId}:${conversationId}:${reference.attachmentId}`
+  const [html, setHtml] = useState<string | undefined>(() => readMediaCache(cacheKey))
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const cached = readMediaCache(cacheKey)
+    if (cached) {
+      setHtml(cached)
+      return
+    }
+    if (!online || !mobile.readAttachment) return
+    let active = true
+    setLoading(true)
+    setError(false)
+    mobile
+      .readAttachment(hostId, { conversationId, path: `${reference.attachmentId}.html` })
+      .then((res) => {
+        if (!active) return
+        const decoded = decodeDataUrlText(res.data)
+        if (!decoded) {
+          setError(true)
+          return
+        }
+        writeMediaCache(cacheKey, decoded)
+        setHtml(decoded)
+      })
+      .catch(() => {
+        if (active) setError(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [cacheKey, hostId, conversationId, reference.attachmentId, online, attempt])
+
+  return (
+    <>
+      <SurfaceCard style={{ overflow: 'hidden', borderRadius: 16 }}>
+        <View
+          style={[
+            styles.row,
+            {
+              paddingStart: 12,
+              paddingEnd: 4,
+              minHeight: 38,
+              backgroundColor: c.surface,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              gap: 6,
+            },
+          ]}
+        >
+          <Sparkles size={14} strokeWidth={1.85} color={c.accent} />
+          <Txt kind="meta" numberOfLines={1} style={{ flex: 1, fontWeight: '600', color: c.text }}>
+            {reference.title}
+          </Txt>
+          {html && (
+            <IconButton
+              icon={Maximize2}
+              size={15}
+              color={c.muted}
+              label={t('全屏查看卡片', 'Expand card')}
+              onPress={() => setFullscreen(true)}
+            />
+          )}
+          {error && online && (
+            <IconButton
+              icon={RefreshCw}
+              size={15}
+              color={c.muted}
+              label={t('重试加载', 'Reload card')}
+              onPress={() => setAttempt((n) => n + 1)}
+            />
+          )}
+        </View>
+        {html ? (
+          <HtmlCardWebView
+            html={html}
+            title={reference.title}
+            initialHeight={reference.height}
+            inline
+            onSendPrompt={onSendPrompt}
+          />
+        ) : loading ? (
+          <View style={[styles.centered, { paddingVertical: 28, gap: 8 }]}>
+            <ActivityIndicator size="small" color={c.accent} />
+            <Txt kind="meta">{t('正在加载交互卡片…', 'Loading interactive card…')}</Txt>
+          </View>
+        ) : (
+          <View style={{ padding: 14, gap: 6 }}>
+            <Txt kind="meta" style={{ color: c.muted }}>
+              {online
+                ? t('暂未能加载此卡片，请重试或刷新对话。', 'Could not load this card. Try reloading.')
+                : t('电脑离线，恢复连接后显示交互卡片。', 'Computer offline. Reconnect to view interactive card.')}
+            </Txt>
+          </View>
+        )}
+      </SurfaceCard>
+      {fullscreen && html && (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+          onRequestClose={() => setFullscreen(false)}
+        >
+          <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+            <View
+              style={[
+                styles.row,
+                {
+                  paddingStart: 18,
+                  paddingEnd: 8,
+                  minHeight: 52,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                },
+              ]}
+            >
+              <Txt kind="title" numberOfLines={1} style={{ flex: 1, fontSize: 16 }}>
+                {reference.title}
+              </Txt>
+              <IconButton icon={X} label={t('关闭', 'Close')} onPress={() => setFullscreen(false)} />
+            </View>
+            <HtmlCardWebView
+              html={html}
+              title={reference.title}
+              initialHeight={reference.height}
+              inline={false}
+              onSendPrompt={(prompt) => {
+                setFullscreen(false)
+                onSendPrompt?.(prompt)
+              }}
+            />
+          </SafeAreaView>
+        </Modal>
+      )}
+    </>
+  )
+})
+
+export function CodePreviewSheet({
+  kind,
+  source,
+  onClose,
+}: {
+  kind: 'html' | 'svg'
+  source: string
+  onClose: () => void
+}) {
+  const { t } = useKit()
+  const html = useMemo(
+    () =>
+      kind === 'svg'
+        ? `<div style="display:flex;justify-content:center;align-items:center;min-height:160px;padding:8px">${source}</div>`
+        : source,
+    [kind, source],
+  )
+  return (
+    <Sheet title={kind === 'svg' ? t('SVG 预览', 'SVG preview') : t('HTML 预览', 'HTML preview')} close={onClose}>
+      <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
+        <HtmlCardWebView html={html} title={kind.toUpperCase()} initialHeight={360} inline />
+      </View>
+    </Sheet>
+  )
+}
+
+export const AttachmentImageTile = memo(function AttachmentImageTile({
+  hostId,
+  conversationId,
+  name,
+  path,
+  inlineUri,
+  online,
+  size = 136,
+  onFallbackPress,
+}: {
+  hostId: string
+  conversationId: string
+  name: string
+  path?: string
+  inlineUri?: string
+  online: boolean
+  size?: number
+  onFallbackPress?: () => void
+}) {
+  const { c, t, feedback } = useKit()
+  const thumbKey = path ? `thumb:${hostId}:${conversationId}:${path}` : ''
+  const [thumb, setThumb] = useState<string | undefined>(() => inlineUri || (thumbKey ? readMediaCache(thumbKey) : undefined))
+  const [failed, setFailed] = useState(false)
+  const [fullUri, setFullUri] = useState<string | null>(null)
+  const [opening, setOpening] = useState(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (inlineUri) {
+      setThumb(inlineUri)
+      setFailed(false)
+      return
+    }
+    if (!path || !online || !mobile.readAttachment) return
+    const cached = readMediaCache(thumbKey)
+    if (cached) {
+      setThumb(cached)
+      setFailed(false)
+      return
+    }
+    mobile
+      .readAttachment(hostId, {
+        conversationId,
+        path,
+        thumbnail: true,
+      })
+      .then((res) => {
+        if (!mounted.current) return
+        writeMediaCache(thumbKey, res.data)
+        setThumb(res.data)
+        setFailed(false)
+      })
+      .catch(() => {
+        if (mounted.current) setFailed(true)
+      })
+  }, [hostId, conversationId, path, inlineUri, online, thumbKey])
+
+  const openFull = async () => {
+    feedback('select')
+    if (inlineUri) {
+      setFullUri(inlineUri)
+      return
+    }
+    if (failed && !thumb && onFallbackPress) {
+      onFallbackPress()
+      return
+    }
+    if (!path || !mobile.readAttachment) return
+    const fullKey = `full:${hostId}:${conversationId}:${path}`
+    const cached = readMediaCache(fullKey)
+    if (cached) {
+      setFullUri(cached)
+      return
+    }
+    if (!online) {
+      if (thumb) setFullUri(thumb)
+      return
+    }
+    setOpening(true)
+    try {
+      const res = await mobile.readAttachment(hostId, {
+        conversationId,
+        path,
+        thumbnail: false,
+      })
+      writeMediaCache(fullKey, res.data)
+      if (mounted.current) setFullUri(res.data)
+    } catch {
+      if (mounted.current) {
+        if (thumb) setFullUri(thumb)
+        else if (onFallbackPress) onFallbackPress()
+      }
+    } finally {
+      if (mounted.current) setOpening(false)
+    }
+  }
+
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('查看图片 ', 'View image ') + name}
+        onPress={openFull}
+        style={({ pressed }) => ({
+          width: size,
+          height: size,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          overflow: 'hidden',
+          backgroundColor: c.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+          opacity: pressed ? 0.85 : 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+        })}
+      >
+        {thumb ? (
+          <Image source={{ uri: thumb }} resizeMode="cover" style={{ width: '100%', height: '100%' }} />
+        ) : (
+          <View style={[styles.centered, { padding: 10, gap: 6 }]}>
+            <ImageIcon size={22} color={c.muted} strokeWidth={1.65} />
+            <Txt kind="meta" numberOfLines={2} style={{ textAlign: 'center', fontSize: 11.5 }}>
+              {name}
+            </Txt>
+          </View>
+        )}
+        {opening && (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              styles.centered,
+              { backgroundColor: 'rgba(0,0,0,0.28)' },
+            ]}
+          >
+            <ActivityIndicator size="small" color="#ffffff" />
+          </View>
+        )}
+      </Pressable>
+      {fullUri && <ImageLightBox uri={fullUri} title={name} onClose={() => setFullUri(null)} />}
+    </>
+  )
+})
+
+function formatSize(bytes?: number) {
+  if (!bytes || !Number.isFinite(bytes)) return undefined
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export const ArtifactStrip = memo(function ArtifactStrip({
+  hostId,
+  conversationId,
+  artifacts,
+  online,
+  onOpenFile,
+}: {
+  hostId: string
+  conversationId: string
+  artifacts: Artifact[]
+  online: boolean
+  onOpenFile?: (link: FileLink) => void
+}) {
+  const { c, t, feedback } = useKit()
+  const images = artifacts.filter((a) => isImageName(a.name, a.mimeType))
+  const files = artifacts.filter((a) => !isImageName(a.name, a.mimeType))
+  if (!images.length && !files.length) return null
+
+  return (
+    <View style={{ gap: 8, paddingTop: 4 }}>
+      {images.length > 0 && (
+        <View style={[styles.wrap, { gap: 8 }]}>
+          {images.map((img, i) => (
+            <AttachmentImageTile
+              key={img.id || img.path || `${img.name}-${i}`}
+              hostId={hostId}
+              conversationId={conversationId}
+              name={img.name}
+              path={img.path}
+              inlineUri={img.dataUrl}
+              online={online}
+              size={images.length === 1 ? 210 : 136}
+            />
+          ))}
+        </View>
+      )}
+      {files.length > 0 && (
+        <View style={[styles.wrap, { gap: 8 }]}>
+          {files.map((f, i) => {
+            const sizeText = formatSize(f.sizeBytes)
+            const isMd = /\.(?:md|markdown|txt)$/i.test(f.name)
+            return (
+              <Pressable
+                key={f.id || f.path || `${f.name}-${i}`}
+                accessibilityRole="button"
+                accessibilityLabel={t('查看文件 ', 'Open file ') + f.name}
+                disabled={!f.path || !onOpenFile}
+                onPress={() => {
+                  if (!f.path || !onOpenFile) return
+                  feedback('select')
+                  onOpenFile({
+                    label: f.name,
+                    path: f.path,
+                    displayName: f.name,
+                    isDir: false,
+                    rawTarget: f.path,
+                  })
+                }}
+                style={({ pressed }) => [
+                  styles.row,
+                  {
+                    gap: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 12,
+                    borderCurve: 'continuous',
+                    backgroundColor: pressed ? c.hover : c.surface,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                    maxWidth: '100%',
+                  },
+                ]}
+              >
+                {isMd ? (
+                  <FileText size={16} color={c.accent} strokeWidth={1.75} />
+                ) : (
+                  <FileCode size={16} color={c.accent} strokeWidth={1.75} />
+                )}
+                <View style={{ flexShrink: 1 }}>
+                  <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontWeight: '500' }}>
+                    {f.name}
+                  </Txt>
+                  {sizeText && (
+                    <Txt kind="meta" style={{ fontSize: 11 }}>
+                      {sizeText}
+                    </Txt>
+                  )}
+                </View>
+              </Pressable>
+            )
+          })}
+        </View>
+      )}
+    </View>
+  )
+})

@@ -21,6 +21,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Cpu,
   Ellipsis,
   FileDiff,
   Files,
@@ -28,6 +29,7 @@ import {
   Globe,
   Info,
   MessageCircle,
+  MessageSquareQuote,
   Paperclip,
   RefreshCw,
   Square,
@@ -36,7 +38,18 @@ import {
   type LucideIcon,
 } from 'lucide-react-native'
 import { BotGlyph as BotIcon } from './glyphs'
-import { mobile, type Bot, type Delivery, type Host, type Message, type Pending, type Subagent } from '../core'
+import {
+  mobile,
+  type Artifact,
+  type Bot,
+  type CompactionMarker,
+  type Delivery,
+  type Host,
+  type HtmlRenderRef,
+  type Message,
+  type Pending,
+  type Subagent,
+} from '../core'
 import { canUseDock, workspaceAccess } from '../development/diff'
 import { stage } from '../stage'
 import {
@@ -82,8 +95,10 @@ import { relevantQuestions } from './routes'
 import { followThreshold } from './timeline'
 import { useTimeline } from './timelineView'
 import { botTurn } from './botTurn'
-import { Reply, ReplyFileHandlerContext } from './reply'
+import { Reply, ReplyFileHandlerContext, ReplyImageContext } from './reply'
 import { FilePreviewSheet } from './filePreviewSheet'
+import { ArtifactStrip, AttachmentImageTile, InlineHtmlRenderCard, isImageName } from './richMedia'
+import { CompactionDivider, ContextUsageCard, RuntimePickerSheet, WorkProgressStrip } from './conversationWorkState'
 import type { FileLink } from './markdown'
 import { Question } from './interaction'
 import { formKey, messageGap, requestKey, requestSelection, toolLabel, toolSteps } from './conversationLayout'
@@ -383,29 +398,39 @@ const MessageRow = memo(function MessageRow({
   highlight,
   hostId,
   id,
+  online,
   bot,
   botInk,
   isBot,
   receipt,
+  compaction,
   showProgress,
   liveActivity,
   gap,
   animateEntry,
+  onOpenFile,
+  onSendPrompt,
+  onQuote,
 }: {
   m: Message
   highlight: boolean
   hostId: string
   id: string
+  online: boolean
   bot?: Bot
   botInk?: string
   isBot: boolean
   receipt?: Delivery
+  compaction?: CompactionMarker
   showProgress: boolean
   liveActivity?: TurnActivity
   gap: number
   animateEntry: boolean
+  onOpenFile: (link: FileLink) => void
+  onSendPrompt?: (prompt: string) => void
+  onQuote?: (content: string) => void
 }) {
-  const { c, t, reduceMotion } = useKit()
+  const { c, t, feedback, reduceMotion } = useKit()
   const { detailWidth } = useLayoutMetrics()
   const { open } = useFlow()
   const [expanded, expand] = useState(false)
@@ -415,10 +440,37 @@ const MessageRow = memo(function MessageRow({
   const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
   const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
   const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
+  const htmlRenders = useMemo(() => {
+    const seen = new Set<string>()
+    const out: HtmlRenderRef[] = []
+    for (const tool of m.tools ?? []) {
+      const hr = tool.htmlRender
+      if (hr && !seen.has(hr.attachmentId)) {
+        seen.add(hr.attachmentId)
+        out.push(hr)
+      }
+    }
+    return out
+  }, [m.tools])
+  const allArtifacts = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Artifact[] = []
+    const push = (list?: Artifact[]) => {
+      for (const a of list ?? []) {
+        const key = a.id || a.path || a.name
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(a)
+      }
+    }
+    push(m.artifacts)
+    for (const tool of m.tools ?? []) push(tool.artifacts)
+    return out
+  }, [m.artifacts, m.tools])
   const user = m.role === 'user'
   const pacedContent = usePacedText(m.content, !user && !!m.streaming)
   const event = useMemo(
-    () => (isBot && user ? botTurn(m.content, t) : undefined),
+    () => (user && (isBot || m.content.includes('<external_message')) ? botTurn(m.content, t) : undefined),
     [m.content, isBot, user, t],
   )
 
@@ -653,14 +705,77 @@ const MessageRow = memo(function MessageRow({
                 <Reply body={pacedContent} streaming={!!m.streaming} />
               </FirstTokenHandoff>
             ))}
-          {m.attachments?.map((f, i) => (
-            <View key={i} style={styles.row}>
-              <Paperclip size={15} strokeWidth={1.75} color={c.muted} />
-              <Txt kind="meta" selectable style={{ flexShrink: 1 }}>
-                {f.name}
-              </Txt>
-            </View>
-          ))}
+          {!user &&
+            htmlRenders.map((hr) => (
+              <InlineHtmlRenderCard
+                key={hr.attachmentId}
+                hostId={hostId}
+                conversationId={id}
+                reference={hr}
+                online={online}
+                onSendPrompt={onSendPrompt}
+              />
+            ))}
+          {allArtifacts.length > 0 && (
+            <ArtifactStrip
+              hostId={hostId}
+              conversationId={id}
+              artifacts={allArtifacts}
+              online={online}
+              onOpenFile={onOpenFile}
+            />
+          )}
+          {!!m.attachments?.length && (() => {
+            const imgAtts = m.attachments.filter((f) => isImageName(f.name, f.mimeType) && !!f.path)
+            const fileAtts = m.attachments.filter((f) => !(isImageName(f.name, f.mimeType) && !!f.path))
+            return (
+              <View style={{ gap: 6 }}>
+                {imgAtts.length > 0 && (
+                  <View style={[styles.wrap, { gap: 8 }]}>
+                    {imgAtts.map((f, i) => (
+                      <AttachmentImageTile
+                        key={`${f.path || f.name}-${i}`}
+                        hostId={hostId}
+                        conversationId={id}
+                        name={f.name}
+                        path={f.path}
+                        online={online}
+                        size={imgAtts.length === 1 ? 168 : 112}
+                      />
+                    ))}
+                  </View>
+                )}
+                {fileAtts.map((f, i) => (
+                  <Pressable
+                    key={`${f.path || f.name}-${i}`}
+                    disabled={!f.path}
+                    accessibilityRole={f.path ? 'button' : 'text'}
+                    onPress={() => {
+                      if (!f.path) return
+                      feedback('select')
+                      onOpenFile({
+                        label: f.name,
+                        path: f.path,
+                        displayName: f.name,
+                        isDir: false,
+                        rawTarget: f.path,
+                      })
+                    }}
+                    style={styles.row}
+                  >
+                    <Paperclip size={15} strokeWidth={1.75} color={f.path ? c.accent : c.muted} />
+                    <Txt
+                      kind="meta"
+                      selectable={!f.path}
+                      style={{ flexShrink: 1, color: f.path ? c.accent : c.muted }}
+                    >
+                      {f.name}
+                    </Txt>
+                  </Pressable>
+                ))}
+              </View>
+            )
+          })()}
           {m.error && (
             <Txt selectable style={{ color: c.danger }}>
               {m.error}
@@ -687,9 +802,19 @@ const MessageRow = memo(function MessageRow({
             {!m.streaming && !!m.content && (
               <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
             )}
+            {!m.streaming && !!m.content && !!onQuote && (
+              <IconButton
+                icon={MessageSquareQuote}
+                size={15}
+                color={c.muted}
+                label={t('引用到输入框', 'Quote to input')}
+                onPress={() => onQuote(m.content)}
+              />
+            )}
           </View>
         )}
       </View>
+      {compaction && <CompactionDivider marker={compaction} />}
     </StreamEntryMotion>
   )
 })
@@ -1062,6 +1187,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [recording, setRecording] = useState(false)
   const [composerPopover, setComposerPopover] = useState<ReactNode>(null)
   const [previewFile, setPreviewFile] = useState<FileLink | null>(null)
+  const [runtimeOpen, setRuntimeOpen] = useState(false)
   const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
   useFocusEffect(
     useCallback(() => {
@@ -1308,6 +1434,56 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const jumpPill = usePresence(Boolean(mark && !keyboard), reduceMotion)
   const jumpFab = usePresence(Boolean(mark && keyboard && !answeringInput), reduceMotion)
 
+  const replyImageCtx = useMemo(
+    () => ({ hostId: h.key, conversationId: id, online: h.status === 'online' }),
+    [h.key, id, h.status],
+  )
+  const compactionByMessageId = useMemo(() => {
+    const map = new Map<string, CompactionMarker>()
+    for (const marker of chat?.compactions ?? []) {
+      if (marker.afterMessageId) map.set(marker.afterMessageId, marker)
+    }
+    return map
+  }, [chat?.compactions])
+  const handleSendPrompt = useCallback(
+    (prompt: string) => {
+      const clean = prompt.trim()
+      if (!clean) return
+      if (h.status === 'online' && h.writable && !chat?.archived && !chat?.runId) {
+        feedback('confirm')
+        timeline.jumpLatest(!reduceMotion)
+        void mobile.send(h.key, id, clean).catch((e) => notice(problem(e, t)))
+        return
+      }
+      feedback('select')
+      const current = draftText(h, id)
+      const next = current.trim() ? `${current.trimEnd()}\n\n${clean}` : clean
+      void mobile.draft(h.key, id, next).catch(() => {})
+      notice(t('已填入输入框', 'Added to input'))
+    },
+    [h, id, chat?.archived, chat?.runId, feedback, timeline, reduceMotion, notice, t],
+  )
+  const handleQuote = useCallback(
+    (content: string) => {
+      const cleaned = content.replace(/\r\n?/g, '\n').trim()
+      if (!cleaned) return
+      const rawLines = cleaned.split('\n')
+      let excerpt = rawLines.slice(0, 5).join('\n')
+      if (excerpt.length > 260) excerpt = excerpt.slice(0, 257).trimEnd() + '…'
+      else if (rawLines.length > 5) excerpt += '\n…'
+      const quoted = excerpt
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n')
+      const current = draftText(h, id)
+      const next = current.trim() ? `${current.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`
+      feedback('select')
+      void mobile.draft(h.key, id, next).catch(() => {})
+      notice(t('已引用到输入框', 'Quoted to input'))
+    },
+    [h, id, feedback, notice, t],
+  )
+
   const item = useCallback(
     ({ item: m, index }: { item: Message; index: number }) => {
       const enteredAt = knownIdsRef.current.live.get(m.id)
@@ -1320,19 +1496,41 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           m={m}
           gap={messageGap(m.role, messages[index + 1]?.role)}
           id={id}
+          online={h.status === 'online'}
           bot={bot}
           botInk={tint?.ink}
           isBot={!!botId}
           hostId={h.key}
           highlight={highlight && anchor === m.id}
           receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
+          compaction={compactionByMessageId.get(m.id)}
           showProgress={!!m.streaming && !chat?.runId}
           liveActivity={m.streaming ? turn.activity : undefined}
           animateEntry={animateEntry}
+          onOpenFile={setPreviewFile}
+          onSendPrompt={handleSendPrompt}
+          onQuote={!chat?.archived ? handleQuote : undefined}
         />
       )
     },
-    [id, h.key, anchor, highlight, bot, tint?.ink, botId, accepted, chat?.runId, turn.activity, messages],
+    [
+      id,
+      h.key,
+      h.status,
+      anchor,
+      highlight,
+      bot,
+      tint?.ink,
+      botId,
+      accepted,
+      compactionByMessageId,
+      chat?.runId,
+      chat?.archived,
+      turn.activity,
+      messages,
+      handleSendPrompt,
+      handleQuote,
+    ],
   )
   // Avoid stacking a duplicate floating status pill right below an already-visible
   // in-stream Thinking / ActiveTool / Retry / Compacting indicator at the bottom.
@@ -1397,7 +1595,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             />
           )}
           <ReplyFileHandlerContext.Provider value={setPreviewFile}>
-            <FlatList
+            <ReplyImageContext.Provider value={replyImageCtx}>
+              <FlatList
               ref={ref}
             inverted
             style={{ flex: 1, opacity: timeline.settling ? 0 : 1 }}
@@ -1538,6 +1737,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               </>
             }
             />
+            </ReplyImageContext.Provider>
           </ReplyFileHandlerContext.Provider>
           {jumpFab.mounted && (
             <Animated.View
@@ -1645,6 +1845,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               complete={() => acknowledge(p.interactionId)}
             />
           ))}
+          {!relevant.length && (
+            <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} />
+          )}
           {!relevant.length && !inlineIndicatorVisible && turn.bar}
         </View>
         <View style={answeringInput ? { display: 'none' } : undefined}>
@@ -1672,9 +1875,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               <View style={{ gap: 2 }}>
                 <Txt kind="meta">{t('对话来源', 'Conversation source')}</Txt>
                 <Txt kind="label" selectable>
-                  {join(owner !== title && owner, h.label, agent, chat?.model)}
+                  {join(owner !== title && owner, h.label, agent, chat?.model, chat?.reasoningEffort)}
                 </Txt>
               </View>
+              {chat?.contextUsage && <ContextUsageCard usage={chat.contextUsage} />}
               {!!chat?.runId && (
                 <View style={[styles.row, { justifyContent: 'space-between', paddingTop: 4 }]}>
                   <Txt kind="meta">{t('当前状态', 'Current status')}</Txt>
@@ -1727,6 +1931,17 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             </>
           )}
           <Section title={t('会话操作', 'Actions')} />
+          {!botId && !chat?.archived && h.status === 'online' && h.writable && !!mobile.setRuntime && (
+            <Row
+              icon={Cpu}
+              title={t('切换代理与模型', 'Switch agent & model')}
+              subtitle={join(agent, chat?.model, chat?.reasoningEffort)}
+              onPress={() => {
+                show(false)
+                setRuntimeOpen(true)
+              }}
+            />
+          )}
           <Row
             icon={RefreshCw}
             title={t('刷新对话', 'Refresh conversation')}
@@ -1736,6 +1951,18 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }}
           />
         </Sheet>
+      )}
+      {runtimeOpen && (
+        <RuntimePickerSheet
+          host={h}
+          conversationId={id}
+          projectId={chat?.projectId || thread?.projectId}
+          currentAgentId={chat?.agentId}
+          currentAgentName={agent}
+          currentModel={chat?.model}
+          currentReasoning={chat?.reasoningEffort}
+          close={() => setRuntimeOpen(false)}
+        />
       )}
       {previewFile && (
         <FilePreviewSheet

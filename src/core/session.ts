@@ -218,16 +218,24 @@ export class Session {
           retryStatus: _retryStatus,
           compacting: _compacting,
           cliConnectingAgent: _cliConnectingAgent,
+          todos: _todos,
+          plan: _plan,
+          goal: _goal,
+          contextUsage: _contextUsage,
+          compactions: _compactions,
+          agentId: _agentId,
+          reasoningEffort: _reasoningEffort,
           ...persisted
         } = c
         return [
           c.id,
           {
             ...persisted,
-            messages: c.messages.slice(-48).map((m) => ({
+            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, ...m }) => ({
               ...m,
               ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
               tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
+              attachments: m.attachments?.map(({ name }) => ({ name })),
             })),
             hasMore: c.hasMore || c.messages.length > 48,
           },

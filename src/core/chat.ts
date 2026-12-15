@@ -7,7 +7,20 @@ import type {
   ChatSyncResult,
 } from '../generated/chatProtocol'
 import { validateEvent, validateSync } from '../generated/validators'
-import type { Chat, Message, Pending, Notice, Subagent } from './types'
+import type {
+  Artifact,
+  Chat,
+  CompactionMarker,
+  ContextUsage,
+  GoalState,
+  HtmlRenderRef,
+  Message,
+  Notice,
+  Pending,
+  PlanState,
+  Subagent,
+  TodoItem,
+} from './types'
 import { agent, check, id, integer, object, record, rows, str, time, unique, type Row } from './decode'
 
 type Tool = NonNullable<Message['tools']>[number]
@@ -22,18 +35,159 @@ export interface Window {
   start: number
   gap?: { start: number; end: number }
 }
+function parseArtifact(raw: unknown): Artifact | undefined {
+  if (!record(raw)) return undefined
+  const name = str(raw.name)
+  const mimeType = str(raw.mimeType ?? raw.mime_type) ?? 'application/octet-stream'
+  if (!name) return undefined
+  const dataUrlRaw = str(raw.dataUrl ?? raw.data_url)
+  const dataUrl = dataUrlRaw && dataUrlRaw.startsWith('data:') && dataUrlRaw.length <= 2 * 1024 * 1024 ? dataUrlRaw : undefined
+  const sizeBytes = typeof raw.sizeBytes === 'number' ? raw.sizeBytes : typeof raw.size_bytes === 'number' ? raw.size_bytes : undefined
+  const path = str(raw.path ?? raw.filePath ?? raw.localPath)
+  return {
+    id: str(raw.id),
+    name,
+    mimeType,
+    ...(dataUrl ? { dataUrl } : {}),
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    ...(path ? { path } : {}),
+  }
+}
+
+function parseArtifacts(raw: unknown): Artifact[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const list = raw.map(parseArtifact).filter((item): item is Artifact => !!item)
+  return list.length ? list : undefined
+}
+
+function parseHtmlRender(raw: unknown, status: string): HtmlRenderRef | undefined {
+  if (!/^(?:completed|done|success)$/i.test(status)) return undefined
+  if (!record(raw) || raw.type !== 'html_render') return undefined
+  const attachmentId = str(raw.attachmentId ?? raw.attachment_id)
+  if (!attachmentId || !/^htmlrender-[0-9a-fA-F-]{8,64}$/.test(attachmentId)) return undefined
+  const title = str(raw.title)?.trim() || 'HTML'
+  const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.min(2000, Math.max(80, Math.round(raw.height))) : 360
+  return { attachmentId, title, height }
+}
+
+function parseTodos(raw: unknown): TodoItem[] | undefined {
+  if (!record(raw) || !Array.isArray(raw.items)) return undefined
+  const list: TodoItem[] = []
+  for (const item of raw.items) {
+    if (!record(item)) continue
+    const itemId = str(item.id)
+    const content = str(item.content)?.trim()
+    const st = str(item.status)
+    if (!itemId || !content) continue
+    const status =
+      st === 'in_progress' || st === 'completed' || st === 'cancelled' || st === 'pending'
+        ? st
+        : 'pending'
+    list.push({ id: itemId, content, description: str(item.description), status })
+  }
+  return list
+}
+
+function parsePlan(raw: unknown): PlanState | undefined {
+  if (!record(raw)) return undefined
+  const mode = raw.mode === 'plan' ? 'plan' : 'act'
+  const status = raw.status === 'draft' || raw.status === 'approved' ? raw.status : 'empty'
+  const doc = record(raw.document) ? raw.document : undefined
+  const plan = str(raw.plan)
+  if (mode === 'act' && status === 'empty' && !plan) return undefined
+  return {
+    mode,
+    status,
+    plan,
+    title: doc ? str(doc.title) : undefined,
+    path: doc ? str(doc.path) : undefined,
+    updatedAt: typeof raw.updatedAt === 'number' ? time(raw.updatedAt) : Date.now(),
+  }
+}
+
+function parseGoal(raw: unknown): GoalState | undefined {
+  if (!record(raw)) return undefined
+  const goalId = str(raw.id)
+  const objective = str(raw.objective)?.trim()
+  const status = str(raw.status)
+  if (!goalId || !objective || !status) return undefined
+  const criteria = Array.isArray(raw.criteria)
+    ? raw.criteria
+        .filter((c): c is Row => record(c))
+        .map((c) => ({
+          id: str(c.id) ?? '',
+          text: str(c.text) ?? '',
+          verified: c.verified === true,
+          evidence: str(c.evidence),
+        }))
+        .filter((c) => !!c.text)
+    : []
+  return {
+    id: goalId,
+    objective,
+    status,
+    criteria,
+    progressSummary: str(raw.progressSummary ?? raw.progress_summary),
+    statusReason: str(raw.statusReason ?? raw.status_reason),
+    updatedAt: typeof raw.updatedAt === 'number' ? time(raw.updatedAt) : Date.now(),
+  }
+}
+
+function parseContextUsage(raw: unknown): ContextUsage | undefined {
+  if (!record(raw)) return undefined
+  const used =
+    typeof raw.usedTokens === 'number'
+      ? raw.usedTokens
+      : typeof raw.reportedContextTokens === 'number'
+        ? raw.reportedContextTokens
+        : typeof raw.estimatedInputTokens === 'number'
+          ? raw.estimatedInputTokens
+          : undefined
+  if (used === undefined || !Number.isFinite(used) || used < 0) return undefined
+  const windowTokens =
+    typeof raw.contextWindowTokens === 'number' && raw.contextWindowTokens > 0
+      ? raw.contextWindowTokens
+      : undefined
+  const cacheRead =
+    typeof raw.cacheReadTokens === 'number' && raw.cacheReadTokens > 0 ? raw.cacheReadTokens : undefined
+  return {
+    usedTokens: Math.round(used),
+    ...(windowTokens ? { contextWindowTokens: Math.round(windowTokens) } : {}),
+    ...(cacheRead ? { cacheReadTokens: Math.round(cacheRead) } : {}),
+  }
+}
+
+function parseCompactionMarker(raw: unknown): CompactionMarker | undefined {
+  if (!record(raw)) return undefined
+  const markerId = str(raw.id)
+  if (!markerId) return undefined
+  return {
+    id: markerId,
+    afterMessageId: str(raw.displayAfterMessageId ?? raw.sourceUntilMessageId),
+    beforeTokens: typeof raw.tokenEstimateBefore === 'number' ? Math.round(raw.tokenEstimateBefore) : 0,
+    afterTokens: typeof raw.tokenEstimateAfter === 'number' ? Math.round(raw.tokenEstimateAfter) : 0,
+    summary: str(raw.summaryContent)?.slice(0, 600),
+    createdAt: typeof raw.createdAt === 'number' ? time(raw.createdAt) : Date.now(),
+  }
+}
+
 function tool(raw: unknown): Tool {
   const t = object(raw)
+  const status = id(t.status)
   const sensitive = !!t.sensitive || /ask_user|credential|login|password/i.test(String(t.name))
+  const artifacts = !sensitive ? parseArtifacts(t.artifacts) : undefined
+  const htmlRender = !sensitive ? parseHtmlRender(t.structured_content ?? t.structuredContent, status) : undefined
   return {
     id: id(t.id),
     name: id(t.name),
-    status: id(t.status),
+    status,
     ...(!sensitive
       ? {
           output: str(t.result_preview ?? t.resultPreview)?.slice(0, 16384),
           error: str(t.error)?.slice(0, 1024),
           arguments: str(t.argumentsPreview ?? t.arguments)?.slice(0, 1024),
+          ...(artifacts ? { artifacts } : {}),
+          ...(htmlRender ? { htmlRender } : {}),
         }
       : {}),
   }
@@ -48,6 +202,7 @@ function messages(raw: unknown) {
     rows(raw).map((m): Message => {
       check(typeof m.content === 'string')
       const reasoning = str(m.reasoning ?? m.thinking)
+      const artifacts = parseArtifacts(m.artifacts)
       return {
         id: id(m.id),
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
@@ -55,7 +210,12 @@ function messages(raw: unknown) {
         ...(reasoning ? { reasoning } : {}),
         createdAt: time(m.timestamp),
         tools: rows(m.tool_calls ?? []).map(tool),
-        attachments: rows(m.attachments ?? []).map((a) => ({ name: str(a.name ?? a.filename) ?? 'File' })),
+        attachments: rows(m.attachments ?? []).map((a) => ({
+          name: str(a.name ?? a.filename) ?? 'File',
+          ...(str(a.path) ? { path: str(a.path) } : {}),
+          ...(str(a.mimeType ?? a.mime_type ?? a.type) ? { mimeType: str(a.mimeType ?? a.mime_type ?? a.type) } : {}),
+        })),
+        ...(artifacts ? { artifacts } : {}),
         diffId: record(m.turn_diff) ? str(m.turn_diff.diffId) : undefined,
         error: m.stream_outcome === 'error' ? (str(m.error) ?? 'Failed') : undefined,
       }
@@ -76,6 +236,22 @@ export function readWindow(raw: unknown, conversationId: string): Window {
   const list = messages(c.messages)
   check(!gap || (start <= gap.start && gap.start < gap.end && gap.start - start <= list.length))
   check(start + list.length + (gap ? gap.end - gap.start : 0) === integer(result.history_total))
+  const ctxState = record(c.context_state ?? c.contextState) ? (c.context_state ?? c.contextState) as Row : undefined
+  const compactions =
+    ctxState && Array.isArray(ctxState.compactionBoundaries)
+      ? ctxState.compactionBoundaries
+          .map(parseCompactionMarker)
+          .filter((item): item is CompactionMarker => !!item)
+      : undefined
+  const todos = parseTodos(c.todo_state ?? c.todoState)
+  const plan = parsePlan(c.plan_state ?? c.planState)
+  const goal = parseGoal(c.goal_state ?? c.goalState)
+  const contextUsage = parseContextUsage(ctxState)
+  const runtimeAgentId =
+    runtime.kind === 'external'
+      ? str(runtime.externalAgentId ?? runtime.external_agent_id)
+      : str(runtime.kind)
+  const reasoningEffort = str(runtime.externalReasoning ?? runtime.external_reasoning)
   return {
     runs: new Map(),
     source: str(result.history_source),
@@ -88,7 +264,9 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       revision,
       messages: list,
       agent: agent(runtime),
-      model: str(runtime.externalModel ?? c.model),
+      ...(runtimeAgentId ? { agentId: runtimeAgentId } : {}),
+      model: str(runtime.externalModel ?? runtime.external_model ?? c.model),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       botId: str(c.bot_id),
       projectId: str(c.project_id),
       setId: str(c.set_id),
@@ -99,6 +277,11 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       hasMore: start > 0 || !!gap,
       subagents: [],
       updatedAt: time(c.updated_at),
+      ...(todos?.length ? { todos } : {}),
+      ...(plan ? { plan } : {}),
+      ...(goal ? { goal } : {}),
+      ...(contextUsage ? { contextUsage } : {}),
+      ...(compactions?.length ? { compactions } : {}),
     },
   }
 }
@@ -300,6 +483,9 @@ function restore(window: Window, s: ChatRunSnapshot) {
       ? chat.messages.filter((m) => m.id !== message.id)
       : update(chat.messages, message)
   const runId = terminal ? Array.from(window.runs).find(([, run]) => !run.terminal)?.[0] : s.runId
+  const todos = parseTodos(s.todoState) ?? chat.todos
+  const plan = parsePlan(s.planState) ?? chat.plan
+  const contextUsage = parseContextUsage(s.contextUsage) ?? chat.contextUsage
   window.chat = {
     ...chat,
     messages,
@@ -313,6 +499,9 @@ function restore(window: Window, s: ChatRunSnapshot) {
       : runId
         ? chat.cliConnectingAgent
         : undefined,
+    ...(todos ? { todos } : {}),
+    ...(plan ? { plan } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   }
 }
 export function syncRequest(cid: string, w?: Window) {
@@ -333,11 +522,21 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
   if (event.scope === 'conversation') {
     if (event.revision < chat.revision) return 'ignored'
     if (event.revision > chat.revision + 1) return 'gap'
-    w.chat = {
-      ...chat,
-      revision: event.revision,
-      title: event.type === 'title_updated' ? event.title : chat.title,
+    let nextChat: Chat = { ...chat, revision: event.revision }
+    if (event.type === 'title_updated') nextChat = { ...nextChat, title: event.title }
+    else if (event.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(event.todoState) }
+    else if (event.type === 'plan_updated') nextChat = { ...nextChat, plan: parsePlan(event.planState) }
+    else if (event.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(event.goalState) }
+    else if (event.type === 'context_updated') {
+      const ctxUsage = parseContextUsage(event.contextState) ?? nextChat.contextUsage
+      const bounds = Array.isArray(event.contextState?.compactionBoundaries)
+        ? event.contextState.compactionBoundaries
+            .map(parseCompactionMarker)
+            .filter((item): item is CompactionMarker => !!item)
+        : nextChat.compactions
+      nextChat = { ...nextChat, contextUsage: ctxUsage, compactions: bounds }
     }
+    w.chat = nextChat
     return 'changed'
   }
   const run = w.runs.get(event.runId)
@@ -357,7 +556,11 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     statusNote = chat.statusNote,
     retryStatus = chat.retryStatus,
     compacting = chat.compacting,
-    cliConnectingAgent = chat.cliConnectingAgent
+    cliConnectingAgent = chat.cliConnectingAgent,
+    todos = chat.todos,
+    plan = chat.plan,
+    contextUsage = chat.contextUsage,
+    compactions = chat.compactions
   switch (event.type) {
     case 'run_started':
       next = { ...message, streaming: true }
@@ -390,8 +593,20 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
       statusNote = event.note ?? undefined
       retryStatus = event.retry
       break
-    case 'compaction_updated':
+    case 'compaction_updated': {
       compacting = isCompactingPhase(event.phase)
+      const marker = parseCompactionMarker(event.boundary)
+      if (marker) compactions = update(compactions ?? [], marker)
+      break
+    }
+    case 'todo_updated':
+      todos = parseTodos(event.todoState)
+      break
+    case 'plan_updated':
+      plan = parsePlan(event.planState)
+      break
+    case 'context_usage_updated':
+      contextUsage = parseContextUsage(event.usage) ?? contextUsage
       break
     case 'cli_connection_updated':
       cliConnectingAgent = event.agent ?? undefined
@@ -424,7 +639,11 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     chat.statusNote === statusNote &&
     chat.retryStatus === retryStatus &&
     chat.compacting === compacting &&
-    chat.cliConnectingAgent === cliConnectingAgent
+    chat.cliConnectingAgent === cliConnectingAgent &&
+    chat.todos === todos &&
+    chat.plan === plan &&
+    chat.contextUsage === contextUsage &&
+    chat.compactions === compactions
   )
     return 'ignored'
   const withdrawn = event.type === 'run_completed' && event.withdrawn
@@ -437,6 +656,10 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     retryStatus,
     compacting,
     cliConnectingAgent,
+    todos,
+    plan,
+    contextUsage,
+    compactions,
     messages: withdrawn ? chat.messages.filter((m) => m.id !== message.id) : update(chat.messages, next),
   }
   return terminal ? 'settled' : 'changed'
@@ -454,9 +677,23 @@ export function recover(current: Window, result: ChatSyncResult) {
       if (patch.revision !== w.historyRevision + 1) return false
       w.historyRevision = patch.revision
       if (patch.revision < w.chat.revision) continue
-      let title = w.chat.title
-      for (const e of patch.events) if (e.type === 'title_updated') title = e.title
-      w.chat = { ...w.chat, title, revision: patch.revision, updatedAt: time(patch.updatedAt) }
+      let nextChat: Chat = { ...w.chat, revision: patch.revision, updatedAt: time(patch.updatedAt) }
+      for (const e of patch.events) {
+        if (e.type === 'title_updated') nextChat = { ...nextChat, title: e.title }
+        else if (e.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(e.todoState) }
+        else if (e.type === 'plan_updated') nextChat = { ...nextChat, plan: parsePlan(e.planState) }
+        else if (e.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(e.goalState) }
+        else if (e.type === 'context_updated') {
+          const ctxUsage = parseContextUsage(e.contextState) ?? nextChat.contextUsage
+          const bounds = Array.isArray(e.contextState?.compactionBoundaries)
+            ? e.contextState.compactionBoundaries
+                .map(parseCompactionMarker)
+                .filter((item): item is CompactionMarker => !!item)
+            : nextChat.compactions
+          nextChat = { ...nextChat, contextUsage: ctxUsage, compactions: bounds }
+        }
+      }
+      w.chat = nextChat
     }
     if (
       history.through.revision !== w.historyRevision ||

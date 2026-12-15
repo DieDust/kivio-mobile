@@ -47,6 +47,7 @@ import {
   useLayoutMetrics,
 } from '../ui/kit'
 import { Loading, RunStatus, join, stamp, useAction, useHost, useLoad } from '../ui/flow'
+import { ImageLightBox } from '../ui/richMedia'
 import {
   canUseDock,
   codeSelection,
@@ -1043,24 +1044,32 @@ function Preview({ dock, online }: Panel) {
   const { busy, run } = useAction()
   const [image, set] = useState<{ uri: string; ratio: number; cut: boolean }>()
   const epoch = useRef(0)
+  const [zoomed, setZoomed] = useState(false)
   useEffect(() => {
     const listener = AppState.addEventListener('change', (s) => {
       if (s === 'background') {
         epoch.current++
         set(undefined)
+        setZoomed(false)
       }
     })
     return () => listener.remove()
   }, [])
   useEffect(() => {
-    if (!online) set(undefined)
+    if (!online) {
+      set(undefined)
+      setZoomed(false)
+    }
     return () => {
       epoch.current++
     }
   }, [online, dock])
   useEffect(() => {
     if (image) {
-      const expire = setTimeout(() => set(undefined), 60000)
+      const expire = setTimeout(() => {
+        set(undefined)
+        setZoomed(false)
+      }, 60000)
       return () => clearTimeout(expire)
     }
   }, [image])
@@ -1104,12 +1113,26 @@ function Preview({ dock, online }: Panel) {
       {online && image && (
         <SurfaceCard style={{ borderRadius: 14, padding: 8, gap: 6 }}>
           {image.cut && <Txt kind="meta" style={{ color: c.muted }}>{t('长页面已截断', 'Long page truncated')}</Txt>}
-          <Image
-            source={{ uri: image.uri }}
-            resizeMode="contain"
-            style={{ width: '100%', aspectRatio: image.ratio, borderRadius: 8 }}
-          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('全屏查看预览截图', 'View preview fullscreen')}
+            onPress={() => setZoomed(true)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.88 : 1 })}
+          >
+            <Image
+              source={{ uri: image.uri }}
+              resizeMode="contain"
+              style={{ width: '100%', aspectRatio: image.ratio, borderRadius: 8 }}
+            />
+          </Pressable>
         </SurfaceCard>
+      )}
+      {zoomed && online && image && (
+        <ImageLightBox
+          uri={image.uri}
+          title={t('开发预览', 'Project preview')}
+          onClose={() => setZoomed(false)}
+        />
       )}
     </ScrollView>
   )

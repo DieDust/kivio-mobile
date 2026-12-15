@@ -308,6 +308,8 @@ test('sanitizeStreamingInlineMarkdown prevents raw unfinished delimiters from fl
     '完整 [技术文档](https://kivio-desktop.xyz/docs) 结束',
   )
   assert.equal(sanitizeStreamingInlineMarkdown('上一行 **正常**\n第二行 *'), '上一行 **正常**\n第二行 ')
+  assert.equal(sanitizeStreamingInlineMarkdown('删除线 ~~未闭合'), '删除线 ~~未闭合~~')
+  assert.equal(sanitizeStreamingInlineMarkdown('删除线 ~~已完成~~ 正常'), '删除线 ~~已完成~~ 正常')
 })
 
 test('applyEvent wires reasoning_delta, compaction, status_note retry, and cli_connection lifecycle', () => {
@@ -365,4 +367,190 @@ test('applyEvent wires reasoning_delta, compaction, status_note retry, and cli_c
   assert.equal(win.chat.compacting, false)
   assert.equal(win.chat.statusNote, undefined)
   assert.equal(win.chat.retryStatus, undefined)
+})
+
+test('readWindow and applyEvent parse html_render, artifacts, todos, plan, goal, contextUsage, and compaction markers', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 1,
+      conversation: {
+        id: 'c2',
+        title: 'Rich Test',
+        revision: 3,
+        updated_at: 1_700_000_000_000,
+        agent_runtime: { kind: 'external', externalAgentId: 'codex', externalModel: 'gpt-5', externalReasoning: 'high' },
+        context_state: { reportedContextTokens: 48_200, contextWindowTokens: 200_000 },
+        messages: [
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: '已为你生成可视化卡片和图表。',
+            timestamp: 1_700_000_000_000,
+            attachments: [{ name: 'preview.png', path: 'att-1.png', mime_type: 'image/png' }],
+            artifacts: [{ id: 'art-1', name: 'chart.png', mime_type: 'image/png', path: '/data/artifacts/chart.png', size_bytes: 20480 }],
+            tool_calls: [
+              {
+                id: 'tc-1',
+                name: 'html_render',
+                status: 'completed',
+                structured_content: {
+                  type: 'html_render',
+                  attachmentId: 'htmlrender-12345678-1234-1234-1234-123456789abc',
+                  title: '日度趋势看板',
+                  height: 360,
+                },
+              },
+              {
+                id: 'tc-bad',
+                name: 'html_render',
+                status: 'completed',
+                structured_content: {
+                  type: 'html_render',
+                  attachmentId: '../escape',
+                  title: 'Blocked',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    'c2',
+  )
+
+  assert.equal(win.chat.agentId, 'codex')
+  assert.equal(win.chat.reasoningEffort, 'high')
+  assert.equal(win.chat.contextUsage?.usedTokens, 48_200)
+  assert.equal(win.chat.contextUsage?.contextWindowTokens, 200_000)
+  assert.deepEqual(win.chat.messages[0]?.attachments?.[0], {
+    name: 'preview.png',
+    path: 'att-1.png',
+    mimeType: 'image/png',
+  })
+  assert.equal(win.chat.messages[0]?.artifacts?.[0]?.name, 'chart.png')
+  assert.deepEqual(win.chat.messages[0]?.tools?.[0]?.htmlRender, {
+    attachmentId: 'htmlrender-12345678-1234-1234-1234-123456789abc',
+    title: '日度趋势看板',
+    height: 360,
+  })
+  assert.equal(win.chat.messages[0]?.tools?.[1]?.htmlRender, undefined)
+
+  const base = { protocolVersion: 1 as const, scope: 'run' as const, conversationId: 'c2', runId: 'r2', messageId: 'm2', baseRevision: 3 }
+  assert.equal(applyEvent(win, { ...base, seq: 1, type: 'run_started', recovery: null }), 'changed')
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 2,
+      type: 'todo_updated',
+      todoState: {
+        updatedAt: 1_700_000_001_000,
+        items: [
+          { id: 't1', content: '解析协议', description: null, status: 'completed', blocks: [], blockedBy: [], owner: null },
+          { id: 't2', content: '渲染卡片', description: null, status: 'in_progress', blocks: [], blockedBy: [], owner: null },
+        ],
+      },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.todos?.length, 2)
+  assert.equal(win.chat.todos?.[1]?.status, 'in_progress')
+
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 3,
+      type: 'plan_updated',
+      planState: {
+        mode: 'plan',
+        status: 'draft',
+        document: { id: 'doc-1', title: '实施方案', path: 'plan.md' },
+        plan: '# 步骤一',
+        updatedAt: 1_700_000_001_500,
+      },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.plan?.title, '实施方案')
+  assert.equal(win.chat.plan?.plan, '# 步骤一')
+
+  assert.equal(
+    applyEvent(win, {
+      protocolVersion: 1,
+      scope: 'conversation',
+      conversationId: 'c2',
+      revision: 4,
+      type: 'goal_updated',
+      goalState: {
+        id: 'g1',
+        version: 1,
+        objective: '完成全端适配',
+        status: 'active',
+        criteria: [{ id: 'cr1', text: '类型检查通过', verified: true, evidence: 'tsc 0 errors', evidenceKind: null, evidenceRef: null }],
+        statusReason: null,
+        progressSummary: '1/1',
+        progressRevision: 1,
+        activeRunId: 'r2',
+        automaticRuns: 1,
+        noProgressRuns: 0,
+        lastResponseFingerprint: null,
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: null,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_002_000,
+        completedAt: null,
+        completedMessageId: null,
+      },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.goal?.objective, '完成全端适配')
+  assert.equal(win.chat.goal?.criteria[0]?.verified, true)
+
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 4,
+      type: 'context_usage_updated',
+      usage: {
+        usedTokens: 64_000,
+        contextWindowTokens: 200_000,
+        tokenCountSource: 'reported',
+        cacheInputTokens: null,
+        cacheReadTokens: 16_000,
+        measurementSeq: 2,
+        lifecycleId: 1,
+      },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.contextUsage?.usedTokens, 64_000)
+  assert.equal(win.chat.contextUsage?.cacheReadTokens, 16_000)
+
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 5,
+      type: 'compaction_updated',
+      phase: 'completed',
+      trigger: 'auto',
+      boundary: {
+        id: 'cmp-1',
+        sourceUntilMessageId: 'm1',
+        displayAfterMessageId: 'm1',
+        tokenEstimateBefore: 120_000,
+        tokenEstimateAfter: 34_000,
+        summaryContent: '压缩了较早的工具输出',
+        trigger: 'auto',
+        createdAt: 1_700_000_003_000,
+      },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.compacting, false)
+  assert.equal(win.chat.compactions?.length, 1)
+  assert.equal(win.chat.compactions?.[0]?.afterMessageId, 'm1')
+  assert.equal(win.chat.compactions?.[0]?.afterTokens, 34_000)
 })

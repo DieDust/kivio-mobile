@@ -2,7 +2,7 @@
 // Offsets are UTF-16 string offsets, so an in-progress grapheme can be reparsed.
 export type Block = {
   start: number
-  kind: 'code' | 'text' | 'heading' | 'quote' | 'table'
+  kind: 'code' | 'text' | 'heading' | 'quote' | 'table' | 'hr'
   body: string
   language?: string
   level?: number
@@ -52,7 +52,10 @@ function read(source: string, offset = 0) {
         flush(at)
         fence = { marker: open[1], start: at, body: end + 1, language: open[2] }
       } else if (!line.trim()) flush(at)
-      else if (/^[ \t]{0,3}#{1,6}[ \t]+/.test(line)) {
+      else if (/^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/.test(line)) {
+        flush(at)
+        blocks.push({ start: at, kind: 'hr', body: '' })
+      } else if (/^[ \t]{0,3}#{1,6}[ \t]+/.test(line)) {
         flush(at)
         start = at
         flush(end)
@@ -192,6 +195,41 @@ export function fileLink(span: string): FileLink | undefined {
     endLine: Number.isFinite(endLine) && (endLine ?? 0) > 0 ? endLine : undefined,
     rawTarget,
   }
+}
+
+export type ImageLink = {
+  alt: string
+  src: string
+  kind: 'web' | 'data' | 'host'
+  path?: string
+}
+
+export function imageLink(span: string): ImageLink | undefined {
+  const match = span.match(/^!\[([^\]\n]{0,240})\]\(([^()\s\n]{1,4096})\)$/)
+  if (!match) return
+  const alt = match[1]!.trim()
+  const rawSrc = match[2]!.trim()
+  if (!rawSrc) return
+  if (/^https:\/\//i.test(rawSrc)) {
+    try {
+      const url = new URL(rawSrc)
+      if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return
+      return { alt, src: url.href, kind: 'web' }
+    } catch {
+      return
+    }
+  }
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(rawSrc)) {
+    return { alt, src: rawSrc, kind: 'data' }
+  }
+  const asFile = fileLink(`[${alt || 'image'}](${rawSrc})`)
+  if (asFile && !asFile.isDir) {
+    return { alt: alt || asFile.displayName, src: rawSrc, kind: 'host', path: asFile.path }
+  }
+  if (/^(?:\.\/)?[^\s:]+?\.(?:png|jpe?g|webp|gif)$/i.test(rawSrc) && !rawSrc.includes('..')) {
+    return { alt: alt || rawSrc.split('/').pop() || 'image', src: rawSrc, kind: 'host', path: rawSrc.replace(/^\.\//, '') }
+  }
+  return undefined
 }
 
 /** Resolve an absolute host file path relative to a workspace workdir, or undefined if outside. */
