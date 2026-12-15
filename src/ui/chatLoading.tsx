@@ -3,7 +3,7 @@ import { Animated, AppState, Easing, StyleSheet, View, useWindowDimensions } fro
 import { useIsFocused } from '@react-navigation/native'
 import { ChevronRight } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
-import { Txt, animateLayout, styles, useKit, useRotation, useScalePress, usePress } from './kit'
+import { Txt, animateLayout, styles, useKit, usePresence, useRotation, useScalePress, usePress } from './kit'
 import { useElapsed } from './flow'
 import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS } from './streamMotion'
 
@@ -250,26 +250,17 @@ export function ShimmerLabel({
 }
 
 /**
- * 2px gliding accent bar directly beneath Header while refreshing a cached chat.
- * Avoids transparent linear-gradients so iOS CoreGraphics stays crisp.
+ * 2px gliding accent bar overlaid at the top edge of the chat viewport while
+ * refreshing a cached chat. Absolute positioning avoids any 2px FlatList jump,
+ * and usePresence lets it fade out smoothly when syncing finishes.
  */
 export function TopSyncBar({ visible }: { visible: boolean }) {
-  const { c } = useKit()
+  const { c, reduceMotion } = useKit()
   const { width } = useWindowDimensions()
-  const active = useMotionActive(visible)
+  const presence = usePresence(visible, reduceMotion)
+  const active = useMotionActive(presence.mounted && visible)
   const slide = useRef(new Animated.Value(0)).current
-  const fade = useRef(new Animated.Value(visible ? 1 : 0)).current
   const barWidth = Math.max(76, Math.min(132, Math.round(width * 0.28)))
-
-  useEffect(() => {
-    Animated.timing(fade, {
-      toValue: visible ? 1 : 0,
-      duration: 180,
-      easing: Easing.out(Easing.quad),
-      useNativeDriver: true,
-      isInteraction: false,
-    }).start()
-  }, [visible, fade])
 
   useEffect(() => {
     if (!active) {
@@ -298,17 +289,21 @@ export function TopSyncBar({ visible }: { visible: boolean }) {
     return () => loop.stop()
   }, [active, slide])
 
-  if (!visible) return null
+  if (!presence.mounted) return null
 
   return (
     <Animated.View
       pointerEvents="none"
       style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 12,
         height: 2,
-        width: '100%',
         backgroundColor: c.border,
         overflow: 'hidden',
-        opacity: fade,
+        opacity: presence.progress,
       }}
     >
       <Animated.View
@@ -645,6 +640,7 @@ export function ActiveToolCard({
                   fontSize: 11.5,
                   color: c.muted,
                   fontVariant: ['tabular-nums'],
+                  flexShrink: 0,
                 }}
               >
                 {countText}

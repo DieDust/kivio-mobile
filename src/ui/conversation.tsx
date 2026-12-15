@@ -289,43 +289,72 @@ function usePacedText(content: string, streaming: boolean): string {
   const [shown, setShown] = useState(content)
   const shownRef = useRef(shown)
   shownRef.current = shown
+  const rafIdRef = useRef(0)
+  const lastTickRef = useRef(0)
+  const lastEmitRef = useRef(0)
 
+  const stopLoop = useCallback(() => {
+    if (rafIdRef.current) {
+      cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = 0
+    }
+  }, [])
+
+  // Stop & flush whenever streaming finishes, motion pauses, or component unmounts.
   useEffect(() => {
     if (!streaming || !active) {
-      pacerRef.current?.flush(content)
+      stopLoop()
+      pacerRef.current?.flush(targetRef.current)
       pacerRef.current = null
-      if (shownRef.current !== content) setShown(content)
-      return
+      if (shownRef.current !== targetRef.current) {
+        shownRef.current = targetRef.current
+        setShown(targetRef.current)
+      }
     }
+    return stopLoop
+  }, [streaming, active, stopLoop])
+
+  // Drive pacing on incoming deltas without cancelling an already-running rAF loop.
+  useEffect(() => {
+    if (!streaming || !active) return
     if (!pacerRef.current) {
       // If opening a thread already mid-stream, start from the already-present buffer
       // so we only pace newly arriving chunks instead of replaying old text.
       pacerRef.current = new StreamPacer(content.length)
-      if (shownRef.current !== content) setShown(content)
+      if (shownRef.current !== content) {
+        shownRef.current = content
+        setShown(content)
+      }
       return
     }
     if (content.length < shownRef.current.length) {
+      stopLoop()
       const snapped = pacerRef.current.flush(content)
+      shownRef.current = snapped
       setShown(snapped)
       return
     }
     if (pacerRef.current.caughtUp(content)) {
-      if (shownRef.current !== content) setShown(content)
+      if (shownRef.current !== content) {
+        shownRef.current = content
+        setShown(content)
+      }
       return
     }
-    let rafId = 0
-    let lastTick = Date.now()
-    let lastEmit = 0
+    if (rafIdRef.current !== 0) return
 
+    lastTickRef.current = Date.now()
+    lastEmitRef.current = 0
     const step = () => {
+      rafIdRef.current = 0
       const pacer = pacerRef.current
       if (!pacer) return
       const now = Date.now()
       const target = targetRef.current
-      if (now - lastEmit >= 30 || pacer.caughtUp(target)) {
-        const dt = Math.max(0.008, (now - lastTick) / 1000)
-        lastTick = now
-        lastEmit = now
+      if (now - lastEmitRef.current >= 30 || pacer.caughtUp(target)) {
+        const dt = Math.max(0.008, (now - lastTickRef.current) / 1000)
+        lastTickRef.current = now
+        lastEmitRef.current = now
         const next = pacer.advance(target, dt)
         if (shownRef.current !== next) {
           shownRef.current = next
@@ -333,14 +362,11 @@ function usePacedText(content: string, streaming: boolean): string {
         }
       }
       if (!pacer.caughtUp(targetRef.current)) {
-        rafId = requestAnimationFrame(step)
+        rafIdRef.current = requestAnimationFrame(step)
       }
     }
-    rafId = requestAnimationFrame(step)
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId)
-    }
-  }, [content, streaming, active])
+    rafIdRef.current = requestAnimationFrame(step)
+  }, [content, streaming, active, stopLoop])
 
   return streaming && active ? shown : content
 }
@@ -375,6 +401,7 @@ const MessageRow = memo(function MessageRow({
   const [expanded, expand] = useState(false)
   const userToggledRef = useRef(false)
   const wasStreamingRef = useRef(!!m.streaming)
+  const prevActiveToolCountRef = useRef(0)
   const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
   const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
   const user = m.role === 'user'
@@ -384,8 +411,17 @@ const MessageRow = memo(function MessageRow({
     [m.content, isBot, user, t],
   )
 
-  // Smoothly auto-collapse tool details once a live streaming turn finishes
-  // (unless the user explicitly tapped to inspect them).
+  // Smoothly animate ActiveToolCard -> TurnFold when active tools finish, and
+  // auto-collapse tool details once a live streaming turn finishes (unless the
+  // user explicitly tapped to inspect them).
+  useEffect(() => {
+    const prevActive = prevActiveToolCountRef.current
+    prevActiveToolCountRef.current = activeTools.length
+    if (prevActive > 0 && activeTools.length === 0) {
+      animateLayout(reduceMotion)
+    }
+  }, [activeTools.length, reduceMotion])
+
   useEffect(() => {
     const prev = wasStreamingRef.current
     wasStreamingRef.current = !!m.streaming
@@ -977,30 +1013,35 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const older = useAction()
   const scope = useMemo(() => JSON.stringify([h.key, h.environmentId, id]), [h.key, h.environmentId, id])
   const messages = useMemo(() => chat?.messages.slice().reverse() || [], [chat?.messages])
-  const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Set<string> }>({
+  const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Map<string, number> }>({
     scope,
     seeded: false,
     ids: new Set(),
-    live: new Set(),
+    live: new Map(),
   })
   if (knownIdsRef.current.scope !== scope) {
-    knownIdsRef.current = { scope, seeded: false, ids: new Set(), live: new Set() }
+    knownIdsRef.current = { scope, seeded: false, ids: new Set(), live: new Map() }
   }
   useEffect(() => {
     setOlderError('')
     contentHeightRef.current = 0
   }, [scope])
-  // Seed initial loaded messages so cold-open never plays entry motion, while
-  // newly sent user turns and newly arrived streaming replies animate smoothly.
-  if (!knownIdsRef.current.seeded && !loading && !!chat) {
+  // Seed initial loaded or cached messages so cold-open never plays entry motion,
+  // while newly sent user turns and newly arrived live replies animate once only
+  // (TTL prevents FlatList cell recycling from replaying entrance motion later).
+  const nowMs = Date.now()
+  if (!knownIdsRef.current.seeded && (!!chat || !loading)) {
     knownIdsRef.current.seeded = true
     for (const m of messages) knownIdsRef.current.ids.add(m.id)
   } else if (knownIdsRef.current.seeded) {
+    for (const [liveId, ts] of knownIdsRef.current.live) {
+      if (nowMs - ts > 2500) knownIdsRef.current.live.delete(liveId)
+    }
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]!
       if (!knownIdsRef.current.ids.has(m.id)) {
         knownIdsRef.current.ids.add(m.id)
-        if (i <= 1) knownIdsRef.current.live.add(m.id)
+        if (i <= 1) knownIdsRef.current.live.set(m.id, nowMs)
       }
     }
   }
@@ -1152,23 +1193,35 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const jumpFab = usePresence(Boolean(mark && keyboard && !answeringInput), reduceMotion)
 
   const item = useCallback(
-    ({ item: m, index }: { item: Message; index: number }) => (
-      <MessageRow
-        m={m}
-        gap={messageGap(m.role, messages[index + 1]?.role)}
-        id={id}
-        bot={bot}
-        botInk={tint?.ink}
-        isBot={!!botId}
-        hostId={h.key}
-        highlight={highlight && anchor === m.id}
-        receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
-        showProgress={!!m.streaming && !chat?.runId}
-        animateEntry={knownIdsRef.current.live.has(m.id)}
-      />
-    ),
+    ({ item: m, index }: { item: Message; index: number }) => {
+      const enteredAt = knownIdsRef.current.live.get(m.id)
+      const animateEntry = enteredAt != null && Date.now() - enteredAt < 1200
+      return (
+        <MessageRow
+          m={m}
+          gap={messageGap(m.role, messages[index + 1]?.role)}
+          id={id}
+          bot={bot}
+          botInk={tint?.ink}
+          isBot={!!botId}
+          hostId={h.key}
+          highlight={highlight && anchor === m.id}
+          receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
+          showProgress={!!m.streaming && !chat?.runId}
+          animateEntry={animateEntry}
+        />
+      )
+    },
     [id, h.key, anchor, highlight, bot, tint?.ink, botId, accepted, chat?.runId, messages],
   )
+  // Avoid stacking a duplicate floating status pill right below an already-visible
+  // in-stream Thinking / ActiveTool indicator when the user is pinned at the bottom.
+  const inlineIndicatorVisible =
+    !mark &&
+    !hasDraftContent &&
+    h.canStop &&
+    (turn.activity.phase === 'thinking' || turn.activity.phase === 'tool')
+
   return (
     <>
       <Header
@@ -1184,7 +1237,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           </>
         }
       />
-      <TopSyncBar visible={loading && !!chat} />
       {!!error && (
         <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
@@ -1205,6 +1257,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )}
       <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
         <View style={{ flex: 1 }}>
+          <TopSyncBar visible={loading && !!chat} />
           {tint && (
             <View
               pointerEvents="none"
@@ -1263,7 +1316,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               if (
                 shouldLoadOlderHistory({
                   offset: nativeEvent.contentOffset.y,
-                  contentHeight: contentHeightRef.current || nativeEvent.contentSize.height,
+                  contentHeight: nativeEvent.contentSize.height || contentHeightRef.current,
                   viewportHeight: nativeEvent.layoutMeasurement.height,
                   hasMore: !!chat?.hasMore,
                   loading: older.busy || loading || !!olderError,
@@ -1434,7 +1487,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               complete={() => acknowledge(p.interactionId)}
             />
           ))}
-          {!relevant.length && turn.bar}
+          {!relevant.length && !inlineIndicatorVisible && turn.bar}
         </View>
         <View style={answeringInput ? { display: 'none' } : undefined}>
           <ComposerPopoverContext.Provider value={setComposerPopover}>
