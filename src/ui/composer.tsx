@@ -538,6 +538,15 @@ export function Composer({
   const [uploaded, progress] = useState(0)
   const listening = useRef(false)
   const picking = useRef(false)
+  const mounted = useRef(true)
+  const scopeRef = useRef(`${h.key}:${id}`)
+  scopeRef.current = `${h.key}:${id}`
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   useFocusEffect(
     useCallback(() => {
       return () => {
@@ -586,17 +595,19 @@ export function Composer({
   }
   async function attach(source: Parameters<typeof pick>[0]) {
     if (picking.current || !canUpload || files.busy || busy) return
+    const scope = `${h.key}:${id}`
     picking.current = true
     show(undefined)
     load(true)
     fail('')
     try {
       const added = await pick(source)
-      if (!added.length) return
+      if (!mounted.current || scopeRef.current !== scope || !added.length) return
       const all = [...uploads, ...added]
       if (all.reduce((n, x) => n + x.base64.length + x.name.length * 4, 0) > cap) throw new Error('SIZE')
       await mobile.draftUploads(h.key, id, all, h.uploads[id] ?? null)
     } catch (e) {
+      if (!mounted.current || scopeRef.current !== scope) return
       fail(
         e instanceof Error && e.message === 'SIZE'
           ? t(
@@ -609,7 +620,7 @@ export function Composer({
       )
     } finally {
       picking.current = false
-      load(false)
+      if (mounted.current) load(false)
     }
   }
   async function speak() {

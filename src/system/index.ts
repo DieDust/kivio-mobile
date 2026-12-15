@@ -143,8 +143,13 @@ export async function resolveActivity(url: string) {
   if (!hash) return
   const raw = await transport.read(routeKey)
   if (!raw) return
-  const target = JSON.parse(raw) as Target
-  if ((await routeId(target)) === hash) return target
+  try {
+    const target = JSON.parse(raw) as Target
+    if (!target || typeof target !== 'object') return
+    if ((await routeId(target)) === hash) return target
+  } catch {
+    return
+  }
 }
 let chinese: boolean | undefined
 const languageListeners = new Set<() => void>()

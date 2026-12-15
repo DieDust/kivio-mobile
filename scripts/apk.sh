@@ -26,7 +26,7 @@ fi
 minify="${MINIFY:-true}"
 shrink="${SHRINK:-$minify}"
 for attempt in 1 2 3; do
-  if ( cd android && ./gradlew --version >/dev/null ); then break; fi
+  if ( cd android && ./gradlew --init-script ../scripts/align.gradle help >/dev/null ); then break; fi
   [ "$attempt" -lt 3 ] || exit 1
   sleep 5
 done

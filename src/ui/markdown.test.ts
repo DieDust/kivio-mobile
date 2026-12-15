@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { createReader, fileLink, imageLink, relativePathInRoot, tableRows, webLink } from './markdown'
 import { cleanPreviewText } from './catalog'
 import { formatCodeLanguage, highlightCode } from './codeHighlight'
-import { buildThemedHtml, decodeDataUrlText, formatTokenCount, goalStatusInfo, isImageName, isTextDataUrl } from './richMediaUtils'
+import {
+  MediaLruCache,
+  buildThemedHtml,
+  decodeDataUrlText,
+  formatTokenCount,
+  goalStatusInfo,
+  isImageName,
+  isTextDataUrl,
+} from './richMediaUtils'
 import { light, night } from './palette'
 
 const fence = '\x60'.repeat(3)
@@ -222,4 +230,54 @@ test('richMediaUtils decodes UTF-8 base64 HTML, injects Kivio theme bridge, and 
   assert.equal(formatTokenCount(12_400), '12.4K')
   assert.equal(formatTokenCount(125_000), '125K')
   assert.equal(formatTokenCount(1_500_000), '1.5M')
+})
+
+test('MediaLruCache enforces byte and entry limits, refreshes LRU order, and purges by host prefix', () => {
+  // maxEntries=3, maxBytes=20 bytes (10 UTF-16 chars), maxItemBytes=12 bytes (6 UTF-16 chars)
+  const cache = new MediaLruCache(3, 20, 12)
+
+  // Oversized single entry (>12 bytes = 7 chars = 14 bytes) is rejected without affecting existing entries
+  assert.equal(cache.set('h1:big', '1234567'), false)
+  assert.equal(cache.size, 0)
+  assert.equal(cache.bytes, 0)
+
+  // Insert 2 entries totaling 16 bytes (4 chars + 4 chars = 8 + 8 bytes)
+  assert.equal(cache.set('h1:a', 'aaaa'), true)
+  assert.equal(cache.set('h2:b', 'bbbb'), true)
+  assert.equal(cache.size, 2)
+  assert.equal(cache.bytes, 16)
+
+  // Touch h1:a so h2:b becomes least recently used
+  assert.equal(cache.get('h1:a'), 'aaaa')
+
+  // Inserting 8 bytes (total 24 > 20) evicts h2:b, keeping h1:a and h1:c
+  assert.equal(cache.set('h1:c', 'cccc'), true)
+  assert.equal(cache.get('h2:b'), undefined)
+  assert.equal(cache.get('h1:a'), 'aaaa')
+  assert.equal(cache.get('h1:c'), 'cccc')
+  assert.equal(cache.bytes, 16)
+
+  // Updating an existing key adjusts byte accounting cleanly
+  assert.equal(cache.set('h1:c', 'cc'), true)
+  assert.equal(cache.bytes, 12)
+
+  // Entry count cap (3) evicts LRU even when byte budget has room
+  assert.equal(cache.set('h2:d', 'd'), true) // total 14, size 3
+  assert.equal(cache.set('h2:e', 'e'), true) // evicts h1:a (LRU), total 8, size 3
+  assert.equal(cache.get('h1:a'), undefined)
+  assert.equal(cache.size, 3)
+  assert.equal(cache.bytes, 8)
+
+  // Host-scoped prefix purge clears only that host's entries
+  cache.purge('h1:')
+  assert.equal(cache.get('h1:c'), undefined)
+  assert.equal(cache.get('h2:d'), 'd')
+  assert.equal(cache.get('h2:e'), 'e')
+  assert.equal(cache.size, 2)
+  assert.equal(cache.bytes, 4)
+
+  // Global purge clears everything
+  cache.purge()
+  assert.equal(cache.size, 0)
+  assert.equal(cache.bytes, 0)
 })

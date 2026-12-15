@@ -95,6 +95,7 @@ import { Usage } from './usage'
 import { Receipts } from './recovery'
 import { Team } from './collaboration'
 import { Conversation } from './conversation'
+import { purgeMediaCache } from './richMedia'
 
 type StackParams = { List: undefined; Detail: Page }
 type TabParams = Record<TabName, NavigatorScreenParams<StackParams> | undefined>
@@ -136,6 +137,23 @@ function Navigation({ target, launchReady }: Props) {
     directory = useDirectory(),
     { hosts, ready } = directory,
     routes = routesOf(directory)
+  const seenHostsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const active = new Map(routes.map((r) => [r.key, r.status]))
+    for (const prev of seenHostsRef.current) {
+      const st = active.get(prev)
+      if (!st || st === 'revoked' || st === 'login' || st === 'mismatch') {
+        purgeMediaCache(prev)
+        seenHostsRef.current.delete(prev)
+      }
+    }
+    for (const [k, st] of active) {
+      if (st !== 'revoked' && st !== 'login' && st !== 'mismatch') {
+        seenHostsRef.current.add(k)
+      }
+    }
+    if (!routes.length) purgeMediaCache()
+  }, [routes])
   const device = useDeviceLayout()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])

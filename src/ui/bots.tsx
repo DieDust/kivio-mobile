@@ -1270,6 +1270,13 @@ function BotPageViewerModal({
       visible
       animationType="slide"
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+      supportedOrientations={[
+        'portrait',
+        'portrait-upside-down',
+        'landscape',
+        'landscape-left',
+        'landscape-right',
+      ]}
       onRequestClose={onClose}
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>

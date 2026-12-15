@@ -125,18 +125,25 @@ export function useAction() {
   const { t, notice } = useKit()
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const run = useCallback(
     async (action: () => Promise<unknown>, onError?: (s: string) => void) => {
-      if (inFlight.current) return
+      if (inFlight.current || !mounted.current) return
       inFlight.current = true
       setBusy(true)
       try {
         await action()
       } catch (e) {
-        ;(onError || notice)(problem(e, t))
+        if (mounted.current) (onError || notice)(problem(e, t))
       } finally {
         inFlight.current = false
-        setBusy(false)
+        if (mounted.current) setBusy(false)
       }
     },
     [t, notice],

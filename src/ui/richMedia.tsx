@@ -19,27 +19,22 @@ import { observeEscape } from '../system'
 import { FocusablePressable as Pressable } from './gestures'
 import { Button, IconButton, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 import type { FileLink } from './markdown'
-import { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
+import { MediaLruCache, buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
 export { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
 
-// Small in-memory LRU cache so scrolling FlatList never refetches attachments or HTML cards.
-const mediaCache = new Map<string, string>()
-const MAX_MEDIA_CACHE = 48
+const ALL_ORIENTATIONS = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'] as const
+
+// Byte-budgeted in-memory LRU cache (16 MiB / 32 items) so scrolling FlatList never refetches
+// attachments or HTML cards, while staying bounded on low-RAM mobile devices and purging on revoke.
+const mediaCache = new MediaLruCache(32, 16 * 1024 * 1024, 4 * 1024 * 1024)
 function readMediaCache(key: string): string | undefined {
-  const hit = mediaCache.get(key)
-  if (hit !== undefined) {
-    mediaCache.delete(key)
-    mediaCache.set(key, hit)
-  }
-  return hit
+  return mediaCache.get(key)
 }
 function writeMediaCache(key: string, value: string) {
-  mediaCache.delete(key)
   mediaCache.set(key, value)
-  if (mediaCache.size > MAX_MEDIA_CACHE) {
-    const oldest = mediaCache.keys().next().value
-    if (oldest !== undefined) mediaCache.delete(oldest)
-  }
+}
+export function purgeMediaCache(hostId?: string) {
+  mediaCache.purge(hostId ? `${hostId}:` : undefined)
 }
 
 export function ImageLightBox({
@@ -80,6 +75,7 @@ export function ImageLightBox({
       transparent
       statusBarTranslucent
       navigationBarTranslucent
+      supportedOrientations={[...ALL_ORIENTATIONS]}
       animationType="fade"
       onRequestClose={onClose}
     >
@@ -271,12 +267,14 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
   onSendPrompt?: (prompt: string) => void
 }) {
   const { c, t } = useKit()
-  const cacheKey = `html:${hostId}:${conversationId}:${reference.attachmentId}`
+  const cacheKey = `${hostId}:html:${conversationId}:${reference.attachmentId}`
   const [html, setHtml] = useState<string | undefined>(() => readMediaCache(cacheKey))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => (fullscreen ? observeEscape(() => setFullscreen(false)) : undefined), [fullscreen])
 
   useEffect(() => {
     const cached = readMediaCache(cacheKey)
@@ -379,6 +377,7 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
           visible
           animationType="slide"
           presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+          supportedOrientations={[...ALL_ORIENTATIONS]}
           onRequestClose={() => setFullscreen(false)}
         >
           <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
@@ -462,7 +461,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
   onFallbackPress?: () => void
 }) {
   const { c, t, feedback } = useKit()
-  const thumbKey = path ? `thumb:${hostId}:${conversationId}:${path}` : ''
+  const thumbKey = path ? `${hostId}:thumb:${conversationId}:${path}` : ''
   const [thumb, setThumb] = useState<string | undefined>(() => inlineUri || (thumbKey ? readMediaCache(thumbKey) : undefined))
   const [failed, setFailed] = useState(false)
   const [fullUri, setFullUri] = useState<string | null>(null)
@@ -517,7 +516,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
       return
     }
     if (!path || !mobile.readAttachment) return
-    const fullKey = `full:${hostId}:${conversationId}:${path}`
+    const fullKey = `${hostId}:full:${conversationId}:${path}`
     const cached = readMediaCache(fullKey)
     if (cached) {
       setFullUri(cached)

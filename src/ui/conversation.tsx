@@ -1463,23 +1463,33 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     }
     return map
   }, [chat?.compactions])
+  const hostRef = useRef(h)
+  hostRef.current = h
+  const timelineRef = useRef(timeline)
+  timelineRef.current = timeline
+  const archivedRef = useRef(Boolean(chat?.archived))
+  archivedRef.current = Boolean(chat?.archived)
+  const runIdRef = useRef(chat?.runId)
+  runIdRef.current = chat?.runId
+
   const handleSendPrompt = useCallback(
     (prompt: string) => {
       const clean = prompt.trim()
       if (!clean) return
-      if (h.status === 'online' && h.writable && !chat?.archived && !chat?.runId) {
+      const currentHost = hostRef.current
+      if (currentHost.status === 'online' && currentHost.writable && !archivedRef.current && !runIdRef.current) {
         feedback('confirm')
-        timeline.jumpLatest(!reduceMotion)
-        void mobile.send(h.key, id, clean).catch((e) => notice(problem(e, t)))
+        timelineRef.current.jumpLatest(!reduceMotion)
+        void mobile.send(currentHost.key, id, clean).catch((e) => notice(problem(e, t)))
         return
       }
       feedback('select')
-      const current = draftText(h, id)
+      const current = draftText(currentHost, id)
       const next = current.trim() ? `${current.trimEnd()}\n\n${clean}` : clean
-      void mobile.draft(h.key, id, next).catch(() => {})
+      void mobile.draft(currentHost.key, id, next).catch(() => {})
       notice(t('已填入输入框', 'Added to input'))
     },
-    [h, id, chat?.archived, chat?.runId, feedback, timeline, reduceMotion, notice, t],
+    [h.key, id, feedback, reduceMotion, notice, t],
   )
   const handleQuote = useCallback(
     (content: string) => {
@@ -1493,13 +1503,14 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         .split('\n')
         .map((line) => `> ${line}`)
         .join('\n')
-      const current = draftText(h, id)
+      const currentHost = hostRef.current
+      const current = draftText(currentHost, id)
       const next = current.trim() ? `${current.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`
       feedback('select')
-      void mobile.draft(h.key, id, next).catch(() => {})
+      void mobile.draft(currentHost.key, id, next).catch(() => {})
       notice(t('已引用到输入框', 'Quoted to input'))
     },
-    [h, id, feedback, notice, t],
+    [h.key, id, feedback, notice, t],
   )
 
   const item = useCallback(

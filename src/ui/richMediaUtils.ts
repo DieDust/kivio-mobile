@@ -161,3 +161,65 @@ export function goalStatusInfo(
       return { label: status, tone: 'muted' }
   }
 }
+
+/** Byte-budgeted LRU cache for rich media (HTML cards & base64 images) with prefix purge on logout/revocation. */
+export class MediaLruCache {
+  private entries = new Map<string, { value: string; bytes: number }>()
+  private totalBytes = 0
+
+  constructor(
+    private readonly maxEntries = 32,
+    private readonly maxBytes = 16 * 1024 * 1024,
+    private readonly maxItemBytes = 4 * 1024 * 1024,
+  ) {}
+
+  get size() {
+    return this.entries.size
+  }
+
+  get bytes() {
+    return this.totalBytes
+  }
+
+  get(key: string): string | undefined {
+    const hit = this.entries.get(key)
+    if (!hit) return undefined
+    this.entries.delete(key)
+    this.entries.set(key, hit)
+    return hit.value
+  }
+
+  set(key: string, value: string): boolean {
+    const bytes = value.length * 2
+    if (bytes > this.maxItemBytes) return false
+    const prev = this.entries.get(key)
+    if (prev) {
+      this.totalBytes -= prev.bytes
+      this.entries.delete(key)
+    }
+    this.entries.set(key, { value, bytes })
+    this.totalBytes += bytes
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldestKey = this.entries.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.entries.get(oldestKey)
+      this.entries.delete(oldestKey)
+      if (oldest) this.totalBytes -= oldest.bytes
+    }
+    return true
+  }
+
+  purge(prefix?: string) {
+    if (!prefix) {
+      this.entries.clear()
+      this.totalBytes = 0
+      return
+    }
+    for (const [k, v] of this.entries) {
+      if (k.startsWith(prefix)) {
+        this.entries.delete(k)
+        this.totalBytes -= v.bytes
+      }
+    }
+  }
+}
