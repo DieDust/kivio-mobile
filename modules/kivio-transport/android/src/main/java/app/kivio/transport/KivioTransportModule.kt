@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -20,24 +21,58 @@ class KivioTransportModule : Module() {
   private val accounts by lazy { Accounts(files, wire, ::close, ::detach) }
   private val sessions = ConcurrentHashMap<String, Stream>()
   private val keyLocks = ConcurrentHashMap<String, Any>()
+  private val timerLock = Any()
+  private var tickTask: ScheduledFuture<*>? = null
+  private var pushTask: ScheduledFuture<*>? = null
+
+  private fun syncTimers() {
+    synchronized(timerLock) {
+      if (timer.isShutdown) return
+      val hasSessions = sessions.isNotEmpty()
+      if (hasSessions && tickTask == null) {
+        tickTask = timer.scheduleAtFixedRate({
+          if (sessions.isEmpty()) {
+            syncTimers()
+            return@scheduleAtFixedRate
+          }
+          for (stream in sessions.values) runCatching { stream.tick() }
+        }, 5, 5, TimeUnit.SECONDS)
+      } else if (!hasSessions && tickTask != null) {
+        tickTask?.cancel(false)
+        tickTask = null
+      }
+      val shouldRenewPush = UnifiedPush.foreground && hasSessions
+      if (shouldRenewPush && pushTask == null) {
+        pushTask = timer.scheduleWithFixedDelay({
+          if (!UnifiedPush.foreground || sessions.isEmpty()) {
+            syncTimers()
+            return@scheduleWithFixedDelay
+          }
+          if (sessions.any { it.value.active }) {
+            io.execute { runCatching { push.renewDue { id -> sessions[id]?.active == true } } }
+          }
+        }, 30, 30, TimeUnit.SECONDS)
+      } else if (!shouldRenewPush && pushTask != null) {
+        pushTask?.cancel(false)
+        pushTask = null
+      }
+    }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("KivioTransport")
     Events("frame")
 
-    OnActivityEntersForeground { UnifiedPush.foreground = true }
-    OnActivityEntersBackground { UnifiedPush.foreground = false }
-
-    OnCreate {
-      timer.scheduleAtFixedRate({
-        for (stream in sessions.values) runCatching { stream.tick() }
-      }, 5, 5, TimeUnit.SECONDS)
-      timer.scheduleWithFixedDelay({
-        if (UnifiedPush.foreground && sessions.any { it.value.active }) {
-          io.execute { runCatching { push.renewDue { id -> sessions[id]?.active == true } } }
-        }
-      }, 30, 30, TimeUnit.SECONDS)
+    OnActivityEntersForeground {
+      UnifiedPush.foreground = true
+      syncTimers()
     }
+    OnActivityEntersBackground {
+      UnifiedPush.foreground = false
+      syncTimers()
+    }
+
+    OnCreate { syncTimers() }
 
     AsyncFunction("request") { operation: String, raw: String, promise: Promise ->
       // Register generations in call order before dispatching to the I/O pool.
@@ -53,6 +88,7 @@ class KivioTransportModule : Module() {
         "connect" -> {
           val next = Stream(hostId, generation, { sessions[it.hostId] === it }, ::ended, ::deliver)
           sessions.put(hostId, next)?.stop(notify = false)
+          syncTimers()
           next
         }
         "disconnect" -> {
@@ -60,6 +96,7 @@ class KivioTransportModule : Module() {
             sessions.remove(hostId, it)
             it.stop(notify = false)
           }
+          syncTimers()
           null
         }
         "remove" -> { close(hostId); null }
@@ -74,6 +111,7 @@ class KivioTransportModule : Module() {
           if (operation == "connect" && stream != null) {
             sessions.remove(hostId, stream)
             stream.stop(notify = false)
+            syncTimers()
           }
           val reason = when (exception) {
             is Failure -> exception.code
@@ -89,6 +127,12 @@ class KivioTransportModule : Module() {
     }
 
     OnDestroy {
+      synchronized(timerLock) {
+        tickTask?.cancel(false)
+        pushTask?.cancel(false)
+        tickTask = null
+        pushTask = null
+      }
       timer.shutdownNow()
       sessions.keys.toList().forEach(::close)
       wire.client.dispatcher.cancelAll()
@@ -152,10 +196,12 @@ class KivioTransportModule : Module() {
 
   private fun close(hostId: String) {
     sessions.remove(hostId)?.stop(notify = false)
+    syncTimers()
   }
 
   private fun ended(stream: Stream, revoked: Boolean) {
     if (!sessions.remove(stream.hostId, stream)) return
+    syncTimers()
     if (revoked) runCatching { forget(stream.hostId) }
     val event = if (revoked) "session_revoked" else "disconnected"
     deliver(stream.hostId, stream.generation, json("type" to event).toString())

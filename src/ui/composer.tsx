@@ -13,6 +13,7 @@ import {
 } from 'react'
 import {
   Animated,
+  BackHandler,
   Image,
   Keyboard,
   Platform,
@@ -262,6 +263,14 @@ export function Composer({
   useEffect(() => {
     if (!rawToken && dismissedTokenKey) dismissToken(undefined)
   }, [rawToken, dismissedTokenKey])
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !activeToken) return
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      dismissToken(tokenKey)
+      return true
+    })
+    return () => sub.remove()
+  }, [activeToken, tokenKey])
 
   const agentId = inferExternalAgentId(chat?.agent, chat?.model)
   const canDock = stage >= 2 && h.status === 'online'
@@ -891,9 +900,7 @@ export function Composer({
         paddingBottom: bottomPadding,
         paddingTop: tight ? 2 : 6,
         gap: 6,
-        ...(Platform.OS === 'ios'
-          ? { backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)` }
-          : {}),
+        backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)`,
       }}
     >
       {!!error && (
@@ -1117,6 +1124,7 @@ export function Composer({
             placeholderTextColor={c.muted}
             cursorColor={c.accent}
             selectionColor={c.accent}
+            underlineColorAndroid="transparent"
             keyboardAppearance={dark ? 'dark' : 'light'}
             selection={forcedSelection}
             onFocus={() => focus(true)}

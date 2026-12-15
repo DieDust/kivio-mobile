@@ -1,6 +1,46 @@
-const { withAppBuildGradle, withAndroidManifest, withMainActivity } = require('expo/config-plugins')
+const fs = require('node:fs')
+const path = require('node:path')
+const {
+  AndroidConfig,
+  withAndroidColors,
+  withAndroidColorsNight,
+  withAppBuildGradle,
+  withAndroidManifest,
+  withAndroidStyles,
+  withDangerousMod,
+  withGradleProperties,
+  withMainActivity,
+} = require('expo/config-plugins')
+
+const KIVIO_PROGUARD_MARKER = '# kivio-native-modules'
+const KIVIO_PROGUARD_RULES = `
+${KIVIO_PROGUARD_MARKER}
+-keep class app.kivio.** { *; }
+-keepclassmembers class app.kivio.** { *; }
+`
+
+function upsertGradleProp(items, key, value) {
+  const existing = items.find((item) => item.type === 'property' && item.key === key)
+  if (existing) {
+    existing.value = value
+  } else {
+    items.push({ type: 'property', key, value })
+  }
+}
+
+function upsertStyleItem(style, name, value, extra = {}) {
+  if (!style.item) style.item = []
+  const existing = style.item.find((item) => item.$?.name === name)
+  if (existing) {
+    existing.$ = { ...existing.$, name, ...extra }
+    existing._ = value
+  } else {
+    style.item.push({ $: { name, ...extra }, _: value })
+  }
+}
+
 module.exports = (config) => {
-  withMainActivity(config, (c) => {
+  config = withMainActivity(config, (c) => {
     const src = c.modResults.contents
     // Android can recreate an existing task from its launcher intent, then deliver
     // the notification intent before React has installed the URL event listener.
@@ -50,7 +90,56 @@ module.exports = (config) => {
     }
     return c
   })
-  withAppBuildGradle(config, (c) => {
+  config = withGradleProperties(config, (c) => {
+    // Strip unused Fresco animated GIF native libs and enable R8 + resource shrinking for release APKs.
+    upsertGradleProp(c.modResults, 'expo.gif.enabled', 'false')
+    upsertGradleProp(c.modResults, 'android.enableMinifyInReleaseBuilds', 'true')
+    upsertGradleProp(c.modResults, 'android.enableShrinkResourcesInReleaseBuilds', 'true')
+    return c
+  })
+  config = withAndroidStyles(config, (c) => {
+    const styles = c.modResults.resources.style ?? []
+    const appTheme = styles.find((s) => s.$?.name === 'AppTheme')
+    if (appTheme) {
+      upsertStyleItem(appTheme, 'android:windowBackground', '@color/splashscreen_background')
+      upsertStyleItem(appTheme, 'android:enforceNavigationBarContrast', 'false', { 'tools:targetApi': '29' })
+    }
+    const splashTheme = styles.find((s) => s.$?.name === 'Theme.App.SplashScreen')
+    if (splashTheme) {
+      upsertStyleItem(splashTheme, 'android:windowSplashScreenBackground', '@color/splashscreen_background', {
+        'tools:targetApi': '31',
+      })
+    }
+    return c
+  })
+  config = withAndroidColors(config, (c) => {
+    let xml = c.modResults
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'splashscreen_background', value: '#FCFBF9' })
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'iconBackground', value: '#FCFBF9' })
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'colorPrimary', value: '#2457D6' })
+    c.modResults = xml
+    return c
+  })
+  config = withAndroidColorsNight(config, (c) => {
+    let xml = c.modResults
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'splashscreen_background', value: '#0C0C0E' })
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'iconBackground', value: '#0C0C0E' })
+    xml = AndroidConfig.Colors.assignColorValue(xml, { name: 'colorPrimary', value: '#85ADFF' })
+    c.modResults = xml
+    return c
+  })
+  config = withDangerousMod(config, [
+    'android',
+    async (c) => {
+      const proguardPath = path.join(c.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro')
+      const currentProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : ''
+      if (!currentProguard.includes(KIVIO_PROGUARD_MARKER)) {
+        fs.writeFileSync(proguardPath, currentProguard.trimEnd() + '\n' + KIVIO_PROGUARD_RULES)
+      }
+      return c
+    },
+  ])
+  config = withAppBuildGradle(config, (c) => {
     const before = c.modResults.contents
     c.modResults.contents = before.replace(
       /(release \{[^{}]*?)signingConfig signingConfigs.debug/,

@@ -18,7 +18,14 @@ else
   npx expo prebuild --platform android --no-install --no-clean
 fi
 node scripts/lab-android.mjs
-( cd android && ./gradlew --init-script ../scripts/align.gradle :app:assembleRelease --max-workers="${BUILD_JOBS:-4}" -PreactNativeArchitectures="${ABIS:-arm64-v8a,armeabi-v7a,x86_64}" -Pandroid.enableMinifyInReleaseBuilds="${MINIFY:-false}" )
+if [ -n "${KIVIO_TEST_CERT:-}" ]; then
+  default_abis="arm64-v8a,armeabi-v7a,x86_64"
+else
+  default_abis="arm64-v8a,armeabi-v7a"
+fi
+minify="${MINIFY:-true}"
+shrink="${SHRINK:-$minify}"
+( cd android && ./gradlew --init-script ../scripts/align.gradle :app:assembleRelease --max-workers="${BUILD_JOBS:-4}" -PreactNativeArchitectures="${ABIS:-$default_abis}" -Pandroid.enableMinifyInReleaseBuilds="$minify" -Pandroid.enableShrinkResourcesInReleaseBuilds="$shrink" )
 src=android/app/build/outputs/apk/release/app-release-unsigned.apk
 mkdir -p artifacts
 name="artifacts/Kivio-$(node -p 'require("./app.config").version')-$KIVIO_BUILD.apk"

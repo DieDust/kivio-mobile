@@ -1,5 +1,5 @@
 import React, { memo, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { Image, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Image, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import {
   Check,
   ChevronDown,
@@ -438,6 +438,7 @@ const TriageRow = memo(function TriageRow({
       )}
       <Pressable
         {...tap}
+        android_ripple={Platform.OS === 'android' ? { color: c.hover } : undefined}
         accessibilityRole="button"
         accessibilityState={{ selected }}
         accessibilityLabel={join(
@@ -454,7 +455,7 @@ const TriageRow = memo(function TriageRow({
           minHeight: isSlimSettled ? 44 : 56,
           justifyContent: 'center',
           gap: 3,
-          backgroundColor: pressed ? c.hover : undefined,
+          backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
         })}
       >
         <View style={[styles.row, { gap: 8, alignItems: 'center' }]}>
@@ -501,7 +502,7 @@ const TriageRow = memo(function TriageRow({
               height: touch - 4,
               marginEnd: 8,
               borderRadius: (touch - 4) / 2,
-              backgroundColor: pressed ? c.hover : undefined,
+              backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
             },
           ]}
         >

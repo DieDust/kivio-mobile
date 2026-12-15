@@ -1,0 +1,12 @@
+<resources>
+  <color name="kivio_widget_bg">#131317</color>
+  <color name="kivio_widget_border">#27272F</color>
+  <color name="kivio_widget_title">#F2F2F5</color>
+  <color name="kivio_widget_secondary">#A6A8B3</color>
+  <color name="kivio_phase_working">#7DD3FC</color>
+  <color name="kivio_phase_approval">#FCD34D</color>
+  <color name="kivio_phase_input">#A5B4FC</color>
+  <color name="kivio_phase_failed">#FCA5A5</color>
+  <color name="kivio_phase_done">#6EE7B7</color>
+  <color name="kivio_phase_muted">#A6A8B3</color>
+</resources>

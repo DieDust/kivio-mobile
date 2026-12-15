@@ -235,7 +235,7 @@ export function KitProvider({ children }: { children: ReactNode }) {
         <FocusColor.Provider value={c.accent}>
           <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
           <SafeAreaView
-            edges={Platform.OS === 'ios' && keyboardOpen ? ['top', 'left', 'right'] : undefined}
+            edges={keyboardOpen ? ['top', 'left', 'right'] : undefined}
             style={{ flex: 1, backgroundColor: c.bg }}
           >
             {/* RN calculates max(0, frame.bottom - keyboard.screenY) on each layout,
@@ -346,6 +346,10 @@ export const styles = StyleSheet.create({
   mono: { fontSize: 12.5, lineHeight: 19, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
   centered: { justifyContent: 'center', alignItems: 'center' },
 })
+const androidFontFix = Platform.OS === 'android' ? ({ includeFontPadding: false } as const) : undefined
+const androidRipple = (color: string, borderless = false, radius?: number) =>
+  Platform.OS === 'android' ? { color, borderless, radius } : undefined
+
 export function Txt({
   kind = 'body',
   style,
@@ -358,7 +362,7 @@ export function Txt({
       textBreakStrategy={title ? 'balanced' : undefined}
       lineBreakStrategyIOS={title ? 'standard' : undefined}
       {...rest}
-      style={[styles[kind], { color: kind === 'meta' ? c.muted : c.text }, style]}
+      style={[styles[kind], androidFontFix, { color: kind === 'meta' ? c.muted : c.text }, style]}
     />
   )
 }
@@ -501,11 +505,12 @@ export function FilterPill({
   const springPress = useScalePress(reduceMotion, 0.945)
   const fg = active ? c.accent : c.secondary
   return (
-    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+    <Animated.View style={{ transform: [{ scale: springPress.scale }], borderRadius: 999, overflow: 'hidden' }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ selected: active }}
+        android_ripple={androidRipple(c.hover)}
         {...press}
         onPressIn={() => {
           press.onPressIn?.()
@@ -521,7 +526,7 @@ export function FilterPill({
             paddingVertical: 5,
             borderRadius: 999,
             borderCurve: 'continuous',
-            backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
+            backgroundColor: active ? c.soft : pressed && Platform.OS !== 'android' ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: active ? c.softLine : c.border,
           },
@@ -584,11 +589,12 @@ export function Button({
             ? c.card
             : c.surface
   return (
-    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+    <Animated.View style={{ transform: [{ scale: springPress.scale }], borderRadius: 999, overflow: 'hidden' }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ disabled: disabled || busy, busy, selected, expanded }}
+        android_ripple={disabled || busy ? undefined : androidRipple(variant === 'primary' ? c.highlight : c.hover)}
         disabled={disabled || busy}
         {...press}
         onPressIn={() => {
@@ -656,6 +662,7 @@ export function IconButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: disabled || busy, busy }}
+      android_ripple={disabled || busy ? undefined : androidRipple(c.hover, true, Math.round(touch / 2))}
       disabled={disabled || busy}
       {...press}
       onPressIn={() => {
@@ -1019,6 +1026,7 @@ export function Row({
         accessibilityLabel={accessibilityLabel}
         accessibilityRole={onPress ? 'button' : undefined}
         accessibilityState={{ disabled, selected }}
+        android_ripple={disabled || !onPress ? undefined : androidRipple(c.hover)}
         disabled={disabled || !onPress}
         {...press}
         style={({ pressed }) => [
@@ -1031,7 +1039,7 @@ export function Row({
             paddingEnd: secondary ? 0 : padH,
             paddingVertical: directory ? 11 : detail ? 12 : 10,
             alignItems: topAlign ? 'flex-start' : 'center',
-            backgroundColor: pressed ? c.hover : undefined,
+            backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
           },
         ]}
       >
@@ -1116,7 +1124,9 @@ export function Field({ label, style, ...props }: TextInputProps & { label?: str
         {...props}
         accessibilityLabel={props.accessibilityLabel || label || props.placeholder}
         placeholderTextColor={c.muted}
+        cursorColor={c.accent}
         selectionColor={c.accent}
+        underlineColorAndroid="transparent"
         keyboardAppearance={dark ? 'dark' : 'light'}
         onFocus={(e) => {
           focus(true)
@@ -1263,7 +1273,9 @@ export function SearchBar({
         onSubmitEditing={onSubmit}
         onFocus={() => focus(true)}
         onBlur={() => focus(false)}
+        cursorColor={c.accent}
         selectionColor={c.accent}
+        underlineColorAndroid="transparent"
         accessibilityLabel={placeholder}
         placeholder={short ? t('搜索', 'Search') : placeholder}
         value={value}
@@ -1519,9 +1531,10 @@ export function Sheet({
   const switcher = !!toolbar
   const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
   useEffect(() => {
-    if (Platform.OS !== 'ios') return
-    const up = Keyboard.addListener('keyboardWillShow', () => setKeyboardOpen(true))
-    const down = Keyboard.addListener('keyboardWillHide', () => setKeyboardOpen(false))
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
+    const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
+    const down = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false))
     return () => {
       up.remove()
       down.remove()
@@ -1556,6 +1569,8 @@ export function Sheet({
     <Modal
       onRequestClose={drag.dismiss}
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       presentationStyle="overFullScreen"
       supportedOrientations={[
         'portrait',
@@ -1606,7 +1621,7 @@ export function Sheet({
           }}
         >
           <SafeAreaView
-            edges={Platform.OS === 'ios' && keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
+            edges={keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
             style={toolbar ? styles.page : { flexShrink: 1 }}
           >
             <View {...drag.handlers}>
