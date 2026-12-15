@@ -1,29 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Animated, AppState, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
-import { useIsFocused } from '@react-navigation/native'
+import { Animated, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ChevronRight, Sparkles } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import { Txt, animateLayout, styles, useKit, usePresence, useRotation, useScalePress, usePress } from './kit'
 import { useElapsed } from './flow'
+import { useAppActive, useScreenFocused, useSecondClock } from './motionClock'
 import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS, reasoningSummary, reasoningTail } from './streamMotion'
 
 /**
  * Pause decorative looping motion whenever the screen is blurred,
  * the app is backgrounded, or the user prefers reduced motion.
+ * Registers zero listeners when `enabled` is false.
  */
 export function useMotionActive(enabled = true): boolean {
   const { reduceMotion } = useKit()
-  const focused = useIsFocused()
-  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active')
-
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      setAppActive(state === 'active')
-    })
-    return () => sub.remove()
-  }, [])
-
-  return enabled && !reduceMotion && focused && appActive
+  const active = enabled && !reduceMotion
+  const focused = useScreenFocused(active)
+  const appActive = useAppActive(active)
+  return active && focused && appActive
 }
 
 /**
@@ -533,14 +527,9 @@ export function LiveTurnIndicator({
 }) {
   const { c, t } = useKit()
   const elapsed = useElapsed(since, !retryAtMs)
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!retryAtMs) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 500)
-    return () => clearInterval(timer)
-  }, [retryAtMs])
-  const retrySecs = retryAtMs ? Math.max(0, Math.ceil((retryAtMs - now) / 1000)) : 0
+  const retryNow = useSecondClock(Boolean(retryAtMs))
+  const currentNow = retryNow > 0 ? retryNow : Date.now()
+  const retrySecs = retryAtMs ? Math.max(0, Math.ceil((retryAtMs - currentNow) / 1000)) : 0
   const metaText = retryAtMs
     ? retrySecs > 0
       ? t(`${retrySecs} 秒后`, `in ${retrySecs}s`)

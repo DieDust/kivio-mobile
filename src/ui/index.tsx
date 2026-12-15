@@ -392,10 +392,33 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   )
 
   const composeSpring = useScalePress(reduceMotion, 0.9)
+  const dockHidden = (activeName === 'Home' && isSetup) || (!rail && (keyboard || inDetail))
+  const dockEnter = useRef(new Animated.Value(dockHidden ? 0 : 1)).current
+  const prevDockHidden = useRef(dockHidden)
+  useEffect(() => {
+    const wasHidden = prevDockHidden.current
+    prevDockHidden.current = dockHidden
+    if (!dockHidden && wasHidden) {
+      if (reduceMotion) {
+        dockEnter.setValue(1)
+        return
+      }
+      dockEnter.setValue(0)
+      Animated.spring(dockEnter, {
+        toValue: 1,
+        damping: 22,
+        stiffness: 340,
+        mass: 0.72,
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start()
+    } else if (dockHidden) {
+      dockEnter.setValue(0)
+    }
+  }, [dockHidden, reduceMotion, dockEnter])
 
   // Leave an escape route on other tabs (deep links and removing the last device).
-  if (activeName === 'Home' && isSetup) return null
-  if (!rail && (keyboard || inDetail)) return null
+  if (dockHidden) return null
 
   const labels: Record<TabName, string> = {
     Home: t('对话', 'Chats'),
@@ -563,7 +586,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
       </ScrollView>
     </View>
   ) : (
-    <View
+    <Animated.View
       pointerEvents="box-none"
       style={{
         position: 'absolute',
@@ -577,6 +600,15 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         paddingTop: 14,
         paddingBottom: 8,
         backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 78%)`,
+        opacity: dockEnter,
+        transform: [
+          {
+            translateY: dockEnter.interpolate({
+              inputRange: [0, 1],
+              outputRange: [12, 0],
+            }),
+          },
+        ],
       }}
     >
       <View
@@ -615,7 +647,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         {children}
       </View>
       {composeButton}
-    </View>
+    </Animated.View>
   )
 }
 

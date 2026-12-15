@@ -312,7 +312,7 @@ const Part = memo(function Part({ block, active = false }: { block: Block; activ
   return <RichBlock text={renderedBody} />
 })
 
-export function Reply({ body, streaming = false }: { body: string; streaming?: boolean }) {
+export const Reply = memo(function Reply({ body, streaming = false }: { body: string; streaming?: boolean }) {
   const read = useMemo(createReader, [])
   const blocks = read(body)
   const lastIndex = blocks.length - 1
@@ -330,4 +330,4 @@ export function Reply({ body, streaming = false }: { body: string; streaming?: b
       )}
     </View>
   )
-}
+})

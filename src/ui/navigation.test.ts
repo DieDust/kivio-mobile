@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Host } from '../core/types'
 import { readPlace, rememberPlace, resumePage } from './resume'
 import { findCommands } from './commandSearch'
-import { detent, direction, moved, releaseTab, resist, shouldDismiss } from './motion'
+import { detent, direction, dismissDuration, moved, releaseTab, resist, shouldDismiss } from './motion'
 
 function device(key: string): Host {
   return {
@@ -114,6 +114,10 @@ test('a short pull rebounds, sustained pulls and flings dismiss, reversing cance
   assert.equal(shouldDismiss(500, 30, 1.1), true)
   assert.equal(shouldDismiss(500, 120, 0.1), true)
   assert.equal(shouldDismiss(500, 135, -0.5), false)
+  assert.equal(dismissDuration(500, 0, 0), 165)
+  assert.ok(dismissDuration(500, 260, 0) < dismissDuration(500, 0, 0))
+  assert.ok(dismissDuration(500, 120, 2.2) < dismissDuration(500, 120, 0.1))
+  assert.ok(dismissDuration(500, 480, 3.0) >= 85)
 })
 
 test('a late exact command match outranks thousands of partial titles, development context stays in the chat', () => {

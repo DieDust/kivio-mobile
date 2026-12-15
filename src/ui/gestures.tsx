@@ -10,7 +10,7 @@ import {
   type GestureResponderEvent,
   type LayoutRectangle,
 } from 'react-native'
-import { detent, direction, moved, releaseTab, resist, shouldDismiss, type Axis } from './motion'
+import { detent, direction, dismissDuration, moved, releaseTab, resist, shouldDismiss, type Axis } from './motion'
 
 if (
   Platform.OS === 'android' &&
@@ -113,13 +113,19 @@ export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg'
 // Keeps transient UI (floating pills, inline bars) mounted through a smooth exit transition.
 export function usePresence(visible: boolean, reduce: boolean) {
   const [mounted, setMounted] = useState(visible)
+  const mountedRef = useRef(visible)
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current
   useEffect(() => {
     if (visible) {
+      const wasMounted = mountedRef.current
+      mountedRef.current = true
       setMounted(true)
       if (reduce) {
         progress.setValue(1)
         return
+      }
+      if (!wasMounted) {
+        progress.setValue(0)
       }
       Animated.spring(progress, {
         toValue: 1,
@@ -130,8 +136,13 @@ export function usePresence(visible: boolean, reduce: boolean) {
         isInteraction: false,
       }).start()
     } else {
+      if (!mountedRef.current) {
+        progress.setValue(0)
+        return
+      }
       if (reduce) {
         progress.setValue(0)
+        mountedRef.current = false
         setMounted(false)
         return
       }
@@ -142,7 +153,10 @@ export function usePresence(visible: boolean, reduce: boolean) {
         useNativeDriver: true,
         isInteraction: false,
       }).start(({ finished }) => {
-        if (finished) setMounted(false)
+        if (finished) {
+          mountedRef.current = false
+          setMounted(false)
+        }
       })
     }
   }, [visible, reduce, progress])
@@ -252,6 +266,8 @@ export function useSegmentTrack(
   const axis = useDragAxis()
   const responder = useMemo(() => {
     let centers: number[] = []
+    let minCenter = 0
+    let maxCenter = 0
     let active = 0
     let origin = 0
     let cancelled = false
@@ -276,6 +292,12 @@ export function useSegmentTrack(
         const line = Array.from({ length: count }, (_, i) => bounds[i])
         if (!line.every((r) => r && Math.abs(r.y - line[0].y) < 1)) return false
         centers = line.map(center)
+        minCenter = centers[0]!
+        maxCenter = centers[0]!
+        for (let i = 1; i < centers.length; i++) {
+          if (centers[i]! < minCenter) minCenter = centers[i]!
+          if (centers[i]! > maxCenter) maxCenter = centers[i]!
+        }
         return true
       },
       onPanResponderGrant: () => {
@@ -301,7 +323,7 @@ export function useSegmentTrack(
         const near = centers[active]
         const offset = x - near
         if (live.current.reduce) track.setValue(near)
-        else if (x < Math.min(...centers) || x > Math.max(...centers))
+        else if (x < minCenter || x > maxCenter)
           track.setValue(near + resist(offset, 15))
         else {
           const attraction = Math.max(0, 1 - Math.abs(offset) / 16)
@@ -377,48 +399,53 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
     }
   }, [reduce, translateY, scrim])
 
-  const dismiss = useCallback(() => {
-    if (closing.current) return
-    if (live.current.reduce) {
-      live.current.close()
-      return
-    }
-    closing.current = true
-    const distance = Math.max(height.current || 0, 360)
-    Animated.parallel([
-      Animated.timing(translateY, {
-        toValue: distance,
-        duration: 165,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-        isInteraction: false,
-      }),
-      Animated.timing(scrim, {
-        toValue: 0,
-        duration: 165,
-        easing: Easing.in(Easing.quad),
-        useNativeDriver: true,
-        isInteraction: false,
-      }),
-    ]).start(() => {
-      closing.current = false
-      live.current.close()
-      // If the sheet stayed mounted (e.g. a dirty form raised a confirmation alert), restore smoothly.
-      setTimeout(() => {
-        if (mounted.current) {
-          Animated.parallel([
-            Animated.spring(translateY, { ...spring, toValue: 0 }),
-            Animated.timing(scrim, {
-              toValue: 1,
-              duration: 150,
-              useNativeDriver: true,
-              isInteraction: false,
-            }),
-          ]).start()
-        }
-      }, 48)
-    })
-  }, [translateY, scrim])
+  const dismissWith = useCallback(
+    (currentY = 0, velocityY = 0) => {
+      if (closing.current) return
+      if (live.current.reduce) {
+        live.current.close()
+        return
+      }
+      closing.current = true
+      const distance = Math.max(height.current || 0, 360)
+      const duration = dismissDuration(height.current, currentY, velocityY)
+      Animated.parallel([
+        Animated.timing(translateY, {
+          toValue: distance,
+          duration,
+          easing: velocityY > 0.45 ? Easing.out(Easing.quad) : Easing.in(Easing.cubic),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(scrim, {
+          toValue: 0,
+          duration,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]).start(() => {
+        closing.current = false
+        live.current.close()
+        // If the sheet stayed mounted (e.g. a dirty form raised a confirmation alert), restore smoothly.
+        setTimeout(() => {
+          if (mounted.current) {
+            Animated.parallel([
+              Animated.spring(translateY, { ...spring, toValue: 0 }),
+              Animated.timing(scrim, {
+                toValue: 1,
+                duration: 150,
+                useNativeDriver: true,
+                isInteraction: false,
+              }),
+            ]).start()
+          }
+        }, 48)
+      })
+    },
+    [translateY, scrim],
+  )
+  const dismiss = useCallback(() => dismissWith(0, 0), [dismissWith])
 
   const axis = useDragAxis()
   const responder = useMemo(() => {
@@ -458,13 +485,14 @@ export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: (
       onPanResponderRelease: (_, g) => {
         if (!dragging) return settle(0)
         dragging = false
-        if (axis.claim(g.dx, g.dy) === 'y' && shouldDismiss(height.current, g.dy + origin, g.vy)) {
-          dismiss()
+        const currentY = g.dy + origin
+        if (axis.claim(g.dx, g.dy) === 'y' && shouldDismiss(height.current, currentY, g.vy)) {
+          dismissWith(currentY, g.vy)
         } else settle(Math.max(-1, Math.min(1, g.vy)))
       },
       onPanResponderTerminate: () => settle(0),
     })
-  }, [axis, translateY, dismiss])
+  }, [axis, translateY, dismissWith])
 
   const backdropOpacity = useMemo(
     () =>

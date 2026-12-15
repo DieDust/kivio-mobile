@@ -1191,6 +1191,27 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const answeringInput = answering && activePending?.kind === 'input'
   const approvalActive = answering && !!activePending && activePending.kind !== 'input'
 
+  const openMenu = useCallback(() => {
+    Keyboard.dismiss()
+    show(true)
+  }, [])
+  const checkAutoLoadOlder = useCallback(
+    (offset: number, contentHeight: number, viewportHeight: number) => {
+      if (
+        shouldLoadOlderHistory({
+          offset,
+          contentHeight: contentHeight || contentHeightRef.current,
+          viewportHeight,
+          hasMore: !!chat?.hasMore,
+          loading: older.busy || loading || !!olderError,
+          online: h.status === 'online',
+        })
+      ) {
+        loadOlder()
+      }
+    },
+    [chat?.hasMore, older.busy, loading, olderError, h.status, loadOlder],
+  )
   const turn = useTurnControls(
     h,
     id,
@@ -1205,7 +1226,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       compacting: chat?.compacting,
       cliConnectingAgent: chat?.cliConnectingAgent,
     },
-    () => show(true),
+    openMenu,
   )
   const visible = useMemo(
     () => conversationTickets(h, id),
@@ -1317,11 +1338,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         subtitle={sub}
         subtitleEllipsizeMode={narrowHeading ? 'middle' : 'tail'}
         onBack={flow.back}
-        onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : () => show(true)}
+        onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : openMenu}
         right={
           <>
             <HostAction host={h} />
-            <IconButton icon={Ellipsis} label={t('更多', 'More')} onPress={() => show(true)} />
+            <IconButton icon={Ellipsis} label={t('更多', 'More')} onPress={openMenu} />
           </>
         }
       />
@@ -1380,16 +1401,27 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }}
             onScrollToIndexFailed={timeline.failed}
             onScrollBeginDrag={timeline.drag}
-            onScrollEndDrag={() => {
+            onScrollEndDrag={({ nativeEvent }) => {
               timeline.moving.current = false
+              checkAutoLoadOlder(
+                nativeEvent.contentOffset.y,
+                nativeEvent.contentSize.height,
+                nativeEvent.layoutMeasurement.height,
+              )
             }}
             onMomentumScrollBegin={() => {
               timeline.moving.current = true
             }}
-            onMomentumScrollEnd={() => {
+            onMomentumScrollEnd={({ nativeEvent }) => {
               timeline.moving.current = false
+              checkAutoLoadOlder(
+                nativeEvent.contentOffset.y,
+                nativeEvent.contentSize.height,
+                nativeEvent.layoutMeasurement.height,
+              )
             }}
             maxToRenderPerBatch={6}
+            updateCellsBatchingPeriod={40}
             initialNumToRender={10}
             windowSize={7}
             keyboardShouldPersistTaps="handled"
@@ -1401,18 +1433,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }}
             onScroll={({ nativeEvent }) => {
               timeline.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
-              if (
-                shouldLoadOlderHistory({
-                  offset: nativeEvent.contentOffset.y,
-                  contentHeight: nativeEvent.contentSize.height || contentHeightRef.current,
-                  viewportHeight: nativeEvent.layoutMeasurement.height,
-                  hasMore: !!chat?.hasMore,
-                  loading: older.busy || loading || !!olderError,
-                  online: h.status === 'online',
-                })
-              ) {
-                loadOlder()
-              }
+              checkAutoLoadOlder(
+                nativeEvent.contentOffset.y,
+                nativeEvent.contentSize.height,
+                nativeEvent.layoutMeasurement.height,
+              )
             }}
             scrollEventThrottle={64}
             ListFooterComponent={
@@ -1506,6 +1531,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                       outputRange: [12, 0],
                     }),
                   },
+                  {
+                    scale: jumpFab.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.9, 1],
+                    }),
+                  },
                 ],
               }}
             >
@@ -1533,6 +1564,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     translateY: jumpPill.progress.interpolate({
                       inputRange: [0, 1],
                       outputRange: [14, 0],
+                    }),
+                  },
+                  {
+                    scale: jumpPill.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.92, 1],
                     }),
                   },
                 ],
@@ -1597,7 +1634,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               canStop={turn.canStop}
               stopping={!!turn.stopping}
               approvalActive={approvalActive}
-              onOpenInfo={() => show(true)}
+              onOpenInfo={openMenu}
+              onSent={() => timeline.jumpLatest(!reduceMotion)}
             />
           </ComposerPopoverContext.Provider>
         </View>

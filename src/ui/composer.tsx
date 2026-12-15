@@ -209,6 +209,7 @@ export function Composer({
   stopping,
   approvalActive,
   onOpenInfo,
+  onSent,
 }: {
   host: Host
   id: string
@@ -220,6 +221,7 @@ export function Composer({
   stopping?: boolean
   approvalActive?: boolean
   onOpenInfo?: () => void
+  onSent?: () => void
 }) {
   const { c, dark, t, zh, feedback, reduceMotion } = useKit()
   const setOverlayPopover = useContext(ComposerPopoverContext)
@@ -642,6 +644,8 @@ export function Composer({
     fail('')
     allowUndo(undefined)
     progress(0)
+    feedback('select')
+    onSent?.()
     run(async () => {
       await mobile.send(h.key, id, text, uploads, skill?.id, progress)
       select(undefined)

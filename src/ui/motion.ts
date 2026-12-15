@@ -49,3 +49,16 @@ export function releaseTab(
 export function shouldDismiss(height: number, dy: number, vy: number) {
   return vy > -0.35 && (dy > Math.min(122, Math.max(60, height * 0.22)) || (dy > 28 && vy > 0.9))
 }
+
+/**
+ * Scales sheet exit timing to remaining travel and downward fling velocity
+ * so fast flicks feel physically connected to the user's thumb.
+ */
+export function dismissDuration(height: number, currentY = 0, vy = 0) {
+  const total = Math.max(height || 0, 360)
+  const remaining = Math.max(0, total - Math.max(0, currentY))
+  const ratio = remaining / total
+  const base = 90 + 75 * ratio
+  const speedFactor = vy > 0.3 ? 1 + (vy - 0.3) * 0.4 : 1
+  return Math.max(85, Math.min(170, Math.round(base / speedFactor)))
+}

@@ -15,6 +15,7 @@ import { machineClass, makeNamedSnapshot } from './catalog'
 export { source } from './catalog'
 import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
 import { Button, DelayedSpinner, IconButton, Txt, styles, useKit, type Translate } from './kit'
+import { useAppActive, useScreenFocused, useSecondClock } from './motionClock'
 
 export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks' | 'Settings'
 export type Target = {
@@ -280,14 +281,12 @@ export function formatElapsed(ms: number) {
 }
 
 export function useElapsed(since?: number, active = true) {
-  const [now, tick] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active || !since) return
-    tick(Date.now())
-    const timer = setInterval(() => tick(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [since, active])
-  return since && since > 0 && now >= since ? formatElapsed(now - since) : undefined
+  const enabled = Boolean(active && since && since > 0)
+  const focused = useScreenFocused(enabled)
+  const now = useSecondClock(enabled && focused)
+  if (!enabled || !since) return undefined
+  const current = now > 0 ? now : Date.now()
+  return formatElapsed(Math.max(0, current - since))
 }
 
 export function RunStatus({
@@ -318,12 +317,17 @@ export function RunStatus({
     </View>
   )
 }
-// Active runs breathe with a soft halo so they read as live at a glance.
+// Active runs breathe with a soft halo so they read as live at a glance,
+// and pause cleanly when off-screen or backgrounded to save battery.
 function StatusDot({ color, live }: { color: string; live: boolean }) {
   const { reduceMotion } = useKit()
+  const wantsMotion = live && !reduceMotion
+  const focused = useScreenFocused(wantsMotion)
+  const appActive = useAppActive(wantsMotion)
+  const animate = wantsMotion && focused && appActive
   const pulse = useRef(new Animated.Value(0)).current
   useEffect(() => {
-    if (!live || reduceMotion) return pulse.setValue(0)
+    if (!animate) return pulse.setValue(0)
     const loop = Animated.loop(
       Animated.timing(pulse, {
         toValue: 1,
@@ -335,10 +339,10 @@ function StatusDot({ color, live }: { color: string; live: boolean }) {
     )
     loop.start()
     return () => loop.stop()
-  }, [live, reduceMotion, pulse])
+  }, [animate, pulse])
   return (
     <View style={[styles.centered, { width: 8, height: 8 }]}>
-      {live && !reduceMotion && (
+      {animate && (
         <Animated.View
           style={{
             position: 'absolute',

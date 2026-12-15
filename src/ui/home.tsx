@@ -1,4 +1,4 @@
-import React, { useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
+import React, { memo, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Image, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import {
   Check,
@@ -116,8 +116,9 @@ export function resolveBotColor(bot: Bot, hosts: Host[]) {
   return color
 }
 
-export function BotFace({ bot, size = 40 }: { bot: Bot; size?: number }) {
+export const BotFace = memo(function BotFace({ bot, size = 40 }: { bot: Bot; size?: number }) {
   const { hosts } = useDirectory()
+  const color = useMemo(() => resolveBotColor(bot, hosts), [bot, hosts])
   if (bot.avatar?.startsWith('data:image/'))
     return (
       <Image source={{ uri: bot.avatar }} style={{ width: size, height: size, borderRadius: size / 2 }} />
@@ -130,8 +131,8 @@ export function BotFace({ bot, size = 40 }: { bot: Bot; size?: number }) {
         </Txt>
       </View>
     )
-  return <Avatar id={bot.avatar || bot.id} color={resolveBotColor(bot, hosts)} size={size} />
-}
+  return <Avatar id={bot.avatar || bot.id} color={color} size={size} />
+})
 
 export function resolveEntryBot(
   h: Host,
@@ -178,7 +179,7 @@ function StatusDotTag({ color, label }: { color: string; label: string }) {
   )
 }
 
-function ResultPreview({
+const ResultPreview = memo(function ResultPreview({
   group,
   multi,
   compact,
@@ -231,9 +232,9 @@ function ResultPreview({
       )}
     </>
   )
-}
+})
 
-function TriageRow({
+const TriageRow = memo(function TriageRow({
   entry,
   multi,
   settled = false,
@@ -453,7 +454,7 @@ function TriageRow({
           minHeight: isSlimSettled ? 44 : 56,
           justifyContent: 'center',
           gap: 3,
-          backgroundColor: pressed ? c.surface : undefined,
+          backgroundColor: pressed ? c.hover : undefined,
         })}
       >
         <View style={[styles.row, { gap: 8, alignItems: 'center' }]}>
@@ -524,7 +525,7 @@ function TriageRow({
       />
     </View>
   )
-}
+})
 
 function FeedRow({
   entry,
@@ -886,7 +887,7 @@ export function Home() {
             <View style={[styles.row, { gap: 6 }]}>
               {!!state.hosts.length && (
                 <FilterPill
-                  icon={Laptop}
+                  icon={selectedHost ? machine(selectedHost) : Laptop}
                   label={hostLabel}
                   active={!!selectedHost}
                   onPress={() => setHostSheet(true)}

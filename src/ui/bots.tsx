@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Animated, Easing, FlatList, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
 import Svg, { Circle } from 'react-native-svg'
 import {
@@ -68,6 +68,7 @@ import {
   useLoad,
 } from './flow'
 import { BotFace, resolveBotColor, useOpenBot, useRefresh } from './home'
+import { useMotionActive } from './chatLoading'
 import { directoryFeed } from './feed'
 import { DirectoryList } from './directoryList'
 import { matchesTerms, searchTerms } from './filters'
@@ -102,9 +103,10 @@ function findBotWork(host: Host, bot: Bot) {
 }
 
 function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: boolean }) {
+  const active = useMotionActive(!reduceMotion)
   const spin = useRef(new Animated.Value(0)).current
   useEffect(() => {
-    if (reduceMotion) {
+    if (!active) {
       spin.setValue(0)
       return
     }
@@ -119,9 +121,9 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
     )
     loop.start()
     return () => loop.stop()
-  }, [reduceMotion, spin])
+  }, [active, spin])
 
-  if (reduceMotion) {
+  if (!active) {
     return (
       <View
         pointerEvents="none"
@@ -171,7 +173,7 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
   )
 }
 
-function BotRosterChip({
+const BotRosterChip = memo(function BotRosterChip({
   bot: b,
   halo,
   working,
@@ -267,7 +269,7 @@ function BotRosterChip({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
 export function Bots() {
   const { hosts } = useDirectory()
@@ -352,7 +354,7 @@ export function Bots() {
           <View style={[styles.row, { gap: 6 }]}>
             {!!hosts.length && (
               <FilterPill
-                icon={Laptop}
+                icon={selectedHost ? machine(selectedHost) : Laptop}
                 label={hostPillLabel}
                 active={!!selectedHost}
                 onPress={() => setHostSheet(true)}
