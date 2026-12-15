@@ -1,9 +1,22 @@
 import { useMemo, useState } from 'react'
-import { RefreshControl, ScrollView, View } from 'react-native'
+import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
 import { Check, MessageCircle, Plus, Send, Users } from 'lucide-react-native'
-import { mobile, type Bot, type Host, type Collaboration, type BotGroup } from '../core'
+import { mobile, type Bot, type BotGroup, type Collaboration, type Host } from '../core'
 import { stage } from '../stage'
-import { Button, Empty, Field, Header, IconButton, Row, Section, Segments, Txt, styles, useKit } from './kit'
+import {
+  Button,
+  Empty,
+  Field,
+  Header,
+  IconButton,
+  Row,
+  Section,
+  Segments,
+  SurfaceCard,
+  Txt,
+  styles,
+  useKit,
+} from './kit'
 import {
   Loading,
   RunStatus,
@@ -19,37 +32,57 @@ import { useIsFocused } from '@react-navigation/native'
 import { BotFace } from './home'
 import { useDraft } from './draft'
 
+function cleanFallbackName(raw: string | undefined, fallback: string) {
+  if (!raw) return fallback
+  // Hide raw UUIDs / opaque IDs while keeping human-readable names.
+  if (/^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(raw) || raw.length > 28) return fallback
+  return raw
+}
+
 export function Exchange({ host: h, job }: { host: Host; job: Collaboration }) {
   const { open } = useFlow()
   const { hosts } = useDirectory()
   const { c, t } = useKit()
   const remote = job.targetEnvironmentId ? hosts.find((x) => x.environmentId === job.targetEnvironmentId) : h
-  const sender = h.bots.find((b) => b.id === job.sender)?.name || job.sender
-  const recipient = remote?.bots.find((b) => b.id === job.recipient)?.name || job.recipient
+  const sender =
+    h.bots.find((b) => b.id === job.sender)?.name || cleanFallbackName(job.sender, t('来源 Bot', 'Source Bot'))
+  const recipient =
+    remote?.bots.find((b) => b.id === job.recipient)?.name ||
+    cleanFallbackName(job.recipient, t('协作 Bot', 'Peer Bot'))
+  const remoteLabel =
+    remote?.label || (job.targetEnvironmentId ? t('其他电脑', 'Another computer') : undefined)
   const source = job.sourceConversationId || job.conversationId
   return (
-    <View style={{ padding: 16, borderBottomWidth: 1, borderColor: c.border, gap: 6 }}>
-      <Txt kind="label">{sender + ' → ' + recipient}</Txt>
-      <Txt kind="meta">
-        {join(
-          stamp(job.createdAt, true),
-          remote?.label || job.targetEnvironmentId,
-          job.replyTo && t('回复 ', 'Reply to ') + job.replyTo,
-        )}
-      </Txt>
-      <RunStatus value={job.status} />
-      {!!job.subject && <Txt>{job.subject}</Txt>}
-      {!!job.body && <Txt selectable>{job.body}</Txt>}
+    <View
+      style={{
+        paddingHorizontal: 20,
+        paddingVertical: 14,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderColor: c.border,
+        gap: 6,
+      }}
+    >
+      <View style={[styles.row, { justifyContent: 'space-between' }]}>
+        <Txt kind="label" style={{ flex: 1 }}>
+          {sender + ' → ' + recipient}
+        </Txt>
+        <RunStatus value={job.status} />
+      </View>
+      <Txt kind="meta">{join(stamp(job.createdAt, true), remoteLabel)}</Txt>
+      {!!job.subject && <Txt style={{ fontWeight: '500' }}>{job.subject}</Txt>}
+      {!!job.body && <Txt selectable style={{ color: c.secondary }}>{job.body}</Txt>}
       {!!job.error && <Txt style={{ color: c.danger }}>{job.error}</Txt>}
       {source && (
-        <Button
-          variant="plain"
-          icon={MessageCircle}
-          label={job.replyMessageId ? t('查看回传结果', 'View reply') : t('回到来源话题', 'Source topic')}
-          onPress={() =>
-            open({ name: 'chat', hostId: h.key, conversationId: source, messageId: job.replyMessageId })
-          }
-        />
+        <View style={{ alignSelf: 'flex-start' }}>
+          <Button
+            variant="secondary"
+            icon={MessageCircle}
+            label={job.replyMessageId ? t('查看回传结果', 'View reply') : t('回到来源话题', 'Source topic')}
+            onPress={() =>
+              open({ name: 'chat', hostId: h.key, conversationId: source, messageId: job.replyMessageId })
+            }
+          />
+        </View>
       )}
     </View>
   )
@@ -122,10 +155,15 @@ export function Team({
       ) : (
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 24 }}
+          contentContainerStyle={{ paddingBottom: 28 }}
           refreshControl={
             mode === 'groups' || mode === 'room' ? (
-              <RefreshControl refreshing={rooms.busy} onRefresh={rooms.reload} />
+              <RefreshControl
+                colors={[c.accent]}
+                tintColor={c.accent}
+                refreshing={rooms.busy}
+                onRefresh={rooms.reload}
+              />
             ) : undefined
           }
         >
@@ -175,18 +213,10 @@ export function Team({
                       <Section
                         title={post.purpose === 'handoff' ? t('移交', 'Handoff') : t('提问', 'Question')}
                       />
-                      <View
-                        style={{
-                          marginHorizontal: 16,
-                          backgroundColor: c.surface,
-                          padding: 12,
-                          borderRadius: 12,
-                          gap: 4,
-                        }}
-                      >
+                      <SurfaceCard style={{ marginHorizontal: 20, padding: 14, gap: 6 }}>
                         <Txt selectable>{post.body}</Txt>
                         <Txt kind="meta">{stamp(post.createdAt, true)}</Txt>
-                      </View>
+                      </SurfaceCard>
                       {post.deliveries.map((d) => (
                         <Exchange host={h} key={d.id} job={d} />
                       ))}
@@ -222,8 +252,8 @@ function Dispatch({
   transfer: boolean
   reload: () => void
 }) {
-  const { t, c, notice } = useKit(),
-    flow = useFlow()
+  const { t, c, notice } = useKit()
+  const flow = useFlow()
   const { hosts } = useDirectory()
   const [name, setName] = useState('')
   const [purpose, select] = useState<0 | 1>(0)
@@ -311,17 +341,17 @@ function Dispatch({
       )}
       <Section title={t('接收者', 'Recipients')} count={members.length} />
       {!room &&
-        peers.map(({ host, bot, member }) => {
+        peers.map(({ host, bot: peerBot, member }) => {
           const checked = members.some((m) => sameMember(m, member))
           return (
             <Row
               key={JSON.stringify(member)}
-              title={bot.name}
-              leading={<BotFace bot={bot} />}
+              title={peerBot.name}
+              leading={<BotFace bot={peerBot} size={36} />}
               subtitle={join(host.label, deviceStatus(host, t))}
               selected={checked}
               disabled={busy || (!transfer && members.length === 8 && !checked)}
-              right={checked ? <Check color={c.accent} size={20} /> : undefined}
+              right={checked ? <Check color={c.accent} size={19} /> : undefined}
               onPress={() => {
                 const next = checked
                   ? members.filter((m) => !sameMember(m, member))
@@ -351,13 +381,15 @@ function Dispatch({
         />
       )}
       {!!room && (
-        <Txt style={{ paddingHorizontal: 16 }}>
-          {room.members.map((m) => h.bots.find((b) => b.id === m.botId)?.name || m.botId).join(' · ')}
+        <Txt style={{ paddingHorizontal: 20, paddingVertical: 6, color: c.secondary }}>
+          {room.members
+            .map((m) => h.bots.find((b) => b.id === m.botId)?.name || cleanFallbackName(m.botId, 'Bot'))
+            .join(' · ')}
         </Txt>
       )}
       {!!target && <Loading state={link} />}
       {!!target && !link.busy && link.data === false && (
-        <Txt style={{ color: c.danger, padding: 16 }}>
+        <Txt style={{ color: c.danger, paddingHorizontal: 20, paddingVertical: 8 }}>
           {t('请先在两台电脑上完成 Bot 协作授权。', 'Authorize Bot collaboration on both computers first.')}
         </Txt>
       )}
@@ -404,7 +436,7 @@ function Dispatch({
               value={text}
               onChangeText={edit}
               editable={!busy}
-              style={{ minHeight: 96, textAlignVertical: 'top' }}
+              style={{ minHeight: 104, textAlignVertical: 'top' }}
             />
             {pending?.state === 'unknown' ? (
               <Button

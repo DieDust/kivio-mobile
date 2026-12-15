@@ -369,7 +369,31 @@ export interface Mobile {
     body: string,
     purpose: Purpose,
   ): Promise<void>
-  skills(key: string): Promise<{ id: string; name: string }[]>
+  skills(
+    key: string,
+    projectCwd?: string,
+  ): Promise<{ id: string; name: string; description?: string; argumentHint?: string }[]>
+  slashCommands?(
+    key: string,
+    agentId: string,
+    conversationId?: string,
+    projectId?: string,
+  ): Promise<{ name: string; slash: string; description?: string; argumentHint?: string; isSkill?: boolean }[]>
+  composerPlugins?(
+    key: string,
+    agentId?: string,
+    conversationId?: string,
+    projectId?: string,
+  ): Promise<
+    {
+      id: string
+      name: string
+      slug?: string
+      kind: 'plugin' | 'mcp'
+      status: 'connected' | 'needs_auth' | 'disabled'
+      description?: string
+    }[]
+  >
   development(
     key: string,
     cmd: `dock_${string}` | 'chat_get_turn_diff',

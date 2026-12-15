@@ -1,14 +1,153 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Animated,
+  Easing,
+  LayoutAnimation,
   PanResponder,
+  Platform,
   Pressable as NativePressable,
+  UIManager,
   type GestureResponderEvent,
   type LayoutRectangle,
 } from 'react-native'
-import { direction, moved, resist, detent, releaseTab, shouldDismiss, type Axis } from './motion'
+import { detent, direction, moved, releaseTab, resist, shouldDismiss, type Axis } from './motion'
+
+if (
+  Platform.OS === 'android' &&
+  !(globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager &&
+  UIManager.setLayoutAnimationEnabledExperimental
+) {
+  UIManager.setLayoutAnimationEnabledExperimental(true)
+}
 
 const spring = { damping: 25, stiffness: 310, mass: 0.9, useNativeDriver: true, isInteraction: false }
+
+export function animateLayout(reduce: boolean) {
+  if (reduce) return
+  LayoutAnimation.configureNext({
+    duration: 210,
+    create: {
+      type: LayoutAnimation.Types.easeInEaseOut,
+      property: LayoutAnimation.Properties.opacity,
+    },
+    update: {
+      type: LayoutAnimation.Types.spring,
+      springDamping: 0.86,
+    },
+    delete: {
+      type: LayoutAnimation.Types.easeInEaseOut,
+      property: LayoutAnimation.Properties.opacity,
+    },
+  })
+}
+
+// Physical 120fps native-driver press compression & elastic rebound.
+export function useScalePress(reduce: boolean, pressedScale = 0.965, disabled = false) {
+  const scale = useRef(new Animated.Value(1)).current
+  const pressIn = useCallback(() => {
+    if (reduce || disabled) return
+    Animated.spring(scale, {
+      toValue: pressedScale,
+      damping: 26,
+      stiffness: 520,
+      mass: 0.55,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [reduce, disabled, pressedScale, scale])
+
+  const pressOut = useCallback(() => {
+    if (reduce) {
+      scale.setValue(1)
+      return
+    }
+    Animated.spring(scale, {
+      toValue: 1,
+      damping: 16,
+      stiffness: 340,
+      mass: 0.65,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [reduce, scale])
+
+  useEffect(() => {
+    if (disabled || reduce) scale.setValue(1)
+  }, [disabled, reduce, scale])
+
+  return { scale, onPressIn: pressIn, onPressOut: pressOut }
+}
+
+// Smooth native-driver chevron rotation.
+export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg', openDeg = '0deg') {
+  const progress = useRef(new Animated.Value(open ? 1 : 0)).current
+  useEffect(() => {
+    if (reduce) {
+      progress.setValue(open ? 1 : 0)
+      return
+    }
+    Animated.spring(progress, {
+      toValue: open ? 1 : 0,
+      damping: 22,
+      stiffness: 320,
+      mass: 0.7,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [open, reduce, progress])
+  return useMemo(
+    () => ({
+      transform: [
+        {
+          rotate: progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [closedDeg, openDeg],
+          }),
+        },
+      ],
+    }),
+    [progress, closedDeg, openDeg],
+  )
+}
+
+// Keeps transient UI (floating pills, inline bars) mounted through a smooth exit transition.
+export function usePresence(visible: boolean, reduce: boolean) {
+  const [mounted, setMounted] = useState(visible)
+  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current
+  useEffect(() => {
+    if (visible) {
+      setMounted(true)
+      if (reduce) {
+        progress.setValue(1)
+        return
+      }
+      Animated.spring(progress, {
+        toValue: 1,
+        damping: 22,
+        stiffness: 320,
+        mass: 0.75,
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start()
+    } else {
+      if (reduce) {
+        progress.setValue(0)
+        setMounted(false)
+        return
+      }
+      Animated.timing(progress, {
+        toValue: 0,
+        duration: 150,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start(({ finished }) => {
+        if (finished) setMounted(false)
+      })
+    }
+  }, [visible, reduce, progress])
+  return { mounted: visible || mounted, progress }
+}
 
 // Native press retention handles leaving a small target. Also cancel drags
 // inside a large row, even if the finger returns before lifting.
@@ -29,7 +168,6 @@ function useTap(onPress?: ((event: GestureResponderEvent) => unknown) | null) {
     },
     onPressMove: move,
     onPress: (event: GestureResponderEvent) => {
-      // Accessibility and keyboard clicks have no touch coordinates.
       if (event.nativeEvent.changedTouches) {
         move(event)
         if (start.current?.cancelled) return
@@ -71,7 +209,6 @@ export function FocusablePressable({
 }
 
 function useDragAxis() {
-  // Decide only once. A vertical scroll that later bends sideways stays vertical.
   const axis = useRef<Axis>('undecided')
   return useMemo(
     () => ({
@@ -93,13 +230,14 @@ export function useSegmentTrack(
   index: number,
   reduce: boolean,
   choose: (next: number) => void,
+  onDetent?: () => void,
 ) {
   const [bounds, set] = useState<LayoutRectangle[]>([])
   const track = useRef(new Animated.Value(0)).current
   const first = useRef(true)
   const landing = useRef<number | undefined>(undefined)
-  const live = useRef({ bounds, choose, count, index, reduce })
-  live.current = { bounds, choose, count, index, reduce }
+  const live = useRef({ bounds, choose, count, index, reduce, onDetent })
+  live.current = { bounds, choose, count, index, reduce, onDetent }
   const center = (r: LayoutRectangle) => r.x + r.width / 2
   const current = bounds[index]
   const target = current && center(current)
@@ -113,11 +251,11 @@ export function useSegmentTrack(
 
   const axis = useDragAxis()
   const responder = useMemo(() => {
-    let centers: number[] = [],
-      active = 0,
-      origin = 0
-    let cancelled = false,
-      gesture = 0
+    let centers: number[] = []
+    let active = 0
+    let origin = 0
+    let cancelled = false
+    let gesture = 0
     const settle = (next: number, velocity: number) => {
       ++gesture
       const { index, choose, bounds, reduce } = live.current
@@ -136,7 +274,6 @@ export function useSegmentTrack(
         const { bounds, count } = live.current
         if (axis.claim(g.dx, g.dy) !== 'x' || g.numberActiveTouches !== 1 || count < 2) return false
         const line = Array.from({ length: count }, (_, i) => bounds[i])
-        // A wrapped group has no unambiguous horizontal ordering.
         if (!line.every((r) => r && Math.abs(r.y - line[0].y) < 1)) return false
         centers = line.map(center)
         return true
@@ -156,9 +293,13 @@ export function useSegmentTrack(
         if (g.numberActiveTouches !== 1) cancelled = true
         if (cancelled) return
         const x = origin + g.dx
-        active = detent(centers, active, x)
-        const near = centers[active],
-          offset = x - near
+        const nextActive = detent(centers, active, x)
+        if (nextActive !== active) {
+          active = nextActive
+          live.current.onDetent?.()
+        }
+        const near = centers[active]
+        const offset = x - near
         if (live.current.reduce) track.setValue(near)
         else if (x < Math.min(...centers) || x > Math.max(...centers))
           track.setValue(near + resist(offset, 15))
@@ -194,33 +335,111 @@ export function useSegmentTrack(
       }),
     track,
     bottom: current ? current.y + current.height : undefined,
+    frame: current,
   }
 }
 
-export function useSheetDrag(close: () => void, reduce: boolean) {
+export function useSheetDrag(close: () => void, reduce: boolean, onThreshold?: () => void) {
   const height = useRef(0)
-  const translateY = useRef(new Animated.Value(0)).current
-  const live = useRef({ close, reduce })
-  live.current = { close, reduce }
+  const mounted = useRef(true)
+  const closing = useRef(false)
+  const translateY = useRef(new Animated.Value(reduce ? 0 : 320)).current
+  const scrim = useRef(new Animated.Value(reduce ? 1 : 0)).current
+  const live = useRef({ close, reduce, onThreshold })
+  live.current = { close, reduce, onThreshold }
+
+  useEffect(() => {
+    mounted.current = true
+    if (reduce) {
+      translateY.setValue(0)
+      scrim.setValue(1)
+    } else {
+      Animated.parallel([
+        Animated.spring(translateY, {
+          toValue: 0,
+          damping: 26,
+          stiffness: 320,
+          mass: 0.85,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(scrim, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]).start()
+    }
+    return () => {
+      mounted.current = false
+    }
+  }, [reduce, translateY, scrim])
+
+  const dismiss = useCallback(() => {
+    if (closing.current) return
+    if (live.current.reduce) {
+      live.current.close()
+      return
+    }
+    closing.current = true
+    const distance = Math.max(height.current || 0, 360)
+    Animated.parallel([
+      Animated.timing(translateY, {
+        toValue: distance,
+        duration: 165,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+      Animated.timing(scrim, {
+        toValue: 0,
+        duration: 165,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    ]).start(() => {
+      closing.current = false
+      live.current.close()
+      // If the sheet stayed mounted (e.g. a dirty form raised a confirmation alert), restore smoothly.
+      setTimeout(() => {
+        if (mounted.current) {
+          Animated.parallel([
+            Animated.spring(translateY, { ...spring, toValue: 0 }),
+            Animated.timing(scrim, {
+              toValue: 1,
+              duration: 150,
+              useNativeDriver: true,
+              isInteraction: false,
+            }),
+          ]).start()
+        }
+      }, 48)
+    })
+  }, [translateY, scrim])
+
   const axis = useDragAxis()
   const responder = useMemo(() => {
-    let origin = 0,
-      dragging = false
+    let origin = 0
+    let dragging = false
+    let crossed = false
     const settle = (velocity: number) => {
       dragging = false
+      crossed = false
       if (live.current.reduce) translateY.setValue(0)
       else Animated.spring(translateY, { ...spring, toValue: 0, velocity: velocity * 1000 }).start()
     }
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
-      // The native Modal claims unhandled touches at its root. Claim the
-      // header in the bubble phase after giving the close button first refusal.
-      onStartShouldSetPanResponder: (_, g) => g.numberActiveTouches === 1,
+      onStartShouldSetPanResponder: (_, g) => g.numberActiveTouches === 1 && !closing.current,
       onMoveShouldSetPanResponderCapture: (_, g) =>
-        axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
+        !closing.current && axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
       onPanResponderGrant: () => {
         origin = 0
         dragging = true
+        crossed = false
         translateY.stopAnimation((value) => {
           if (dragging) origin = value
         })
@@ -229,19 +448,36 @@ export function useSheetDrag(close: () => void, reduce: boolean) {
         if (g.numberActiveTouches !== 1) dragging = false
         if (!dragging || live.current.reduce || axis.claim(g.dx, g.dy) !== 'y') return
         const y = g.dy + origin
+        const over = y > Math.min(122, Math.max(60, height.current * 0.22))
+        if (over !== crossed) {
+          crossed = over
+          if (over) live.current.onThreshold?.()
+        }
         translateY.setValue(y < 0 ? resist(y, 18) : y)
       },
       onPanResponderRelease: (_, g) => {
         if (!dragging) return settle(0)
         dragging = false
         if (axis.claim(g.dx, g.dy) === 'y' && shouldDismiss(height.current, g.dy + origin, g.vy)) {
-          // A form with unsaved edits can refuse dismissal.
-          settle(0)
-          live.current.close()
+          dismiss()
         } else settle(Math.max(-1, Math.min(1, g.vy)))
       },
       onPanResponderTerminate: () => settle(0),
     })
-  }, [axis, translateY])
-  return { handlers: responder.panHandlers, height, translateY }
+  }, [axis, translateY, dismiss])
+
+  const backdropOpacity = useMemo(
+    () =>
+      Animated.multiply(
+        scrim,
+        translateY.interpolate({
+          inputRange: [0, 320],
+          outputRange: [1, 0.22],
+          extrapolate: 'clamp',
+        }),
+      ),
+    [scrim, translateY],
+  )
+
+  return { handlers: responder.panHandlers, height, translateY, backdropOpacity, dismiss }
 }

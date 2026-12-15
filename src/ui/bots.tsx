@@ -1,5 +1,6 @@
-import { useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Alert, FlatList, RefreshControl, ScrollView, View } from 'react-native'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Animated, Easing, FlatList, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
+import Svg, { Circle } from 'react-native-svg'
 import {
   ArrowLeftRight,
   BookOpen,
@@ -7,6 +8,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CloudOff,
+  Info,
+  Laptop,
   ListChecks,
   MessageCircle,
   Plug,
@@ -21,37 +25,48 @@ import { needsDeviceName } from './catalog'
 import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
-import { mobile, type Bot, type Host, type BotItem } from '../core'
+import { mobile, type Bot, type BotItem, type Host } from '../core'
 import { BotGlyph } from './glyphs'
 import { stage } from '../stage'
+import { FocusablePressable as Pressable } from './gestures'
 import {
   Button,
   Empty,
   Field,
+  FilterPill,
   Header,
+  IconButton,
   Row,
   SearchBar,
   SearchToggle,
   Section,
   Sheet,
+  SurfaceCard,
   Txt,
+  animateLayout,
+  botTint,
   styles,
+  touch,
   useKit,
+  usePress,
+  useScalePress,
+  useTabReselect,
+  type Translate,
 } from './kit'
 import {
-  Device,
   HostAction,
   Loading,
   RunStatus,
+  deviceStatus,
   freshness,
   join,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
   useLoad,
-  useDirectory,
 } from './flow'
-import { BotFace, useOpenBot, useRefresh } from './home'
+import { BotFace, resolveBotColor, useOpenBot, useRefresh } from './home'
 import { directoryFeed } from './feed'
 import { DirectoryList } from './directoryList'
 import { matchesTerms, searchTerms } from './filters'
@@ -61,29 +76,244 @@ import { itemAnswers, showingChat, type Choices } from './routes'
 import { ThreadRow } from './workspace'
 import { trigger } from './tasks'
 
+function formatLinkKind(kind: string, t: Translate) {
+  const key = kind.trim().toLowerCase()
+  const labels: Record<string, [string, string]> = {
+    delegation: ['跨设备委派', 'Delegation'],
+    schedule: ['定时任务', 'Schedule'],
+    automation: ['自动化流程', 'Automation'],
+    task: ['关联任务', 'Task'],
+    conversation: ['关联对话', 'Conversation'],
+    topic: ['关联话题', 'Topic'],
+    file: ['文件交付物', 'File'],
+    url: ['外部链接', 'Link'],
+  }
+  return Object.hasOwn(labels, key) ? t(labels[key]![0], labels[key]![1]) : kind
+}
+
+function findBotWork(host: Host, bot: Bot) {
+  const threads = host.threads.filter((x) => x.botId === bot.id || x.id === bot.homeConversationId)
+  const runningThread = threads.find((x) => x.status === 'running')
+  const threadIds = new Set(threads.map((x) => x.id))
+  if (bot.homeConversationId) threadIds.add(bot.homeConversationId)
+  const pending = host.pending.find((p) => threadIds.has(p.conversationId))
+  return { runningThread, pending }
+}
+
+function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: boolean }) {
+  const spin = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    if (reduceMotion) {
+      spin.setValue(0)
+      return
+    }
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 2400,
+        easing: Easing.linear,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [reduceMotion, spin])
+
+  if (reduceMotion) {
+    return (
+      <View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          width: 48,
+          height: 48,
+          borderRadius: 24,
+          borderWidth: 1.75,
+          borderColor: color,
+        }}
+      />
+    )
+  }
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        width: 48,
+        height: 48,
+        transform: [
+          {
+            rotate: spin.interpolate({
+              inputRange: [0, 1],
+              outputRange: ['0deg', '360deg'],
+            }),
+          },
+        ],
+      }}
+    >
+      <Svg width={48} height={48} viewBox="0 0 48 48">
+        <Circle cx={24} cy={24} r={22.6} stroke={color} strokeWidth={1.6} opacity={0.22} fill="none" />
+        <Circle
+          cx={24}
+          cy={24}
+          r={22.6}
+          stroke={color}
+          strokeWidth={1.85}
+          strokeDasharray="48 94"
+          strokeLinecap="round"
+          fill="none"
+        />
+      </Svg>
+    </Animated.View>
+  )
+}
+
+function BotRosterChip({
+  bot: b,
+  halo,
+  working,
+  needsYou,
+  unread,
+  disabled,
+  onPress,
+  onLongPress,
+}: {
+  bot: Bot
+  halo: string
+  working: boolean
+  needsYou: boolean
+  unread: boolean
+  disabled: boolean
+  onPress: () => void
+  onLongPress: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const springPress = useScalePress(reduceMotion, 0.9, disabled)
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={join(
+          b.name,
+          needsYou ? t('需要你', 'Needs you') : working ? t('工作中', 'Working') : undefined,
+        )}
+        disabled={disabled}
+        onPressIn={springPress.onPressIn}
+        onPressOut={springPress.onPressOut}
+        onPress={() => {
+          feedback('select')
+          onPress()
+        }}
+        onLongPress={() => {
+          feedback('confirm')
+          onLongPress()
+        }}
+        style={({ pressed }) => [
+          styles.centered,
+          {
+            width: 60,
+            gap: 6,
+            opacity: pressed ? 0.78 : b.paused ? 0.52 : 1,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              backgroundColor: halo,
+              borderWidth: working ? 0 : StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          {working && <WorkingArc color={c.sky} reduceMotion={reduceMotion} />}
+          <BotFace bot={b} size={31} />
+          {(needsYou || working) && (
+            <View
+              style={{
+                position: 'absolute',
+                right: -1,
+                bottom: -1,
+                width: 12,
+                height: 12,
+                borderRadius: 6,
+                backgroundColor: needsYou ? c.warning : c.sky,
+                borderWidth: 2,
+                borderColor: c.bg,
+              }}
+            />
+          )}
+        </View>
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          style={{
+            fontSize: 11.5,
+            lineHeight: 15,
+            fontWeight: needsYou || unread ? '600' : '500',
+            color: needsYou ? c.text : c.secondary,
+            textAlign: 'center',
+          }}
+        >
+          {b.name}
+        </Txt>
+      </Pressable>
+    </Animated.View>
+  )
+}
+
 export function Bots() {
-  const { hosts } = useDirectory(),
-    { c, t } = useKit(),
-    { busy, show } = useOpenBot()
-  const { selection, tab } = useFlow()
-  const [value, set] = useState<string | null>(null),
-    refresh = useRefresh()
+  const { hosts } = useDirectory()
+  const { c, dark, t, reduceMotion } = useKit()
+  const { busy, show } = useOpenBot()
+  const { open, selection, tab } = useFlow()
+  const [value, set] = useState<string | null>(null)
+  useTabReselect('Bots', () => {
+    if (value === '') {
+      animateLayout(reduceMotion)
+      set(null)
+    }
+  })
+  const [hostFilter, setHostFilter] = useState<string | null>(null)
+  const [hostSheet, setHostSheet] = useState(false)
+  const refresh = useRefresh()
   const deferred = useDeferredValue(value?.trim())
   const query = value === null ? '' : deferred || ''
+
+  const selectedHost = useMemo(
+    () => (hostFilter ? hosts.find((h) => h.key === hostFilter) : undefined),
+    [hosts, hostFilter],
+  )
+  const scopedHosts = useMemo(() => (selectedHost ? [selectedHost] : hosts), [hosts, selectedHost])
+  const onlineCount = useMemo(
+    () => hosts.filter((h) => h.status === 'online').length,
+    [hosts],
+  )
+
   const directory = useMemo(() => {
-    return directoryFeed(hosts)
+    return directoryFeed(scopedHosts)
       .bots.slice()
       .sort((a, b) => Number(!!b.items) - Number(!!a.items) || b.time - a.time)
       .map((e) => {
         const raw = e.bot!.preview
         const turn = raw && botTurn(raw, t)
+        const { runningThread, pending } = findBotWork(e.host, e.bot!)
         return {
           ...e,
+          runningThread,
+          pending,
           preview: ((turn && turn.title) || raw)?.replace(/\s+/g, ' ').trim(),
           body: turn ? turn.body : undefined,
         }
       })
-  }, [hosts, t])
+  }, [scopedHosts, t])
+
   const entries = useMemo(() => {
     const terms = searchTerms(query)
     return terms.length
@@ -96,28 +326,123 @@ export function Bots() {
             e.bot!.agent,
             e.host.label,
             e.items ? '待处理 Needs you' : undefined,
+            e.runningThread ? '工作中 Working' : undefined,
             e.bot!.paused ? '已暂停 Paused' : undefined,
           ),
         )
       : directory
   }, [directory, query])
+
   const multi = hosts.length > 1
+  const urgentBot = useMemo(() => (!query ? entries.find((e) => !!e.items || !!e.pending) : undefined), [entries, query])
+
+  const hostPillLabel = selectedHost
+    ? selectedHost.label
+    : multi
+      ? t(`${onlineCount} 台在线`, `${onlineCount} online`)
+      : hosts[0]?.label || t('电脑', 'Mac')
+
   return (
     <>
-      <Header title="Bots" right={<SearchToggle value={value} change={set} />} />
+      <Header
+        title="Bots"
+        right={
+          <View style={[styles.row, { gap: 6 }]}>
+            {!!hosts.length && (
+              <FilterPill
+                icon={Laptop}
+                label={hostPillLabel}
+                active={!!selectedHost}
+                onPress={() => setHostSheet(true)}
+              />
+            )}
+            <SearchToggle value={value} change={set} />
+          </View>
+        }
+      />
       {value !== null && (
         <SearchBar
           autoFocus
-          placeholder={t('搜索 Bot 或消息', 'Find a Bot or message')}
+          placeholder={t('搜索 Bot、回复或电脑', 'Find a Bot, reply or computer')}
           value={value}
           onChange={set}
         />
       )}
       <DirectoryList
-        filter={query}
+        reselectTab="Bots"
+        filter={JSON.stringify([hostFilter, query])}
         data={entries}
         keyExtractor={(e) => e.key}
         refreshControl={refresh}
+        ListHeaderComponent={
+          !query && entries.length > 0 ? (
+            <View>
+              {/* Uniform 46pt circular colleague bar with 11% self-tint halo & single-color sky working ring */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{
+                  paddingHorizontal: 20,
+                  paddingTop: 4,
+                  paddingBottom: 12,
+                  gap: 16,
+                }}
+                style={{
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                }}
+              >
+                {entries.slice(0, 12).map((e) => {
+                  const b = e.bot!
+                  const h = e.host
+                  const tint = botTint(resolveBotColor(b, hosts), b.avatar || b.id, dark)
+                  const working = !!e.runningThread && !e.items
+                  const needsYou = !!e.items
+                  return (
+                    <BotRosterChip
+                      key={e.key}
+                      bot={b}
+                      halo={tint.halo}
+                      working={working}
+                      needsYou={needsYou}
+                      unread={!!e.unread}
+                      disabled={busy}
+                      onPress={() => show(h, b)}
+                      onLongPress={() => open({ name: 'bot', hostId: h.key, id: b.id })}
+                    />
+                  )
+                })}
+              </ScrollView>
+
+              {/* Clean white bordered Quick-Decision card when a Bot colleague needs an answer */}
+              {urgentBot && (
+                <BotQuickDecisionCard
+                  entry={urgentBot}
+                  busy={busy}
+                  onOpen={() => {
+                    const h = urgentBot.host
+                    const b = urgentBot.bot!
+                    const p = urgentBot.pending
+                    if (p) {
+                      open({
+                        name: 'chat',
+                        hostId: h.key,
+                        conversationId: p.conversationId,
+                        interactionId: p.interactionId,
+                        fromEvent: true,
+                        runId: p.runId,
+                      })
+                    } else if (b.needsYouCount) {
+                      open({ name: 'bot', hostId: h.key, id: b.id })
+                    } else {
+                      show(h, b)
+                    }
+                  }}
+                />
+              )}
+            </View>
+          ) : undefined
+        }
         ListEmptyComponent={
           <Empty
             icon={query ? Search : BotGlyph}
@@ -133,8 +458,8 @@ export function Bots() {
                 ? t('试试电脑名、代理名或“待处理”。', 'Try a computer, agent or “Needs you”.')
                 : hosts.length
                   ? t(
-                      '在电脑上创建 Bot，然后下拉刷新。',
-                      'Create a Bot on your computer, then pull to refresh.',
+                      '在电脑上创建长期协作的 Bot 同事，然后下拉刷新。',
+                      'Create a Bot colleague on your computer, then pull to refresh.',
                     )
                   : undefined
             }
@@ -142,70 +467,389 @@ export function Bots() {
             {query ? (
               <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
             ) : !hosts.length ? (
-              <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
+              <Button label={t('前往连接电脑', 'Connect a computer')} onPress={() => tab('Home')} />
             ) : null}
           </Empty>
         }
         renderItem={({ item: e }) => {
-          const h = e.host,
-            b = e.bot!,
-            duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name)),
-            state = join(freshness(h, t), b.paused && t('已暂停', 'Paused')),
-            message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent
+          const h = e.host
+          const b = e.bot!
+          const duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name))
+          const showHost = (duplicate || multi) && h.label
+          const stale = freshness(h, t)
+          const working = !!e.runningThread && !e.items
+          const message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent || t('点击开始对话', 'Tap to chat')
           const selected =
             showingChat(selection, h.key, b.homeConversationId) ||
             (selection?.name === 'bot' && selection.hostId === h.key && selection.id === b.id)
+
           return (
-            <Row
-              title={b.name}
-              directory={e.items ? 'attention' : 'recent'}
-              titleLines={2}
-              selected={selected || undefined}
-              leading={<BotFace bot={b} />}
+            <BotMessageRow
+              host={h}
+              bot={b}
+              hostLabel={showHost || undefined}
+              stale={stale || undefined}
+              message={message}
+              query={!!query}
+              items={e.items || 0}
+              unread={!!e.unread}
+              working={working}
+              workingSince={e.runningThread?.updatedAt}
+              selected={selected}
               disabled={busy}
-              unread={e.unread}
-              accessibilityLabel={join(
-                !!e.items && t('待处理 ' + e.items, e.items + ' need you'),
-                b.name,
-                h.label,
-                state,
-                message,
-                stamp(b.updatedAt, true),
-                e.unread && t('未读', 'Unread'),
-              )}
-              context={join(state, duplicate && h.label)}
-              preview={message}
-              previewLines={query ? 2 : 1}
-              right={
-                e.items ? (
-                  <Txt kind="meta" style={{ color: c.accent, fontWeight: '600' }}>
-                    {t('待处理 ' + e.items, e.items + ' need you')}
-                  </Txt>
-                ) : b.updatedAt ? (
-                  <Txt kind="meta">{stamp(b.updatedAt)}</Txt>
-                ) : undefined
-              }
-              secondary={multi && <Device host={h} />}
-              onIntent={
-                b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
-              }
-              onPress={() => show(h, b)}
+              onOpen={() => show(h, b)}
+              onProfile={() => open({ name: 'bot', hostId: h.key, id: b.id })}
             />
           )
         }}
       />
+
+      {hostSheet && (
+        <Sheet title={t('筛选电脑', 'Filter by computer')} close={() => setHostSheet(false)}>
+          <Row
+            icon={Laptop}
+            title={t('全部电脑', 'All computers')}
+            subtitle={t(`${onlineCount} / ${hosts.length} 台在线`, `${onlineCount} of ${hosts.length} online`)}
+            selected={!selectedHost}
+            chevron={false}
+            right={!selectedHost && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+            onPress={() => {
+              setHostFilter(null)
+              setHostSheet(false)
+            }}
+          />
+          {hosts.map((h) => (
+            <Row
+              key={h.key}
+              icon={h.status === 'online' ? Laptop : CloudOff}
+              iconColor={h.status === 'online' ? c.success : c.muted}
+              title={h.label}
+              subtitle={join(deviceStatus(h, t), t(`${h.bots.length} 个 Bot`, `${h.bots.length} Bots`))}
+              selected={selectedHost?.key === h.key}
+              chevron={false}
+              right={selectedHost?.key === h.key && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+              onPress={() => {
+                setHostFilter(h.key)
+                setHostSheet(false)
+              }}
+            />
+          ))}
+        </Sheet>
+      )}
     </>
   )
 }
 
+function BotQuickDecisionCard({
+  entry,
+  busy,
+  onOpen,
+}: {
+  entry: {
+    host: Host
+    bot?: Bot
+    items?: number
+    pending?: Host['pending'][number]
+    preview?: string
+  }
+  busy: boolean
+  onOpen: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const press = usePress(() => {
+    feedback('select')
+    onOpen()
+  })
+  const springPress = useScalePress(reduceMotion, 0.982, busy)
+  const b = entry.bot!
+  const p = entry.pending
+  const question = p?.questions?.[0]
+  const prompt =
+    question?.prompt?.trim() ||
+    p?.title?.trim() ||
+    entry.preview ||
+    t(`${entry.items || 1} 个工作事项等待你确认`, `${entry.items || 1} items waiting for your decision`)
+  const options = question?.options?.slice(0, 2) || []
+  const kindLabel =
+    p?.kind === 'approval' || p?.kind === 'consent'
+      ? t('待你批准', 'Approval needed')
+      : t('需要你回答', 'Needs your answer')
+
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <SurfaceCard
+        style={{
+          marginHorizontal: 20,
+          marginTop: 12,
+          marginBottom: 4,
+          borderRadius: 18,
+        }}
+      >
+        <Pressable
+          {...press}
+          onPressIn={() => {
+            press.onPressIn?.()
+            springPress.onPressIn()
+          }}
+          onPressOut={springPress.onPressOut}
+          disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel={join(b.name, kindLabel, prompt)}
+          style={({ pressed }) => ({
+            padding: 14,
+            gap: 8,
+            backgroundColor: pressed ? c.surface : undefined,
+          })}
+        >
+        <View style={[styles.row, { gap: 6 }]}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.warning }} />
+          <Txt kind="meta" style={{ flex: 1, color: c.warning, fontWeight: '600' }}>
+            {join(b.name, kindLabel)}
+          </Txt>
+          <ChevronRight size={15} strokeWidth={1.75} color={c.muted} />
+        </View>
+        <Txt numberOfLines={2} style={{ fontSize: 15, lineHeight: 21, fontWeight: '500', color: c.text }}>
+          {prompt}
+        </Txt>
+        {options.length > 0 && (
+          <View style={[styles.wrap, { gap: 6, paddingTop: 2 }]}>
+            {options.map((opt) => (
+              <View
+                key={opt.label}
+                style={{
+                  paddingHorizontal: 11,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                  backgroundColor: c.surface,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                }}
+              >
+                <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontWeight: '500', maxWidth: 160 }}>
+                  {opt.label}
+                </Txt>
+              </View>
+            ))}
+          </View>
+        )}
+        </Pressable>
+      </SurfaceCard>
+    </Animated.View>
+  )
+}
+
+function BotMessageRow({
+  host: h,
+  bot: b,
+  hostLabel,
+  stale,
+  message,
+  query,
+  items,
+  unread,
+  working,
+  workingSince,
+  selected,
+  disabled,
+  onOpen,
+  onProfile,
+}: {
+  host: Host
+  bot: Bot
+  hostLabel?: string
+  stale?: string
+  message: string
+  query: boolean
+  items: number
+  unread: boolean
+  working: boolean
+  workingSince?: number
+  selected: boolean
+  disabled: boolean
+  onOpen: () => void
+  onProfile: () => void
+}) {
+  const { c, t } = useKit()
+  const intent = b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
+  const press = usePress(onOpen, intent)
+  const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), stale)
+
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: selected ? c.surface : undefined,
+      }}
+    >
+      {selected && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            start: 0,
+            top: 10,
+            bottom: 10,
+            width: 3,
+            borderTopEndRadius: 3,
+            borderBottomEndRadius: 3,
+            backgroundColor: c.prominent,
+          }}
+        />
+      )}
+      <Pressable
+        {...press}
+        disabled={disabled}
+        onLongPress={onProfile}
+        accessibilityRole="button"
+        accessibilityState={{ selected, disabled }}
+        accessibilityLabel={join(
+          items ? t(`待处理 ${items}`, `${items} need you`) : undefined,
+          b.name,
+          suffix,
+          working && t('工作中', 'Working'),
+          message,
+          b.updatedAt ? stamp(b.updatedAt, true) : undefined,
+          unread && t('未读', 'Unread'),
+        )}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            flex: 1,
+            gap: 12,
+            paddingStart: 20,
+            paddingEnd: 8,
+            paddingVertical: 12,
+            minHeight: 66,
+            alignItems: 'center',
+            backgroundColor: pressed ? c.surface : undefined,
+          },
+        ]}
+      >
+        <View style={[styles.centered, { width: 40, height: 40, opacity: b.paused ? 0.48 : 1 }]}>
+          <BotFace bot={b} size={38} />
+          {(items > 0 || working) && (
+            <View
+              style={{
+                position: 'absolute',
+                right: -1,
+                bottom: -1,
+                width: 11,
+                height: 11,
+                borderRadius: 5.5,
+                backgroundColor: items > 0 ? c.warning : c.sky,
+                borderWidth: 2,
+                borderColor: c.bg,
+              }}
+            />
+          )}
+        </View>
+
+        <View style={{ flex: 1, gap: 3 }}>
+          <View style={[styles.row, { gap: 6 }]}>
+            <View style={[styles.row, { flex: 1, gap: 5 }]}>
+              <Txt
+                numberOfLines={1}
+                style={{
+                  flexShrink: 1,
+                  fontSize: 15,
+                  lineHeight: 21,
+                  fontWeight: unread || items > 0 ? '600' : '500',
+                  color: c.text,
+                }}
+              >
+                {b.name}
+              </Txt>
+              {!!suffix && (
+                <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 2, color: c.muted }}>
+                  {'· ' + suffix}
+                </Txt>
+              )}
+            </View>
+            {working ? (
+              <RunStatus value="Working" since={workingSince} />
+            ) : b.updatedAt ? (
+              <Txt kind="meta">{stamp(b.updatedAt)}</Txt>
+            ) : null}
+          </View>
+
+          <View style={[styles.row, { gap: 8 }]}>
+            <Txt
+              numberOfLines={query ? 2 : 1}
+              style={{
+                flex: 1,
+                fontSize: 13.5,
+                lineHeight: 19,
+                color: unread || items > 0 ? c.text : c.secondary,
+              }}
+            >
+              {message}
+            </Txt>
+            {items > 0 ? (
+              <View
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 1.5,
+                  borderRadius: 999,
+                  backgroundColor: c.warningSoft,
+                }}
+              >
+                <Txt kind="meta" style={{ fontSize: 11.5, lineHeight: 15, color: c.warning, fontWeight: '600' }}>
+                  {t(`待办 ${items}`, `${items}`)}
+                </Txt>
+              </View>
+            ) : unread ? (
+              <View
+                style={[
+                  styles.centered,
+                  {
+                    minWidth: 18,
+                    height: 18,
+                    paddingHorizontal: 5,
+                    borderRadius: 9,
+                    backgroundColor: c.prominent,
+                  },
+                ]}
+              >
+                <Txt style={{ fontSize: 11, lineHeight: 14, fontWeight: '600', color: c.onProminent }}>
+                  1
+                </Txt>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </Pressable>
+      <IconButton
+        icon={Info}
+        size={17}
+        color={c.muted}
+        label={join(b.name, t('Bot 资料', 'Bot profile'))}
+        onPress={onProfile}
+      />
+      <View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          height: StyleSheet.hairlineWidth,
+          backgroundColor: c.border,
+          start: 72,
+          end: 20,
+          bottom: 0,
+        }}
+      />
+    </View>
+  )
+}
+
 export function BotDetails({ host: h, id }: { host: Host; id: string }) {
-  const flow = useFlow(),
-    { t, c, zh } = useKit(),
-    { run, busy } = useAction(),
-    { show, busy: opening } = useOpenBot()
+  const flow = useFlow()
+  const { hosts } = useDirectory()
+  const { t, c, dark, zh, feedback, reduceMotion } = useKit()
+  const { run, busy } = useAction()
+  const { show, busy: opening } = useOpenBot()
   const bot = h.bots.find((b) => b.id === id)
-  const [title, enter] = useState(''),
-    [newTopic, create] = useState(false)
+  const [title, enter] = useState('')
+  const [newTopic, create] = useState(false)
   const [itemLimit, more] = useState(5)
   const online = h.status === 'online'
   const focused = useIsFocused()
@@ -214,8 +858,8 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
     [h.key, id, bot?.needsYouCount],
     !!bot && online && focused && stage >= 2,
   )
-  const [showPeers, peers] = useState(false),
-    [manage, setManage] = useState<'memory' | 'connectors'>()
+  const [showPeers, peers] = useState(false)
+  const [manage, setManage] = useState<'memory' | 'connectors'>()
   const allowed = !!bot && keepMemoryOpen(h)
   useEffect(() => {
     if (!allowed) setManage(undefined)
@@ -228,6 +872,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
         <Empty title={t('未找到 Bot', 'Bot unavailable')} />
       </>
     )
+  const tint = botTint(resolveBotColor(bot, hosts), bot.avatar || bot.id, dark)
   const attention = items.data?.filter((x) => x.status === 'needs_you') || []
   const others = items.data?.filter((x) => x.status !== 'needs_you') || []
   const threads = h.threads
@@ -249,11 +894,13 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       />
       <FlatList
         data={threads}
-        contentContainerStyle={{ paddingBottom: 24 }}
+        contentContainerStyle={{ paddingBottom: 28 }}
         keyExtractor={(x) => x.id}
         renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} />}
         refreshControl={
           <RefreshControl
+            colors={[c.accent]}
+            tintColor={c.accent}
             refreshing={busy}
             onRefresh={() =>
               run(async () => {
@@ -266,52 +913,81 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
         }
         ListFooterComponent={
           h.hasOlder && online ? (
-            <Button
-              variant="plain"
-              label={t('加载较早话题', 'Load older topics')}
-              onPress={() => run(() => mobile.loadAll(h.key))}
-              busy={busy}
-            />
+            <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+              <Button
+                variant="plain"
+                label={t('加载较早话题', 'Load older topics')}
+                onPress={() => run(() => mobile.loadAll(h.key))}
+                busy={busy}
+              />
+            </View>
           ) : undefined
         }
         ListHeaderComponent={
           <>
-            <View style={[styles.row, { gap: 12, padding: 16 }]}>
-              <BotFace bot={bot} />
-              <View style={{ flex: 1, gap: 4 }}>
-                <Txt kind="title">{bot.name}</Txt>
-                {(bot.agent || bot.paused) && (
-                  <Txt kind="meta">{join(bot.agent, bot.paused && t('已暂停', 'Paused'))}</Txt>
+            <View
+              style={{
+                paddingHorizontal: 20,
+                paddingTop: 18,
+                paddingBottom: 16,
+                gap: 14,
+                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, transparent 100%)`,
+              }}
+            >
+              <View style={[styles.row, { gap: 14 }]}>
+                <View
+                  style={[
+                    styles.centered,
+                    {
+                      width: 60,
+                      height: 60,
+                      borderRadius: 30,
+                      backgroundColor: tint.halo,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: c.border,
+                    },
+                  ]}
+                >
+                  <BotFace bot={bot} size={42} />
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Txt kind="headline" style={{ fontSize: 20, lineHeight: 26 }}>
+                    {bot.name}
+                  </Txt>
+                  <Txt kind="meta">
+                    {join(bot.agent || 'Kivio Bot', h.label, bot.paused && t('已暂停', 'Paused'))}
+                  </Txt>
+                </View>
+              </View>
+              <View style={[styles.wrap, { gap: 10 }]}>
+                {(bot.homeConversationId || h.writable) && (
+                  <View style={{ flexGrow: 1, flexBasis: 132 }}>
+                    <Button
+                      busy={opening}
+                      icon={MessageCircle}
+                      label={t('主对话', 'Main chat')}
+                      onPress={() => show(h, bot)}
+                    />
+                  </View>
+                )}
+                {h.writable && (
+                  <View style={{ flexGrow: 1, flexBasis: 132 }}>
+                    <Button
+                      variant="secondary"
+                      icon={Plus}
+                      label={t('新话题', 'New topic')}
+                      onPress={() => create(true)}
+                    />
+                  </View>
                 )}
               </View>
-            </View>
-            <View style={[styles.wrap, { paddingHorizontal: 16 }]}>
-              {(bot.homeConversationId || h.writable) && (
-                <View style={{ flexGrow: 1, flexBasis: 128 }}>
-                  <Button
-                    busy={opening}
-                    icon={MessageCircle}
-                    label={t('主对话', 'Main chat')}
-                    onPress={() => show(h, bot)}
-                  />
-                </View>
-              )}
-              {h.writable && (
-                <View style={{ flexGrow: 1, flexBasis: 128 }}>
-                  <Button
-                    variant="secondary"
-                    icon={Plus}
-                    label={t('新话题', 'New topic')}
-                    onPress={() => create(true)}
-                  />
-                </View>
-              )}
             </View>
             {stage >= 2 && (
               <>
                 <Section
                   title={t('工作事项', 'Items')}
                   count={items.data?.length || undefined}
+                  highlight={attention.length > 0}
                   action={
                     online
                       ? { label: t('刷新', 'Refresh'), onPress: items.reload, disabled: items.busy }
@@ -331,20 +1007,22 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                   />
                 ))}
                 {others.length > itemLimit && (
-                  <Button
-                    variant="plain"
-                    label={t('查看更多事项', 'More items')}
-                    onPress={() => more(itemLimit + 20)}
-                  />
+                  <View style={{ paddingHorizontal: 20, paddingVertical: 4 }}>
+                    <Button
+                      variant="plain"
+                      label={t('查看更多事项', 'More items')}
+                      onPress={() => more(itemLimit + 20)}
+                    />
+                  </View>
                 )}
                 {!items.data?.length && !items.busy && !items.failure && (
-                  <Txt kind="meta" style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+                  <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
                     {online ? t('暂无事项', 'No items') : t('请连接电脑查看', 'Reconnect to view items')}
                   </Txt>
                 )}
                 <Section title={t('协作', 'Collaboration')} />
                 {h.full && stage >= 3 && h.capabilities.botGroups !== true && (
-                  <Txt kind="meta" style={{ paddingHorizontal: 16 }}>
+                  <Txt kind="meta" style={{ paddingHorizontal: 20, paddingBottom: 4 }}>
                     {t(
                       '更新电脑端后可使用同机 Bot 群组。',
                       'Update the Host to use Bot groups on this computer.',
@@ -370,18 +1048,22 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                   title={t('协作与回传', 'Collaboration and replies')}
                   right={
                     showPeers ? (
-                      <ChevronDown size={18} color={c.muted} />
+                      <ChevronDown size={17} strokeWidth={1.75} color={c.muted} />
                     ) : (
-                      <ChevronRight size={18} color={c.muted} />
+                      <ChevronRight size={17} strokeWidth={1.75} color={c.muted} />
                     )
                   }
-                  onPress={() => peers(!showPeers)}
+                  onPress={() => {
+                    feedback('select')
+                    animateLayout(reduceMotion)
+                    peers(!showPeers)
+                  }}
                 />
                 {showPeers && (
                   <>
                     <Loading state={jobs} />
                     {!jobs.busy && !jobs.failure && !jobs.data?.length && (
-                      <Txt kind="meta" style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+                      <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
                         {online
                           ? t('暂无协作记录', 'No collaboration history')
                           : t('请连接电脑查看', 'Reconnect to view collaborations')}
@@ -456,6 +1138,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
     </>
   )
 }
+
 function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => void }) {
   const { t, c } = useKit()
   const { run, busy } = useAction()
@@ -467,14 +1150,16 @@ function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => 
         <Loading state={channels} />
         {!!error && <Txt style={{ color: c.danger }}>{error}</Txt>}
         {channels.data?.map((x) => (
-          <View key={x.id}>
+          <SurfaceCard key={x.id}>
             <Row
+              inset={false}
+              hideBorder={!h.writable}
               title={x.name}
-              subtitle={join(x.platform, x.enabled ? t('启用', 'Enabled') : t('停用', 'Disabled'))}
+              subtitle={join(x.platform, x.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled'))}
               right={<RunStatus value={x.status} />}
             />
             {h.writable && (
-              <View style={styles.wrap}>
+              <View style={[styles.wrap, { padding: 12 }]}>
                 {x.enabled && (
                   <Button
                     variant="secondary"
@@ -517,17 +1202,21 @@ function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => 
                 )}
               </View>
             )}
-          </View>
+          </SurfaceCard>
         ))}
-        {channels.data?.length === 0 && <Txt>{t('暂无渠道', 'No connectors')}</Txt>}
+        {channels.data?.length === 0 && (
+          <Txt kind="meta" style={{ textAlign: 'center', paddingVertical: 16 }}>
+            {t('暂无已配置的消息渠道', 'No connectors configured')}
+          </Txt>
+        )}
       </View>
     </Sheet>
   )
 }
 
 export function BotItemView({ host: h, botId, id }: { host: Host; botId: string; id: string }) {
-  const { back, open } = useFlow(),
-    { t, c } = useKit()
+  const { back, open } = useFlow()
+  const { t, c } = useKit()
   const details = useLoad(() => mobile.items(h.key, botId), [h.key, botId], h.status === 'online')
   const item = details.data?.find((x) => x.uid === id)
   const name = h.bots.find((bot) => bot.id === botId)?.name
@@ -544,13 +1233,20 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.pad}
-        refreshControl={<RefreshControl refreshing={details.busy} onRefresh={details.reload} />}
+        refreshControl={
+          <RefreshControl
+            colors={[c.accent]}
+            tintColor={c.accent}
+            refreshing={details.busy}
+            onRefresh={details.reload}
+          />
+        }
       >
         <Loading state={details} />
         {item && (
           <>
-            <View style={{ gap: 4 }}>
-              <Txt kind="title" selectable>
+            <View style={{ gap: 6 }}>
+              <Txt kind="headline" style={{ fontSize: 19, lineHeight: 26 }} selectable>
                 {item.title}
               </Txt>
               <View style={styles.wrap}>
@@ -560,45 +1256,53 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
             </View>
             {!!item.description && <Txt selectable>{item.description}</Txt>}
             {!!item.doneMeans && (
-              <View style={{ gap: 4 }}>
+              <SurfaceCard style={{ padding: 14, gap: 6 }}>
                 <View style={styles.row}>
-                  <ListChecks color={c.muted} size={18} />
+                  <ListChecks color={c.secondary} strokeWidth={1.75} size={17} />
                   <Txt kind="label" style={{ flex: 1 }}>
                     {t('完成标准', 'Completion criteria')}
                   </Txt>
                 </View>
-                <Txt selectable>{item.doneMeans}</Txt>
-              </View>
+                <Txt style={{ color: c.secondary }} selectable>
+                  {item.doneMeans}
+                </Txt>
+              </SurfaceCard>
             )}
-            {item.waitSummary && <Txt>{item.waitSummary}</Txt>}
-            {item.closeNote && <Txt>{item.closeNote}</Txt>}
+            {!!item.waitSummary && <Txt style={{ color: c.secondary }}>{item.waitSummary}</Txt>}
+            {!!item.closeNote && <Txt style={{ color: c.secondary }}>{item.closeNote}</Txt>}
             {item.status === 'needs_you' && item.question && (
               <Decision key={item.version} host={h} item={item} reload={details.reload} />
             )}
             <Button
               variant="secondary"
               icon={MessageCircle}
-              label={t('原话题', 'Open topic')}
+              label={t('打开原话题', 'Open topic')}
               onPress={() => open({ name: 'chat', hostId: h.key, conversationId: item.conversationId })}
             />
-            {item.links.map((link, i) => {
-              const task = h.tasks.find((x) => x.kind === link.kind && x.id === link.ref)
-              const cid = link.targetConversationId
-              return (
-                <Row
-                  key={i}
-                  title={link.label || link.ref}
-                  subtitle={link.kind}
-                  onPress={
-                    task
-                      ? () => open({ name: 'task', hostId: h.key, id: task.id, kind: task.kind })
-                      : cid && h.threads.some((x) => x.id === cid)
-                        ? () => open({ name: 'chat', hostId: h.key, conversationId: cid })
-                        : undefined
-                  }
-                />
-              )
-            })}
+            {item.links.length > 0 && (
+              <SurfaceCard>
+                {item.links.map((link, i) => {
+                  const task = h.tasks.find((x) => x.kind === link.kind && x.id === link.ref)
+                  const cid = link.targetConversationId
+                  return (
+                    <Row
+                      key={i}
+                      inset={false}
+                      hideBorder={i === item.links.length - 1}
+                      title={link.label || link.ref}
+                      subtitle={formatLinkKind(link.kind, t)}
+                      onPress={
+                        task
+                          ? () => open({ name: 'task', hostId: h.key, id: task.id, kind: task.kind })
+                          : cid && h.threads.some((x) => x.id === cid)
+                            ? () => open({ name: 'chat', hostId: h.key, conversationId: cid })
+                            : undefined
+                      }
+                    />
+                  )
+                })}
+              </SurfaceCard>
+            )}
             {h.writable && (
               <>
                 <Field
@@ -612,7 +1316,7 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
                   disabled={!comment.trim()}
                   icon={Send}
                   busy={busy}
-                  label={t('发送', 'Send')}
+                  label={t('发送说明', 'Send comment')}
                   onPress={() =>
                     run(async () => {
                       await mobile.comment(h.key, botId, item.number, comment)
@@ -639,6 +1343,7 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
     </>
   )
 }
+
 function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: () => void }) {
   const { t, c } = useKit()
   const [answers, answer] = useState<Choices>({})
@@ -665,37 +1370,94 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
     )
   }
   return (
-    <View style={{ padding: 12, borderRadius: 14, gap: 12, backgroundColor: c.surface }}>
-      {item.question!.comment && <Txt>{item.question!.comment}</Txt>}
+    <SurfaceCard style={{ padding: 16, gap: 14 }}>
+      {item.question!.comment && <Txt style={{ color: c.secondary }}>{item.question!.comment}</Txt>}
       {asks.map((q) => {
-        const current = answers[q.id] || {},
-          chosen = current.options || []
+        const current = answers[q.id] || {}
+        const chosen = current.options || []
         return (
-          <View key={q.id} style={{ gap: 8 }}>
-            <Txt kind="title">{q.question}</Txt>
-            {!!q.options.length && q.multi && <Txt kind="meta">{t('可多选', 'Select multiple')}</Txt>}
-            {q.options.map((option) => {
-              const checked = chosen.includes(option)
-              const text = join(option, q.recommended === option && t('推荐', 'Recommended'))
-              return (
-                <Button
-                  key={option}
-                  selected={checked}
-                  disabled={disabled}
-                  icon={checked ? Check : undefined}
-                  variant={checked ? 'primary' : 'secondary'}
-                  label={text}
-                  onPress={() => {
-                    const options = checked
-                      ? chosen.filter((v) => v !== option)
-                      : q.multi
-                        ? [...chosen, option]
-                        : [option]
-                    answer({ ...answers, [q.id]: { options, other: q.multi ? current.other : undefined } })
-                  }}
-                />
-              )
-            })}
+          <View key={q.id} style={{ gap: 10 }}>
+            <View style={{ gap: 2 }}>
+              <Txt kind="title">{q.question}</Txt>
+              {!!q.options.length && q.multi && <Txt kind="meta">{t('可多选', 'Select multiple')}</Txt>}
+            </View>
+            {q.options.length > 0 && (
+              <View
+                style={{
+                  borderRadius: 12,
+                  borderCurve: 'continuous',
+                  backgroundColor: c.surface,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                  overflow: 'hidden',
+                }}
+              >
+                {q.options.map((option, index) => {
+                  const checked = chosen.includes(option)
+                  const recommended = q.recommended === option
+                  return (
+                    <Pressable
+                      key={option}
+                      disabled={disabled}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: checked, disabled }}
+                      onPress={() => {
+                        const options = checked
+                          ? chosen.filter((v) => v !== option)
+                          : q.multi
+                            ? [...chosen, option]
+                            : [option]
+                        answer({ ...answers, [q.id]: { options, other: q.multi ? current.other : undefined } })
+                      }}
+                      style={({ pressed }) => [
+                        styles.row,
+                        {
+                          minHeight: touch,
+                          paddingHorizontal: 14,
+                          paddingVertical: 10,
+                          gap: 10,
+                          borderTopWidth: index ? StyleSheet.hairlineWidth : 0,
+                          borderColor: c.border,
+                          backgroundColor: checked ? c.soft : pressed ? c.hover : undefined,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.centered,
+                          {
+                            width: 18,
+                            height: 18,
+                            borderRadius: q.multi ? 5 : 9,
+                            borderWidth: checked ? 0 : 1.5,
+                            borderColor: c.strong,
+                            backgroundColor: checked ? c.prominent : 'transparent',
+                          },
+                        ]}
+                      >
+                        {checked && <Check size={12} strokeWidth={2.5} color={c.onProminent} />}
+                      </View>
+                      <Txt
+                        style={{
+                          flex: 1,
+                          fontSize: 14.5,
+                          lineHeight: 20,
+                          fontWeight: checked ? '600' : '500',
+                          color: c.text,
+                        }}
+                      >
+                        {option}
+                      </Txt>
+                      {recommended && (
+                        <Txt kind="meta" style={{ color: c.accent, fontWeight: '500' }}>
+                          {t('推荐', 'Recommended')}
+                        </Txt>
+                      )}
+                    </Pressable>
+                  )
+                })}
+              </View>
+            )}
             <Field
               label={q.options.length ? t('其他回答', 'Other answer') : t('回答', 'Answer')}
               value={current.other || ''}
@@ -721,6 +1483,6 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
         label={locked ? t('已提交回答', 'Submitted') : t('提交回答', 'Submit answers')}
         onPress={submit}
       />
-    </View>
+    </SurfaceCard>
   )
 }

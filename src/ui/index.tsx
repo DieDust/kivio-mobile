@@ -1,9 +1,20 @@
 import { routesOf } from '../core/devices'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AppState, Keyboard, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import {
+  Animated,
+  AppState,
+  I18nManager,
+  Keyboard,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native'
 import {
   NavigationContainer,
   useFocusEffect,
+  useIsFocused,
   DefaultTheme,
   DarkTheme,
   StackActions,
@@ -18,7 +29,7 @@ import {
   type NativeStackNavigationProp,
 } from '@react-navigation/native-stack'
 import { Inbox, MessageSquareText, Unlink } from 'lucide-react-native'
-import { navigationGlyphs } from './glyphs'
+import { ComposeGlyph, navigationGlyphs } from './glyphs'
 import { FirstConnectionProvider } from './firstConnection'
 import { setupOnly } from './connectionState'
 import { mobile, type Host } from '../core'
@@ -28,18 +39,22 @@ import Development from '../development'
 import {
   Button,
   DelayedSpinner,
+  DetailAtRoot,
   Empty,
   Header,
   KitProvider,
   ListPaneWidth,
   ListAtRoot,
   SheetPresence,
+  emitTabReselect,
   useCommandOrigin,
+  useScalePress,
   Txt,
   styles,
+  touch,
   useKit,
 } from './kit'
-import { FocusablePressable as Pressable } from './gestures'
+import { FocusablePressable as Pressable, useSegmentTrack } from './gestures'
 import { observeCommands } from '../system'
 import { transport } from '../../modules/kivio-transport'
 import { CommandContext, Commands } from './commands'
@@ -282,7 +297,7 @@ function Navigation({ target, launchReady }: Props) {
               <Tabs.Navigator
                 initialRouteName={settings.resume && hosts.length && !target ? place.tab : 'Home'}
                 backBehavior="history"
-                tabBar={(props) => <Bar {...props} />}
+                tabBar={(props) => <Bar {...props} onCompose={() => openPage({ name: 'choose' })} />}
                 screenOptions={{ headerShown: false, tabBarPosition: rail ? 'left' : 'bottom' }}
               >
                 {names.map((name) => (
@@ -306,45 +321,89 @@ function Navigation({ target, launchReady }: Props) {
     </CommandContext.Provider>
   )
 }
-function Bar({ state, navigation }: BottomTabBarProps) {
+const dockOrder: readonly TabName[] = ['Home', 'Bots', 'Tasks', 'Settings']
+
+function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: () => void }) {
   const openCommands = React.useContext(CommandContext)
-  const { c, t, feedback } = useKit(),
-    { hosts } = useDirectory()
+  const { c, t, feedback, reduceMotion } = useKit()
+  const { hosts } = useDirectory()
   const { height, width, fontScale } = useWindowDimensions()
   const { rail } = useLayout()
   const count = countPending(hosts)
   const [keyboard, show] = useState(Keyboard.isVisible())
   useEffect(() => {
-    const up = Keyboard.addListener('keyboardDidShow', () => show(true)),
-      down = Keyboard.addListener('keyboardDidHide', () => show(false))
+    const up = Keyboard.addListener('keyboardDidShow', () => show(true))
+    const down = Keyboard.addListener('keyboardDidHide', () => show(false))
     return () => {
       up.remove()
       down.remove()
     }
   }, [])
-  // Phone conversations use the whole screen, including any detail opened from a chat.
-  // Keep the tab stack mounted so Back returns to the original list and scroll position.
-  const current = state.routes[state.index]?.state
-  const inChat = current?.routes.some(
-    (r) => r.name === 'Detail' && (r.params as Page | undefined)?.name === 'chat',
+
+  const activeRoute = state.routes[state.index]
+  const activeName = activeRoute?.name as TabName | undefined
+  const current = activeRoute?.state
+  const inImmersion = current?.routes.some((r) => {
+    const pageName = (r.params as Page | undefined)?.name
+    return r.name === 'Detail' && (pageName === 'chat' || pageName === 'tools')
+  })
+  const isSetup = setupOnly(hosts)
+
+  const visibleRoutes = useMemo(
+    () =>
+      dockOrder
+        .map((tabName) => state.routes.find((r) => r.name === tabName))
+        .filter((r): r is (typeof state.routes)[number] => !!r),
+    [state.routes],
   )
+  const activeDockIndex = Math.max(
+    0,
+    visibleRoutes.findIndex(
+      (r) => r.name === activeName || (r.name === 'Home' && activeName === 'Workspace'),
+    ),
+  )
+
+  const slider = useSegmentTrack(
+    rail ? 0 : visibleRoutes.length,
+    activeDockIndex,
+    reduceMotion,
+    (nextIdx) => {
+      const targetRoute = visibleRoutes[nextIdx]
+      if (!targetRoute) return
+      const event = navigation.emit({
+        type: 'tabPress',
+        target: targetRoute.key,
+        canPreventDefault: true,
+      })
+      if (!event.defaultPrevented) {
+        feedback('select')
+        navigation.navigate(targetRoute.name)
+      }
+    },
+    () => feedback('select'),
+  )
+
+  const composeSpring = useScalePress(reduceMotion, 0.9)
+
   // Leave an escape route on other tabs (deep links and removing the last device).
-  if (state.routes[state.index]?.name === 'Home' && setupOnly(hosts)) return null
-  if (!rail && (keyboard || inChat)) return null
-  const labels = {
-    Home: t('首页', 'Home'),
+  if (activeName === 'Home' && isSetup) return null
+  if (!rail && (keyboard || inImmersion)) return null
+
+  const labels: Record<TabName, string> = {
+    Home: t('对话', 'Chats'),
     Bots: 'Bots',
-    Workspace: t('工作台', 'Workspace'),
+    Workspace: t('项目', 'Projects'),
     Tasks: t('任务', 'Tasks'),
+    Settings: t('设置', 'Settings'),
   }
-  const shortLabel = (rail || (width - 8) / 4) / fontScale < 72
-  const badgeScale = Math.min(1.25, Math.max(1, fontScale))
-  const badgeSize = Math.round(17 * badgeScale) + 3
-  const children = state.routes.map((route, i) => {
-    const name = route.name as TabName,
-      selected = i === state.index,
-      Icon = navigationGlyphs[name]
-    const color = selected ? c.accent : c.muted
+  const badgeScale = Math.min(1.2, Math.max(1, fontScale))
+  const badgeSize = Math.round(16 * badgeScale) + 2
+
+  const children = visibleRoutes.map((route, idx) => {
+    const name = route.name as TabName
+    const selected = idx === activeDockIndex
+    const Icon = navigationGlyphs[name]
+    const color = selected ? c.text : c.muted
     const badge = name === 'Home' ? count : 0
     return (
       <Pressable
@@ -353,51 +412,61 @@ function Bar({ state, navigation }: BottomTabBarProps) {
         accessibilityState={{ selected }}
         accessibilityLabel={labels[name] + (badge ? t('，待处理 ' + badge, ', ' + badge + ' need you') : '')}
         accessibilityHint={t('长按打开快速前往', 'Long press for the quick switcher')}
-        delayLongPress={460}
+        delayLongPress={440}
         pressRetentionOffset={8}
+        onLayout={rail ? undefined : (e) => slider.measure(idx, e.nativeEvent.layout)}
         onLongPress={(e) => {
-          feedback('select')
+          feedback('confirm')
           openCommands(typeof e.currentTarget === 'number' ? null : e.currentTarget)
         }}
         onPress={() => {
           const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true })
-          if (!selected && !event.defaultPrevented) {
-            feedback('select')
+          if (event.defaultPrevented) return
+          feedback('select')
+          if (name !== activeName) {
             navigation.navigate(route.name)
+          } else if (current?.key && current.index && current.index > 0) {
+            navigation.dispatch({ ...StackActions.popToTop(), target: current.key })
+          } else {
+            emitTabReselect(name)
           }
         }}
         style={({ pressed }) => [
           styles.centered,
           {
             flex: rail ? undefined : 1,
-            minHeight: rail ? 76 : 60,
-            borderRadius: 12,
-            gap: 3,
+            minHeight: rail ? 68 : 50,
+            borderRadius: 999,
+            gap: 2,
             paddingVertical: 5,
-            opacity: pressed ? 0.65 : 1,
+            paddingHorizontal: 4,
+            opacity: pressed ? 0.72 : 1,
           },
         ]}
       >
-        <View style={[styles.centered, { width: 56, height: 28 }]}>
-          {selected && !!rail && (
-            <View style={[StyleSheet.absoluteFill, { borderRadius: 16, backgroundColor: c.soft }]} />
-          )}
-          <Icon color={color} size={25} strokeWidth={1.8} cutout={selected ? c.onAccent : undefined} />
+        {Boolean(rail) && selected && <TabPill color={c.dockActive} border={c.glassBorder} shadow={c.shadow} />}
+        <DockIconLift selected={selected} reduceMotion={reduceMotion}>
+          <Icon
+            color={color}
+            size={20}
+            strokeWidth={selected ? 2 : 1.75}
+            cutout={selected ? c.dockActive : undefined}
+          />
           {!!badge && (
             <View
               style={[
                 styles.centered,
                 {
                   position: 'absolute',
-                  start: 34,
+                  start: 27,
                   top: -4,
                   borderWidth: 1.5,
-                  borderColor: c.bg,
+                  borderColor: selected ? c.dockActive : c.bg,
                   borderRadius: badgeSize / 2,
                   minWidth: badgeSize,
                   height: badgeSize,
                   paddingHorizontal: 4,
-                  backgroundColor: c.accent,
+                  backgroundColor: c.warning,
                 },
               ]}
             >
@@ -406,8 +475,8 @@ function Bar({ state, navigation }: BottomTabBarProps) {
                 allowFontScaling={false}
                 style={{
                   fontWeight: '700',
-                  color: c.onAccent,
-                  fontSize: Math.round(11 * badgeScale),
+                  color: '#ffffff',
+                  fontSize: Math.round(10 * badgeScale),
                   lineHeight: badgeSize - 3,
                 }}
               >
@@ -415,39 +484,227 @@ function Bar({ state, navigation }: BottomTabBarProps) {
               </Txt>
             </View>
           )}
-        </View>
+        </DockIconLift>
         <Txt
           kind="meta"
+          numberOfLines={1}
           style={{
-            fontSize: 12,
-            lineHeight: 17,
+            fontSize: 10.5,
+            lineHeight: 14,
             maxWidth: '100%',
             fontWeight: selected ? '600' : '500',
             textAlign: 'center',
             color,
           }}
         >
-          {name === 'Workspace' && shortLabel ? t('工作台', 'Work') : labels[name]}
+          {labels[name]}
         </Txt>
       </Pressable>
     )
   })
+
+  const composeButton = !isSetup && (
+    <Animated.View style={{ transform: [{ scale: composeSpring.scale }], alignSelf: 'center' }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('新建对话', 'New conversation')}
+        onPressIn={composeSpring.onPressIn}
+        onPressOut={composeSpring.onPressOut}
+        onPress={() => {
+          feedback('select')
+          onCompose()
+        }}
+        style={({ pressed }) => [
+          styles.centered,
+          {
+            width: Math.max(touch, 52),
+            height: Math.max(touch, 52),
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: c.glass,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.glassBorder,
+            boxShadow: `0 10px 26px -12px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
+            opacity: pressed ? 0.85 : 1,
+          },
+        ]}
+      >
+        <ComposeGlyph color={c.text} size={20} strokeWidth={1.85} />
+      </Pressable>
+    </Animated.View>
+  )
+
   return rail ? (
-    <View style={{ width: rail, borderRightWidth: StyleSheet.hairlineWidth, borderColor: c.border }}>
-      <ScrollView contentContainerStyle={{ paddingVertical: height < 400 ? 4 : 16 }}>{children}</ScrollView>
+    <View
+      style={{
+        width: rail,
+        borderRightWidth: StyleSheet.hairlineWidth,
+        borderColor: c.border,
+        backgroundColor: c.bg,
+      }}
+    >
+      <ScrollView
+        contentContainerStyle={{
+          paddingVertical: height < 400 ? 6 : 16,
+          paddingHorizontal: 6,
+          gap: 6,
+        }}
+      >
+        {composeButton && <View style={{ marginBottom: 6 }}>{composeButton}</View>}
+        {children}
+      </ScrollView>
     </View>
   ) : (
     <View
+      pointerEvents="box-none"
       style={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
         flexDirection: 'row',
-        paddingHorizontal: 8,
-        paddingVertical: 3,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderColor: c.border,
+        alignItems: 'center',
+        gap: width < 340 ? 6 : 10,
+        paddingHorizontal: width < 340 ? 10 : 14,
+        paddingTop: 14,
+        paddingBottom: 8,
+        backgroundImage: `linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, ${c.bg} 78%)`,
       }}
     >
-      {children}
+      <View
+        {...slider.handlers}
+        style={{
+          flex: 1,
+          flexDirection: 'row',
+          padding: 4,
+          borderRadius: 999,
+          borderCurve: 'continuous',
+          backgroundColor: c.glass,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.glassBorder,
+          boxShadow: `0 12px 28px -12px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
+        }}
+      >
+        {slider.frame ? (
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              ...(I18nManager.isRTL ? { end: 0 } : { start: 0 }),
+              top: slider.frame.y,
+              width: slider.frame.width,
+              height: slider.frame.height,
+              borderRadius: 999,
+              borderCurve: 'continuous',
+              backgroundColor: c.dockActive,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.glassBorder,
+              boxShadow: `0 1px 3px ${c.shadow}`,
+              transform: [{ translateX: Animated.subtract(slider.track, slider.frame.width / 2) }],
+            }}
+          />
+        ) : null}
+        {children}
+      </View>
+      {composeButton}
     </View>
+  )
+}
+
+function DockIconLift({
+  selected,
+  reduceMotion,
+  children,
+}: {
+  selected: boolean
+  reduceMotion: boolean
+  children: React.ReactNode
+}) {
+  const anim = useRef(new Animated.Value(0)).current
+  const prev = useRef(selected)
+  useEffect(() => {
+    if (selected && !prev.current && !reduceMotion) {
+      anim.setValue(0)
+      Animated.sequence([
+        Animated.spring(anim, {
+          toValue: 1,
+          damping: 14,
+          stiffness: 420,
+          mass: 0.5,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.spring(anim, {
+          toValue: 0,
+          damping: 18,
+          stiffness: 300,
+          mass: 0.6,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]).start()
+    }
+    prev.current = selected
+  }, [selected, reduceMotion, anim])
+  return (
+    <Animated.View
+      style={[
+        styles.centered,
+        {
+          width: 44,
+          height: 22,
+          transform: [
+            {
+              scale: anim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 1.11],
+              }),
+            },
+            {
+              translateY: anim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, -1.5],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  )
+}
+// The selected tab's backdrop grows out from the icon, like a pressed key.
+function TabPill({ color, border, shadow }: { color: string; border: string; shadow: string }) {
+  const { reduceMotion } = useKit()
+  const grow = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  useEffect(() => {
+    if (reduceMotion) return grow.setValue(1)
+    Animated.spring(grow, {
+      toValue: 1,
+      damping: 18,
+      stiffness: 310,
+      mass: 0.8,
+      useNativeDriver: true,
+    }).start()
+  }, [grow, reduceMotion])
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          borderRadius: 999,
+          borderCurve: 'continuous',
+          backgroundColor: color,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: border,
+          boxShadow: `0 1px 3px ${shadow}`,
+          opacity: grow,
+          transform: [{ scaleX: grow.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }) }],
+        },
+      ]}
+    />
   )
 }
 type Navigator = NativeStackNavigationProp<StackParams>
@@ -497,8 +754,9 @@ function TabStack({ route }: { route: { name: TabName } }) {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
-        animation: reduceMotion || wide ? 'none' : 'default',
+        animation: reduceMotion || wide ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
         gestureEnabled: true,
+        fullScreenGestureEnabled: Platform.OS === 'ios',
       }}
       layout={({ state, descriptors, children }) => (
         <Columns
@@ -538,7 +796,25 @@ function Columns({
 }) {
   const { wide, sidebar } = useLayout()
   const filter = React.useContext(FilterContext)
-  const { c } = useKit()
+  const { c, reduceMotion } = useKit()
+  const focused = useIsFocused()
+  const fade = useRef(new Animated.Value(1)).current
+  const wasFocused = useRef(focused)
+  useEffect(() => {
+    if (focused && !wasFocused.current && !reduceMotion) {
+      fade.setValue(0)
+      Animated.spring(fade, {
+        toValue: 1,
+        damping: 26,
+        stiffness: 380,
+        mass: 0.7,
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start()
+    }
+    wasFocused.current = focused
+  }, [focused, reduceMotion, fade])
+
   const master = useStackFlow(active, true)
   const context = useMemo(
     () => ({ ...master, selection: wide ? selection : undefined }),
@@ -549,13 +825,17 @@ function Columns({
   const hideDetail = !wide && atRoot
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
-      <View
+      <Animated.View
         pointerEvents={hideList ? 'none' : 'auto'}
         accessibilityElementsHidden={hideList}
         importantForAccessibility={hideList ? 'no-hide-descendants' : 'auto'}
-        style={
-          wide ? { width: sidebar, borderRightWidth: 1, borderColor: c.border } : StyleSheet.absoluteFill
-        }
+        style={[
+          wide ? { width: sidebar, borderRightWidth: 1, borderColor: c.border } : StyleSheet.absoluteFill,
+          !reduceMotion && {
+            opacity: fade.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }),
+            transform: [{ translateY: fade.interpolate({ inputRange: [0, 1], outputRange: [5, 0] }) }],
+          },
+        ]}
       >
         <ListAtRoot.Provider value={atRoot}>
           <ListPaneWidth.Provider value={sidebar || null}>
@@ -566,13 +846,15 @@ function Columns({
                 <Bots />
               ) : tab === 'Workspace' ? (
                 <Workspace filter={filter} />
+              ) : tab === 'Settings' ? (
+                <Settings asTab />
               ) : (
                 <Tasks />
               )}
             </FlowContext.Provider>
           </ListPaneWidth.Provider>
         </ListAtRoot.Provider>
-      </View>
+      </Animated.View>
       <View
         pointerEvents={hideDetail ? 'none' : 'auto'}
         accessibilityElementsHidden={hideDetail}
@@ -595,12 +877,16 @@ function NoSelection() {
 }
 function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Detail'>) {
   const flow = useStackFlow(navigation)
+  const { wide } = useLayout()
+  const atDetailRoot = wide && navigation.getState().index === 1
   return (
-    <FlowContext.Provider value={flow}>
-      <View style={styles.page}>
-        <Detail page={route.params} />
-      </View>
-    </FlowContext.Provider>
+    <DetailAtRoot.Provider value={atDetailRoot}>
+      <FlowContext.Provider value={flow}>
+        <View style={styles.page}>
+          <Detail page={route.params} />
+        </View>
+      </FlowContext.Provider>
+    </DetailAtRoot.Provider>
   )
 }
 function Detail({ page: p }: { page: Page }) {

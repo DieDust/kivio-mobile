@@ -3,7 +3,7 @@ import { isPlain } from '../core/journal'
 import type { Page, TabName } from './flow'
 import { needsAuth } from './feed'
 
-export const tabs: TabName[] = ['Home', 'Bots', 'Workspace', 'Tasks']
+export const tabs: TabName[] = ['Home', 'Bots', 'Workspace', 'Tasks', 'Settings']
 export type Place = {
   tab: TabName
   detail?: {

@@ -1,11 +1,25 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { Alert, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Code, Copy } from 'lucide-react-native'
+import { Check, Code, Copy } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit } from './kit'
 import { createReader, tableRows, webLink, type Block } from './markdown'
 
-function Rich({ text, heading, quote }: { text: string; heading?: boolean; quote?: boolean }) {
+const HEADING_STYLES = {
+  1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
+  2: { fontSize: 17, lineHeight: 24, fontWeight: '600' as const, letterSpacing: -0.15 },
+  3: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' as const },
+}
+
+function RichSpan({
+  text,
+  headingLevel,
+  quote,
+}: {
+  text: string
+  headingLevel?: number
+  quote?: boolean
+}) {
   const { c, t, notice } = useKit()
   const open = (url: string) =>
     Alert.alert(t('在浏览器打开？', 'Open in browser?'), url, [
@@ -15,28 +29,41 @@ function Rich({ text, heading, quote }: { text: string; heading?: boolean; quote
         onPress: () => Linking.openURL(url).catch(() => notice(t('无法打开链接', 'Cannot open link'))),
       },
     ])
-  const parts = text
-    .replace(/^([ \t]*)[-*] /gm, '$1• ')
-    .split(/(\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60|\[[^\]\n]{1,240}\]\(https:\/\/[^\s()]{1,2048}\))/gi)
+  const parts = text.split(
+    /(\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60|\[[^\]\n]{1,240}\]\(https:\/\/[^\s()]{1,2048}\))/gi,
+  )
+  const headingStyle = headingLevel
+    ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
+    : undefined
   return (
     <Txt
-      kind={heading ? 'title' : 'body'}
+      kind={headingLevel ? 'title' : 'body'}
       selectable
-      accessibilityRole={heading ? 'header' : undefined}
-      style={quote && { color: c.muted }}
+      accessibilityRole={headingLevel ? 'header' : undefined}
+      style={[headingStyle, quote && { color: c.secondary }]}
     >
       {parts.map((part, i) => {
         if (i % 2 === 0) return part
         if (part.startsWith('**'))
           return (
-            <Text key={i} style={{ fontWeight: '700' }}>
+            <Text key={i} style={{ fontWeight: '600', color: c.text }}>
               {part.slice(2, -2)}
             </Text>
           )
         if (part.startsWith('\x60'))
           return (
-            <Text key={i} style={[styles.mono, { backgroundColor: c.surface }]}>
-              {part.slice(1, -1)}
+            <Text
+              key={i}
+              style={[
+                styles.mono,
+                {
+                  fontSize: 13.5,
+                  backgroundColor: c.surface,
+                  color: c.text,
+                },
+              ]}
+            >
+              {'\u2009' + part.slice(1, -1) + '\u2009'}
             </Text>
           )
         const link = webLink(part)
@@ -56,12 +83,91 @@ function Rich({ text, heading, quote }: { text: string; heading?: boolean; quote
   )
 }
 
+type TextSegment =
+  | { kind: 'paragraph'; text: string }
+  | { kind: 'list'; marker: string; indent: number; text: string }
+
+function splitListSegments(raw: string): TextSegment[] {
+  const lines = raw.split(/\r?\n/)
+  if (!lines.some((line) => /^[ \t]*(?:[-*]|\d+\.)\s+/.test(line))) {
+    return [{ kind: 'paragraph', text: raw }]
+  }
+  const segments: TextSegment[] = []
+  let paragraph: string[] = []
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      segments.push({ kind: 'paragraph', text: paragraph.join('\n') })
+      paragraph = []
+    }
+  }
+  for (const line of lines) {
+    const match = line.match(/^([ \t]*)([-*]|\d+\.)\s+(.*)$/)
+    if (match) {
+      flushParagraph()
+      const spaces = match[1]!.replace(/\t/g, '  ').length
+      const marker = match[2] === '-' || match[2] === '*' ? '•' : match[2]!
+      segments.push({
+        kind: 'list',
+        marker,
+        indent: Math.min(3, Math.floor(spaces / 2)) * 14,
+        text: match[3]!,
+      })
+    } else if (segments.at(-1)?.kind === 'list' && /^[ \t]{2,}\S/.test(line)) {
+      const prev = segments.at(-1) as Extract<TextSegment, { kind: 'list' }>
+      prev.text += '\n' + line.trim()
+    } else {
+      paragraph.push(line)
+    }
+  }
+  flushParagraph()
+  return segments
+}
+
+function RichBlock({ text, quote }: { text: string; quote?: boolean }) {
+  const { c } = useKit()
+  const segments = useMemo(() => splitListSegments(text), [text])
+  if (segments.length === 1 && segments[0]!.kind === 'paragraph') {
+    return <RichSpan text={segments[0]!.text} quote={quote} />
+  }
+  return (
+    <View style={{ gap: 6 }}>
+      {segments.map((seg, i) =>
+        seg.kind === 'paragraph' ? (
+          <RichSpan key={i} text={seg.text} quote={quote} />
+        ) : (
+          <View
+            key={i}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              paddingStart: seg.indent,
+              gap: 8,
+            }}
+          >
+            <Txt
+              style={{
+                color: c.muted,
+                minWidth: seg.marker === '•' ? 10 : 18,
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {seg.marker}
+            </Txt>
+            <View style={{ flex: 1 }}>
+              <RichSpan text={seg.text} quote={quote} />
+            </View>
+          </View>
+        ),
+      )}
+    </View>
+  )
+}
+
 function Table({ rows }: { rows: string[][] }) {
   const { c } = useKit()
   const { fontScale } = useWindowDimensions()
   const [width, measure] = useState(0)
   const column = Math.ceil(148 * Math.max(1, fontScale))
-  // Keep fine scrolling when a large type size leaves less than a full column.
   const snap = width >= column
   return (
     <ScrollView
@@ -72,13 +178,21 @@ function Table({ rows }: { rows: string[][] }) {
       snapToInterval={snap ? column : undefined}
       decelerationRate={snap ? 'fast' : 'normal'}
     >
-      <View style={{ borderColor: c.border, borderWidth: 1, borderRadius: 10, overflow: 'hidden' }}>
+      <View
+        style={{
+          borderColor: c.border,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderRadius: 12,
+          borderCurve: 'continuous',
+          overflow: 'hidden',
+        }}
+      >
         {rows.map((row, i) => (
           <View
             key={i}
             style={{
               flexDirection: 'row',
-              backgroundColor: i ? c.bg : c.surface,
+              backgroundColor: i ? c.card : c.surface,
               borderTopWidth: i ? StyleSheet.hairlineWidth : 0,
               borderColor: c.border,
             }}
@@ -107,7 +221,13 @@ function Table({ rows }: { rows: string[][] }) {
 }
 
 const Part = memo(function Part({ block }: { block: Block }) {
-  const { c, t, notice } = useKit()
+  const { c, t, feedback, notice } = useKit()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copied])
   if (block.kind === 'table') {
     const rows = tableRows(block.body)
     if (rows) return <Table rows={rows} />
@@ -115,21 +235,46 @@ const Part = memo(function Part({ block }: { block: Block }) {
   if (block.kind === 'code' || block.kind === 'table') {
     const copy = () =>
       Clipboard.setStringAsync(block.body)
-        .then(() => notice(t('已复制', 'Copied')))
+        .then(() => {
+          setCopied(true)
+          feedback('confirm')
+          notice(t('已复制', 'Copied'))
+        })
         .catch(() => notice(t('复制失败', 'Could not copy')))
     return (
-      <View style={{ backgroundColor: c.surface, borderRadius: 14 }}>
+      <View
+        style={{
+          backgroundColor: c.surface,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+          overflow: 'hidden',
+        }}
+      >
         <View
           style={[
             styles.row,
-            { paddingLeft: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+            {
+              paddingLeft: 12,
+              paddingRight: 2,
+              minHeight: 38,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
           ]}
         >
-          <Code size={18} color={c.muted} />
-          <Txt kind="meta" style={{ flex: 1, fontWeight: '600' }}>
-            {block.language || t('代码', 'Code')}
+          <Code size={15} strokeWidth={1.75} color={c.muted} />
+          <Txt kind="mono" style={{ flex: 1, fontSize: 12, color: c.muted }}>
+            {block.language || t('code', 'code')}
           </Txt>
-          <IconButton icon={Copy} color={c.muted} label={t('复制代码', 'Copy code')} onPress={copy} />
+          <IconButton
+            icon={copied ? Check : Copy}
+            size={16}
+            color={copied ? c.success : c.muted}
+            label={t('复制代码', 'Copy code')}
+            onPress={copy}
+          />
         </View>
         <ScrollView
           horizontal
@@ -146,18 +291,28 @@ const Part = memo(function Part({ block }: { block: Block }) {
   }
   if (block.kind === 'quote')
     return (
-      <View style={{ borderLeftColor: c.strong, borderLeftWidth: 3, paddingLeft: 12 }}>
-        <Rich text={block.body} quote />
+      <View
+        style={{
+          borderLeftColor: c.border,
+          borderLeftWidth: 3,
+          paddingLeft: 12,
+          paddingVertical: 2,
+        }}
+      >
+        <RichBlock text={block.body} quote />
       </View>
     )
-  return <Rich text={block.body} heading={block.kind === 'heading'} />
+  if (block.kind === 'heading') {
+    return <RichSpan text={block.body} headingLevel={block.level || 2} />
+  }
+  return <RichBlock text={block.body} />
 })
 
 export function Reply({ body }: { body: string }) {
   const read = useMemo(createReader, [])
   const blocks = read(body)
   return (
-    <View style={{ gap: 12 }}>
+    <View style={{ gap: 11 }}>
       {blocks.map((block) => (
         <Part key={block.start} block={block} />
       ))}

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, View, type FlatListProps } from 'react-native'
+import { useKit, useTabReselect } from './kit'
 
 type Anchor = { key: string; inset: number }
 type Props<T> = FlatListProps<T> & {
@@ -7,6 +8,7 @@ type Props<T> = FlatListProps<T> & {
   keyExtractor: (item: T, index: number) => string
   section?: number
   filter?: string
+  reselectTab?: string
 }
 
 // Keep only a key and an intra-row offset per unfiltered section. Search never
@@ -28,9 +30,16 @@ function Window<T>({
   anchors,
   section = 0,
   filter,
+  reselectTab,
   ...props
 }: Props<T> & { anchors: Map<number, Anchor> }) {
+  const { reduceMotion } = useKit()
   const list = useRef<FlatList<T>>(null)
+  useTabReselect(reselectTab || '', () => {
+    if (!reselectTab) return
+    anchors.delete(section)
+    list.current?.scrollToOffset({ offset: 0, animated: !reduceMotion })
+  })
   const frames = useRef(new Map<string, { y: number; height: number }>())
   const [start] = useState(() => {
     const anchor = !filter && anchors.get(section)
@@ -88,6 +97,7 @@ function Window<T>({
       directionalLockEnabled
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
+      contentContainerStyle={[{ paddingBottom: 96, flexGrow: 1 }, props.contentContainerStyle]}
       {...props}
       initialScrollIndex={start?.index}
       onScrollToIndexFailed={({ averageItemLength, index }) => {

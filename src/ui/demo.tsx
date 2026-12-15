@@ -2,7 +2,7 @@ import { useReducer, useRef } from 'react'
 import { View } from 'react-native'
 import { Circle, CircleCheck, CircleDot, Laptop, MessageCircleQuestion } from 'lucide-react-native'
 import { demoStep, type DemoAnswer } from './demoState'
-import { Button, Row, Sheet, styles, Txt, useKit } from './kit'
+import { Button, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 
 export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: () => void }) {
   const { c, t, feedback } = useKit()
@@ -14,12 +14,12 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
   }
   const done = state.step === 'result'
   const Status = done ? CircleCheck : MessageCircleQuestion
-  const color = done ? c.success : c.accent
+  const color = done ? c.success : c.indigo
   return (
     <Sheet title={t('离线体验', 'Offline demo')} close={onClose} restoreFocus={restoreFocus}>
       <View style={{ padding: 20, gap: 16 }}>
         <View style={styles.row}>
-          <Laptop size={17} color={c.muted} />
+          <Laptop size={16} strokeWidth={1.75} color={c.muted} />
           <Txt kind="meta" style={{ flex: 1 }}>
             {t('家里的电脑 · 示例对话', 'Home computer · Sample chat')}
           </Txt>
@@ -27,24 +27,26 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
         <View
           style={{
             alignSelf: 'flex-end',
-            maxWidth: '90%',
-            backgroundColor: c.surface,
+            maxWidth: '88%',
+            backgroundColor: c.bubble,
             paddingVertical: 10,
-            paddingHorizontal: 14,
+            paddingHorizontal: 15,
             borderRadius: 18,
+            borderBottomEndRadius: 6,
+            borderCurve: 'continuous',
           }}
         >
           <Txt>{t('帮我整理这周的会议记录。', 'Summarize this week’s meetings.')}</Txt>
         </View>
         <View style={styles.row}>
-          <Status size={18} color={color} />
+          <Status size={17} strokeWidth={1.85} color={color} />
           <Txt
             kind="label"
             accessibilityRole="header"
             accessibilityLiveRegion="polite"
             style={{ color, flex: 1, fontWeight: '600' }}
           >
-            {done ? t('已完成', 'Complete') + ' · ' + options[state.answer] : t('需要回答', 'Your answer')}
+            {done ? t('已完成', 'Complete') + ' · ' + options[state.answer] : t('需要你回答', 'Needs your answer')}
           </Txt>
         </View>
         {done ? (
@@ -60,7 +62,7 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
                     'Monday — Retest the home screen on two phones. Wednesday — Invite the first users to try message search.',
                   )}
             </Txt>
-            <View style={{ gap: 4 }}>
+            <View style={{ gap: 6 }}>
               {onConnect && (
                 <Button
                   label={t('连接我的电脑', 'Connect my computer')}
@@ -79,19 +81,23 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
           </>
         ) : (
           <>
-            <Txt>{t('你想先看哪部分？', 'Which part would you like to see first?')}</Txt>
-            <View style={{ marginHorizontal: -20 }}>
-              {(['progress', 'next'] as const).map((key) => {
+            <Txt style={{ fontWeight: '500' }}>
+              {t('你想先看哪部分？', 'Which part would you like to see first?')}
+            </Txt>
+            <SurfaceCard style={{ borderRadius: 14 }}>
+              {(['progress', 'next'] as const).map((key, index) => {
                 const selected = key === state.answer
                 return (
                   <Row
                     key={key}
+                    inset={false}
+                    hideBorder={index === 1}
                     title={options[key]}
                     full
                     chevron={false}
                     selected={selected}
                     icon={selected ? CircleDot : Circle}
-                    iconColor={selected ? c.accent : c.strong}
+                    iconColor={selected ? c.prominent : c.strong}
                     onPress={() => {
                       if (!selected) feedback('select')
                       dispatch({ choose: key })
@@ -99,7 +105,7 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
                   />
                 )
               })}
-            </View>
+            </SurfaceCard>
             <Button
               label={t('提交回答', 'Submit answer')}
               disabled={!state.answer}

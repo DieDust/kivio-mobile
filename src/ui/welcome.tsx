@@ -1,13 +1,58 @@
 import { transport } from '../../modules/kivio-transport'
 import { useEffect, useRef, useState } from 'react'
-import { View, useWindowDimensions } from 'react-native'
-import { Laptop, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
+import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native'
+import * as Clipboard from 'expo-clipboard'
+import { Check, Copy, Laptop, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
 import { mobile } from '../core'
 import { Demo } from './demo'
 import { DevicesArt } from './devicesArt'
 import { useConnectionRefresh, useDiscovering } from './firstConnection'
 import { deviceStatus, useAction, useDirectory, useFlow } from './flow'
-import { Button, DelayedSpinner, Row, Sheet, styles, Txt, useKit } from './kit'
+import { Button, DelayedSpinner, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
+
+export function CopyCodeButton({ code }: { code: string }) {
+  const { t, notice, feedback, reduceMotion } = useKit()
+  const [copied, setCopied] = useState(false)
+  const pop = useRef(new Animated.Value(1)).current
+  useEffect(() => {
+    setCopied(false)
+  }, [code])
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1800)
+    return () => clearTimeout(timer)
+  }, [copied])
+  return (
+    <Animated.View style={{ transform: [{ scale: pop }] }}>
+      <Button
+        variant="secondary"
+        selected={copied ? true : undefined}
+        icon={copied ? Check : Copy}
+        label={copied ? t('已复制验证码', 'Code copied') : t('复制验证码', 'Copy code')}
+        onPress={() =>
+          Clipboard.setStringAsync(code)
+            .then(() => {
+              feedback('confirm')
+              setCopied(true)
+              if (!reduceMotion) {
+                pop.setValue(0.92)
+                Animated.spring(pop, {
+                  toValue: 1,
+                  damping: 14,
+                  stiffness: 360,
+                  mass: 0.65,
+                  useNativeDriver: true,
+                  isInteraction: false,
+                }).start()
+              }
+              notice(t('已复制验证码', 'Code copied'))
+            })
+            .catch(() => notice(t('复制失败', 'Could not copy')))
+        }
+      />
+    </Animated.View>
+  )
+}
 
 function ComputerGuide({
   close,
@@ -50,26 +95,33 @@ function ComputerGuide({
   ]
   return (
     <Sheet title={t('设置远程访问', 'Set up remote access')} close={close} restoreFocus={restore}>
-      <View style={{ padding: 20, gap: 20 }}>
+      <View style={{ padding: 20, gap: 18 }}>
         {steps.map(([title, detail], i) => (
           <View key={i} accessible style={[styles.row, { alignItems: 'flex-start', gap: 12 }]}>
             <View
               style={[
                 styles.centered,
-                { minWidth: 26, minHeight: 26, borderRadius: 15, backgroundColor: c.soft },
+                {
+                  width: 26,
+                  height: 26,
+                  borderRadius: 13,
+                  backgroundColor: c.surface,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                },
               ]}
             >
-              <Txt kind="label" style={{ color: c.accent, fontWeight: '700' }}>
+              <Txt kind="meta" style={{ color: c.text, fontWeight: '600' }}>
                 {i + 1}
               </Txt>
             </View>
-            <View style={{ flex: 1, gap: 5 }}>
+            <View style={{ flex: 1, gap: 4 }}>
               <Txt kind="title">{title}</Txt>
               <Txt style={{ color: c.secondary }}>{detail}</Txt>
             </View>
           </View>
         ))}
-        <Txt kind="label" style={{ color: c.muted }}>
+        <Txt kind="meta" style={{ color: c.muted }}>
           {t(
             '出门前完成首次授权。远程使用时，电脑要保持唤醒、联网，应用也要保持运行。',
             'Approve your phone before leaving. Keep the computer awake and online with the app running.',
@@ -88,34 +140,44 @@ function ComputerGuide({
 }
 
 export function ApprovalSteps({ route }: { route: string }) {
-  const [value, set] = useState<{route: string; code: string}>()
+  const [value, set] = useState<{ route: string; code: string }>()
   const code = value?.route === route ? value.code : undefined
   useEffect(() => {
     let active = true
-    void transport.verificationCode?.(route).then(code => {
-      if (active) set({route,code})
-    }).catch(() => {})
-    return () => { active = false }
+    void transport
+      .verificationCode?.(route)
+      .then((nextCode) => {
+        if (active) set({ route, code: nextCode })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
   }, [route])
-  const { c, t } = useKit()
+  const { c, t, notice } = useKit()
   const { fontScale, width } = useWindowDimensions()
   return (
     <View style={{ gap: 12 }}>
       {!!code && (
-        <Txt
-          kind="headline"
-          selectable
-          style={{
-            color: c.accent,
-            textAlign: 'center',
-            fontVariant: ['tabular-nums'],
-            letterSpacing: 2,
-            writingDirection: 'ltr',
-            fontSize: Math.min(30, (width - 88) / (7 * fontScale)),
-          }}
-        >
-          {code}
-        </Txt>
+        <SurfaceCard style={{ padding: 16, alignItems: 'center', gap: 10 }}>
+          <Txt
+            kind="mono"
+            selectable
+            style={{
+              color: c.text,
+              textAlign: 'center',
+              fontWeight: '600',
+              fontVariant: ['tabular-nums'],
+              letterSpacing: 3,
+              writingDirection: 'ltr',
+              lineHeight: 36,
+              fontSize: Math.min(28, (width - 96) / (7 * fontScale)),
+            }}
+          >
+            {code}
+          </Txt>
+          <CopyCodeButton code={code} />
+        </SurfaceCard>
       )}
       <Txt style={{ color: c.secondary }}>
         {code
@@ -143,12 +205,27 @@ function AwaitingAccess() {
   const single = hosts.length === 1 ? hosts[0] : undefined
   if (single?.status === 'approval')
     return (
-      <View style={{ gap: 18 }}>
-        <ShieldCheck size={40} strokeWidth={1.6} color={c.accent} style={{ alignSelf: 'center' }} />
+      <View style={{ gap: 16 }}>
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 56,
+              height: 56,
+              borderRadius: 18,
+              alignSelf: 'center',
+              backgroundColor: c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          <ShieldCheck size={26} strokeWidth={1.75} color={c.secondary} />
+        </View>
         <Txt accessibilityRole="header" kind="headline" style={{ textAlign: 'center' }}>
           {t('在电脑上批准连接', 'Approve on your computer')}
         </Txt>
-        <Txt kind="title" style={{ textAlign: 'center' }}>
+        <Txt kind="title" style={{ textAlign: 'center', color: c.secondary }}>
           {single.label}
         </Txt>
         <ApprovalSteps route={single.key} />
@@ -173,22 +250,26 @@ function AwaitingAccess() {
           ? t('选择电脑核对验证码', 'Choose a computer to verify')
           : t('正在连接电脑', 'Connecting to your computer')}
       </Txt>
-      {hosts.map((host) => (
-        <Row
-          key={host.key}
-          icon={Laptop}
-          title={host.label}
-          subtitle={deviceStatus(host, t)}
-          onPress={() => open({ name: 'device', hostId: host.key })}
-          full
-        />
-      ))}
+      <SurfaceCard>
+        {hosts.map((host, index) => (
+          <Row
+            key={host.key}
+            inset={false}
+            hideBorder={index === hosts.length - 1}
+            icon={Laptop}
+            title={host.label}
+            subtitle={deviceStatus(host, t)}
+            onPress={() => open({ name: 'device', hostId: host.key })}
+            full
+          />
+        ))}
+      </SurfaceCard>
     </View>
   )
 }
 
 export function Welcome() {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const { open } = useFlow()
   const { hosts, account, error } = useDirectory()
   const { height, fontScale } = useWindowDimensions()
@@ -200,6 +281,44 @@ export function Welcome() {
   const close = () => show(undefined)
   const expired = error === 'LOGIN' || error === 'REVOKED'
   const signedIn = !!account && !expired
+
+  // Five-stage staggered reveal: Hero Canvas -> Narrative Copy -> Action Stack.
+  const copyEnter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  const actionsEnter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  const heroVisible = !hosts.length && !(searching && !busy)
+  useEffect(() => {
+    if (!heroVisible) return
+    if (reduceMotion) {
+      copyEnter.setValue(1)
+      actionsEnter.setValue(1)
+      return
+    }
+    copyEnter.setValue(0)
+    actionsEnter.setValue(0)
+    const sequence = Animated.stagger(75, [
+      Animated.spring(copyEnter, {
+        toValue: 1,
+        damping: 24,
+        stiffness: 290,
+        mass: 0.8,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+      Animated.spring(actionsEnter, {
+        toValue: 1,
+        damping: 22,
+        stiffness: 280,
+        mass: 0.82,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    ])
+    const timer = setTimeout(() => sequence.start(), 65)
+    return () => {
+      clearTimeout(timer)
+      sequence.stop()
+    }
+  }, [heroVisible, reduceMotion, copyEnter, actionsEnter])
   const connect = () => {
     close()
     if (signedIn) void run(() => refresh())
@@ -235,57 +354,85 @@ export function Welcome() {
       ) : (
         <>
           {height >= 510 && fontScale < 1.6 && <DevicesArt compact={compact} />}
-          <Txt
-            kind="headline"
-            accessibilityRole="header"
-            style={[
-              { textAlign: 'center', marginTop: compact ? 8 : 22 },
-              fontScale > 1.5 && { fontSize: 22, lineHeight: 29 },
-            ]}
+          <Animated.View
+            style={{
+              opacity: copyEnter,
+              transform: [
+                {
+                  translateY: copyEnter.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [12, 0],
+                  }),
+                },
+              ],
+            }}
           >
-            {expired
-              ? t('重新登录', 'Sign in again')
-              : signedIn
-                ? error
-                  ? t('未能查找电脑', 'Couldn’t find computers')
-                  : t('还没找到电脑', 'No computers yet')
-                : t('连接你的电脑', 'Connect your computer')}
-          </Txt>
-          <Txt
-            style={{ color: c.muted, textAlign: 'center', marginTop: 10, marginBottom: 4 }}
-            textBreakStrategy="balanced"
-          >
-            {expired
-              ? t(
-                  '登录已过期，请重新登录电脑上使用的账号。',
-                  'Your session expired. Sign in with the account you use on your computer.',
-                )
-              : signedIn
-                ? error
-                  ? t(
-                      '检查网络和服务器地址，然后刷新设备。',
-                      'Check your connection and server address, then refresh.',
-                    )
-                  : t(
-                      '在电脑上登录同一账号，开启远程访问后刷新。',
-                      'Sign in with the same account on the computer. Enable remote access, then refresh.',
-                    )
-                : error
-                  ? t(
-                      '读取设备失败，请检查网络后下拉刷新。',
-                      'Couldn’t load devices. Check your network and pull to refresh.',
-                    )
-                  : t('用手机继续对话，查看任务进度。', 'Continue chats and check tasks on the go.')}
-          </Txt>
-          {signedIn && !!account.email && (
-            <Txt kind="label" selectable style={{ textAlign: 'center', color: c.secondary }}>
-              {account.email}
+            <Txt
+              kind="headline"
+              accessibilityRole="header"
+              style={[
+                { textAlign: 'center', marginTop: compact ? 8 : 22 },
+                fontScale > 1.5 && { fontSize: 22, lineHeight: 29 },
+              ]}
+            >
+              {expired
+                ? t('重新登录', 'Sign in again')
+                : signedIn
+                  ? error
+                    ? t('未能查找电脑', 'Couldn’t find computers')
+                    : t('还没找到电脑', 'No computers yet')
+                  : t('连接你的电脑', 'Connect your computer')}
             </Txt>
-          )}
-          <View style={{ alignSelf: 'center', maxWidth: '100%' }}>
-            <Button label={help} variant="plain" onPress={() => show('guide')} />
-          </View>
-          <View style={{ marginTop: compact ? 16 : 36, gap: compact ? 8 : 12 }}>
+            <Txt
+              style={{ color: c.muted, textAlign: 'center', marginTop: 10, marginBottom: 4 }}
+              textBreakStrategy="balanced"
+            >
+              {expired
+                ? t(
+                    '登录已过期，请重新登录电脑上使用的账号。',
+                    'Your session expired. Sign in with the account you use on your computer.',
+                  )
+                : signedIn
+                  ? error
+                    ? t(
+                        '检查网络和服务器地址，然后刷新设备。',
+                        'Check your connection and server address, then refresh.',
+                      )
+                    : t(
+                        '在电脑上登录同一账号，开启远程访问后刷新。',
+                        'Sign in with the same account on the computer. Enable remote access, then refresh.',
+                      )
+                  : error
+                    ? t(
+                        '读取设备失败，请检查网络后下拉刷新。',
+                        'Couldn’t load devices. Check your network and pull to refresh.',
+                      )
+                    : t('用手机继续对话，处理审批与查看任务进度。', 'Continue chats, handle approvals, and monitor tasks.')}
+            </Txt>
+            {signedIn && !!account.email && (
+              <Txt kind="label" selectable style={{ textAlign: 'center', color: c.secondary }}>
+                {account.email}
+              </Txt>
+            )}
+            <View style={{ alignSelf: 'center', maxWidth: '100%' }}>
+              <Button label={help} variant="plain" onPress={() => show('guide')} />
+            </View>
+          </Animated.View>
+          <Animated.View
+            style={{
+              marginTop: compact ? 16 : 32,
+              gap: compact ? 8 : 10,
+              opacity: actionsEnter,
+              transform: [
+                {
+                  translateY: actionsEnter.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [14, 0],
+                  }),
+                },
+              ],
+            }}
+          >
             <Button
               label={signedIn ? t('刷新设备', 'Refresh devices') : t('登录并连接', 'Sign in to connect')}
               icon={signedIn ? RefreshCw : undefined}
@@ -299,7 +446,7 @@ export function Welcome() {
               onPress={() => open({ name: 'pair' })}
             />
             <Button label={t('先体验一下', 'Try a demo')} variant="plain" onPress={() => show('demo')} />
-          </View>
+          </Animated.View>
         </>
       )}
       {sheet === 'guide' && <ComputerGuide signedIn={signedIn} close={close} next={connect} />}

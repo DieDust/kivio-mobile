@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { AppState, Linking, Platform, StyleSheet, Switch, View } from 'react-native'
+import { AppState, Linking, Platform, StyleSheet, View } from 'react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import { ExternalLink, RefreshCw } from 'lucide-react-native'
 import { disablePush, enablePush, pushState } from '../../modules/kivio-transport'
 import { stage } from '../stage'
-import { Button, Txt, styles, touch, useKit } from './kit'
+import { Button, Toggle, Txt, styles, touch, useKit } from './kit'
 import { Loading, deviceStatus, machine, stamp, useAction, useDirectory, useLoad } from './flow'
 
 export function PushControls() {
@@ -130,7 +130,7 @@ export function PushControls() {
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <Switch value={completed} trackColor={{ true: c.accent }} />
+            <Toggle value={completed} />
           </View>
         </Pressable>
       )}

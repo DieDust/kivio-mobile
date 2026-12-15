@@ -5,6 +5,7 @@ export type Block = {
   kind: 'code' | 'text' | 'heading' | 'quote' | 'table'
   body: string
   language?: string
+  level?: number
 }
 
 function read(source: string, offset = 0) {
@@ -15,9 +16,15 @@ function read(source: string, offset = 0) {
   function flush(end: number) {
     if (start < 0) return
     const body = source.slice(start, end).trimEnd()
-    const header = body.match(/^\s{0,3}#{1,6}\s+/)
+    const header = body.match(/^\s{0,3}(#{1,6})\s+/)
     const table = body.includes('|') && /^[^\n]*\n\s*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}/.test(body)
-    if (header) blocks.push({ start, kind: 'heading', body: body.slice(header[0].length) })
+    if (header)
+      blocks.push({
+        start,
+        kind: 'heading',
+        level: header[1]!.length,
+        body: body.slice(header[0].length),
+      })
     else if (body.startsWith('> ')) blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
     else if (body) blocks.push({ start, kind: table ? 'table' : 'text', body })
     start = -1

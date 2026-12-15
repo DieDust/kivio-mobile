@@ -6,14 +6,12 @@ import {
   ChevronRight,
   Cpu,
   Folder,
-  FolderOpen,
   Layers,
   MessagesSquare,
   Plus,
   Search,
   Send,
   SlidersHorizontal,
-  SquarePen,
 } from 'lucide-react-native'
 import { mobile, type Agent, type Host, type Thread } from '../core'
 import { BotGlyph } from './glyphs'
@@ -21,9 +19,11 @@ import {
   Button,
   Empty,
   Field,
+  FilterPill,
   Header,
   IconButton,
   ListPaneWidth,
+  ProjectBadge,
   Row,
   SearchBar,
   SearchToggle,
@@ -31,12 +31,11 @@ import {
   Segments,
   Sheet,
   Txt,
+  animateLayout,
   styles,
-  touch,
   useKit,
 } from './kit'
 import {
-  Device,
   HostAction,
   Loading,
   RunStatus,
@@ -45,9 +44,9 @@ import {
   source,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
   useLoad,
-  useDirectory,
 } from './flow'
 import { useDraft } from './draft'
 import { conversationModel, moveFirstMessage } from './newConversation'
@@ -58,6 +57,32 @@ import { needsAuth } from './feed'
 import { matchesTerms, searchTerms, type WorkspaceFilter } from './filters'
 import { statusNames, WorkspaceFilters, type Facets } from './workspaceFilter'
 import { useRefresh } from './home'
+
+const KNOWN_PROVIDERS: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  deepseek: 'DeepSeek',
+  xai: 'xAI',
+  ollama: 'Ollama',
+  mistral: 'Mistral',
+  groq: 'Groq',
+  azure: 'Azure',
+  bedrock: 'Bedrock',
+  vertex: 'Vertex AI',
+}
+
+function formatProvider(providerId?: string, agentName?: string) {
+  const raw = providerId?.trim()
+  if (!raw) return undefined
+  const key = raw.toLowerCase()
+  if (key === 'default' || key === 'builtin' || key === 'host' || key === 'local') return undefined
+  const label = KNOWN_PROVIDERS[key] || (raw.includes('_') || raw.includes('-') ? raw : raw)
+  if (agentName && agentName.toLowerCase().includes(label.toLowerCase())) return undefined
+  return label
+}
 
 export function ThreadRow({
   host: h,
@@ -74,32 +99,54 @@ export function ThreadRow({
   duplicate?: boolean
   query?: string
 }) {
-  const { open, selection } = useFlow(),
-    { t, c } = useKit()
+  const { open, selection } = useFlow()
+  const { t, c } = useKit()
   const title = x.title || t('新对话', 'New conversation')
   const pending = pendingByConversation(h.pending).get(x.id)
   const preview = threadPreview(x, pending, query)
   const owner = (!indent || !!query) && source(h, x)
+  const showDevice = (duplicate || multi) && h.label
   const label = join(
     x.pinned && t('已置顶', 'Pinned'),
     owner && owner !== title && owner,
     !duplicate && (!owner || x.agent !== 'Kivio Agent') && x.agent !== owner && x.agent,
+    showDevice,
     freshness(h, t),
-    duplicate && h.label,
   )
   const working = x.status === 'running' && !pending
-  const attention = pending && (pending.kind === 'input' ? t('需要回答', 'Needs you') : t('待确认', 'Review'))
+  const isApproval = pending && (pending.kind === 'approval' || pending.kind === 'consent')
+  const attention = pending && (pending.kind === 'input' ? t('需要你', 'Needs you') : t('待批准', 'Approve'))
   const last = h.status !== 'online' && (attention || working) && t('上次', 'Last')
   const status = attention || (working && t('工作中', 'Working'))
   return (
-    <View style={{ paddingStart: indent ? 32 : 0 }}>
+    <View style={{ paddingStart: indent ? 28 : 0 }}>
       <Row
         title={title}
         directory={status ? 'attention' : 'recent'}
         titleLines={2}
         preview={preview}
         previewLines={pending || query ? 2 : 1}
-        metaIcon={owner ? (x.projectId ? Folder : x.setId ? Layers : BotGlyph) : undefined}
+        leading={
+          !indent ? (
+            x.botId ? (
+              <ProjectBadge
+                name={owner || title}
+                size={22}
+                round
+                icon={BotGlyph}
+                tintColor={c.warning}
+                tintBg={c.warningSoft}
+                faded={!working && !attention && !x.unread}
+              />
+            ) : (
+              <ProjectBadge
+                name={owner || title}
+                size={22}
+                faded={!working && !attention && !x.unread}
+              />
+            )
+          ) : undefined
+        }
         selected={showingChat(selection, h.key, x.id) || undefined}
         subtitle={label}
         unread={x.unread}
@@ -107,7 +154,7 @@ export function ThreadRow({
           last,
           status,
           title,
-          !duplicate && h.label,
+          !showDevice && h.label,
           label,
           preview,
           stamp(x.updatedAt, true),
@@ -117,9 +164,12 @@ export function ThreadRow({
           last ? (
             <Txt kind="meta">{join(last, status)}</Txt>
           ) : working ? (
-            <RunStatus value="Working" />
+            <RunStatus value="Working" since={x.updatedAt} />
           ) : attention ? (
-            <Txt kind="meta" style={{ color: c.accent, fontWeight: '600' }}>
+            <Txt
+              kind="meta"
+              style={{ color: isApproval ? c.warning : c.indigo, fontWeight: '500' }}
+            >
               {attention}
             </Txt>
           ) : (
@@ -128,22 +178,22 @@ export function ThreadRow({
             </Txt>
           )
         }
-        secondary={multi && <Device host={h} />}
         onIntent={() => mobile.prefetch(h.key, x.id)}
         onPress={() => open({ name: 'chat', hostId: h.key, conversationId: x.id })}
       />
     </View>
   )
 }
+
 export function Workspace({ choose = false, filter }: { choose?: boolean; filter?: WorkspaceFilter }) {
-  const { hosts } = useDirectory(),
-    { t, c, zh } = useKit(),
-    { back, open, replace, tab } = useFlow()
-  const refresh = useRefresh(),
-    multi = hosts.length > 1
+  const { hosts } = useDirectory()
+  const { t, c, feedback, reduceMotion } = useKit()
+  const { back, open, replace, tab } = useFlow()
+  const refresh = useRefresh()
+  const multi = hosts.length > 1
   const { width, fontScale } = useWindowDimensions()
   const pane = useContext(ListPaneWidth) ?? width
-  const titleSpace = pane - 28 - touch * (hosts.length ? 3 : 2)
+  const compact = pane / fontScale < 310
   const [index, select] = useState<WorkspaceFilter['index']>(choose ? 1 : (filter?.index ?? 0))
   const { run, busy } = useAction()
   const [facets, setFacets] = useState<Facets>({ status: filter?.status ?? 'all' })
@@ -182,7 +232,6 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
     [scoped, index, query, expanded, choose, status],
   )
   const data = useMemo(() => {
-    // Search opens matching groups without disturbing the user's regular expansion state.
     if (!filtered || !index || !collapsed.size) return all
     let hideThreads = false
     return all.filter((item) => {
@@ -201,6 +250,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
     pick(false)
   }
   const noHosts = !hosts.length
+
   function render({ item }: { item: WorkRow }) {
     const { h, group: g, set, thread, key } = item
     if (thread)
@@ -217,6 +267,8 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
     if (!g) return null
     const isOpen = !choose && (filtered ? !collapsed.has(key) : expanded.has(key))
     function toggle() {
+      feedback('select')
+      animateLayout(reduceMotion)
       const change = filtered ? collapse : expand
       change((old) => {
         const next = new Set(old)
@@ -236,9 +288,8 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
       <Row
         title={g.name}
         titleLines={2}
-        icon={set ? Layers : isOpen ? FolderOpen : Folder}
-        iconColor={isOpen ? c.accent : undefined}
-        subtitle={join(item.duplicate && h.label, freshness(h, t))}
+        leading={<ProjectBadge name={g.name} size={24} round={!!set} icon={set ? Layers : undefined} />}
+        subtitle={join((item.duplicate || multi) && h.label, freshness(h, t))}
         accessibilityLabel={join(
           g.name,
           h.label,
@@ -250,46 +301,47 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         right={
           !choose ? (
             isOpen ? (
-              <ChevronDown color={c.muted} size={16} />
+              <ChevronDown color={c.muted} strokeWidth={1.75} size={16} />
             ) : (
-              <ChevronRight color={c.muted} size={16} />
+              <ChevronRight color={c.muted} strokeWidth={1.75} size={16} />
             )
           ) : undefined
         }
         secondary={
-          <>
-            {multi && <Device host={h} />}
-            {!choose && (
-              <IconButton
-                label={t('新建对话', 'New conversation') + ' · ' + g.name}
-                icon={Plus}
-                color={c.accent}
-                onPress={add}
-              />
-            )}
-          </>
+          !choose ? (
+            <IconButton
+              label={t('新建对话', 'New conversation') + ' · ' + g.name}
+              icon={Plus}
+              color={c.secondary}
+              onPress={add}
+            />
+          ) : undefined
         }
       />
     )
   }
+
   return (
     <>
       <Header
-        title={
-          choose
-            ? t('选择项目或集', 'Choose a project or set')
-            : t('工作台', titleSpace < 94 * fontScale ? 'Work' : 'Workspace')
-        }
-        compact={!choose && titleSpace < (zh ? 88 : 150) * fontScale}
-        subtitle={summary || undefined}
+        title={choose ? t('选择项目或集', 'Choose project or set') : t('项目', 'Projects')}
+        subtitle={choose ? undefined : summary || undefined}
         onBack={choose ? back : undefined}
         right={
-          <>
+          <View style={[styles.row, { gap: 6 }]}>
+            {!choose && !compact && (
+              <FilterPill
+                icon={MessagesSquare}
+                chevron={false}
+                label={t('分诊', 'Triage')}
+                onPress={() => tab('Home')}
+              />
+            )}
             {!choose && (!!hosts.length || active) && (
-              <IconButton
-                label={join(t('筛选', 'Filters'), summary)}
+              <FilterPill
                 icon={SlidersHorizontal}
-                color={active ? c.accent : c.text}
+                label={summary || t('筛选', 'Filter')}
+                active={active}
                 onPress={() => {
                   Keyboard.dismiss()
                   pick(true)
@@ -297,15 +349,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
               />
             )}
             <SearchToggle value={search} change={changeSearch} />
-            {!choose && (
-              <IconButton
-                icon={SquarePen}
-                color={c.accent}
-                label={t('新建对话', 'New conversation')}
-                onPress={() => open({ name: 'choose' })}
-              />
-            )}
-          </>
+          </View>
         }
       />
       {searching && (
@@ -335,6 +379,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         }}
       />
       <DirectoryList
+        reselectTab={choose ? undefined : 'Workspace'}
         section={index}
         filter={active || query ? JSON.stringify([hostId, status, query]) : ''}
         refreshControl={refresh}
@@ -343,12 +388,14 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         keyExtractor={(e) => e.key}
         ListFooterComponent={
           !choose && earlier.length ? (
-            <Button
-              label={t('加载更早对话', 'Load older conversations')}
-              variant="plain"
-              busy={busy}
-              onPress={() => run(() => Promise.all(earlier.map((h) => mobile.loadAll(h.key))))}
-            />
+            <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+              <Button
+                label={t('加载更早对话', 'Load older conversations')}
+                variant="plain"
+                busy={busy}
+                onPress={() => run(() => Promise.all(earlier.map((h) => mobile.loadAll(h.key))))}
+              />
+            </View>
           ) : undefined
         }
         ListEmptyComponent={
@@ -433,19 +480,19 @@ export function NewConversation({
   projectId?: string
   setId?: string
 }) {
-  const flow = useFlow(),
-    { t, c, notice } = useKit()
+  const flow = useFlow()
+  const { t, c, notice } = useKit()
   const group = projectId ? h.projects.find((g) => g.id === projectId) : h.sets.find((g) => g.id === setId)
   const [pathOpen, showPath] = useState(false)
   const path = group?.workspaceRoot
   const shortPath =
     path && path.length > 42 ? '…/' + path.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : path
   const id = 'new:' + JSON.stringify([projectId, setId])
-  const [userAgent, select] = useState<string>(),
-    [choice, choose] = useState<Agent['models'][number]>()
+  const [userAgent, select] = useState<string>()
+  const [choice, choose] = useState<Agent['models'][number]>()
   const [picker, show] = useState<'agent' | 'model'>()
-  const { run, busy } = useAction(),
-    [error, fail] = useState('')
+  const { run, busy } = useAction()
+  const [error, fail] = useState('')
   const list = useLoad(() => mobile.agents(h.key, projectId), [h.key, projectId], h.status === 'online')
   const agent = userAgent
     ? list.data?.find((a) => a.id === userAgent)
@@ -510,6 +557,10 @@ export function NewConversation({
       }
     }, fail)
   }
+
+  const loadingAgents = list.busy && !list.data
+  const providerLabel = formatProvider(model?.providerId, agent?.name)
+
   return (
     <>
       <Header
@@ -521,57 +572,64 @@ export function NewConversation({
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
         <Row
           title={group?.name || t('分组已不可用', 'Group unavailable')}
-          icon={projectId ? Folder : Layers}
+          leading={
+            <ProjectBadge
+              name={group?.name || 'K'}
+              size={24}
+              round={!!setId}
+              icon={setId ? Layers : undefined}
+            />
+          }
           subtitle={join(pathOpen ? path : shortPath, freshness(h, t))}
           full
           right={
             shortPath !== path ? (
               pathOpen ? (
-                <ChevronDown color={c.muted} size={16} />
+                <ChevronDown color={c.muted} strokeWidth={1.75} size={16} />
               ) : (
-                <ChevronRight color={c.muted} size={16} />
+                <ChevronRight color={c.muted} strokeWidth={1.75} size={16} />
               )
             ) : undefined
           }
           onPress={shortPath === path ? undefined : () => showPath(!pathOpen)}
         />
         <Section title={t('执行配置', 'Run settings')} />
-        <Loading state={list} />
-        {!!list.data && (
-          <>
-            <Row
-              icon={BotGlyph}
-              title={t('代理', 'Agent')}
-              subtitle={
-                agent
-                  ? join(agent.name, agent.unavailable)
-                  : userAgent
-                    ? t('原代理已不可用，请重新选择', 'Agent unavailable. Choose again.')
-                    : t('没有可用代理', 'No agents available')
-              }
-              disabled={busy}
-              onPress={() => show('agent')}
-            />
-            <Row
-              icon={Cpu}
-              title={t('模型', 'Model')}
-              subtitle={
-                staleModel
-                  ? t('原模型已不可用，请重新选择', 'Model unavailable. Choose again.')
-                  : h.full &&
-                      h.capabilities.mobileCatalog !== true &&
-                      (agent?.id === 'builtin' || agent?.id === 'chat')
-                    ? t(
-                        '沿用电脑配置，更新电脑端后可选模型',
-                        'Using Host settings. Update the Host to choose a model.',
-                      )
-                    : join(model?.name || t('沿用代理配置', 'Use agent configuration'), model?.providerId)
-              }
-              disabled={busy}
-              onPress={agent && (agent.models.length || staleModel) ? () => show('model') : undefined}
-            />
-          </>
-        )}
+        {!!list.failure && <Loading state={list} />}
+        <Row
+          icon={BotGlyph}
+          title={t('代理', 'Agent')}
+          subtitle={
+            loadingAgents
+              ? t('正在读取可用代理…', 'Loading available agents…')
+              : agent
+                ? join(agent.name, agent.unavailable)
+                : userAgent
+                  ? t('原代理已不可用，请重新选择', 'Agent unavailable. Choose again.')
+                  : t('没有可用代理', 'No agents available')
+          }
+          disabled={busy || loadingAgents || !list.data}
+          onPress={list.data ? () => show('agent') : undefined}
+        />
+        <Row
+          icon={Cpu}
+          title={t('模型', 'Model')}
+          subtitle={
+            loadingAgents
+              ? t('沿用代理配置', 'Use agent configuration')
+              : staleModel
+                ? t('原模型已不可用，请重新选择', 'Model unavailable. Choose again.')
+                : h.full &&
+                    h.capabilities.mobileCatalog !== true &&
+                    (agent?.id === 'builtin' || agent?.id === 'chat')
+                  ? t(
+                      '沿用电脑配置，更新电脑端后可选模型',
+                      'Using Host settings. Update the Host to choose a model.',
+                    )
+                  : join(model?.name || t('沿用代理配置', 'Use agent configuration'), providerLabel)
+          }
+          disabled={busy || loadingAgents}
+          onPress={agent && (agent.models.length || staleModel) ? () => show('model') : undefined}
+        />
         <View style={styles.pad}>
           <Field
             label={t('第一条消息', 'First message')}
@@ -579,7 +637,7 @@ export function NewConversation({
             multiline
             value={text}
             editable={!busy}
-            style={{ minHeight: 112, maxHeight: 216, textAlignVertical: 'top' }}
+            style={{ minHeight: 120, maxHeight: 224, textAlignVertical: 'top' }}
             onChangeText={edit}
           />
           {!!error && <Txt style={{ color: c.danger }}>{error}</Txt>}
@@ -661,6 +719,7 @@ export function NewConversation({
                 <Models
                   models={agent.models}
                   selected={model}
+                  agentName={agent.name}
                   onSelect={(m) => {
                     select(agent.id)
                     choose(m)
@@ -676,15 +735,15 @@ export function NewConversation({
 
 type Model = Agent['models'][number]
 
-// Sheets already own a vertical scroll view. Mount large model catalogs in
-// small groups and search the complete catalog, including unloaded rows.
 function Models({
   models,
   selected,
+  agentName,
   onSelect,
 }: {
   models: Model[]
   selected?: Model
+  agentName?: string
   onSelect: (m: Model) => void
 }) {
   const { c, t, feedback } = useKit()
@@ -715,7 +774,7 @@ function Models({
           title={m.name}
           titleLines={2}
           chevron={false}
-          subtitle={m.providerId}
+          subtitle={formatProvider(m.providerId, agentName)}
           disabled={query !== search}
           selected={m === selected}
           right={m === selected && <Check color={c.accent} size={20} />}
@@ -726,7 +785,9 @@ function Models({
         />
       ))}
       {items.length > limit && (
-        <Button label={t('更多模型', 'More models')} variant="plain" onPress={() => more(limit + 24)} />
+        <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+          <Button label={t('更多模型', 'More models')} variant="plain" onPress={() => more(limit + 24)} />
+        </View>
       )}
       {!!query && !items.length && (
         <Empty icon={Search} title={t('没有匹配结果', 'No matches')}>

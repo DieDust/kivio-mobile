@@ -2,6 +2,7 @@ import { routesOf } from '../core/devices'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Alert,
+  Animated,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -15,12 +16,23 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   MessageCircleQuestion,
   ShieldCheck,
 } from 'lucide-react-native'
 import { mobile, type Answers, type Host, type Pending } from '../core'
-import { Button, DelayedSpinner, Field, Txt, styles, touch, useKit, usePress } from './kit'
+import {
+  Button,
+  DelayedSpinner,
+  Field,
+  Txt,
+  animateLayout,
+  styles,
+  touch,
+  useKit,
+  usePress,
+  useRotation,
+  useScalePress,
+} from './kit'
 import { canAnswer } from './routes'
 import { choiceBounds, currentApproval } from './answerHints'
 import { keepAnswer, readAnswer } from './answerMemory'
@@ -28,27 +40,33 @@ import { requestHeight, revealField } from './conversationLayout'
 import { join, useAction, useFlow } from './flow'
 
 const card = StyleSheet.create({
-  shell: { borderRadius: 20, marginHorizontal: 12, marginVertical: 6 },
-  header: { minHeight: touch, flex: 1, paddingVertical: 6, gap: 7 },
-  prompt: { fontSize: 16, lineHeight: 24, fontWeight: '600' },
-  body: { gap: 16, paddingBottom: 8, paddingHorizontal: 16 },
+  shell: {
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    marginHorizontal: 16,
+    marginVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  header: { minHeight: touch - 2, flex: 1, paddingVertical: 6, gap: 7 },
+  prompt: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' },
+  body: { gap: 14, paddingBottom: 10, paddingHorizontal: 16 },
   actions: {
     borderTopWidth: StyleSheet.hairlineWidth,
     justifyContent: 'flex-end',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
   },
   option: {
-    minHeight: touch,
-    marginHorizontal: -6,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    gap: 12,
-    borderRadius: 12,
+    minHeight: touch - 2,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    gap: 11,
   },
-  mark: { width: 19, height: 19, borderWidth: 1.5 },
-  submit: { justifyContent: 'center', minHeight: touch, maxWidth: '100%' },
-  pill: { borderRadius: 24, paddingHorizontal: 16, paddingVertical: 9, gap: 6 },
+  mark: { width: 18, height: 18 },
+  submit: { justifyContent: 'center', minHeight: touch - 4, maxWidth: '100%' },
+  pill: { borderRadius: 999, paddingHorizontal: 18, paddingVertical: 9, gap: 6 },
 })
 
 function Choice({
@@ -57,6 +75,7 @@ function Choice({
   multiple,
   selected,
   disabled,
+  divider,
   onPress,
 }: {
   label: string
@@ -64,6 +83,7 @@ function Choice({
   multiple: boolean
   selected: boolean
   disabled: boolean
+  divider?: boolean
   onPress: () => void
 }) {
   const { c, feedback } = useKit()
@@ -71,7 +91,6 @@ function Choice({
     feedback('select')
     onPress()
   })
-  const tint = disabled ? c.muted : c.accent
   return (
     <Pressable
       accessibilityRole={multiple ? 'checkbox' : 'radio'}
@@ -82,7 +101,11 @@ function Choice({
       style={({ pressed }) => [
         styles.row,
         card.option,
-        { backgroundColor: pressed ? c.hover : selected ? c.soft : undefined },
+        {
+          borderTopWidth: divider ? StyleSheet.hairlineWidth : 0,
+          borderColor: c.border,
+          backgroundColor: selected ? c.soft : pressed ? c.hover : undefined,
+        },
       ]}
     >
       <View
@@ -90,21 +113,29 @@ function Choice({
           styles.centered,
           card.mark,
           {
-            borderRadius: multiple ? 5 : 10,
-            borderColor: selected ? tint : c.strong,
-            backgroundColor: selected ? tint : undefined,
+            borderRadius: multiple ? 5 : 9,
+            borderWidth: selected ? 0 : 1.5,
+            borderColor: c.strong,
+            backgroundColor: selected ? (disabled ? c.muted : c.prominent) : 'transparent',
           },
         ]}
       >
         {selected &&
           (multiple ? (
-            <Check size={14} strokeWidth={3} color={c.onAccent} />
+            <Check size={12} strokeWidth={2.6} color={c.onProminent} />
           ) : (
-            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.onAccent }} />
+            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.onProminent }} />
           ))}
       </View>
-      <View style={{ flex: 1, gap: 3 }}>
-        <Txt style={{ color: disabled ? c.muted : c.text, fontWeight: selected ? '600' : '400' }}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Txt
+          style={{
+            fontSize: 14.5,
+            lineHeight: 20,
+            color: disabled ? c.muted : c.text,
+            fontWeight: selected ? '600' : '500',
+          }}
+        >
           {label}
         </Txt>
         {!!description && <Txt kind="meta">{description}</Txt>}
@@ -142,11 +173,30 @@ export function Question({
   stop?: (submitting: boolean) => ReactNode
   stopping: boolean
 }) {
-  const { t, c, feedback } = useKit()
+  const { t, c, feedback, reduceMotion } = useKit()
+  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  useEffect(() => {
+    if (!visible) return
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    enter.setValue(0)
+    Animated.spring(enter, {
+      toValue: 1,
+      damping: 24,
+      stiffness: 320,
+      mass: 0.78,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [visible, reduceMotion, enter])
+  const chevronRotation = useRotation(expanded, reduceMotion, '180deg', '0deg')
+  const submitSpring = useScalePress(reduceMotion, 0.96)
   const { isVisible } = useFlow()
   const { busy, run } = useAction()
-  const [error, fail] = useState(''),
-    [locked, lock] = useState(false)
+  const [error, fail] = useState('')
+  const [locked, lock] = useState(false)
   const { width, fontScale } = useWindowDimensions()
   const questions = p.questions || []
   const saved = readAnswer(h, p)
@@ -173,7 +223,6 @@ export function Question({
     if (error) fail('')
     update((current) => ({ ...current, answers: change(current.answers) }))
   }
-  // Keep unselected text only in this request, outside the answer sent to the host.
   const savedCustom = useRef(new Map<string, string>())
   const [autoFocus, requestFocus] = useState<string>()
   const scroller = useRef<React.ElementRef<typeof ScrollView>>(null)
@@ -183,8 +232,6 @@ export function Question({
   const [field, focusAnswer] = useState<HostInstance>()
   const [bodyHeight, measure] = useState(0)
   const [contentHeight, measureContent] = useState(0)
-  // Only move the question scroll view. A keyboard resize must never move
-  // the history bookmark or pull the user back after they drag to reread.
   useEffect(() => {
     if (!visible || !expanded) {
       focusAnswer(undefined)
@@ -218,7 +265,7 @@ export function Question({
   const chat = h.chats[p.conversationId]
   const context = join(h.label, chat?.agent, chat?.model)
   const origin = join(p.source, p.serverId)
-  const risk = p.sensitivity && join(t('电脑标注的敏感级别', 'Host sensitivity'), p.sensitivity)
+  const risk = p.sensitivity && join(t('敏感级别', 'Sensitivity'), p.sensitivity)
   function submit(value: Answers | boolean) {
     if (!allowed || !isVisible()) return
     if (typeof value === 'boolean') {
@@ -261,10 +308,12 @@ export function Question({
     return !canAnswer(q, answer)
   })
   const approval = p.kind === 'approval' ? !!p.title : h.capabilities.conditionalChatConsent === true
-  const Icon = p.kind === 'input' ? MessageCircleQuestion : ShieldCheck
+  const isInput = p.kind === 'input'
+  const badgeColor = isInput ? c.indigo : c.warning
+  const Icon = isInput ? MessageCircleQuestion : ShieldCheck
   const promptTitle = p.title && !(questions.length === 1 && questions[0].prompt === p.title)
-  const label = p.kind === 'input' ? t('需要回答', 'Your answer') : t('授权请求', 'Approval')
-  const Chevron = expanded ? ChevronDown : ChevronUp
+  const label = isInput ? t('需要你回答', 'Needs your answer') : t('待你批准执行', 'Approval required')
+  const Chevron = ChevronDown
   const disabled = !allowed || !!incomplete.length
   const preview = p.title || questions[0]?.prompt || label
   const narrow = width / fontScale < 300
@@ -272,34 +321,67 @@ export function Question({
   const pressHeader = usePress(toggle)
   const pressNext = usePress(next)
   if (!visible) return null
+
   const submitAction = (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ busy, disabled }}
-      accessibilityLabel={t('提交回答', 'Submit answers')}
-      disabled={disabled}
-      {...pressSubmit}
-      style={({ pressed }) => [card.submit, { opacity: pressed ? 0.75 : 1 }]}
-    >
-      <View style={[styles.row, card.pill, { backgroundColor: disabled ? c.soft : c.accent }]}>
-        <Txt kind="label" style={{ flexShrink: 1, color: disabled ? c.muted : c.onAccent }}>
-          {narrow ? t('提交', 'Submit') : t('提交回答', 'Submit answers')}
-        </Txt>
-        {busy ? (
-          <DelayedSpinner color={c.accent} />
-        ) : (
-          <ArrowUp size={17} strokeWidth={2.3} color={disabled ? c.muted : c.onAccent} />
-        )}
-      </View>
-    </Pressable>
+    <Animated.View style={{ transform: [{ scale: submitSpring.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ busy, disabled }}
+        accessibilityLabel={t('提交回答', 'Submit answers')}
+        disabled={disabled}
+        {...pressSubmit}
+        onPressIn={() => {
+          pressSubmit.onPressIn?.()
+          if (!disabled) submitSpring.onPressIn()
+        }}
+        onPressOut={submitSpring.onPressOut}
+        style={({ pressed }) => [card.submit, { opacity: pressed ? 0.85 : 1 }]}
+      >
+        <View
+          style={[
+            styles.row,
+            card.pill,
+            { backgroundColor: disabled ? c.hover : c.prominent },
+          ]}
+        >
+          <Txt
+            kind="label"
+            style={{
+              flexShrink: 1,
+              fontWeight: '600',
+              color: disabled ? c.muted : c.onProminent,
+            }}
+          >
+            {narrow ? t('提交', 'Submit') : t('提交回答', 'Submit answer')}
+          </Txt>
+          {busy ? (
+            <DelayedSpinner color={c.onProminent} />
+          ) : (
+            <ArrowUp size={16} strokeWidth={2.2} color={disabled ? c.muted : c.onProminent} />
+          )}
+        </View>
+      </Pressable>
+    </Animated.View>
   )
+
   return (
-    <View
+    <Animated.View
       style={[
         card.shell,
         {
-          backgroundColor: c.surface,
+          backgroundColor: c.card,
+          borderColor: c.border,
+          boxShadow: `0 10px 28px -14px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
           maxHeight: expanded ? requestHeight(viewport, fontScale, keyboard, touch) : undefined,
+          opacity: enter,
+          transform: [
+            {
+              translateY: enter.interpolate({
+                inputRange: [0, 1],
+                outputRange: [18, 0],
+              }),
+            },
+          ],
         },
       ]}
     >
@@ -315,16 +397,18 @@ export function Question({
           {...pressHeader}
           style={({ pressed }) => [styles.row, card.header, { opacity: pressed ? 0.65 : 1 }]}
         >
-          <Icon size={17} strokeWidth={1.8} color={c.accent} />
+          <Icon size={16} strokeWidth={1.85} color={badgeColor} />
           <Txt
             accessibilityLiveRegion="polite"
             kind="meta"
             numberOfLines={1}
-            style={{ flexShrink: 1, fontWeight: '600', color: c.accent }}
+            style={{ flex: 1, fontWeight: '600', color: badgeColor }}
           >
             {expanded || narrow ? label : preview}
           </Txt>
-          <Chevron size={17} color={c.muted} />
+          <Animated.View style={chevronRotation}>
+            <Chevron size={16} strokeWidth={1.75} color={c.muted} />
+          </Animated.View>
         </Pressable>
         {!!next && (
           <Pressable
@@ -338,8 +422,8 @@ export function Question({
             style={({ pressed }) => [
               styles.row,
               {
-                minWidth: touch,
-                minHeight: touch,
+                minWidth: touch - 4,
+                minHeight: touch - 4,
                 justifyContent: 'center',
                 gap: 2,
                 opacity: pressed ? 0.6 : 1,
@@ -349,7 +433,7 @@ export function Question({
             <Txt kind="meta" maxFontSizeMultiplier={1.4}>
               {index + 1}/{count}
             </Txt>
-            <ChevronRight size={16} color={c.muted} />
+            <ChevronRight size={15} strokeWidth={1.75} color={c.muted} />
           </Pressable>
         )}
         {stop?.(busy)}
@@ -383,60 +467,73 @@ export function Question({
                 {error}
               </Txt>
             )}
-            {p.kind !== 'input' && (
-              <View style={{ gap: 4 }}>
-                <Txt kind="label" selectable>
-                  {context}
-                </Txt>
-                {!!origin && (
-                  <Txt kind="meta" selectable>
-                    {join(t('工具来源', 'Tool source'), origin)}
+            {!isInput && (
+              <View style={{ gap: 8 }}>
+                {!!promptTitle && (
+                  <Txt selectable style={card.prompt}>
+                    {p.title}
                   </Txt>
                 )}
-                {!!risk && (
-                  <Txt kind="meta" selectable>
-                    {risk}
-                  </Txt>
+                {(!!p.target || !!p.details || !!chat?.cwd) && (
+                  <View
+                    style={{
+                      backgroundColor: c.surface,
+                      borderRadius: 12,
+                      borderCurve: 'continuous',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: c.border,
+                      padding: 12,
+                      gap: 6,
+                    }}
+                  >
+                    {!!p.target && (
+                      <Txt kind="mono" selectable style={{ fontWeight: '600', color: c.text }}>
+                        {p.target}
+                      </Txt>
+                    )}
+                    {!!p.details && (
+                      <Txt kind="mono" selectable style={{ color: c.secondary }}>
+                        {p.details}
+                      </Txt>
+                    )}
+                    {!!chat?.cwd && (
+                      <Txt kind="mono" selectable style={{ fontSize: 11.5, color: c.muted }}>
+                        {chat.cwd}
+                      </Txt>
+                    )}
+                  </View>
                 )}
                 <Txt kind="meta">
-                  {p.kind === 'consent'
-                    ? t('授权范围为当前轮次。', 'Applies to this turn only.')
-                    : t(
-                        '仅授权本次工具调用。参数预览可能已截断。',
-                        'One tool call only. The argument preview may be truncated.',
-                      )}
+                  {join(
+                    context,
+                    origin && join(t('来源', 'Source'), origin),
+                    risk,
+                    p.kind === 'consent'
+                      ? t('仅本轮生效', 'This turn only')
+                      : t('仅本次调用生效', 'One call only'),
+                  )}
                 </Txt>
-                {!!chat?.cwd && (
-                  <Txt kind="mono" selectable>
-                    {chat.cwd}
-                  </Txt>
-                )}
               </View>
             )}
-            {!!promptTitle && (
+            {isInput && !!promptTitle && (
               <Txt selectable style={card.prompt}>
                 {p.title}
               </Txt>
             )}
-            {!!p.target && <Txt selectable>{p.target}</Txt>}
-            {!!p.details && (
+            {isInput && !!p.target && <Txt selectable>{p.target}</Txt>}
+            {isInput && !!p.details && (
               <Txt selectable kind="mono">
                 {p.details}
               </Txt>
             )}
-            {p.kind === 'input' ? (
+            {isInput ? (
               <>
                 {questions.map((q) => {
-                  const answer = answers[q.id] || {},
-                    ids = answer.selectedOptionIds || []
+                  const answer = answers[q.id] || {}
+                  const ids = answer.selectedOptionIds || []
                   const { min, max } = choiceBounds(q)
                   const limit = max !== undefined && ids.length >= max
                   const canChooseOther = !q.isSecret && q.allowCustom && q.options.length > 0
-                  const compactOptions =
-                    width >= 360 &&
-                    fontScale <= 1.12 &&
-                    q.options.length === 2 &&
-                    q.options.every((o) => !o.description && o.label.length <= 9)
                   const custom = other.has(q.id)
                   const showField =
                     q.isSecret ||
@@ -444,6 +541,7 @@ export function Question({
                       ? custom
                       : q.allowCustom || (!q.options.length && q.valueSchema?.type === 'string'))
                   function chooseOther(next: boolean, selectedOptionIds = q.allowMultiple ? ids : []) {
+                    animateLayout(reduceMotion)
                     if (error) fail('')
                     const selected = new Set(other)
                     if (next) selected.add(q.id)
@@ -466,7 +564,7 @@ export function Question({
                     })
                   }
                   return (
-                    <View key={q.id} style={{ gap: 8 }}>
+                    <View key={q.id} style={{ gap: 10 }}>
                       <Txt selectable style={card.prompt}>
                         {q.prompt}
                       </Txt>
@@ -486,50 +584,58 @@ export function Question({
                         </Txt>
                       )}
                       {!!q.options.length && (
-                        <View>
-                          <View style={compactOptions ? { flexDirection: 'row', gap: 14 } : undefined}>
-                            {q.options.map((o) => {
-                              const on = ids.includes(o.id)
-                              return (
-                                <View key={o.id} style={compactOptions ? { flex: 1 } : undefined}>
-                                  <Choice
-                                    selected={on}
-                                    disabled={!allowed || (!on && limit)}
-                                    label={o.label}
-                                    description={o.description}
-                                    multiple={q.allowMultiple}
-                                    onPress={() => {
-                                      if (canChooseOther && !q.allowMultiple && custom) {
-                                        chooseOther(false, [o.id])
-                                        return
-                                      }
-                                      set((previous) => {
-                                        const old = previous[q.id]
-                                        const selected = old?.selectedOptionIds || []
-                                        const remove = selected.includes(o.id)
-                                        if (!remove && max !== undefined && selected.length >= max)
-                                          return previous
-                                        return {
-                                          ...previous,
-                                          [q.id]: {
-                                            selectedOptionIds: remove
-                                              ? selected.filter((x) => x !== o.id)
-                                              : q.allowMultiple
-                                                ? [...selected, o.id]
-                                                : [o.id],
-                                            customText: q.allowMultiple ? old?.customText : undefined,
-                                          },
-                                        }
-                                      })
-                                    }}
-                                  />
-                                </View>
-                              )
-                            })}
-                          </View>
+                        <View
+                          style={{
+                            borderRadius: 12,
+                            borderCurve: 'continuous',
+                            backgroundColor: c.surface,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: c.border,
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {q.options.map((o, optIndex) => {
+                            const on = ids.includes(o.id)
+                            return (
+                              <Choice
+                                key={o.id}
+                                divider={optIndex > 0}
+                                selected={on}
+                                disabled={!allowed || (!on && limit)}
+                                label={o.label}
+                                description={o.description}
+                                multiple={q.allowMultiple}
+                                onPress={() => {
+                                  if (canChooseOther && !q.allowMultiple && custom) {
+                                    chooseOther(false, [o.id])
+                                    return
+                                  }
+                                  set((previous) => {
+                                    const old = previous[q.id]
+                                    const selected = old?.selectedOptionIds || []
+                                    const remove = selected.includes(o.id)
+                                    if (!remove && max !== undefined && selected.length >= max)
+                                      return previous
+                                    return {
+                                      ...previous,
+                                      [q.id]: {
+                                        selectedOptionIds: remove
+                                          ? selected.filter((x) => x !== o.id)
+                                          : q.allowMultiple
+                                            ? [...selected, o.id]
+                                            : [o.id],
+                                        customText: q.allowMultiple ? old?.customText : undefined,
+                                      },
+                                    }
+                                  })
+                                }}
+                              />
+                            )
+                          })}
                           {canChooseOther && (
                             <Choice
-                              label={t('其他', 'Other')}
+                              divider={q.options.length > 0}
+                              label={t('其他…', 'Other…')}
                               multiple={q.allowMultiple}
                               selected={custom}
                               disabled={!allowed}
@@ -550,10 +656,10 @@ export function Question({
                           onBlur={() => focusAnswer(undefined)}
                           style={{
                             maxHeight: bodyHeight ? Math.max(touch, Math.min(144, bodyHeight - 8)) : 144,
-                            borderRadius: 14,
+                            borderRadius: 12,
                           }}
                           placeholder={
-                            q.isSecret ? t('输入凭据', 'Enter credential') : t('自己输入', 'Your answer')
+                            q.isSecret ? t('输入凭据', 'Enter credential') : t('输入你的回答…', 'Type your answer…')
                           }
                           multiline={!q.isSecret}
                           secureTextEntry={q.isSecret}
@@ -595,16 +701,16 @@ export function Question({
               )
             )}
           </ScrollView>
-          {(locked || (p.kind === 'input' ? !!questions.length : approval)) && (
+          {(locked || (isInput ? !!questions.length : approval)) && (
             <View style={[styles.row, card.actions, { borderColor: c.border }]}>
               {locked ? (
                 <>
-                  <Check size={18} color={c.success} />
+                  <Check size={17} strokeWidth={2} color={c.success} />
                   <Txt accessibilityLiveRegion="polite" style={{ flex: 1 }}>
                     {t('已提交，等待电脑确认', 'Submitted. Awaiting confirmation.')}
                   </Txt>
                 </>
-              ) : p.kind === 'input' ? (
+              ) : isInput ? (
                 <>
                   {questions.length > 1 && (
                     <Txt kind="meta" accessibilityLiveRegion="polite" style={{ flex: 1 }}>
@@ -616,26 +722,30 @@ export function Question({
                   {submitAction}
                 </>
               ) : (
-                <>
-                  <Button
-                    variant="danger"
-                    disabled={!allowed}
-                    busy={busy && decision.current === false}
-                    label={t('拒绝', 'Deny')}
-                    onPress={() => submit(false)}
-                  />
-                  <Button
-                    disabled={!allowed}
-                    busy={busy && decision.current === true}
-                    label={narrow ? t('复核', 'Review') : t('核对授权', 'Review approval')}
-                    onPress={reviewApproval}
-                  />
-                </>
+                <View style={[styles.row, { flex: 1, gap: 8 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      variant="danger"
+                      disabled={!allowed}
+                      busy={busy && decision.current === false}
+                      label={t('拒绝', 'Deny')}
+                      onPress={() => submit(false)}
+                    />
+                  </View>
+                  <View style={{ flex: 1.35 }}>
+                    <Button
+                      disabled={!allowed}
+                      busy={busy && decision.current === true}
+                      label={narrow ? t('允许', 'Allow') : t('核对并允许', 'Review & allow')}
+                      onPress={reviewApproval}
+                    />
+                  </View>
+                </View>
               )}
             </View>
           )}
         </>
       )}
-    </View>
+    </Animated.View>
   )
 }

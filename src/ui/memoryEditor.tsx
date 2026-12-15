@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, View } from 'react-native'
+import { Alert, StyleSheet, View } from 'react-native'
 import { RefreshCw } from 'lucide-react-native'
 import { mobile, type Bot, type Host } from '../core'
 import { Button, Field, Sheet, Txt, styles, useKit } from './kit'
@@ -50,7 +50,6 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
       },
       (message) => {
         fail(message)
-        // A failed write may have reached the computer. Read back, never replay.
         source.reload()
       },
     )
@@ -59,9 +58,9 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
   return (
     <Sheet title={t('记忆', 'Memory')} close={requestClose}>
       <View style={styles.pad}>
-        <Txt kind="label">{label}</Txt>
+        <Txt kind="meta">{label}</Txt>
         {!online && (
-          <Txt accessibilityLiveRegion="polite" kind="meta">
+          <Txt accessibilityLiveRegion="polite" kind="meta" style={{ color: c.warning }}>
             {t(
               '连接中断。草稿仅保留在当前窗口，重连后会核对电脑版本，请手动保存。',
               'Offline. Edits stay in this window. Review the computer version after reconnecting, then save.',
@@ -72,8 +71,18 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
         {latest && (
           <>
             {comparison?.state === 'conflict' && (
-              <View style={{ gap: 8, padding: 12, backgroundColor: c.surface, borderRadius: 12 }}>
-                <Txt accessibilityLiveRegion="polite" kind="label">
+              <View
+                style={{
+                  gap: 8,
+                  padding: 14,
+                  backgroundColor: c.warningSoft,
+                  borderRadius: 14,
+                  borderCurve: 'continuous',
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.warning,
+                }}
+              >
+                <Txt accessibilityLiveRegion="polite" kind="label" style={{ color: c.warning }}>
                   {t('电脑上的记忆已更新', 'Memory changed on the computer')}
                 </Txt>
                 <Txt kind="meta">
@@ -82,15 +91,19 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
                     'Compare the versions, edit your draft, then confirm and save.',
                   )}
                 </Txt>
-                <Txt selectable>{latest.content || t('（空）', '(Empty)')}</Txt>
+                <View style={{ backgroundColor: c.card, borderRadius: 10, padding: 10 }}>
+                  <Txt kind="mono" selectable>
+                    {latest.content || t('（空）', '(Empty)')}
+                  </Txt>
+                </View>
               </View>
             )}
             <Field
-              label={dirty ? t('我的草稿', 'My draft') : 'MEMORY.md'}
+              label={dirty ? t('我的草稿 · MEMORY.md', 'My draft · MEMORY.md') : 'MEMORY.md'}
               multiline
               autoCorrect={false}
               autoCapitalize="none"
-              style={{ minHeight: 140, maxHeight: 340, textAlignVertical: 'top' }}
+              style={[styles.mono, { minHeight: 160, maxHeight: 340, textAlignVertical: 'top' }]}
               value={draft?.text ?? latest.content}
               editable={canEdit}
               onChangeText={(text) => {
@@ -127,7 +140,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
                 ) : null}
                 {(canEdit || dirty || busy) && (
                   <Button
-                    label={t('保存', 'Save')}
+                    label={t('保存记忆', 'Save memory')}
                     disabled={!canEdit || !verified || !dirty}
                     onPress={save}
                     busy={busy}

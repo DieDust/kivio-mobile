@@ -1,5 +1,13 @@
 import { useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, FlatList, RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native'
+import {
+  Alert,
+  FlatList,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native'
 import {
   CalendarClock,
   ChevronDown,
@@ -15,25 +23,29 @@ import {
 } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { stage } from '../stage'
+import { FocusablePressable as Pressable } from './gestures'
 import {
   Button,
   Empty,
   Field,
+  FilterPill,
   Header,
-  IconButton,
   ListPaneWidth,
   Row,
   SearchBar,
   SearchToggle,
   Section,
   Segments,
+  SurfaceCard,
   Txt,
+  animateLayout,
   styles,
+  touch,
   useKit,
+  useTabReselect,
   type Translate,
 } from './kit'
 import {
-  Device,
   HostAction,
   Loading,
   RunStatus,
@@ -41,9 +53,9 @@ import {
   join,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
   useLoad,
-  useDirectory,
 } from './flow'
 import { useRefresh } from './home'
 import { useIsFocused } from '@react-navigation/native'
@@ -53,6 +65,7 @@ import { dailyTime, matchesTerms, searchTerms } from './filters'
 import { DirectoryList } from './directoryList'
 
 export const trigger = (task: Task, zh: boolean) => formatTrigger(task.trigger, zh)
+
 function when(at: number, zone: string | undefined, t: Translate) {
   if (zone)
     try {
@@ -76,23 +89,40 @@ function when(at: number, zone: string | undefined, t: Translate) {
 function ScheduleState({ enabled }: { enabled: boolean }) {
   const { c, t } = useKit()
   return (
-    <Txt kind="meta" style={{ fontWeight: '600', color: enabled ? c.success : c.muted }}>
-      {enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}
-    </Txt>
+    <View style={[styles.row, { gap: 5 }]}>
+      <View
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: enabled ? c.success : c.muted,
+        }}
+      />
+      <Txt kind="meta" style={{ fontWeight: '500', color: enabled ? c.success : c.muted }}>
+        {enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}
+      </Txt>
+    </View>
   )
 }
 
 export function Tasks({ history = false }: { history?: boolean }) {
-  const { hosts } = useDirectory(),
-    { t, settings, change, zh } = useKit(),
-    { open, back, selection, tab } = useFlow(),
-    refresh = useRefresh()
+  const { hosts } = useDirectory()
+  const { c, t, settings, change, zh, reduceMotion } = useKit()
+  const { open, back, selection, tab } = useFlow()
+  const refresh = useRefresh()
   const { fontScale, width } = useWindowDimensions()
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 350
   const [q, set] = useState<string | null>(null)
+  useTabReselect(history ? '' : 'Tasks', () => {
+    if (!history && q === '') {
+      animateLayout(reduceMotion)
+      set(null)
+    }
+  })
   const deferred = useDeferredValue(q?.trim())
   const query = q === null ? '' : deferred || ''
   const scheduled = settings.taskTab === 0
+  const multi = hosts.length > 1
   const { rows, alternatives } = useMemo(() => {
     const terms = searchTerms(query)
     let alternatives = 0
@@ -129,26 +159,28 @@ export function Tasks({ history = false }: { history?: boolean }) {
     if (history) items.sort((a, b) => (b.task.lastRunAt || 0) - (a.task.lastRunAt || 0))
     return { rows: items, alternatives }
   }, [hosts, history, query, scheduled])
+
   return (
     <>
       <Header
         title={history ? t('最近运行', 'Recent runs') : t('任务', 'Tasks')}
         onBack={history ? back : undefined}
         right={
-          <>
-            <SearchToggle value={q} change={set} />
+          <View style={[styles.row, { gap: 6 }]}>
             {!history && (
-              <IconButton
-                label={t('运行记录', 'Run history')}
+              <FilterPill
                 icon={History}
+                chevron={false}
+                label={t('运行记录', 'History')}
                 onPress={() => open({ name: 'runs' })}
               />
             )}
-          </>
+            <SearchToggle value={q} change={set} />
+          </View>
         }
       />
       {q !== null && (
-        <SearchBar autoFocus placeholder={t('搜索任务', 'Find a task')} value={q} onChange={set} />
+        <SearchBar autoFocus placeholder={t('搜索任务、电脑或时间', 'Find a task, computer or time')} value={q} onChange={set} />
       )}
       {!history && (
         <Segments
@@ -158,6 +190,7 @@ export function Tasks({ history = false }: { history?: boolean }) {
         />
       )}
       <DirectoryList
+        reselectTab={history ? undefined : 'Tasks'}
         section={history ? 2 : settings.taskTab}
         filter={query}
         data={rows}
@@ -219,22 +252,40 @@ export function Tasks({ history = false }: { history?: boolean }) {
         }
         renderItem={({ item: { h, task: x } }) => {
           const status = x.status || x.lastRunStatus
-          const last = x.lastRunAt ? join(stamp(x.lastRunAt, true), t('手机时间', 'Phone time')) : undefined
+          const last = x.lastRunAt ? stamp(x.lastRunAt, true) : undefined
           const schedule = join(trigger(x, zh), x.timeZone)
           const duplicate = needsDeviceName(h, hosts, (other) =>
             other.tasks.some((task) => task.kind === x.kind && task.name === x.name),
           )
-          // Keep the active schedule distinguishable from the last run. The
-          // full pair of timestamps and zones lives in the task detail.
-          const details = history ? last : compact ? trigger(x, zh) : schedule
-          const visibleRun =
-            compact && !history && !x.status && status && runTone(status) !== 'danger' ? undefined : status
+          const hostLabel = (duplicate || multi) && h.label
+          const details = history
+            ? join(last, hostLabel)
+            : join(compact ? trigger(x, zh) : schedule, hostLabel)
+
+          // Single priority status badge so right column never stacks two clashing colored labels.
+          const isLive = !!x.status && (runTone(x.status) === 'accent' || x.status === 'running')
+          const failed = !!status && runTone(status) === 'danger'
+          const statusBadge = history ? (
+            status ? (
+              <RunStatus value={status} />
+            ) : undefined
+          ) : isLive ? (
+            <RunStatus value={x.status!} />
+          ) : !x.enabled ? (
+            <ScheduleState enabled={false} />
+          ) : failed ? (
+            <RunStatus value={status!} />
+          ) : status && runTone(status) === 'success' ? (
+            <RunStatus value={status} />
+          ) : (
+            <ScheduleState enabled={x.enabled} />
+          )
+
           return (
             <Row
               title={x.name}
               titleLines={2}
-              directory={compact ? 'attention' : undefined}
-              context={join(freshness(h, t), duplicate && h.label)}
+              context={freshness(h, t) || undefined}
               selected={
                 (selection?.name === 'task' &&
                   selection.hostId === h.key &&
@@ -243,8 +294,10 @@ export function Tasks({ history = false }: { history?: boolean }) {
                 undefined
               }
               icon={x.kind === 'schedule' ? CalendarClock : Workflow}
-              subtitle={compact ? undefined : details}
-              preview={compact ? details : !history && last ? t('上次 ', 'Last ') + last : undefined}
+              iconColor={x.enabled ? c.secondary : c.muted}
+              subtitle={details}
+              preview={!history && last ? t('上次运行 ', 'Last run ') + last : undefined}
+              previewLines={1}
               accessibilityLabel={join(
                 x.name,
                 h.label,
@@ -254,16 +307,8 @@ export function Tasks({ history = false }: { history?: boolean }) {
                 status && formatRunStatus(status, zh),
                 freshness(h, t),
               )}
-              right={
-                (!history || !!status) && (
-                  <View style={compact ? styles.wrap : { gap: 4, alignItems: 'flex-end' }}>
-                    {!history && <ScheduleState enabled={x.enabled} />}
-                    {!!visibleRun && <RunStatus value={visibleRun} />}
-                  </View>
-                )
-              }
+              right={statusBadge}
               onPress={() => open({ name: 'task', hostId: h.key, id: x.id, kind: x.kind })}
-              secondary={hosts.length > 1 && <Device host={h} />}
             />
           )
         }}
@@ -271,6 +316,7 @@ export function Tasks({ history = false }: { history?: boolean }) {
     </>
   )
 }
+
 export function TaskDetails({
   host,
   id,
@@ -282,8 +328,8 @@ export function TaskDetails({
   kind: Task['kind']
   runId?: string
 }) {
-  const { back } = useFlow(),
-    { t } = useKit()
+  const { back } = useFlow()
+  const { t } = useKit()
   const task = host.tasks.find((x) => x.id === id && x.kind === kind)
   if (!task)
     return (
@@ -303,8 +349,6 @@ export function TaskDetails({
 const clockText = ({ hour, minute }: NonNullable<Task['daily']>) =>
   [hour, minute].map((n) => String(n).padStart(2, '0')).join(':')
 
-// Scrolling only reveals shortcuts. Choosing one edits the field; saving is
-// always explicit, and minute values between stops remain valid.
 function MinuteStops({
   time,
   setTime,
@@ -314,9 +358,9 @@ function MinuteStops({
   setTime: (v: string) => void
   disabled: boolean
 }) {
-  const { feedback, reduceMotion } = useKit()
+  const { c, feedback, reduceMotion } = useKit()
   const { fontScale } = useWindowDimensions()
-  const step = Math.ceil(44 + fontScale * 46)
+  const step = Math.ceil(64 * fontScale)
   const row = useRef<React.ElementRef<typeof ScrollView>>(null)
   const offset = Math.max(0, Math.floor(time.minute / 5) - 1) * step
   useEffect(() => {
@@ -325,40 +369,65 @@ function MinuteStops({
   return (
     <ScrollView
       horizontal
+      showsHorizontalScrollIndicator={false}
       directionalLockEnabled
       keyboardShouldPersistTaps="handled"
       snapToInterval={step}
       decelerationRate="fast"
       ref={row}
+      contentContainerStyle={{ gap: 6 }}
     >
       {Array.from({ length: 12 }, (_, i) => {
         const minute = i * 5
         const value = clockText({ ...time, minute })
+        const selected = minute === time.minute
         return (
-          <View key={minute} style={{ width: step, paddingEnd: 6 }}>
-            <Button
-              selected={minute === time.minute}
-              disabled={disabled}
-              label={value}
-              variant={minute === time.minute ? 'primary' : 'secondary'}
-              onPress={() => {
-                if (minute !== time.minute) feedback('select')
-                setTime(value)
+          <Pressable
+            key={minute}
+            accessibilityRole="button"
+            accessibilityLabel={value}
+            accessibilityState={{ selected, disabled }}
+            disabled={disabled}
+            onPress={() => {
+              if (!selected) feedback('select')
+              setTime(value)
+            }}
+            style={({ pressed }) => [
+              styles.centered,
+              {
+                minHeight: touch - 8,
+                paddingHorizontal: 14,
+                borderRadius: 999,
+                borderCurve: 'continuous',
+                backgroundColor: selected ? c.prominent : c.surface,
+                borderWidth: selected ? 0 : StyleSheet.hairlineWidth,
+                borderColor: c.border,
+                opacity: disabled ? 0.45 : pressed ? 0.72 : 1,
+              },
+            ]}
+          >
+            <Txt
+              kind="mono"
+              style={{
+                fontSize: 13,
+                fontWeight: selected ? '600' : '500',
+                color: selected ? c.onProminent : c.text,
               }}
-            />
-          </View>
+            >
+              {value}
+            </Txt>
+          </Pressable>
         )
       })}
     </ScrollView>
   )
 }
+
 function Plan({ host: h, task: x }: { host: Host; task: Task }) {
-  const { back, open, isVisible } = useFlow(),
-    { t, c, zh, notice, feedback } = useKit()
+  const { back, open, isVisible } = useFlow()
+  const { t, c, zh, notice, feedback, reduceMotion } = useKit()
   const focused = useIsFocused()
   const { fontScale } = useWindowDimensions()
-  // Reserve padding, icon and gap plus the longer label at the user's scale.
-  // Flex wrapping responds to the actual detail pane, including split views.
   const actionSlot = {
     flexGrow: 1,
     flexBasis: Math.ceil(60 + (zh ? 90 : 106) * fontScale),
@@ -370,9 +439,9 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
     focused && h.status === 'online',
   )
   const { run, busy } = useAction()
-  const [editing, edit] = useState<Task['daily']>(),
-    [time, setTime] = useState(''),
-    [blurred, blur] = useState(false)
+  const [editing, edit] = useState<Task['daily']>()
+  const [time, setTime] = useState('')
+  const [blurred, blur] = useState(false)
   const nextTime = dailyTime(time)
   useEffect(() => {
     if (!x.daily) edit(undefined)
@@ -401,6 +470,10 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
       }
       list.reload()
     })
+
+  const hasMetaCard =
+    (x.enabled && !!x.nextRunAt) || !!x.lastRunAt || !!x.status || !!x.error
+
   return (
     <>
       <Header
@@ -412,50 +485,62 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
       <FlatList
         data={list.data || []}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: 24 }}
+        contentContainerStyle={{ paddingBottom: 28 }}
         keyExtractor={(it) => it.id}
-        refreshControl={<RefreshControl refreshing={list.busy} onRefresh={list.reload} />}
+        refreshControl={
+          <RefreshControl
+            colors={[c.accent]}
+            tintColor={c.accent}
+            refreshing={list.busy}
+            onRefresh={list.reload}
+          />
+        }
         ListHeaderComponent={
           <>
             <Row
               icon={x.kind === 'schedule' ? CalendarClock : Workflow}
-              iconColor={x.enabled ? c.accent : undefined}
+              iconColor={x.enabled ? c.secondary : c.muted}
               title={trigger(x, zh) || t('自动化', 'Automation')}
               subtitle={x.timeZone}
               right={<ScheduleState enabled={x.enabled} />}
               full
             />
-            <View style={[styles.pad, { paddingHorizontal: 20 }]}>
-              {x.enabled && !!x.nextRunAt && (
-                <View style={{ gap: 4 }}>
-                  <Txt kind="meta">{t('下次执行', 'Next run')}</Txt>
-                  <Txt>{when(x.nextRunAt, x.timeZone, t)}</Txt>
-                </View>
+            <View style={styles.pad}>
+              {hasMetaCard && (
+                <SurfaceCard style={{ padding: 14, gap: 12 }}>
+                  {x.enabled && !!x.nextRunAt && (
+                    <View style={{ gap: 3 }}>
+                      <Txt kind="meta">{t('下次执行', 'Next run')}</Txt>
+                      <Txt style={{ fontWeight: '500' }}>{when(x.nextRunAt, x.timeZone, t)}</Txt>
+                    </View>
+                  )}
+                  {!!x.lastRunAt && (
+                    <View style={{ gap: 3 }}>
+                      <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                        <Txt kind="meta">{t('上次执行', 'Last run')}</Txt>
+                        {!!x.lastRunStatus && x.lastRunStatus !== x.status && (
+                          <RunStatus value={x.lastRunStatus} />
+                        )}
+                      </View>
+                      <Txt>{when(x.lastRunAt, x.timeZone, t)}</Txt>
+                    </View>
+                  )}
+                  {!!x.status && (
+                    <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                      <Txt kind="meta">
+                        {h.status === 'online' ? t('当前执行', 'Current run') : t('上次同步', 'Last synced')}
+                      </Txt>
+                      <RunStatus value={x.status} />
+                    </View>
+                  )}
+                  {!!x.error && (
+                    <Txt selectable style={{ color: c.danger }}>
+                      {x.error}
+                    </Txt>
+                  )}
+                </SurfaceCard>
               )}
-              {!!x.lastRunAt && (
-                <View style={{ gap: 4 }}>
-                  <View style={styles.wrap}>
-                    <Txt kind="meta">{t('上次执行', 'Last run')}</Txt>
-                    {!!x.lastRunStatus && x.lastRunStatus !== x.status && (
-                      <RunStatus value={x.lastRunStatus} />
-                    )}
-                  </View>
-                  <Txt>{when(x.lastRunAt, x.timeZone, t)}</Txt>
-                </View>
-              )}
-              {!!x.status && (
-                <View style={styles.wrap}>
-                  <Txt kind="meta">
-                    {h.status === 'online' ? t('当前执行', 'Current run') : t('上次同步', 'Last synced')}
-                  </Txt>
-                  <RunStatus value={x.status} />
-                </View>
-              )}
-              {!!x.error && (
-                <Txt selectable style={{ color: c.danger }}>
-                  {x.error}
-                </Txt>
-              )}
+
               {stage >= 2 && h.writable && (
                 <>
                   <View style={styles.wrap}>
@@ -464,7 +549,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                         variant="secondary"
                         icon={x.enabled ? Pause : Play}
                         disabled={busy || unresolved || !!editing}
-                        label={x.enabled ? t('暂停后续触发', 'Pause triggers') : t('恢复计划', 'Enable')}
+                        label={x.enabled ? t('暂停计划', 'Pause') : t('恢复计划', 'Enable')}
                         onPress={() => action(x.enabled ? 'disable' : 'enable')}
                       />
                     </View>
@@ -529,6 +614,8 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                             disabled={busy}
                             label={editing ? t('取消修改', 'Cancel edit') : t('修改时间', 'Edit time')}
                             onPress={() => {
+                              feedback('select')
+                              animateLayout(reduceMotion)
                               setTime(clockText(x.daily!))
                               blur(false)
                               edit(editing ? undefined : x.daily)
@@ -546,7 +633,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                     />
                   )}
                   {editing && x.daily && (
-                    <>
+                    <SurfaceCard style={{ padding: 14, gap: 12 }}>
                       <Field
                         label={t('电脑时间（24 小时制）', 'Computer time (24-hour)')}
                         value={time}
@@ -588,7 +675,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                           if (nextTime && !changed && !unchanged) action(nextTime)
                         }}
                       />
-                    </>
+                    </SurfaceCard>
                   )}
                 </>
               )}
@@ -635,9 +722,10 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
     </>
   )
 }
+
 function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: string }) {
-  const { back, open } = useFlow(),
-    { t, c, zh } = useKit()
+  const { back, open } = useFlow()
+  const { t, c, zh, feedback, reduceMotion } = useKit()
   const focused = useIsFocused()
   const [expanded, expand] = useState(false)
   const state = useLoad(
@@ -649,7 +737,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
   const outcome = r && runOutcome(r)
   const cid = r?.conversationId || x.conversationId
   const steps = r?.steps || []
-  const trigger = r && formatTrigger(r.trigger, zh)
+  const triggerLabel = r && formatTrigger(r.trigger, zh)
   return (
     <>
       <Header
@@ -659,30 +747,61 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
         right={<HostAction host={h} />}
       />
       <ScrollView
-        contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 16, gap: 20 }}
-        refreshControl={<RefreshControl refreshing={state.busy} onRefresh={state.reload} />}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 16, gap: 16 }}
+        refreshControl={
+          <RefreshControl
+            colors={[c.accent]}
+            tintColor={c.accent}
+            refreshing={state.busy}
+            onRefresh={state.reload}
+          />
+        }
       >
         <Loading state={state} />
         {r && outcome ? (
           <>
-            <View style={{ gap: 8 }}>
-              <View style={styles.wrap}>
+            <SurfaceCard style={{ padding: 16, gap: 10 }}>
+              <View style={[styles.row, { justifyContent: 'space-between' }]}>
                 <Txt kind="title" accessibilityRole="header">
                   {t('运行结果', 'Result')}
                 </Txt>
                 <RunStatus value={r.status} />
               </View>
               {!!outcome.error && (
-                <Txt
-                  selectable
+                <View
                   style={{
-                    color: runTone(r.status) === 'danger' || outcome.failures ? c.danger : c.secondary,
+                    backgroundColor: c.dangerSoft,
+                    borderRadius: 10,
+                    padding: 10,
                   }}
                 >
-                  {outcome.error}
-                </Txt>
+                  <Txt
+                    selectable
+                    kind="mono"
+                    style={{
+                      color: runTone(r.status) === 'danger' || outcome.failures ? c.danger : c.secondary,
+                    }}
+                  >
+                    {outcome.error}
+                  </Txt>
+                </View>
               )}
-              {!!outcome.output && outcome.output !== outcome.error && <Txt selectable>{outcome.output}</Txt>}
+              {!!outcome.output && outcome.output !== outcome.error && (
+                <View
+                  style={{
+                    backgroundColor: c.surface,
+                    borderRadius: 10,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                    padding: 12,
+                  }}
+                >
+                  <Txt selectable kind="mono">
+                    {outcome.output}
+                  </Txt>
+                </View>
+              )}
               {outcome.failures > 0 && (
                 <Txt kind="meta" style={{ color: c.danger }}>
                   {t(
@@ -691,22 +810,21 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                   )}
                 </Txt>
               )}
-            </View>
-            <View style={{ gap: 8 }}>
-              <Txt kind="meta">{t('交付 · 暂无独立送达回执', 'Delivery · No separate receipt')}</Txt>
-              {!!cid && (
-                <Button
-                  icon={MessageCircle}
-                  label={t('查看原对话', 'Open original conversation')}
-                  onPress={() =>
-                    open({ name: 'chat', hostId: h.key, conversationId: cid, messageId: r.messageId })
-                  }
-                />
-              )}
-            </View>
-            <View style={{ borderTopWidth: 1, borderColor: c.border, paddingTop: 4, gap: 12 }}>
+            </SurfaceCard>
+
+            {!!cid && (
               <Button
-                variant="plain"
+                icon={MessageCircle}
+                label={t('查看原对话', 'Open original conversation')}
+                onPress={() =>
+                  open({ name: 'chat', hostId: h.key, conversationId: cid, messageId: r.messageId })
+                }
+              />
+            )}
+
+            <SurfaceCard style={{ padding: 14, gap: 12 }}>
+              <Button
+                variant="secondary"
                 icon={expanded ? ChevronUp : ChevronDown}
                 expanded={expanded}
                 label={join(
@@ -714,24 +832,28 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                   steps.length &&
                     t(steps.length + ' 个步骤', steps.length === 1 ? '1 step' : steps.length + ' steps'),
                 )}
-                onPress={() => expand(!expanded)}
+                onPress={() => {
+                  feedback('select')
+                  animateLayout(reduceMotion)
+                  expand(!expanded)
+                }}
               />
               {expanded && (
                 <>
-                  {!!trigger && (
-                    <View style={{ gap: 4 }}>
+                  {!!triggerLabel && (
+                    <View style={{ gap: 2 }}>
                       <Txt kind="meta">{t('触发方式', 'Trigger')}</Txt>
-                      <Txt selectable>{trigger}</Txt>
+                      <Txt selectable>{triggerLabel}</Txt>
                     </View>
                   )}
                   {!!r.startedAt && (
-                    <View style={{ gap: 4 }}>
+                    <View style={{ gap: 2 }}>
                       <Txt kind="meta">{t('开始时间', 'Started')}</Txt>
                       <Txt>{when(r.startedAt, x.timeZone, t)}</Txt>
                     </View>
                   )}
                   {!!r.finishedAt && (
-                    <View style={{ gap: 4 }}>
+                    <View style={{ gap: 2 }}>
                       <Txt kind="meta">{t('结束时间', 'Finished')}</Txt>
                       <Txt>{when(r.finishedAt, x.timeZone, t)}</Txt>
                     </View>
@@ -743,36 +865,47 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                         borderStartWidth: 2,
                         borderColor: runTone(step.status) === 'danger' ? c.danger : c.border,
                         paddingStart: 12,
-                        gap: 4,
+                        gap: 6,
                       }}
                     >
-                      <Txt kind="label" selectable>
-                        {step.name === 'Precheck' ? t('预检', 'Precheck') : step.name}
-                      </Txt>
-                      <RunStatus value={step.status} />
+                      <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                        <Txt kind="label" selectable style={{ flex: 1 }}>
+                          {step.name === 'Precheck' ? t('预检', 'Precheck') : step.name}
+                        </Txt>
+                        <RunStatus value={step.status} />
+                      </View>
                       {!!step.error && (
                         <Txt
                           selectable
+                          kind="mono"
                           style={{ color: runTone(step.status) === 'danger' ? c.danger : c.secondary }}
                         >
                           {step.error}
                         </Txt>
                       )}
-                      {!!step.output && <Txt selectable>{step.output}</Txt>}
+                      {!!step.output && (
+                        <View
+                          style={{
+                            backgroundColor: c.surface,
+                            borderRadius: 8,
+                            padding: 10,
+                          }}
+                        >
+                          <Txt selectable kind="mono">
+                            {step.output}
+                          </Txt>
+                        </View>
+                      )}
                       {!!step.handoff && (
-                        <Txt>{join(t('移交', 'Handoff'), formatRunStatus(step.handoff, zh))}</Txt>
+                        <Txt kind="meta">
+                          {join(t('移交', 'Handoff'), formatRunStatus(step.handoff, zh))}
+                        </Txt>
                       )}
                     </View>
                   ))}
-                  <View style={{ gap: 4 }}>
-                    <Txt kind="meta">{t('运行编号', 'Run ID')}</Txt>
-                    <Txt kind="mono" selectable style={{ color: c.muted }}>
-                      {r.id}
-                    </Txt>
-                  </View>
                 </>
               )}
-            </View>
+            </SurfaceCard>
           </>
         ) : h.status !== 'online' ? (
           <Empty title={t('连接电脑后查看详情', 'Reconnect to view the run')} />

@@ -1,16 +1,17 @@
 import { useState } from 'react'
-import { ScrollView, View, useWindowDimensions } from 'react-native'
-import { RefreshCw } from 'lucide-react-native'
+import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { ChartNoAxesColumn, RefreshCw } from 'lucide-react-native'
 import { useIsFocused } from '@react-navigation/native'
 import { mobile, type Host } from '../core'
-import { Empty, Header, IconButton, Row, Segments, Txt, styles, useKit } from './kit'
-import { Device, Loading, deviceStatus, freshness, join, stamp, useDirectory, useFlow, useLoad } from './flow'
+import { Empty, Header, IconButton, Row, Segments, SurfaceCard, Txt, styles, useKit } from './kit'
+import { Loading, deviceStatus, freshness, join, machine, stamp, useDirectory, useFlow, useLoad } from './flow'
 
 const ranges = ['today', '7d', '30d'] as const
+
 export function Usage() {
-  const { hosts } = useDirectory(),
-    { t } = useKit(),
-    { back } = useFlow()
+  const { hosts } = useDirectory()
+  const { t } = useKit()
+  const { back } = useFlow()
   const [index, select] = useState(0)
   return (
     <>
@@ -20,82 +21,140 @@ export function Usage() {
         index={index}
         onChange={select}
       />
-      <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
-        <Txt kind="meta" style={{ padding: 16 }}>
-          {t(
-            '各台电脑按当地时间统计。仅显示汇总数据。',
-            'Each computer reports totals in its own time zone.',
-          )}
-        </Txt>
+      <ScrollView contentContainerStyle={{ paddingBottom: 28, flexGrow: 1 }}>
+        {hosts.length > 0 && (
+          <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 2 }}>
+            {t(
+              '各台电脑按当地时间统计，仅展示汇总消耗。',
+              'Each computer reports aggregated totals in its own time zone.',
+            )}
+          </Txt>
+        )}
         {hosts.map((host) => (
-          <Summary key={host.key} host={host} range={ranges[index]} multi={hosts.length > 1} />
+          <Summary key={host.key} host={host} range={ranges[index]} />
         ))}
-        {!hosts.length && <Empty title={t('连接电脑后查看用量', 'Connect a computer to view usage')} />}
+        {!hosts.length && (
+          <Empty
+            icon={ChartNoAxesColumn}
+            title={t('连接电脑后查看用量', 'Connect a computer to view usage')}
+          />
+        )}
       </ScrollView>
     </>
   )
 }
 
-function Summary({ host: h, range, multi }: { host: Host; range: (typeof ranges)[number]; multi: boolean }) {
-  const { c, t, zh } = useKit(),
-    { open } = useFlow()
+function Summary({ host: h, range }: { host: Host; range: (typeof ranges)[number] }) {
+  const { c, t, zh } = useKit()
+  const { open } = useFlow()
   const { width, fontScale } = useWindowDimensions()
   const stacked = width / fontScale < 300
-  const focused = useIsFocused(),
-    available = h.status === 'online' && h.full
+  const focused = useIsFocused()
+  const available = h.status === 'online' && h.full
   const state = useLoad(() => mobile.usage(h.key, range), [h.key, range], focused && available)
   const u = state.data
   const format = (n: number) => n.toLocaleString(zh ? 'zh-CN' : 'en-US')
+  const totalIO = u ? Math.max(1, u.inputTokens + u.outputTokens) : 1
+  const inputShare = u ? Math.round((u.inputTokens / totalIO) * 100) : 0
+
   return (
-    <View style={{ borderTopWidth: 1, borderColor: c.border }}>
+    <SurfaceCard style={{ marginHorizontal: 20, marginTop: 12 }}>
       <Row
+        inset={false}
+        hideBorder={!available && !state.busy && !state.failure}
+        icon={machine(h)}
         title={h.label}
         subtitle={join(freshness(h, t) || deviceStatus(h, t), available && u && stamp(u.sampledAt, true))}
-        secondary={multi && <Device host={h} />}
         onPress={() => open({ name: 'device', hostId: h.key })}
       />
       {(!u || !!state.failure) && <Loading state={state} />}
       {available && u ? (
-        <View style={{ paddingHorizontal: 16, paddingBottom: 24, gap: 12 }}>
+        <View style={{ padding: 16, gap: 14 }}>
           <View style={styles.row}>
-            <View accessible style={{ flex: 1, gap: 4 }}>
+            <View accessible style={{ flex: 1, gap: 3 }}>
               <Txt kind="meta">{t('Token 总量', 'Total tokens')}</Txt>
-              <Txt kind="headline" selectable style={{ fontVariant: ['tabular-nums'] }}>
+              <Txt
+                kind="headline"
+                selectable
+                style={{ fontSize: 26, lineHeight: 32, fontVariant: ['tabular-nums'] }}
+              >
                 {format(u.totalTokens)}
               </Txt>
             </View>
             <IconButton
               icon={RefreshCw}
+              size={18}
               label={join(t('刷新用量', 'Refresh usage'), h.label)}
               busy={state.busy}
               onPress={state.reload}
             />
           </View>
-          <View style={[styles.wrap, { rowGap: 12 }]}>
+
+          {/* Input vs Output token proportion bar */}
+          {u.inputTokens + u.outputTokens > 0 && (
+            <View style={{ gap: 6 }}>
+              <View
+                style={{
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: c.surface,
+                  flexDirection: 'row',
+                  overflow: 'hidden',
+                }}
+              >
+                <View style={{ flex: Math.max(2, inputShare), backgroundColor: c.sky }} />
+                <View style={{ flex: Math.max(2, 100 - inputShare), backgroundColor: c.indigo }} />
+              </View>
+              <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                <View style={[styles.row, { gap: 5 }]}>
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.sky }} />
+                  <Txt kind="meta">{t(`输入 ${inputShare}%`, `Input ${inputShare}%`)}</Txt>
+                </View>
+                <View style={[styles.row, { gap: 5 }]}>
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.indigo }} />
+                  <Txt kind="meta">{t(`输出 ${100 - inputShare}%`, `Output ${100 - inputShare}%`)}</Txt>
+                </View>
+              </View>
+            </View>
+          )}
+
+          <View
+            style={[
+              styles.wrap,
+              {
+                rowGap: 12,
+                paddingTop: 12,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderColor: c.border,
+              },
+            ]}
+          >
             {(
               [
-                [t('输入', 'Input'), u.inputTokens],
-                [t('输出', 'Output'), u.outputTokens],
+                [t('输入 Token', 'Input tokens'), u.inputTokens],
+                [t('输出 Token', 'Output tokens'), u.outputTokens],
                 [t('请求次数', 'Requests'), u.totalRequests],
                 [t('失败次数', 'Failed'), u.failedRequests],
               ] as const
             ).map(([label, value]) => (
-              <View key={label} accessible style={{ width: stacked ? '100%' : '48%', gap: 4 }}>
+              <View key={label} accessible style={{ width: stacked ? '100%' : '47%', gap: 2 }}>
                 <Txt kind="meta">{label}</Txt>
-                <Txt style={{ fontWeight: '600', fontVariant: ['tabular-nums'] }}>{format(value)}</Txt>
+                <Txt style={{ fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
+                  {format(value)}
+                </Txt>
               </View>
             ))}
           </View>
         </View>
       ) : (
         !available && (
-          <Txt kind="meta" style={{ padding: 16 }}>
+          <Txt kind="meta" style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
             {h.status === 'online'
               ? t('此授权不提供用量统计。', 'Usage unavailable with this access.')
               : t('重新连接后可查看。', 'Reconnect to view usage.')}
           </Txt>
         )
       )}
-    </View>
+    </SurfaceCard>
   )
 }

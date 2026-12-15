@@ -3,20 +3,23 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import {
   Alert,
-  BackHandler,
+  Animated,
   AppState,
+  BackHandler,
+  Easing,
+  I18nManager,
   Keyboard,
   Linking,
   Platform,
   ScrollView,
   StyleSheet,
-  Switch,
   View,
 } from 'react-native'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import {
   Bell,
   ChartNoAxesColumn,
+  ChevronRight,
   CircleAlert,
   Clock3,
   ExternalLink,
@@ -31,23 +34,41 @@ import {
   ShieldOff,
   Unlink,
 } from 'lucide-react-native'
+import { FocusablePressable as Pressable } from './gestures'
 import {
   defaultLink,
   parsePairingUrl,
   transport,
-  type Descriptor,
   type DeviceAuth,
 } from '../../modules/kivio-transport'
 import { stage } from '../stage'
 import { mobile, type Host } from '../core'
 import { platform } from './catalog'
 import { GitHubMark, GoogleMark } from './glyphs'
-import { ApprovalSteps } from './welcome'
+import { ApprovalSteps, CopyCodeButton } from './welcome'
 import { useConnectionRefresh } from './firstConnection'
 import { httpsAddress, previousPairStep, type PairStep } from './pairingSteps'
 import { PushControls } from './push'
 import { disableNotifications, notificationState, requestNotifications } from '../system'
-import { Button, DelayedSpinner, Field, Header, Row, Section, Segments, Txt, styles, useKit } from './kit'
+import {
+  Button,
+  DelayedSpinner,
+  Field,
+  Header,
+  Row,
+  Section,
+  Segments,
+  SurfaceCard,
+  Toggle,
+  Txt,
+  animateLayout,
+  styles,
+  touch,
+  useKit,
+  usePress,
+  useScalePress,
+  useTabReselect,
+} from './kit'
 import {
   deviceStatus,
   join,
@@ -55,18 +76,26 @@ import {
   problem,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
   useLoad,
-  useDirectory,
 } from './flow'
 
 const layout = StyleSheet.create({
-  form: { width: '100%', maxWidth: 540, alignSelf: 'center', padding: 16, paddingBottom: 32, gap: 16 },
-  settings: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingBottom: 32 },
-  panel: { padding: 16, borderRadius: 14, gap: 12 },
-  group: { paddingHorizontal: 16, gap: 12 },
-  cluster: { gap: 8 },
-  fact: { gap: 4 },
+  form: {
+    width: '100%',
+    maxWidth: 540,
+    alignSelf: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 32,
+    gap: 16,
+  },
+  settings: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingBottom: 96 },
+  panel: { padding: 16, borderRadius: 20, gap: 12 },
+  group: { paddingHorizontal: 20, gap: 12 },
+  cluster: { gap: 10 },
+  fact: { gap: 3 },
 })
 
 function FormDivider({ label }: { label: string }) {
@@ -86,8 +115,19 @@ function FormDivider({ label }: { label: string }) {
 function Issue({ message }: { message: string }) {
   const { c } = useKit()
   return (
-    <View style={[styles.row, { alignItems: 'flex-start' }]}>
-      <CircleAlert size={17} color={c.danger} />
+    <View
+      style={[
+        styles.row,
+        {
+          alignItems: 'flex-start',
+          backgroundColor: c.dangerSoft,
+          borderRadius: 12,
+          padding: 12,
+          gap: 8,
+        },
+      ]}
+    >
+      <CircleAlert size={16} strokeWidth={1.85} color={c.danger} style={{ marginTop: 1 }} />
       <Txt
         kind="meta"
         accessibilityRole="alert"
@@ -101,16 +141,18 @@ function Issue({ message }: { message: string }) {
 }
 
 function DeviceIdentity({ address, id }: { address: string; id: string }) {
-  const { t } = useKit()
+  const { c, t } = useKit()
   return (
     <>
       <View style={layout.fact}>
         <Txt kind="meta">{t('连接地址', 'Address')}</Txt>
-        <Txt selectable>{address}</Txt>
+        <Txt selectable style={{ fontWeight: '500' }}>
+          {address}
+        </Txt>
       </View>
       <View style={layout.fact}>
         <Txt kind="meta">{t('设备标识', 'Device ID')}</Txt>
-        <Txt kind="mono" selectable>
+        <Txt kind="mono" selectable style={{ color: c.secondary }}>
           {id}
         </Txt>
       </View>
@@ -118,7 +160,6 @@ function DeviceIdentity({ address, id }: { address: string; id: string }) {
   )
 }
 
-// Keep the Android back button and the header in sync inside a form.
 function useFormBack(active: boolean, onBack: () => void) {
   useFocusEffect(
     useCallback(() => {
@@ -133,7 +174,7 @@ function useFormBack(active: boolean, onBack: () => void) {
 }
 
 export function Pair() {
-  const { t, c } = useKit()
+  const { t, c, reduceMotion } = useKit()
   const flow = useFlow()
   const refreshConnection = useConnectionRefresh()
   const [permission, request, checkPermission] = useCameraPermissions()
@@ -147,24 +188,73 @@ export function Pair() {
   const denied = permission?.status === 'denied'
   const needsSettings = denied && !permission.canAskAgain
   const visible = useIsFocused()
-  const move = useCallback((next: PairStep, message = '') => {
-    // Invalidate pending permission prompts, queued camera frames and probes
-    // before showing the next step, including another scan of the same code.
-    stepId.current++
-    Keyboard.dismiss()
-    fail(message)
-    checkAddress(false)
-    show(next)
-  }, [])
+  const move = useCallback(
+    (next: PairStep, message = '') => {
+      stepId.current++
+      Keyboard.dismiss()
+      animateLayout(reduceMotion)
+      fail(message)
+      checkAddress(false)
+      show(next)
+    },
+    [reduceMotion],
+  )
   const back = useCallback(() => {
     const previous = previousPairStep(step)
     if (previous) move(previous)
     else flow.back()
   }, [step, flow, move])
   useFormBack(step.kind !== 'choose', back)
+  const stepEnter = useRef(new Animated.Value(1)).current
+  const firstStep = useRef(true)
+  const scanPulse = useRef(new Animated.Value(1)).current
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false })
-  }, [step.kind])
+    if (firstStep.current) {
+      firstStep.current = false
+      return
+    }
+    if (reduceMotion) {
+      stepEnter.setValue(1)
+      return
+    }
+    stepEnter.setValue(0)
+    Animated.spring(stepEnter, {
+      toValue: 1,
+      damping: 23,
+      stiffness: 310,
+      mass: 0.78,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [step.kind, reduceMotion, stepEnter])
+  useEffect(() => {
+    if (step.kind !== 'scan' || reduceMotion) {
+      scanPulse.setValue(1)
+      return
+    }
+    scanPulse.setValue(0.75)
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scanPulse, {
+          toValue: 1,
+          duration: 1200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(scanPulse, {
+          toValue: 0.75,
+          duration: 1200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [step.kind, reduceMotion, scanPulse])
   useEffect(() => {
     if (!visible || permission?.canAskAgain !== false) return
     const sub = AppState.addEventListener('change', (state) => {
@@ -244,17 +334,32 @@ export function Pair() {
     review: t('核对地址', 'Check the address'),
     confirm: t('核对电脑', 'Verify computer'),
   }[step.kind]
+  const maskBg = 'rgba(10, 10, 14, 0.52)'
   return (
     <>
       <Header title={title} onBack={back} />
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={layout.form}>
+        <Animated.View
+          style={{
+            gap: 16,
+            opacity: stepEnter,
+            transform: [
+              {
+                translateY: stepEnter.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [10, 0],
+                }),
+              },
+            ],
+          }}
+        >
         {step.kind === 'choose' && (
           <>
-            <View style={layout.cluster}>
+            <SurfaceCard style={{ padding: 16, gap: 8 }}>
               <Txt kind="title" accessibilityRole="header">
                 {t('在电脑上生成配对二维码', 'Get a QR code on your computer')}
               </Txt>
-              <Txt style={{ color: c.muted }}>
+              <Txt style={{ color: c.secondary }}>
                 {t(
                   '打开「设置 → 远程访问 → 网页访问」，选择「生成配对二维码」。',
                   'Go to Settings → Remote access → Web access and select Generate pairing QR.',
@@ -266,7 +371,7 @@ export function Pair() {
                   'Use a trusted HTTPS address reachable from your phone.',
                 )}
               </Txt>
-            </View>
+            </SurfaceCard>
             {denied && (
               <Txt accessibilityLiveRegion="polite" kind="label" style={{ color: c.secondary }}>
                 {t('相机未开启，可以手动输入地址。', 'Camera off. Enter the address instead.')}
@@ -308,8 +413,9 @@ export function Pair() {
                 maxWidth: 420,
                 aspectRatio: 1,
                 alignSelf: 'center',
-                borderRadius: 18,
-                backgroundColor: c.surface,
+                borderRadius: 24,
+                borderCurve: 'continuous',
+                backgroundColor: '#0c0c0e',
                 overflow: 'hidden',
               }}
             >
@@ -327,20 +433,37 @@ export function Pair() {
                   }}
                 />
               )}
-              <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.centered]}>
-                <View
-                  style={{
-                    width: '72%',
-                    aspectRatio: 1,
-                    borderRadius: 16,
-                    borderWidth: 2,
-                    borderColor: '#ffffff',
-                  }}
-                />
+              {/* 4-side dark scrim framing the 72% QR viewfinder cutout */}
+              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                <View style={{ flex: 1, backgroundColor: maskBg }} />
+                <View style={{ flexDirection: 'row', height: '72%' }}>
+                  <View style={{ flex: 1, backgroundColor: maskBg }} />
+                  <Animated.View
+                    style={{
+                      width: '72%',
+                      height: '100%',
+                      borderRadius: 18,
+                      borderCurve: 'continuous',
+                      borderWidth: 2,
+                      borderColor: 'rgba(255, 255, 255, 0.92)',
+                      opacity: scanPulse,
+                      transform: [
+                        {
+                          scale: scanPulse.interpolate({
+                            inputRange: [0.75, 1],
+                            outputRange: [0.988, 1.006],
+                          }),
+                        },
+                      ],
+                    }}
+                  />
+                  <View style={{ flex: 1, backgroundColor: maskBg }} />
+                </View>
+                <View style={{ flex: 1, backgroundColor: maskBg }} />
               </View>
             </View>
             <Txt style={{ textAlign: 'center', color: c.muted }}>
-              {t('将电脑上的配对二维码放入框内。', 'Fit the QR code on your computer inside the frame.')}
+              {t('将电脑上的配对二维码放入取景框内。', 'Align the QR code on your computer inside the frame.')}
             </Txt>
             <Button label={t('改用手动输入', 'Enter manually')} variant="secondary" onPress={manual} />
           </>
@@ -368,10 +491,12 @@ export function Pair() {
                   }}
                 />
               ) : (
-                <>
+                <SurfaceCard style={{ padding: 16, gap: 6 }}>
                   <Txt kind="meta">{t('二维码中的电脑地址', 'Address from the QR code')}</Txt>
-                  <Txt selectable>{step.address}</Txt>
-                </>
+                  <Txt kind="mono" selectable style={{ fontWeight: '600' }}>
+                    {step.address}
+                  </Txt>
+                </SurfaceCard>
               )}
               {edited &&
               !!step.address.trim() &&
@@ -426,9 +551,9 @@ export function Pair() {
         )}
         {step.kind === 'confirm' && (
           <>
-            <View style={[layout.panel, { backgroundColor: c.surface }]}>
+            <SurfaceCard style={{ padding: 16, gap: 12 }}>
               <View style={[styles.row, { gap: 12 }]}>
-                <Monitor color={c.muted} size={24} />
+                <Monitor color={c.secondary} strokeWidth={1.75} size={24} />
                 <View style={{ flex: 1 }}>
                   <Txt kind="title">{step.target.label}</Txt>
                   <Txt kind="meta" selectable>
@@ -437,7 +562,7 @@ export function Pair() {
                 </View>
               </View>
               <DeviceIdentity address={step.address} id={step.target.environmentId} />
-            </View>
+            </SurfaceCard>
             <Txt style={{ color: c.muted }}>
               {t(
                 '请与电脑核对地址和设备标识，一致后再确认。',
@@ -489,6 +614,7 @@ export function Pair() {
             </View>
           </>
         )}
+        </Animated.View>
       </ScrollView>
     </>
   )
@@ -572,11 +698,9 @@ export function LinkAccount() {
   const [grant, setGrant] = useState<{ auth: DeviceAuth; url: string }>()
   const [signingIn, setSigningIn] = useState<string>()
   const busy = !!signingIn
-  const attempt = useRef(0),
-    active = useRef(''),
-    inFlight = useRef(false)
-  // Only discover a server after the user applies its address. Credentials
-  // and the server editor are never mounted at the same time.
+  const attempt = useRef(0)
+  const active = useRef('')
+  const inFlight = useRef(false)
   const status = useLoad(() => transport.linkStatus(url), [url])
   const cancel = useCallback(() => {
     ++attempt.current
@@ -693,9 +817,22 @@ export function LinkAccount() {
                     'Match this code in your browser, then return here after signing in.',
                   )}
                 </Txt>
-                <Txt kind="headline" style={{ textAlign: 'center', letterSpacing: 2, marginVertical: 8 }}>
-                  {grant.auth.userCode}
-                </Txt>
+                <SurfaceCard style={{ padding: 18, alignItems: 'center', gap: 12, marginVertical: 4 }}>
+                  <Txt
+                    kind="mono"
+                    selectable
+                    style={{
+                      fontSize: 26,
+                      lineHeight: 34,
+                      fontWeight: '600',
+                      letterSpacing: 3,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {grant.auth.userCode}
+                  </Txt>
+                  <CopyCodeButton code={grant.auth.userCode} />
+                </SurfaceCard>
               </View>
               {!!error && <Issue message={error} />}
               <View style={layout.cluster}>
@@ -724,7 +861,7 @@ export function LinkAccount() {
                   )}
                 </Txt>
                 {url !== defaultLink && (
-                  <Txt selectable kind="label">
+                  <Txt selectable kind="mono">
                     {url}
                   </Txt>
                 )}
@@ -840,18 +977,94 @@ export function LinkAccount() {
 }
 
 function ConnectionStatus({ host }: { host: Host }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
+  const activePulse = host.status === 'connecting' || host.status === 'approval'
+  const halo = useRef(new Animated.Value(0)).current
+  const dotPop = useRef(new Animated.Value(1)).current
+  const prevStatus = useRef(host.status)
+
+  useEffect(() => {
+    if (prevStatus.current !== host.status) {
+      const becameOnline = host.status === 'online'
+      prevStatus.current = host.status
+      if (becameOnline && !reduceMotion) {
+        dotPop.setValue(0.55)
+        Animated.spring(dotPop, {
+          toValue: 1,
+          damping: 12,
+          stiffness: 360,
+          mass: 0.6,
+          useNativeDriver: true,
+          isInteraction: false,
+        }).start()
+      }
+    }
+  }, [host.status, reduceMotion, dotPop])
+
+  useEffect(() => {
+    if (!activePulse || reduceMotion) {
+      halo.setValue(0)
+      return
+    }
+    halo.setValue(0)
+    const loop = Animated.loop(
+      Animated.timing(halo, {
+        toValue: 1,
+        duration: 1450,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [activePulse, reduceMotion, halo])
+
   const color =
     host.status === 'online'
       ? c.success
-      : host.status === 'connecting' || host.status === 'approval'
-        ? c.accent
+      : activePulse
+        ? c.sky
         : host.status === 'offline'
           ? c.muted
           : c.danger
   return (
     <View style={[styles.row, { gap: 6 }]}>
-      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
+      <View style={[styles.centered, { width: 12, height: 12 }]}>
+        {activePulse && !reduceMotion && (
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: color,
+              opacity: halo.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.55, 0],
+              }),
+              transform: [
+                {
+                  scale: halo.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1, 2.35],
+                  }),
+                },
+              ],
+            }}
+          />
+        )}
+        <Animated.View
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: color,
+            transform: [{ scale: dotPop }],
+          }}
+        />
+      </View>
       <Txt kind="meta" style={{ color, fontWeight: '500', flexShrink: 1 }}>
         {deviceStatus(host, t)}
       </Txt>
@@ -859,16 +1072,20 @@ function ConnectionStatus({ host }: { host: Host }) {
   )
 }
 
-export function Settings() {
+export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const state = useDirectory()
   const { open, back } = useFlow()
-  const { t, c, settings, change } = useKit()
+  const { t, c, settings, change, reduceMotion } = useKit()
+  const scroll = useRef<React.ElementRef<typeof ScrollView>>(null)
+  useTabReselect(asTab ? 'Settings' : '', () => {
+    if (asTab) scroll.current?.scrollTo({ y: 0, animated: !reduceMotion })
+  })
   const logout = useAction()
   const { busy, run } = useAction()
   return (
     <>
-      <Header title={t('设置', 'Settings')} onBack={back} />
-      <ScrollView contentContainerStyle={layout.settings}>
+      <Header title={t('设置', 'Settings')} onBack={asTab ? undefined : back} />
+      <ScrollView ref={scroll} contentContainerStyle={layout.settings}>
         <Section title={t('账号', 'Account')} />
         {state.account ? (
           <Row
@@ -876,7 +1093,7 @@ export function Settings() {
             title={state.account.email || 'Kivio Link'}
             subtitle={state.account.relay}
             icon={Link2}
-            iconColor={c.accent}
+            iconColor={c.secondary}
           />
         ) : (
           <Row
@@ -917,7 +1134,7 @@ export function Settings() {
           />
         ))}
         <Row
-          title={t('直接配对', 'Pair directly')}
+          title={t('扫码直接配对', 'Pair directly')}
           icon={QrCode}
           iconColor={c.accent}
           onPress={() => open({ name: 'pair' })}
@@ -942,21 +1159,23 @@ export function Settings() {
         )}
         <Section title={t('手机外观', 'Appearance')} />
         <Segments
+          variant="pill"
           items={[t('系统', 'System'), t('浅色', 'Light'), t('深色', 'Dark')]}
           index={['system', 'light', 'dark'].indexOf(settings.theme)}
           onChange={(i) => change({ theme: i === 0 ? 'system' : i === 1 ? 'light' : 'dark' })}
         />
         <Section title={t('语言', 'Language')} />
         <Segments
+          variant="pill"
           items={[t('系统', 'System'), '中文', 'English']}
           index={['system', 'zh', 'en'].indexOf(settings.language)}
           onChange={(i) => change({ language: i === 0 ? 'system' : i === 1 ? 'zh' : 'en' })}
         />
-        <Txt kind="meta" style={{ color: c.muted, padding: 16 }}>
+        <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
           {t('外观和语言仅应用于这台手机。', 'Appearance and language apply only to this device.')}
         </Txt>
         <Section title={t('交互', 'Interaction')} />
-        {(['haptics', 'resume'] as const).map((key) => {
+        {(['haptics', 'resume'] as const).map((key, index) => {
           const label =
             key === 'haptics'
               ? t('触觉反馈', 'Haptic feedback')
@@ -969,24 +1188,34 @@ export function Settings() {
                 )
               : t('只恢复已授权的对话、Bot 或任务。', 'Restores authorized chats, bots and tasks only.')
           return (
-            <View key={key} style={[styles.row, { paddingHorizontal: 20, paddingVertical: 12 }]}>
-              <View style={{ flex: 1, gap: 4 }}>
-                <Txt>{label}</Txt>
+            <View
+              key={key}
+              style={[
+                styles.row,
+                {
+                  paddingHorizontal: 20,
+                  paddingVertical: 12,
+                  borderBottomWidth: index === 0 ? StyleSheet.hairlineWidth : 0,
+                  borderColor: c.border,
+                },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 3 }}>
+                <Txt style={{ fontSize: 15, fontWeight: '500' }}>{label}</Txt>
                 <Txt kind="meta">{info}</Txt>
               </View>
-              <Switch
+              <Toggle
                 accessibilityLabel={label}
                 accessibilityHint={info}
                 hitSlop={8}
                 value={settings[key]}
-                trackColor={{ true: c.accent }}
                 onValueChange={(value) => change({ [key]: value })}
               />
             </View>
           )
         })}
         {state.account && (
-          <View style={layout.group}>
+          <View style={[layout.group, { marginTop: 16 }]}>
             <Button
               variant="danger"
               label={t('退出 Kivio Link', 'Sign out of Kivio Link')}
@@ -1017,15 +1246,165 @@ export function Settings() {
   )
 }
 
+function RouteOption({
+  route,
+  inspected,
+  inUse,
+  divider,
+  onSelect,
+}: {
+  route: Host
+  inspected: boolean
+  inUse: boolean
+  divider: boolean
+  onSelect?: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const Icon = route.kind === 'link' ? Link2 : ShieldCheck
+  const name = route.kind === 'link' ? 'Kivio Link' : 'HTTPS'
+  const press = usePress(
+    onSelect
+      ? () => {
+          feedback('select')
+          onSelect()
+        }
+      : undefined,
+  )
+  const springPress = useScalePress(reduceMotion, 0.984, !onSelect)
+  const forward = I18nManager.isRTL ? { transform: [{ scaleX: -1 }] } : undefined
+  return (
+    <Animated.View
+      style={{
+        borderTopWidth: divider ? StyleSheet.hairlineWidth : 0,
+        borderColor: c.border,
+        transform: [{ scale: springPress.scale }],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: inspected }}
+        accessibilityLabel={join(
+          name,
+          inUse && t('当前使用', 'In use'),
+          inspected && !inUse && t('当前查看', 'Viewing'),
+          deviceStatus(route, t),
+          route.base,
+        )}
+        disabled={!onSelect}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          if (onSelect) springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            minHeight: touch + 14,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            gap: 12,
+            backgroundColor: pressed && onSelect ? c.hover : inspected ? c.soft : 'transparent',
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 36,
+              height: 36,
+              borderRadius: 11,
+              borderCurve: 'continuous',
+              backgroundColor: inspected ? c.card : c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: inspected ? c.softLine : c.border,
+            },
+          ]}
+        >
+          <Icon size={18} strokeWidth={1.8} color={inspected ? c.accent : c.secondary} />
+        </View>
+        <View style={{ flex: 1, gap: 3 }}>
+          <View style={[styles.wrap, { gap: 6 }]}>
+            <Txt kind="label" style={{ fontWeight: inspected ? '600' : '500', color: c.text }}>
+              {name}
+            </Txt>
+            {inUse && (
+              <View
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                  borderCurve: 'continuous',
+                  backgroundColor: inspected ? c.card : c.soft,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.softLine,
+                }}
+              >
+                <Txt kind="meta" style={{ fontSize: 11, lineHeight: 15, color: c.accent, fontWeight: '600' }}>
+                  {t('当前使用', 'In use')}
+                </Txt>
+              </View>
+            )}
+            {inspected && !inUse && (
+              <View
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                  borderCurve: 'continuous',
+                  backgroundColor: c.card,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                }}
+              >
+                <Txt kind="meta" style={{ fontSize: 11, lineHeight: 15, color: c.secondary, fontWeight: '500' }}>
+                  {t('查看中', 'Viewing')}
+                </Txt>
+              </View>
+            )}
+          </View>
+          <Txt kind="meta" numberOfLines={1} ellipsizeMode="middle">
+            {route.base}
+          </Txt>
+        </View>
+        <View style={[styles.row, { gap: 4 }]}>
+          <ConnectionStatus host={route} />
+          {!inspected && <ChevronRight size={16} strokeWidth={1.75} color={c.muted} style={forward} />}
+        </View>
+      </Pressable>
+    </Animated.View>
+  )
+}
+
 export function DeviceDetails({ host: h }: { host: Host }) {
   const directory = useDirectory()
   const paths = routesOf(directory).filter((route) => sameDevice(route, h))
   const primary = directory.hosts.find((route) => sameDevice(route, h))
   const multiple = paths.length > 1
-  const { c, t, notice } = useKit()
+  const { c, t, notice, feedback, reduceMotion } = useKit()
   const { back, open } = useFlow()
   const { run, busy } = useAction()
   const Machine = machine(h)
+  const detailEnter = useRef(new Animated.Value(1)).current
+  const prevRouteKey = useRef(h.key)
+  useEffect(() => {
+    if (prevRouteKey.current === h.key) return
+    prevRouteKey.current = h.key
+    if (reduceMotion) {
+      detailEnter.setValue(1)
+      return
+    }
+    detailEnter.setValue(0.35)
+    Animated.spring(detailEnter, {
+      toValue: 1,
+      damping: 23,
+      stiffness: 320,
+      mass: 0.75,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [h.key, reduceMotion, detailEnter])
   function remove(revoke: boolean) {
     const title = revoke ? t('撤销授权', 'Revoke access') : t('从手机移除', 'Remove from phone')
     Alert.alert(
@@ -1069,32 +1448,42 @@ export function DeviceDetails({ host: h }: { host: Host }) {
       <Header title={t('电脑详情', 'Computer details')} onBack={back} />
       <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16 }]}>
         <View style={layout.group}>
-          <View style={[styles.row, { gap: 12 }]}>
-            <Machine size={28} color={c.text} strokeWidth={1.7} />
-            <View style={[layout.fact, { flex: 1 }]}>
-              <Txt kind="title" selectable>
-                {h.label}
-              </Txt>
-              <View style={styles.wrap}>
-                <ConnectionStatus host={h} />
-                <Txt kind="meta">{join(platform(h.os), h.serverVersion)}</Txt>
+          <SurfaceCard style={{ padding: 16, gap: 12 }}>
+            <View style={[styles.row, { gap: 12 }]}>
+              <View
+                style={[
+                  styles.centered,
+                  {
+                    width: 44,
+                    height: 44,
+                    borderRadius: 14,
+                    backgroundColor: c.surface,
+                  },
+                ]}
+              >
+                <Machine size={22} color={c.text} strokeWidth={1.75} />
+              </View>
+              <View style={[layout.fact, { flex: 1 }]}>
+                <Txt kind="title" selectable>
+                  {h.label}
+                </Txt>
+                <View style={styles.wrap}>
+                  <ConnectionStatus host={h} />
+                  <Txt kind="meta">{join(platform(h.os), h.serverVersion)}</Txt>
+                </View>
               </View>
             </View>
-          </View>
-          <Txt kind="meta">
-            {h.kind === 'link'
-              ? t(
-                  '经 Kivio Link 中继，数据会经过 Link 服务器。',
-                  'Relayed via Kivio Link. Data passes through the Link server.',
-                )
-              : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
-          </Txt>
+            <Txt kind="meta">
+              {h.kind === 'link'
+                ? t(
+                    '经 Kivio Link 中继，数据会经过 Link 服务器。',
+                    'Relayed via Kivio Link. Data passes through the Link server.',
+                  )
+                : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
+            </Txt>
+          </SurfaceCard>
           {h.status === 'mismatch' && <Issue message={problem('MISMATCH', t)} />}
-          {h.status === 'approval' && (
-            <View style={[layout.panel, { backgroundColor: c.surface }]}>
-              <ApprovalSteps route={h.key} />
-            </View>
-          )}
+          {h.status === 'approval' && <ApprovalSteps route={h.key} />}
           {h.status === 'upgrade' && <Issue message={problem('UPGRADE', t)} />}
           {h.status === 'login' || h.status === 'revoked' || h.status === 'mismatch' ? (
             <Button
@@ -1114,21 +1503,19 @@ export function DeviceDetails({ host: h }: { host: Host }) {
         {multiple && (
           <>
             <Section title={t('连接线路', 'Connection routes')} count={paths.length} />
-            {paths.map((route) => (
-              <Row
-                key={route.key}
-                icon={route.kind === 'link' ? Link2 : ShieldCheck}
-                title={join(
-                  route.kind === 'link' ? 'Kivio Link' : 'HTTPS',
-                  primary?.key === route.key && t('当前使用', 'In use'),
-                )}
-                subtitle={route.base}
-                right={<ConnectionStatus host={route} />}
-                chevron={route.key !== h.key}
-                onPress={route.key === h.key ? undefined : () => open({ name: 'device', hostId: route.key })}
-              />
-            ))}
             <View style={layout.group}>
+              <SurfaceCard>
+                {paths.map((route, idx) => (
+                  <RouteOption
+                    key={route.key}
+                    route={route}
+                    divider={idx > 0}
+                    inspected={route.key === h.key}
+                    inUse={primary?.key === route.key}
+                    onSelect={route.key === h.key ? undefined : () => open({ name: 'device', hostId: route.key })}
+                  />
+                ))}
+              </SurfaceCard>
               <Txt kind="meta">
                 {t(
                   '每条线路单独授权。已打开的对话、草稿和待确认操作保留在原线路。',
@@ -1139,7 +1526,13 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 <Button
                   variant="secondary"
                   label={t('使用此线路查看目录', 'Use this route for lists')}
-                  onPress={() => run(async () => mobile.selectRoute(h.key))}
+                  onPress={() =>
+                    run(async () => {
+                      feedback('confirm')
+                      animateLayout(reduceMotion)
+                      mobile.selectRoute(h.key)
+                    })
+                  }
                 />
               )}
             </View>
@@ -1149,48 +1542,75 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           title={
             multiple
               ? join(h.kind === 'link' ? 'Kivio Link' : 'HTTPS', t('线路详情', 'Route details'))
-              : t('诊断', 'Diagnostics')
+              : t('诊断信息', 'Diagnostics')
           }
         />
-        <View style={layout.group}>
-          <DeviceIdentity address={h.base} id={h.environmentId} />
-          <View style={layout.fact}>
-            <Txt kind="meta">{t('上次同步', 'Last sync')}</Txt>
-            <Txt>{stamp(h.lastSync, true) || t('暂无记录', 'No recorded sync')}</Txt>
-          </View>
-          <View style={layout.fact}>
-            <Txt kind="meta">{t('访问权限', 'Access')}</Txt>
-            <Txt>{h.writable ? t('允许写入', 'Writes allowed') : t('当前仅可查看', 'Read only')}</Txt>
-            <Txt kind="meta">
-              {h.canStop
-                ? t('支持按轮次停止', 'Can stop a specific turn')
-                : h.status === 'online'
-                  ? t(
-                      '按轮次停止不可用，请检查授权或更新电脑端。',
-                      'Stopping a specific turn is unavailable. Check access or update the computer.',
-                    )
-                  : t('连接后才能核对停止权限。', 'Reconnect to check stop permissions.')}
-            </Txt>
-          </View>
-        </View>
+        <Animated.View
+          style={[
+            layout.group,
+            {
+              opacity: detailEnter,
+              transform: [
+                {
+                  translateY: detailEnter.interpolate({
+                    inputRange: [0.35, 1],
+                    outputRange: [8, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <SurfaceCard style={{ padding: 16, gap: 12 }}>
+            <DeviceIdentity address={h.base} id={h.environmentId} />
+            <View style={layout.fact}>
+              <Txt kind="meta">{t('上次同步', 'Last sync')}</Txt>
+              <Txt>{stamp(h.lastSync, true) || t('暂无记录', 'No recorded sync')}</Txt>
+            </View>
+            <View style={layout.fact}>
+              <Txt kind="meta">{t('访问权限', 'Access')}</Txt>
+              <Txt>{h.writable ? t('允许写入', 'Writes allowed') : t('当前仅可查看', 'Read only')}</Txt>
+              <Txt kind="meta">
+                {h.canStop
+                  ? t('支持按轮次停止', 'Can stop a specific turn')
+                  : h.status === 'online'
+                    ? t(
+                        '按轮次停止不可用，请检查授权或更新电脑端。',
+                        'Stopping a specific turn is unavailable. Check access or update the computer.',
+                      )
+                    : t('连接后才能核对停止权限。', 'Reconnect to check stop permissions.')}
+              </Txt>
+            </View>
+          </SurfaceCard>
+        </Animated.View>
         <Section
           title={multiple ? t('管理此线路授权', 'Manage this route') : t('管理授权', 'Manage access')}
         />
-        <View style={layout.group}>
-          <Button
-            variant="secondary"
-            label={t('从手机移除', 'Remove from phone')}
-            icon={Unlink}
-            disabled={busy}
-            onPress={() => remove(false)}
-          />
-          <Button
-            variant="danger"
-            icon={ShieldOff}
-            label={t('撤销授权', 'Revoke access')}
-            disabled={busy}
-            onPress={() => remove(true)}
-          />
+        <View style={[layout.group, { gap: 16 }]}>
+          <View style={{ gap: 6 }}>
+            <Button
+              variant="secondary"
+              label={t('仅从手机移除', 'Remove from phone')}
+              icon={Unlink}
+              disabled={busy}
+              onPress={() => remove(false)}
+            />
+            <Txt kind="meta">
+              {t('清除本机缓存与草稿，保留电脑端授权记录。', 'Clears local cache and drafts without revoking on Mac.')}
+            </Txt>
+          </View>
+          <View style={{ gap: 6 }}>
+            <Button
+              variant="danger"
+              icon={ShieldOff}
+              label={t('撤销电脑授权并移除', 'Revoke access & remove')}
+              disabled={busy}
+              onPress={() => remove(true)}
+            />
+            <Txt kind="meta">
+              {t('通知电脑立即吊销此手机的访问凭证。', 'Notifies the computer to immediately revoke this phone.')}
+            </Txt>
+          </View>
         </View>
       </ScrollView>
     </>
@@ -1198,10 +1618,10 @@ export function DeviceDetails({ host: h }: { host: Host }) {
 }
 
 export function Notifications() {
-  const { t, c } = useKit(),
-    { open, back } = useFlow(),
-    directory = useDirectory(),
-    { hosts } = directory
+  const { t, c } = useKit()
+  const { open, back } = useFlow()
+  const directory = useDirectory()
+  const { hosts } = directory
   const [state, set] = useState('')
   const enabled = hosts.filter((h) => h.inboxReady && h.notificationsEnabled).length
   const apple = Platform.OS === 'ios'
@@ -1304,7 +1724,7 @@ export function Notifications() {
           <>
             <Section title={t('电脑端提醒', 'Computer alerts')} />
             {hosts.length > 1 && hosts.every((h) => h.inboxReady) && (
-              <Txt kind="meta" style={{ paddingHorizontal: 16, marginBottom: 8 }}>
+              <Txt kind="meta" style={{ paddingHorizontal: 20, marginBottom: 8 }}>
                 {t(
                   `已开启 ${enabled} / ${hosts.length} 台电脑的提醒`,
                   `Alerts enabled on ${enabled} of ${hosts.length} computers`,

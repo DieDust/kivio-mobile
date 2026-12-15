@@ -24,27 +24,63 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
   useColorScheme,
   useWindowDimensions,
+  type StyleProp,
+  type SwitchProps,
   type TextInputProps,
   type TextProps,
+  type ViewStyle,
 } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useLocales } from 'expo-localization'
-import { ChevronLeft, ChevronRight, Search, X, type LucideIcon } from 'lucide-react-native'
+import { ChevronDown, ChevronLeft, ChevronRight, Search, X, type LucideIcon } from 'lucide-react-native'
 import Svg, { Path } from 'react-native-svg'
 import { momo } from '../generated/momo'
-import { FocusColor, FocusablePressable as Pressable, useSegmentTrack, useSheetDrag } from './gestures'
+import {
+  FocusColor,
+  FocusablePressable as Pressable,
+  animateLayout,
+  usePresence,
+  useRotation,
+  useScalePress,
+  useSegmentTrack,
+  useSheetDrag,
+} from './gestures'
 import { haptic, setActivityLanguage, setNavigationAppearance } from '../system'
 import { transport } from '../../modules/kivio-transport'
 
-import { light, night } from './palette'
+import { botTint, light, night, projectTint } from './palette'
 import { rowLayout, type DirectoryKind } from './rowLayout'
-export { light, night } from './palette'
+export { botTint, light, night, projectMonogram, projectTint } from './palette'
+export { animateLayout, usePresence, useRotation, useScalePress }
+
+// Active dock tab re-tap bus: tapping an already-focused tab scrolls its root list to top.
+const tabReselectListeners = new Map<string, Set<() => void>>()
+export function emitTabReselect(tab: string) {
+  tabReselectListeners.get(tab)?.forEach((fn) => fn())
+}
+export function useTabReselect(tab: string, callback: () => void) {
+  const saved = useRef(callback)
+  saved.current = callback
+  useEffect(() => {
+    const fn = () => saved.current()
+    let set = tabReselectListeners.get(tab)
+    if (!set) {
+      set = new Set()
+      tabReselectListeners.set(tab, set)
+    }
+    set.add(fn)
+    return () => {
+      set?.delete(fn)
+    }
+  }, [tab])
+}
 
 type Preferences = {
   theme: 'system' | 'light' | 'dark'
@@ -154,7 +190,7 @@ export function KitProvider({ children }: { children: ReactNode }) {
   }, [])
   useEffect(() => {
     if (!message) return
-    const timer = setTimeout(() => notice(''), 5600)
+    const timer = setTimeout(() => notice(''), 4800)
     return () => clearTimeout(timer)
   }, [message])
   const dark = settings.theme === 'system' ? system === 'dark' : settings.theme === 'dark'
@@ -190,35 +226,71 @@ export function KitProvider({ children }: { children: ReactNode }) {
           including Android edge-to-edge and devices that already resized. */}
             <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
               <View style={{ flex: 1 }}>{children}</View>
-              {!!message && (
-                <Pressable
-                  accessibilityRole="alert"
-                  accessibilityLiveRegion="polite"
-                  onPress={() => notice('')}
-                  style={{
-                    position: 'absolute',
-                    top: 8,
-                    right: 12,
-                    left: 12,
-                    maxWidth: 540,
-                    alignSelf: 'center',
-                    borderRadius: 14,
-                    backgroundColor: c.text,
-                    padding: 16,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 12,
-                  }}
-                >
-                  <Text style={[styles.body, { flex: 1, color: c.bg }]}>{message}</Text>
-                  <X color={c.bg} size={18} />
-                </Pressable>
-              )}
+              {!!message && <Toast message={message} dismiss={() => notice('')} />}
             </KeyboardAvoidingView>
           </SafeAreaView>
         </FocusColor.Provider>
       </Context.Provider>
     </FocusReturn.Provider>
+  )
+}
+
+// Compact floating capsule seated just below the 58px header so back navigation stays reachable.
+function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
+  const { c, dark, reduceMotion } = useKit()
+  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  useEffect(() => {
+    if (reduceMotion) return enter.setValue(1)
+    enter.setValue(0)
+    Animated.spring(enter, {
+      toValue: 1,
+      damping: 22,
+      stiffness: 280,
+      mass: 0.85,
+      useNativeDriver: true,
+    }).start()
+  }, [message, reduceMotion, enter])
+  const ink = '#f5f5f7'
+  return (
+    <Animated.View
+      pointerEvents="box-none"
+      style={{
+        position: 'absolute',
+        top: 62,
+        left: 16,
+        right: 16,
+        alignItems: 'center',
+        opacity: enter,
+        transform: [
+          { translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) },
+          { scale: enter.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        onPress={dismiss}
+        style={{
+          maxWidth: 440,
+          borderRadius: 999,
+          borderCurve: 'continuous',
+          backgroundColor: dark ? '#24242b' : '#1c1c1e',
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: 'rgba(255, 255, 255, 0.12)',
+          paddingVertical: 10,
+          paddingStart: 18,
+          paddingEnd: 14,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 10,
+          boxShadow: `0 12px 28px -8px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
+        }}
+      >
+        <Text style={[styles.label, { flexShrink: 1, color: ink }]}>{message}</Text>
+        <X color={ink} opacity={0.72} size={16} strokeWidth={1.85} />
+      </Pressable>
+    </Animated.View>
   )
 }
 
@@ -244,17 +316,18 @@ export function DelayedSpinner(props: ActivityIndicatorProps) {
 
 const forward = I18nManager.isRTL ? { transform: [{ scaleX: -1 }] } : undefined
 export const touch = Platform.OS === 'ios' ? 44 : 48
+// Global 20px horizontal baseline + relaxed CJK line-heights & 500 medium weights.
 export const styles = StyleSheet.create({
   page: { flex: 1 },
-  pad: { padding: 16, gap: 12 },
+  pad: { paddingHorizontal: 20, paddingVertical: 16, gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  headline: { fontSize: 28, lineHeight: 36, fontWeight: '700', letterSpacing: -0.7 },
-  title: { fontSize: 17, lineHeight: 24, fontWeight: '600', letterSpacing: -0.18 },
-  body: { fontSize: 16, lineHeight: 24 },
-  label: { fontSize: 15, lineHeight: 22, fontWeight: '500' },
-  meta: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
-  mono: { fontSize: 13, lineHeight: 20, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
+  headline: { fontSize: 23, lineHeight: 30, fontWeight: '600', letterSpacing: -0.4 },
+  title: { fontSize: 16, lineHeight: 23, fontWeight: '600', letterSpacing: -0.15 },
+  body: { fontSize: 15.5, lineHeight: 23 },
+  label: { fontSize: 14.5, lineHeight: 20, fontWeight: '500' },
+  meta: { fontSize: 12.5, lineHeight: 17, fontVariant: ['tabular-nums'] },
+  mono: { fontSize: 12.5, lineHeight: 19, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
   centered: { justifyContent: 'center', alignItems: 'center' },
 })
 export function Txt({
@@ -276,17 +349,19 @@ export function Txt({
 // Kivio website/assets/kivio-mark.svg, viewBox 0 0 100 100.
 const markPath =
   'M58.95 24.69L55.38 25.45L52.2 26.58L49.0 28.25L46.31 30.16L44.12 32.05L40.08 36.14L31.11 45.61L30.9 45.92L30.96 46.28L32.43 48.05L33.7 48.95L35.33 49.41L37.1 49.14L37.99 48.7L39.05 47.86L44.2 42.7L47.29 40.1L48.96 39.06L50.82 38.22L52.45 37.69L54.27 37.34L56.17 37.26L58.07 37.36L61.26 38.21L64.65 39.95L68.04 42.54L73.43 47.46L76.15 49.62L78.69 51.13L81.22 52.12L82.75 52.47L85.46 52.73L97.65 52.72L98.0 52.58L97.92 52.25L88.95 41.16L83.91 35.35L80.56 31.91L77.41 29.37L75.27 27.98L73.14 26.87L71.02 26.01L68.33 25.2L64.31 24.57L61.87 24.51ZM2.04 46.95L1.94 47.15L2.1 47.45L11.18 59.8L15.38 65.09L18.44 68.27L21.12 70.49L24.78 72.78L28.59 74.37L32.07 75.2L35.84 75.49L39.32 75.19L43.13 74.16L46.83 72.44L49.74 70.48L52.09 68.49L54.91 65.61L62.42 57.4L66.44 53.0L67.04 52.13L65.93 50.62L64.45 49.39L62.95 48.94L61.35 49.04L60.39 49.4L59.43 50.07L52.2 57.49L50.18 59.27L48.27 60.6L45.88 61.76L43.35 62.43L40.99 62.62L38.87 62.45L36.94 61.95L35.41 61.33L32.21 59.4L29.55 57.16L22.92 50.78L21.05 49.4L18.76 48.15L16.57 47.39L13.82 46.93Z'
-export function Logo({ size = 32 }: { size?: number }) {
+export function Logo({ size = 28 }: { size?: number }) {
   const { c } = useKit()
   return (
     <Svg width={size} height={size} viewBox="0 0 100 100" accessible={false}>
-      <Path d={markPath} fill={c.accent} />
+      <Path d={markPath} fill={c.text} />
     </Svg>
   )
 }
 export function Avatar({ id, size = 36, color }: { id: string; size?: number; color?: string }) {
+  const { dark } = useKit()
   const shape = Object.hasOwn(momo, id) ? momo[id] : momo.seahorse
-  const ink = color && /^#[a-f0-9]{6}$/i.test(color) ? color : shape.defaultColor
+  const raw = color && /^#[a-f0-9]{6}$/i.test(color) ? color : shape.defaultColor
+  const { ink } = botTint(raw, id, dark)
   const veryLight =
     [1, 3, 5].reduce(
       (l, pos, index) => l + [0.2126, 0.7152, 0.0722][index] * parseInt(ink.slice(pos, pos + 2), 16),
@@ -302,9 +377,147 @@ export function Avatar({ id, size = 36, color }: { id: string; size?: number; co
         strokeWidth={veryLight ? 4 : 0}
       />
       {shape.eyes.map((eye, i) => (
-        <Path key={i} d={eye} fill={veryLight ? '#1e293b' : '#f3efe6'} />
+        <Path key={i} d={eye} fill={veryLight ? '#1e293b' : '#f7f4ee'} />
       ))}
     </Svg>
+  )
+}
+
+// T3 projectIcon.ts 14% micro-tint monogram or geometric circular badge (fades to 42% when settled).
+export function ProjectBadge({
+  name,
+  size = 20,
+  round = false,
+  faded = false,
+  icon: Icon,
+  tintColor,
+  tintBg,
+}: {
+  name: string
+  size?: number
+  round?: boolean
+  faded?: boolean
+  icon?: LucideIcon
+  tintColor?: string
+  tintBg?: string
+}) {
+  const { dark } = useKit()
+  const tint = projectTint(name, dark)
+  const fg = tintColor ?? tint.fg
+  const bg = tintBg ?? tint.bg
+  return (
+    <View
+      style={[
+        styles.centered,
+        {
+          width: size,
+          height: size,
+          borderRadius: round ? size / 2 : Math.round(size * 0.275),
+          borderCurve: 'continuous',
+          backgroundColor: bg,
+          opacity: faded ? 0.42 : 1,
+        },
+      ]}
+    >
+      {Icon ? (
+        <Icon size={Math.round(size * 0.64)} color={fg} strokeWidth={1.85} />
+      ) : (
+        <Text
+          allowFontScaling={false}
+          style={{
+            fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+            fontSize: Math.round(size * 0.58),
+            lineHeight: size,
+            fontWeight: '600',
+            color: fg,
+            textAlign: 'center',
+            includeFontPadding: false,
+          }}
+        >
+          {tint.letter}
+        </Text>
+      )}
+    </View>
+  )
+}
+
+// Single-layer clean container (zero nested boxitis).
+export function SurfaceCard({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const { c } = useKit()
+  return (
+    <View
+      style={[
+        {
+          backgroundColor: c.card,
+          borderRadius: 20,
+          borderCurve: 'continuous',
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+          overflow: 'hidden',
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  )
+}
+
+// Quiet top-bar filter chip ("全部电脑 ▾", "2 台在线 ▾").
+export function FilterPill({
+  label,
+  icon: Icon,
+  active,
+  chevron = true,
+  onPress,
+}: {
+  label: string
+  icon?: LucideIcon
+  active?: boolean
+  chevron?: boolean
+  onPress: () => void
+}) {
+  const { c, feedback, reduceMotion } = useKit()
+  const press = usePress(() => {
+    feedback('select')
+    onPress()
+  })
+  const springPress = useScalePress(reduceMotion, 0.945)
+  const fg = active ? c.accent : c.secondary
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ selected: active }}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            gap: 4,
+            minHeight: 32,
+            paddingHorizontal: 11,
+            paddingVertical: 5,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: active ? c.softLine : c.border,
+          },
+        ]}
+      >
+        {Icon && <Icon size={13} color={fg} strokeWidth={1.75} />}
+        <Txt kind="meta" numberOfLines={1} style={{ color: fg, fontWeight: '500', maxWidth: 128 }}>
+          {label}
+        </Txt>
+        {chevron && <ChevronDown size={12} color={fg} strokeWidth={1.75} />}
+      </Pressable>
+    </Animated.View>
   )
 }
 
@@ -324,13 +537,20 @@ export function Button({
   variant?: 'primary' | 'secondary' | 'danger' | 'plain'
   icon?: LucideIcon
 }) {
-  const { c } = useKit()
+  const { c, reduceMotion } = useKit()
   const press = usePress(onPress)
+  const springPress = useScalePress(
+    reduceMotion,
+    variant === 'plain' ? 0.985 : 0.968,
+    Boolean(disabled || busy),
+  )
   const progress = useDelayed(!!busy)
+  const outline = selected === false && !disabled
+  const framed = !outline && !disabled && variant === 'secondary'
   const fg = disabled
     ? c.muted
     : variant === 'primary'
-      ? c.onAccent
+      ? c.onProminent
       : variant === 'danger'
         ? c.danger
         : variant === 'plain'
@@ -339,45 +559,66 @@ export function Button({
   const bg = disabled
     ? c.hover
     : variant === 'primary'
-      ? c.accent
-      : variant === 'plain'
-        ? 'transparent'
-        : selected === false
-          ? c.bg
-          : c.surface
+      ? c.prominent
+      : variant === 'danger'
+        ? c.dangerSoft
+        : variant === 'plain'
+          ? 'transparent'
+          : selected === false
+            ? c.card
+            : c.surface
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: disabled || busy, busy, selected, expanded }}
-      disabled={disabled || busy}
-      {...press}
-      style={({ pressed }) => [
-        styles.row,
-        styles.centered,
-        {
-          minHeight: touch,
-          minWidth: touch,
-          maxWidth: '100%',
-          paddingHorizontal: variant === 'plain' ? 8 : 16,
-          paddingVertical: 10,
-          backgroundColor: pressed && variant === 'plain' ? c.soft : bg,
-          borderWidth: selected === false && !disabled ? 1 : 0,
-          borderColor: c.strong,
-          borderRadius: 10,
-          opacity: pressed ? 0.82 : 1,
-        },
-      ]}
-    >
-      {Icon && (progress ? <ActivityIndicator size="small" color={fg} /> : <Icon size={18} color={fg} />)}
-      {!Icon && progress && <ActivityIndicator style={{ position: 'absolute' }} color={fg} />}
-      <Txt
-        kind="label"
-        style={{ color: fg, textAlign: 'center', flexShrink: 1, opacity: progress && !Icon ? 0 : 1 }}
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ disabled: disabled || busy, busy, selected, expanded }}
+        disabled={disabled || busy}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          styles.centered,
+          {
+            minHeight: touch,
+            minWidth: touch,
+            maxWidth: '100%',
+            paddingHorizontal: variant === 'plain' ? 12 : 18,
+            paddingVertical: 10,
+            backgroundColor: pressed && variant === 'plain' ? c.surface : bg,
+            borderWidth: outline || framed ? StyleSheet.hairlineWidth : 0,
+            borderColor: outline ? c.strong : c.border,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            opacity: pressed ? 0.88 : 1,
+          },
+        ]}
       >
-        {label}
-      </Txt>
-    </Pressable>
+        {Icon &&
+          (progress ? (
+            <ActivityIndicator size="small" color={fg} />
+          ) : (
+            <Icon size={17} color={fg} strokeWidth={1.75} />
+          ))}
+        {!Icon && progress && <ActivityIndicator style={{ position: 'absolute' }} color={fg} />}
+        <Txt
+          kind="label"
+          style={{
+            color: fg,
+            textAlign: 'center',
+            flexShrink: 1,
+            fontWeight: variant === 'primary' ? '600' : '500',
+            opacity: progress && !Icon ? 0 : 1,
+          }}
+        >
+          {label}
+        </Txt>
+      </Pressable>
+    </Animated.View>
   )
 }
 export function IconButton({
@@ -388,10 +629,11 @@ export function IconButton({
   busy,
   color,
   fill,
-  size = 22,
+  size = 20,
 }: Action & { icon: LucideIcon; color?: string; fill?: string; size?: number }) {
-  const { c } = useKit()
+  const { c, reduceMotion } = useKit()
   const press = usePress(onPress)
+  const springPress = useScalePress(reduceMotion, fill ? 0.9 : 0.93, Boolean(disabled || busy))
   const progress = useDelayed(!!busy)
   return (
     <Pressable
@@ -400,31 +642,46 @@ export function IconButton({
       accessibilityState={{ disabled: disabled || busy, busy }}
       disabled={disabled || busy}
       {...press}
+      onPressIn={() => {
+        press.onPressIn?.()
+        springPress.onPressIn()
+      }}
+      onPressOut={springPress.onPressOut}
       style={({ pressed }) => [
         styles.centered,
         {
           width: touch,
           height: touch,
           borderRadius: touch / 2,
-          backgroundColor: pressed ? c.hover : 'transparent',
+          backgroundColor: pressed && !fill ? c.hover : 'transparent',
         },
       ]}
     >
       {progress ? (
         <ActivityIndicator color={c.accent} />
       ) : (
-        <View
+        <Animated.View
           style={[
             styles.centered,
-            { width: 36, height: 36, borderRadius: 18, backgroundColor: disabled && fill ? c.hover : fill },
+            {
+              width: fill ? 34 : 36,
+              height: fill ? 34 : 36,
+              borderRadius: fill ? 17 : 18,
+              backgroundColor: disabled && fill ? c.hover : fill,
+              transform: [{ scale: springPress.scale }],
+            },
           ]}
         >
-          <Icon color={disabled ? c.muted : color || c.text} strokeWidth={fill ? 2.15 : 1.75} size={size} />
-        </View>
+          <Icon color={disabled ? c.muted : color || c.text} strokeWidth={fill ? 2.1 : 1.75} size={size} />
+        </Animated.View>
       )}
     </Pressable>
   )
 }
+
+// Split-view root detail panes suppress redundant Back chevrons next to the persistent sidebar.
+export const DetailAtRoot = createContext(false)
+
 export function Header({
   title,
   subtitle,
@@ -446,6 +703,8 @@ export function Header({
 }) {
   const { t, c } = useKit()
   const { fontScale } = useWindowDimensions()
+  const splitRoot = useContext(DetailAtRoot)
+  const showBack = !!onBack && !splitRoot
   const titlePress = usePress(onTitle)
   const detail = !!onBack || compact
   const content = (
@@ -454,12 +713,12 @@ export function Header({
         <Txt
           accessibilityRole="header"
           kind={detail ? 'title' : 'headline'}
-          style={{ flexShrink: 1 }}
+          style={[{ flexShrink: 1 }, detail && { fontSize: 15.5, lineHeight: 21 }]}
           numberOfLines={fontScale > 1.3 && !subtitle ? 2 : 1}
         >
           {title}
         </Txt>
-        {!!onTitle && <ChevronRight size={16} color={c.muted} style={forward} />}
+        {!!onTitle && <ChevronRight size={15} strokeWidth={1.75} color={c.muted} style={forward} />}
       </View>
       {!!subtitle && (
         <Txt kind="meta" numberOfLines={1} ellipsizeMode={subtitleEllipsizeMode}>
@@ -473,15 +732,15 @@ export function Header({
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: onBack ? 2 : 20,
-        paddingRight: 8,
-        minHeight: detail ? 58 : 64,
+        paddingLeft: showBack ? 4 : 20,
+        paddingRight: 10,
+        minHeight: detail ? 54 : 58,
         paddingVertical: 4,
         borderBottomWidth: detail ? StyleSheet.hairlineWidth : 0,
         borderColor: c.border,
       }}
     >
-      {onBack && (
+      {showBack && (
         <IconButton
           icon={I18nManager.isRTL ? ChevronRight : ChevronLeft}
           label={t('返回', 'Back')}
@@ -514,53 +773,91 @@ export function Section({
   count,
   action,
   highlight,
+  collapsed,
+  onToggle,
 }: {
   title: string
   count?: number
   action?: Action & { compactIcon?: LucideIcon }
   highlight?: boolean
+  collapsed?: boolean
+  onToggle?: () => void
 }) {
-  const { c } = useKit()
+  const { c, feedback, reduceMotion } = useKit()
   const { fontScale, width } = useWindowDimensions()
   const pane = useContext(ListPaneWidth)
   const compact = (pane ?? width) / fontScale < 300
   const more = usePress(action?.onPress)
-  return (
-    <View style={[styles.row, { paddingLeft: 20, paddingRight: 8, marginTop: 16, minHeight: touch }]}>
-      <View
-        accessible
-        accessibilityRole="header"
-        style={[styles.row, { flex: 1, flexWrap: 'wrap', paddingVertical: 6 }]}
+  const chevronRotation = useRotation(
+    !collapsed,
+    reduceMotion,
+    I18nManager.isRTL ? '90deg' : '-90deg',
+    '0deg',
+  )
+  const togglePress = usePress(
+    onToggle
+      ? () => {
+          feedback('select')
+          animateLayout(reduceMotion)
+          onToggle()
+        }
+      : undefined,
+  )
+  const heading = (
+    <View
+      accessible
+      accessibilityRole={onToggle ? 'button' : 'header'}
+      accessibilityState={onToggle ? { expanded: !collapsed } : undefined}
+      style={[styles.row, { flex: 1, flexWrap: 'wrap', paddingVertical: 5, gap: 6 }]}
+    >
+      <Txt
+        kind="meta"
+        style={{
+          fontSize: 13,
+          lineHeight: 18,
+          fontWeight: '500',
+          flexShrink: 1,
+          letterSpacing: 0,
+          color: highlight ? c.warning : c.muted,
+        }}
       >
-        <Txt kind="title" style={{ fontWeight: '600', flexShrink: 1, letterSpacing: -0.2 }}>
-          {title}
+        {title}
+      </Txt>
+      {count !== undefined && (
+        <Txt
+          kind="meta"
+          style={{
+            fontWeight: '500',
+            color: highlight ? c.warning : c.muted,
+            opacity: highlight ? 0.95 : 0.78,
+          }}
+        >
+          {count}
         </Txt>
-        {count !== undefined && (
-          <View
-            style={[
-              styles.centered,
-              {
-                minWidth: 22,
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-                borderRadius: 11,
-                backgroundColor: highlight ? c.soft : c.surface,
-              },
-            ]}
-          >
-            <Txt kind="meta" style={{ fontWeight: '600', color: highlight ? c.accent : c.muted }}>
-              {count}
-            </Txt>
-          </View>
-        )}
-      </View>
+      )}
+      {onToggle && (
+        <Animated.View style={chevronRotation}>
+          <ChevronDown size={13} strokeWidth={1.75} color={c.muted} />
+        </Animated.View>
+      )}
+    </View>
+  )
+  return (
+    <View style={[styles.row, { paddingLeft: 20, paddingRight: 10, marginTop: 14, minHeight: 36 }]}>
+      {onToggle ? (
+        <Pressable {...togglePress} style={({ pressed }) => ({ flex: 1, opacity: pressed ? 0.6 : 1 })}>
+          {heading}
+        </Pressable>
+      ) : (
+        heading
+      )}
       {action &&
         (compact && action.compactIcon ? (
           <IconButton
             label={action.label}
             icon={action.compactIcon}
             onPress={action.onPress}
-            color={c.accent}
+            color={c.muted}
           />
         ) : (
           <Pressable
@@ -572,7 +869,7 @@ export function Section({
               styles.row,
               {
                 gap: 2,
-                minHeight: touch,
+                minHeight: 36,
                 minWidth: touch,
                 maxWidth: '44%',
                 justifyContent: 'flex-end',
@@ -584,7 +881,7 @@ export function Section({
             <Txt kind="meta" style={{ flexShrink: 1 }}>
               {action.label}
             </Txt>
-            <ChevronRight color={c.muted} size={15} strokeWidth={1.7} style={forward} />
+            <ChevronRight color={c.muted} size={14} strokeWidth={1.75} style={forward} />
           </Pressable>
         ))}
     </View>
@@ -618,6 +915,8 @@ export function Row({
   accessibilityLabel,
   unread,
   full,
+  inset = true,
+  hideBorder = false,
 }: {
   title: string
   titleLines?: number
@@ -641,13 +940,17 @@ export function Row({
   accessibilityLabel?: string
   unread?: boolean
   full?: boolean
+  /** Set false when already placed inside a 20px-padded card or container. */
+  inset?: boolean
+  hideBorder?: boolean
 }) {
   const { c } = useKit()
   const { fontScale, width } = useWindowDimensions()
   const press = usePress(onPress, onIntent)
   const pane = useContext(ListPaneWidth) ?? width
-  const inset = leading ? 72 : Icon ? 52 : 20
-  const available = pane - (secondary ? touch + 6 : 20) - inset
+  const padH = inset ? 20 : 14
+  const dividerStart = leading ? padH + 50 : Icon ? padH + 30 : padH
+  const available = pane - (secondary ? touch + 6 : padH) - dividerStart
   const { stacked, actionFirst, bounded, unlimited, compactPreview } = rowLayout(
     directory,
     available,
@@ -656,10 +959,11 @@ export function Row({
     !!full,
   )
   const detail = !!(subtitle || context || preview)
+  const topAlign = !!(directory || detail)
   const meta = [subtitle, context].filter(Boolean).join(' · ')
   const metadata = !!meta && (
     <View style={[styles.row, { gap: 5 }]}>
-      {MetaIcon && <MetaIcon size={14} color={c.muted} strokeWidth={1.65} />}
+      {MetaIcon && <MetaIcon size={13} color={c.muted} strokeWidth={1.75} style={{ opacity: 0.75 }} />}
       <Txt
         kind="meta"
         numberOfLines={bounded ? 1 : unlimited || context ? undefined : 2}
@@ -676,9 +980,24 @@ export function Row({
         flexDirection: 'row',
         alignItems: 'center',
         paddingEnd: secondary ? 6 : 0,
-        backgroundColor: selected ? c.soft : undefined,
+        backgroundColor: selected ? c.surface : undefined,
       }}
     >
+      {selected && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            start: 0,
+            top: 10,
+            bottom: 10,
+            width: 3,
+            borderTopEndRadius: 3,
+            borderBottomEndRadius: 3,
+            backgroundColor: c.prominent,
+          }}
+        />
+      )}
       <Pressable
         accessible
         accessibilityLabel={accessibilityLabel}
@@ -690,32 +1009,36 @@ export function Row({
           styles.row,
           {
             flex: 1,
-            gap: 12,
-            minHeight: detail ? 66 : touch,
-            paddingStart: 20,
-            paddingEnd: secondary ? 0 : 20,
-            paddingVertical: directory ? 12 : detail ? 13 : 11,
-            alignItems: directory ? 'flex-start' : 'center',
+            gap: 10,
+            minHeight: detail ? 62 : touch,
+            paddingStart: padH,
+            paddingEnd: secondary ? 0 : padH,
+            paddingVertical: directory ? 11 : detail ? 12 : 10,
+            alignItems: topAlign ? 'flex-start' : 'center',
             backgroundColor: pressed ? c.surface : undefined,
           },
         ]}
       >
-        {leading ??
-          (Icon && (
+        {leading ? (
+          <View style={topAlign ? { marginTop: 1 } : undefined}>{leading}</View>
+        ) : (
+          Icon && (
             <Icon
-              size={20}
+              size={19}
               color={iconColor || c.muted}
               strokeWidth={1.75}
-              style={detail ? { alignSelf: 'flex-start', marginTop: 2 } : undefined}
+              style={topAlign ? { marginTop: 2 } : undefined}
             />
-          ))}
-        <View style={{ flex: 1, gap: directory ? 3 : 4 }}>
+          )
+        )}
+        <View style={{ flex: 1, gap: 3 }}>
           {actionFirst && right}
           <View style={[styles.row, { alignItems: 'flex-start' }]}>
             <Txt
               numberOfLines={unlimited ? undefined : titleLines}
               style={{
                 flex: 1,
+                fontSize: 15,
                 lineHeight: 22,
                 fontWeight: unread || directory === 'attention' ? '600' : '500',
                 color: disabled ? c.muted : c.text,
@@ -724,7 +1047,7 @@ export function Row({
               {title}
             </Txt>
             {!stacked && !!right && (
-              <View style={{ maxWidth: directory ? '42%' : '33%', alignItems: 'flex-end', paddingTop: 2 }}>
+              <View style={{ maxWidth: directory ? '42%' : '36%', alignItems: 'flex-end', paddingTop: 2 }}>
                 {right}
               </View>
             )}
@@ -733,7 +1056,7 @@ export function Row({
           {!!preview && (
             <Txt
               numberOfLines={compactPreview ? 1 : unlimited ? undefined : previewLines}
-              style={{ fontSize: 14, lineHeight: 21, color: c.secondary }}
+              style={{ fontSize: 13.5, lineHeight: 20, color: c.secondary }}
             >
               {preview}
             </Txt>
@@ -742,21 +1065,28 @@ export function Row({
           {stacked && !actionFirst && (!bounded || !meta) && right}
         </View>
         {(chevron ?? (!right && !secondary)) && onPress && (
-          <ChevronRight size={16} color={c.muted} style={forward} />
+          <ChevronRight
+            size={15}
+            strokeWidth={1.75}
+            color={c.muted}
+            style={[forward, { opacity: 0.48 }, topAlign && { marginTop: 3 }]}
+          />
         )}
       </Pressable>
       {secondary}
-      <View
-        pointerEvents="none"
-        style={{
-          position: 'absolute',
-          height: StyleSheet.hairlineWidth,
-          backgroundColor: c.border,
-          start: inset,
-          end: 20,
-          bottom: 0,
-        }}
-      />
+      {!hideBorder && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            height: StyleSheet.hairlineWidth,
+            backgroundColor: c.border,
+            start: dividerStart,
+            end: padH,
+            bottom: 0,
+          }}
+        />
+      )}
     </View>
   )
 }
@@ -782,19 +1112,34 @@ export function Field({ label, style, ...props }: TextInputProps & { label?: str
         style={[
           styles.body,
           {
-            backgroundColor: c.bg,
+            backgroundColor: focused ? c.card : c.surface,
             color: c.text,
             minHeight: touch,
-            paddingVertical: focused ? 9 : 10,
-            paddingHorizontal: focused ? 11 : 12,
-            borderWidth: focused ? 2 : 1,
-            borderColor: focused ? c.accent : c.strong,
-            borderRadius: 10,
+            paddingVertical: 10,
+            paddingHorizontal: 14,
+            borderWidth: 1,
+            borderColor: focused ? c.accent : c.border,
+            borderRadius: 14,
+            borderCurve: 'continuous',
+            boxShadow: focused ? `0 0 0 3px ${c.soft}` : undefined,
           },
           style,
         ]}
       />
     </View>
+  )
+}
+// Android otherwise paints the thumb with the platform accent, which clashes with the track.
+export function Toggle(props: SwitchProps) {
+  const { c, dark } = useKit()
+  const off = dark ? '#32323b' : '#dbd9d3'
+  return (
+    <Switch
+      trackColor={{ true: c.accent, false: off }}
+      thumbColor={Platform.OS === 'android' ? (dark && !props.value ? '#c9cbd6' : '#ffffff') : undefined}
+      ios_backgroundColor={off}
+      {...props}
+    />
   )
 }
 export function SearchToggle({
@@ -804,24 +1149,32 @@ export function SearchToggle({
   value: string | null
   change: (value: string | null) => void
 }) {
-  const { t } = useKit()
+  const { t, feedback, reduceMotion } = useKit()
   const atRoot = useContext(ListAtRoot)
   const searching = value !== null
+  const toggle = useCallback(
+    (next: string | null) => {
+      feedback('select')
+      animateLayout(reduceMotion)
+      change(next)
+    },
+    [feedback, reduceMotion, change],
+  )
   useFocusEffect(
     useCallback(() => {
       if (!searching || !atRoot) return
       const back = BackHandler.addEventListener('hardwareBackPress', () => {
-        change(null)
+        toggle(null)
         return true
       })
       return () => back.remove()
-    }, [searching, change, atRoot]),
+    }, [searching, toggle, atRoot]),
   )
   return (
     <IconButton
       icon={searching ? X : Search}
       label={searching ? t('关闭搜索', 'Close search') : t('搜索', 'Search')}
-      onPress={() => change(searching ? null : '')}
+      onPress={() => toggle(searching ? null : '')}
     />
   )
 }
@@ -832,34 +1185,62 @@ export function SearchBar({
   autoFocus,
   onSubmit,
   placeholder,
+  noMargin = false,
 }: {
   value: string
   onChange: (v: string) => void
   placeholder: string
   autoFocus?: boolean
   onSubmit?: () => void
+  noMargin?: boolean
 }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const [focused, focus] = useState(false)
+  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  useEffect(() => {
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    Animated.spring(enter, {
+      toValue: 1,
+      damping: 24,
+      stiffness: 340,
+      mass: 0.7,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [reduceMotion, enter])
   const { width, fontScale } = useWindowDimensions()
   const short = ((useContext(ListPaneWidth) ?? width) - 80) / fontScale < 204
   return (
-    <View
+    <Animated.View
       style={[
         styles.row,
         {
-          marginHorizontal: 20,
+          marginHorizontal: noMargin ? 0 : 20,
           marginBottom: 8,
-          paddingLeft: 12,
-          minHeight: touch,
-          borderRadius: 12,
-          backgroundColor: focused ? c.bg : c.surface,
-          borderColor: focused ? c.accent : 'transparent',
+          paddingLeft: 14,
+          minHeight: touch - 2,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          backgroundColor: focused ? c.card : c.surface,
+          borderColor: focused ? c.accent : c.border,
           borderWidth: 1,
+          boxShadow: focused ? `0 0 0 3px ${c.soft}` : undefined,
+          opacity: enter,
+          transform: [
+            {
+              translateY: enter.interpolate({
+                inputRange: [0, 1],
+                outputRange: [-6, 0],
+              }),
+            },
+          ],
         },
       ]}
     >
-      <Search color={focused ? c.accent : c.muted} size={19} />
+      <Search color={focused ? c.accent : c.muted} size={17} strokeWidth={1.75} />
       <TextInput
         autoFocus={autoFocus}
         onSubmitEditing={onSubmit}
@@ -874,37 +1255,117 @@ export function SearchBar({
         onChangeText={onChange}
         placeholderTextColor={c.muted}
         returnKeyType="search"
-        style={[styles.body, { color: c.text, flex: 1, minHeight: touch - 2 }]}
+        style={[styles.body, { color: c.text, flex: 1, minHeight: touch - 4 }]}
       />
       {!!value && <IconButton icon={X} label={t('清空搜索', 'Clear search')} onPress={() => onChange('')} />}
-    </View>
+    </Animated.View>
   )
 }
 export function Segments({
   items,
   index,
   onChange,
+  variant = 'tabs',
+  noMargin = false,
 }: {
   items: string[]
   index: number
   onChange: (n: number) => void
+  /** Tabs switch between content. A pill picks one value, such as a preference. */
+  variant?: 'tabs' | 'pill'
+  noMargin?: boolean
 }) {
-  const { c, feedback, reduceMotion } = useKit()
+  const { c, dark, feedback, reduceMotion } = useKit()
   const choose = (i: number) => {
     if (i === index || i < 0 || i >= items.length) return
     feedback('select')
     onChange(i)
   }
-  const slider = useSegmentTrack(items.length, index, reduceMotion, choose)
+  const slider = useSegmentTrack(items.length, index, reduceMotion, choose, () => feedback('select'))
   const { width, fontScale } = useWindowDimensions()
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 290
+  if (variant === 'pill')
+    return (
+      <View
+        {...slider.handlers}
+        style={{
+          marginHorizontal: noMargin ? 0 : 20,
+          marginVertical: 4,
+          padding: 3,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          backgroundColor: c.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+        }}
+      >
+        {slider.frame && (
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              ...(I18nManager.isRTL ? { end: 0 } : { start: 0 }),
+              top: slider.frame.y,
+              width: slider.frame.width,
+              height: slider.frame.height,
+              borderRadius: 11,
+              borderCurve: 'continuous',
+              backgroundColor: dark ? c.hover : c.card,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              boxShadow: `0 1px 3px ${c.shadow}`,
+              transform: [{ translateX: Animated.subtract(slider.track, slider.frame.width / 2) }],
+            }}
+          />
+        )}
+        {items.map((label, i) => (
+          <Pressable
+            key={label}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: index === i }}
+            accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+            onAccessibilityAction={(e) => {
+              if (e.nativeEvent.actionName === 'increment') choose(i + 1)
+              if (e.nativeEvent.actionName === 'decrement') choose(i - 1)
+            }}
+            onLayout={(e) => slider.measure(i, e.nativeEvent.layout)}
+            onPress={() => choose(i)}
+            style={({ pressed }) => [
+              styles.centered,
+              {
+                flexGrow: 1,
+                flexBasis: compact ? '100%' : 0,
+                minWidth: touch,
+                minHeight: touch - 8,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                opacity: pressed ? 0.6 : 1,
+              },
+            ]}
+          >
+            <Txt
+              kind="label"
+              style={{
+                textAlign: 'center',
+                fontWeight: index === i ? '600' : '500',
+                color: index === i ? c.text : c.muted,
+              }}
+            >
+              {label}
+            </Txt>
+          </Pressable>
+        ))}
+      </View>
+    )
   return (
     <View
       {...slider.handlers}
       style={{
-        paddingHorizontal: compact ? 8 : 12,
+        paddingHorizontal: compact ? 12 : 14,
         marginBottom: 4,
-        gap: compact ? 2 : 14,
+        gap: compact ? 2 : 12,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderColor: c.border,
         flexDirection: 'row',
@@ -928,9 +1389,9 @@ export function Segments({
             {
               minWidth: touch,
               maxWidth: '100%',
-              minHeight: touch,
-              paddingHorizontal: 8,
-              paddingVertical: 10,
+              minHeight: touch - 2,
+              paddingHorizontal: 6,
+              paddingVertical: 9,
               opacity: pressed ? 0.6 : 1,
             },
           ]}
@@ -939,7 +1400,7 @@ export function Segments({
             kind="label"
             style={{
               textAlign: 'center',
-              fontWeight: index === i ? '600' : '400',
+              fontWeight: index === i ? '600' : '500',
               color: index === i ? c.text : c.muted,
             }}
           >
@@ -953,11 +1414,11 @@ export function Segments({
           style={{
             position: 'absolute',
             ...(I18nManager.isRTL ? { end: 0 } : { start: 0 }),
-            top: slider.bottom - 3,
+            top: slider.bottom - 2.5,
             width: 24,
-            height: 3,
+            height: 2.5,
             borderRadius: 2,
-            backgroundColor: c.accent,
+            backgroundColor: c.prominent,
             transform: [{ translateX: Animated.subtract(slider.track, 12) }],
           }}
         />
@@ -984,7 +1445,7 @@ export function Empty({
         {
           alignSelf: 'center',
           width: '100%',
-          maxWidth: 412,
+          maxWidth: 400,
           paddingVertical: 44,
           paddingHorizontal: 24,
           gap: 10,
@@ -995,13 +1456,22 @@ export function Empty({
         <View
           style={[
             styles.centered,
-            { width: 64, height: 64, backgroundColor: c.soft, borderRadius: 32, marginBottom: 6 },
+            {
+              width: 60,
+              height: 60,
+              borderRadius: 20,
+              borderCurve: 'continuous',
+              backgroundColor: c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              marginBottom: 6,
+            },
           ]}
         >
-          <Icon color={c.accent} strokeWidth={1.65} size={30} />
+          <Icon color={c.secondary} strokeWidth={1.75} size={27} />
         </View>
       )}
-      <Txt kind="title" style={{ textAlign: 'center' }}>
+      <Txt kind="title" style={{ textAlign: 'center', fontSize: 17, lineHeight: 24 }}>
         {title}
       </Txt>
       {!!body && (
@@ -1026,7 +1496,7 @@ export function Sheet({
   toolbar?: ReactNode
   restoreFocus?: RefObject<boolean>
 }) {
-  const { c, t, reduceMotion } = useKit()
+  const { c, t, feedback, reduceMotion } = useKit()
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
   useLayoutEffect(() => {
@@ -1034,7 +1504,7 @@ export function Sheet({
     presence(1)
     return () => presence(-1)
   }, [presence, switcher])
-  const drag = useSheetDrag(close, reduceMotion)
+  const drag = useSheetDrag(close, reduceMotion, () => feedback('select'))
   const heading = useRef<ElementRef<typeof Text>>(null)
   const lastPress = useContext(FocusReturn)
   const [trigger] = useState(() => lastPress?.current)
@@ -1056,42 +1526,46 @@ export function Sheet({
   )
   return (
     <Modal
-      onRequestClose={close}
+      onRequestClose={drag.dismiss}
       transparent
-      animationType={reduceMotion ? 'none' : 'fade'}
+      animationType="none"
       accessibilityViewIsModal
-      onAccessibilityEscape={close}
+      onAccessibilityEscape={drag.dismiss}
       onShow={() => {
         if (!toolbar && heading.current) AccessibilityInfo.sendAccessibilityEvent(heading.current, 'focus')
       }}
     >
-      <KeyboardAvoidingView
-        behavior="padding"
-        style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000060' }}
-      >
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }}>
+        <Animated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, { backgroundColor: c.scrim, opacity: drag.backdropOpacity }]}
+        />
         <Pressable
           style={StyleSheet.absoluteFill}
           accessible={false}
           focusable={false}
           importantForAccessibility="no"
-          onPress={close}
+          onPress={drag.dismiss}
         />
         <Animated.View
           onLayout={(e) => {
             drag.height.current = e.nativeEvent.layout.height
           }}
           accessibilityViewIsModal
-          onAccessibilityEscape={close}
+          onAccessibilityEscape={drag.dismiss}
           style={{
-            backgroundColor: c.bg,
+            backgroundColor: c.elevated,
             height: toolbar ? '86%' : undefined,
             maxHeight: '92%',
-            borderTopLeftRadius: 22,
-            borderTopRightRadius: 22,
+            borderTopLeftRadius: 28,
+            borderTopRightRadius: 28,
             borderCurve: 'continuous',
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
             width: '100%',
             maxWidth: 600,
             alignSelf: 'center',
+            boxShadow: `0 -10px 36px -12px ${c.shadowStrong}`,
             transform: [{ translateY: drag.translateY }],
           }}
         >
@@ -1101,19 +1575,21 @@ export function Sheet({
                 style={{
                   alignSelf: 'center',
                   marginTop: 8,
+                  marginBottom: 2,
                   width: 36,
                   height: 4,
                   borderRadius: 2,
                   backgroundColor: c.strong,
+                  opacity: 0.38,
                 }}
               />
               <View
                 style={[
                   styles.row,
                   {
-                    paddingLeft: 16,
-                    paddingRight: 8,
-                    paddingBottom: 4,
+                    paddingLeft: 20,
+                    paddingRight: 10,
+                    paddingBottom: 2,
                     borderBottomColor: c.border,
                     borderBottomWidth: StyleSheet.hairlineWidth,
                   },
@@ -1127,7 +1603,7 @@ export function Sheet({
                 >
                   {title}
                 </Text>
-                <IconButton icon={X} label={t('关闭', 'Close')} onPress={close} />
+                <IconButton icon={X} label={t('关闭', 'Close')} onPress={drag.dismiss} />
               </View>
             </View>
             {toolbar}
@@ -1136,7 +1612,7 @@ export function Sheet({
               keyboardDismissMode="on-drag"
               directionalLockEnabled
               overScrollMode="never"
-              contentContainerStyle={{ paddingBottom: 12 }}
+              contentContainerStyle={{ paddingBottom: 16 }}
             >
               {children}
             </ScrollView>

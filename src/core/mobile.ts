@@ -617,11 +617,79 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       check(stage >= 2, 'DENIED')
       await team.transfer(session(key), botId, session(targetKey), toBotId, body, purpose)
     },
-    async skills(key) {
-      const body = object(await session(key).request()('chat_skills_list'))
+    async skills(key, projectCwd) {
+      const body = object(
+        await session(key).request()(
+          'chat_skills_list',
+          projectCwd ? { projectCwd } : undefined,
+        ),
+      )
       return rows(body.skills)
         .filter((s) => s.enabled !== false)
-        .map((r) => ({ id: id(r.id), name: str(r.name) ?? id(r.id) }))
+        .map((r) => ({
+          id: id(r.id),
+          name: str(r.name) ?? id(r.id),
+          description: str(r.description),
+          argumentHint: str(r.argumentHint),
+        }))
+    },
+    async slashCommands(key, agentId, conversationId, projectId) {
+      try {
+        const body = object(
+          await session(key).request()('chat_list_external_cli_slash_commands', {
+            agentId,
+            conversationId: conversationId ?? null,
+            projectId: projectId ?? null,
+          }),
+        )
+        return rows(body.commands).flatMap((r) => {
+          const name = str(r.name)?.trim()
+          const slash = str(r.slash)?.trim()
+          if (!name || !slash) return []
+          return [
+            {
+              name,
+              slash,
+              description: str(r.description),
+              argumentHint: str(r.argumentHint),
+              isSkill: r.isSkill === true,
+            },
+          ]
+        })
+      } catch {
+        return []
+      }
+    },
+    async composerPlugins(key, agentId, conversationId, projectId) {
+      try {
+        const raw = await session(key).request()('chat_list_composer_plugins', {
+          agentId: agentId ?? null,
+          conversationId: conversationId ?? null,
+          projectId: projectId ?? null,
+        })
+        return rows(raw).flatMap((r) => {
+          const itemId = str(r.id)?.trim()
+          const name = str(r.name)?.trim()
+          if (!itemId || !name) return []
+          return [
+            {
+              id: itemId,
+              name,
+              slug: str(r.slug),
+              kind: r.kind === 'mcp' ? ('mcp' as const) : ('plugin' as const),
+              status:
+                r.status === 'needs_auth'
+                  ? ('needs_auth' as const)
+                  : r.status === 'disabled'
+                    ? ('disabled' as const)
+                    : ('connected' as const),
+              description: str(r.description),
+            },
+          ]
+        })
+      } catch {
+        return []
+      }
     },
     async development(key, cmd, args) {
       const s = session(key)

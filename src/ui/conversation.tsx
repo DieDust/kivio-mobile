@@ -1,11 +1,13 @@
 import { routesOf } from '../core/devices'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AccessibilityInfo,
   Alert,
+  Animated,
   FlatList,
   Keyboard,
   ScrollView,
+  StyleSheet,
   TextInput,
   View,
   useWindowDimensions,
@@ -15,25 +17,25 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
 import {
   ArrowDown,
-  ChevronDown,
+  Check,
   ChevronRight,
   Copy,
   Ellipsis,
   FileDiff,
   Files,
   FolderGit2,
+  Globe,
   Info,
   MessageCircle,
   Paperclip,
   RefreshCw,
   Square,
   Terminal,
-  Globe,
   Wrench,
   type LucideIcon,
 } from 'lucide-react-native'
-import { BotGlyph as Bot } from './glyphs'
-import { mobile, type Host, type Message, type Subagent, type Delivery, type Pending } from '../core'
+import { BotGlyph as BotIcon } from './glyphs'
+import { mobile, type Bot, type Delivery, type Host, type Message, type Subagent } from '../core'
 import { canUseDock, workspaceAccess } from '../development/diff'
 import { stage } from '../stage'
 import {
@@ -43,17 +45,23 @@ import {
   Header,
   IconButton,
   Row,
+  Section,
   Sheet,
+  SurfaceCard,
   Txt,
+  animateLayout,
+  botTint,
   styles,
   touch,
   useKit,
+  usePresence,
   usePress,
+  useRotation,
+  useScalePress,
 } from './kit'
 import {
   HostAction,
   Loading,
-  useLoad,
   RunStatus,
   freshness,
   join,
@@ -61,7 +69,9 @@ import {
   source,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
+  useLoad,
   type Page,
 } from './flow'
 import { relevantQuestions } from './routes'
@@ -72,14 +82,16 @@ import { Reply } from './reply'
 import { Question } from './interaction'
 import { formKey, messageGap, requestKey, requestSelection, toolLabel, toolSteps } from './conversationLayout'
 import { Receipt, ReceiptActions } from './recovery'
-import { Composer } from './composer'
+import { Composer, ComposerPopoverContext } from './composer'
+import { segmentUserMessageTokens } from './composerTokens'
 import { draftText } from './draft'
 import { conversationTickets } from './composition'
-import { BotFace } from './home'
+import { BotFace, resolveBotColor } from './home'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
 
-function Disclosure({
+// T3 Turn-Fold style compact expandable pill row with elastic press & smooth chevron rotation.
+function TurnFold({
   icon: Icon,
   title,
   expanded,
@@ -92,49 +104,156 @@ function Disclosure({
   toggle: () => void
   warning?: boolean
 }) {
-  const { c } = useKit()
-  const press = usePress(toggle)
-  const Chevron = expanded ? ChevronDown : ChevronRight
+  const { c, feedback, reduceMotion } = useKit()
+  const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
+  const springPress = useScalePress(reduceMotion, 0.968)
+  const press = usePress(() => {
+    feedback('select')
+    animateLayout(reduceMotion)
+    toggle()
+  })
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded }}
-      {...press}
-      style={({ pressed }) => [
-        styles.row,
-        {
-          alignSelf: 'flex-start',
-          minHeight: touch,
-          maxWidth: '100%',
-          paddingRight: 8,
-          gap: 6,
-          opacity: pressed ? 0.65 : 1,
-        },
-      ]}
-    >
-      <Icon size={16} strokeWidth={1.7} color={warning ? c.danger : c.muted} />
-      <Txt
-        kind="meta"
-        style={{
-          color: warning ? c.danger : c.muted,
-          fontSize: 14,
-          lineHeight: 20,
-          fontWeight: '500',
-          flexShrink: 1,
+    <Animated.View style={{ alignSelf: 'flex-start', maxWidth: '100%', transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
         }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            minHeight: 36,
+            maxWidth: '100%',
+            paddingHorizontal: 11,
+            paddingVertical: 6,
+            borderRadius: 10,
+            borderCurve: 'continuous',
+            backgroundColor: warning ? c.dangerSoft : pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: warning ? c.danger : c.border,
+            gap: 6,
+          },
+        ]}
       >
-        {title}
-      </Txt>
-      <Chevron size={14} strokeWidth={1.75} color={c.muted} />
-    </Pressable>
+        <Icon size={14} strokeWidth={1.75} color={warning ? c.danger : c.muted} />
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          style={{
+            color: warning ? c.danger : c.secondary,
+            fontSize: 13,
+            lineHeight: 18,
+            fontWeight: '500',
+            flexShrink: 1,
+          }}
+        >
+          {title}
+        </Txt>
+        <Animated.View style={chevronStyle}>
+          <ChevronRight size={14} strokeWidth={1.75} color={c.muted} />
+        </Animated.View>
+      </Pressable>
+    </Animated.View>
+  )
+}
+
+function DeliverableDiffCard({ onPress }: { onPress: () => void }) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const springPress = useScalePress(reduceMotion, 0.975)
+  const press = usePress(() => {
+    feedback('select')
+    onPress()
+  })
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        accessibilityRole="button"
+        accessibilityLabel={t('查看本轮代码改动', 'View changes for this turn')}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            gap: 10,
+            padding: 10,
+            borderRadius: 14,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.surface : c.card,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 32,
+              height: 32,
+              borderRadius: 8,
+              borderCurve: 'continuous',
+              backgroundColor: c.surface,
+            },
+          ]}
+        >
+          <FileDiff size={16} strokeWidth={1.75} color={c.secondary} />
+        </View>
+        <View style={{ flex: 1, gap: 1 }}>
+          <Txt kind="label" style={{ fontSize: 13.5, lineHeight: 18 }}>
+            {t('查看本轮改动', 'View turn changes')}
+          </Txt>
+          <Txt kind="meta" style={{ fontSize: 11.5, lineHeight: 15 }}>
+            {t('打开代码差异对比视图', 'Open code diff viewer')}
+          </Txt>
+        </View>
+        <ChevronRight size={15} strokeWidth={1.75} color={c.muted} />
+      </Pressable>
+    </Animated.View>
+  )
+}
+
+function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
+  const { c, t, feedback, notice } = useKit()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copied])
+  return (
+    <IconButton
+      icon={copied ? Check : Copy}
+      size={15}
+      color={copied ? c.success : c.muted}
+      label={label}
+      onPress={() => {
+        Clipboard.setStringAsync(text)
+          .then(() => {
+            setCopied(true)
+            feedback('confirm')
+            notice(t('已复制', 'Copied'))
+          })
+          .catch(() => notice(t('复制失败', 'Could not copy')))
+      }}
+    />
   )
 }
 
 const bubble = {
   alignSelf: 'flex-end',
-  maxWidth: '85%',
-  borderRadius: 21,
-  paddingHorizontal: 16,
+  maxWidth: '86%',
+  borderRadius: 18,
+  borderBottomEndRadius: 6,
+  borderCurve: 'continuous',
+  paddingHorizontal: 15,
   paddingVertical: 10,
 } as const
 
@@ -143,6 +262,7 @@ const MessageRow = memo(function MessageRow({
   highlight,
   hostId,
   id,
+  bot,
   isBot,
   receipt,
   showProgress,
@@ -152,13 +272,14 @@ const MessageRow = memo(function MessageRow({
   highlight: boolean
   hostId: string
   id: string
+  bot?: Bot
   isBot: boolean
   receipt?: Delivery
   showProgress: boolean
   gap: number
 }) {
-  const { c, t, notice } = useKit(),
-    { open } = useFlow()
+  const { c, t } = useKit()
+  const { open } = useFlow()
   const [expanded, expand] = useState(false)
   const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
   const user = m.role === 'user'
@@ -166,21 +287,23 @@ const MessageRow = memo(function MessageRow({
     () => (isBot && user ? botTurn(m.content, t) : undefined),
     [m.content, isBot, user, t],
   )
-  const copy = (text: string) =>
-    Clipboard.setStringAsync(text)
-      .then(() => notice(t('已复制', 'Copied')))
-      .catch(() => notice(t('复制失败', 'Could not copy')))
+
   if (event)
     return (
       <View
         style={{
           paddingHorizontal: 20,
           paddingTop: gap,
-          gap: 4,
+          gap: 6,
           backgroundColor: highlight ? c.soft : undefined,
         }}
       >
-        <Disclosure icon={Bot} title={event.title} expanded={expanded} toggle={() => expand(!expanded)} />
+        <TurnFold
+          icon={BotIcon}
+          title={event.title}
+          expanded={expanded}
+          toggle={() => expand(!expanded)}
+        />
         {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
         {expanded && (
           <Txt kind="meta" selectable>
@@ -190,6 +313,7 @@ const MessageRow = memo(function MessageRow({
         {receipt && <Receipt d={receipt} />}
       </View>
     )
+
   return (
     <View
       style={{
@@ -198,10 +322,19 @@ const MessageRow = memo(function MessageRow({
         backgroundColor: highlight ? c.soft : undefined,
       }}
     >
-      <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.surface }]}>
+      {/* Naked Momo colleague marker on Bot assistant replies */}
+      {!user && bot && gap >= 16 && (
+        <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
+          <BotFace bot={bot} size={22} />
+          <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+            {bot.name}
+          </Txt>
+        </View>
+      )}
+      <View style={[{ gap: 8 }, user && bubble, user && { backgroundColor: highlight ? c.bg : c.bubble }]}>
         {!!m.tools?.length && (
           <>
-            <Disclosure
+            <TurnFold
               icon={Wrench}
               warning={steps.failures > 0}
               title={toolLabel(m.tools.length, steps, t)}
@@ -212,39 +345,45 @@ const MessageRow = memo(function MessageRow({
               m.tools.map((tool, index) => (
                 <View
                   key={tool.id}
-                  style={{ backgroundColor: c.surface, gap: 8, padding: 12, borderRadius: 14 }}
+                  style={{
+                    backgroundColor: c.surface,
+                    gap: 8,
+                    padding: 12,
+                    borderRadius: 14,
+                    borderCurve: 'continuous',
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                  }}
                 >
                   <View style={[styles.wrap, { justifyContent: 'space-between' }]}>
-                    <Txt kind="label" selectable style={{ flexShrink: 1 }}>
+                    <Txt kind="mono" selectable style={{ flexShrink: 1, fontWeight: '600', color: c.text }}>
                       {index + 1}. {tool.name}
                     </Txt>
                     <RunStatus value={tool.status} />
                   </View>
-                  <Txt kind="mono" selectable style={{ color: c.muted }}>
-                    {tool.id}
-                  </Txt>
                   {!!tool.arguments && (
-                    <Txt kind="mono" selectable>
+                    <Txt kind="mono" selectable style={{ color: c.secondary }}>
                       {tool.arguments}
                     </Txt>
                   )}
                   {!!tool.output && (
                     <>
-                      <View style={[styles.row, { borderTopColor: c.border, borderTopWidth: 1 }]}>
+                      <View
+                        style={[
+                          styles.row,
+                          {
+                            borderTopColor: c.border,
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            paddingTop: 4,
+                          },
+                        ]}
+                      >
                         <Txt kind="meta" style={{ flex: 1 }}>
-                          {join(
-                            t('只读输出摘要，可能截断', 'Read-only excerpt, may be truncated'),
-                            stamp(m.createdAt, true),
-                          )}
+                          {join(t('输出摘要', 'Output excerpt'), stamp(m.createdAt, true))}
                         </Txt>
-                        <IconButton
-                          icon={Copy}
-                          color={c.muted}
-                          label={t('复制输出', 'Copy output')}
-                          onPress={() => copy(tool.output!)}
-                        />
+                        <CopyFeedbackButton text={tool.output!} label={t('复制输出', 'Copy output')} />
                       </View>
-                      <ScrollView nestedScrollEnabled style={{ maxHeight: 280 }}>
+                      <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
                         <Txt selectable kind="mono">
                           {tool.output}
                         </Txt>
@@ -260,10 +399,20 @@ const MessageRow = memo(function MessageRow({
               ))}
           </>
         )}
-        {!!m.content && (user ? <Txt selectable>{m.content}</Txt> : <Reply body={m.content} />)}
+        {!!m.content &&
+          (user ? (
+            <UserMessageBody
+              content={m.content}
+              onOpenFiles={
+                stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
+              }
+            />
+          ) : (
+            <Reply body={m.content} />
+          ))}
         {m.attachments?.map((f, i) => (
           <View key={i} style={styles.row}>
-            <Paperclip size={16} color={c.muted} />
+            <Paperclip size={15} strokeWidth={1.75} color={c.muted} />
             <Txt kind="meta" selectable style={{ flexShrink: 1 }}>
               {f.name}
             </Txt>
@@ -275,10 +424,7 @@ const MessageRow = memo(function MessageRow({
           </Txt>
         )}
         {stage >= 2 && !!m.diffId && (
-          <Button
-            variant="secondary"
-            icon={FileDiff}
-            label={t('查看本轮改动', 'View changes for this turn')}
+          <DeliverableDiffCard
             onPress={() => open({ name: 'tools', id, hostId, initial: 'diff', diffId: m.diffId })}
           />
         )}
@@ -289,22 +435,80 @@ const MessageRow = memo(function MessageRow({
         </View>
       )}
       {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
-        <View style={[styles.row, { gap: 0, paddingTop: 4 }]}>
-          {m.streaming ? <RunStatus value="Working" /> : <Txt kind="meta">{stamp(m.createdAt)}</Txt>}
+        <View style={[styles.row, { gap: 2, paddingTop: 3 }]}>
+          {m.streaming ? (
+            <RunStatus value="Working" since={m.createdAt} />
+          ) : (
+            <Txt kind="meta">{stamp(m.createdAt)}</Txt>
+          )}
           {!m.streaming && !!m.content && (
-            <IconButton
-              icon={Copy}
-              size={16}
-              color={c.muted}
-              label={t('复制回复', 'Copy response')}
-              onPress={() => copy(m.content)}
-            />
+            <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
           )}
         </View>
       )}
     </View>
   )
 })
+
+function UserMessageBody({
+  content,
+  onOpenFiles,
+}: {
+  content: string
+  onOpenFiles?: () => void
+}) {
+  const { c, feedback } = useKit()
+  const segments = useMemo(() => segmentUserMessageTokens(content), [content])
+  if (segments.length === 1 && segments[0]?.kind === 'text') {
+    return <Txt selectable>{content}</Txt>
+  }
+  return (
+    <Txt selectable>
+      {segments.map((seg, idx) => {
+        if (seg.kind === 'text') return seg.text
+        if (seg.kind === 'mention') {
+          const tappable = !!seg.filePath && !!onOpenFiles
+          return (
+            <Txt
+              key={idx}
+              kind="mono"
+              onPress={
+                tappable
+                  ? () => {
+                      feedback('select')
+                      onOpenFiles()
+                    }
+                  : undefined
+              }
+              style={{
+                fontSize: 13.5,
+                fontWeight: '600',
+                color: c.accent,
+                backgroundColor: c.soft,
+              }}
+            >
+              {` ${seg.display} `}
+            </Txt>
+          )
+        }
+        return (
+          <Txt
+            key={idx}
+            kind="mono"
+            style={{
+              fontSize: 13.5,
+              fontWeight: '600',
+              color: seg.kind === 'skill' ? c.accent : c.text,
+              backgroundColor: seg.kind === 'skill' ? c.soft : c.hover,
+            }}
+          >
+            {` ${seg.text} `}
+          </Txt>
+        )
+      })}
+    </Txt>
+  )
+}
 
 const Ticket = memo(function Ticket({
   hostKey,
@@ -319,9 +523,9 @@ const Ticket = memo(function Ticket({
 }) {
   const { c } = useKit()
   return (
-    <View style={{ marginHorizontal: 20, paddingTop: 20, gap: 4 }}>
+    <View style={{ marginHorizontal: 20, paddingTop: 18, gap: 4 }}>
       {!mirrored && !!d.text && (
-        <View style={[bubble, { backgroundColor: c.surface }]}>
+        <View style={[bubble, { backgroundColor: c.bubble }]}>
           <Txt selectable>{d.text}</Txt>
         </View>
       )}
@@ -332,23 +536,24 @@ const Ticket = memo(function Ticket({
     </View>
   )
 })
+
 function useTurnControls(
   h: Host,
   id: string,
   runId: string | undefined,
+  since: number | undefined,
   waiting: boolean,
+  hasDraftContent: boolean,
   details: () => void,
 ) {
   const { t, c, notice } = useKit()
   const { busy, run } = useAction()
-  const { width, fontScale } = useWindowDimensions()
-  const narrow = width / fontScale < 260
   const [stopped, mark] = useState<string>()
   const stopping = busy || stopped === runId
   const press = usePress(details)
-  const disabled = !h.canStop || !h.writable || h.status !== 'online' || stopping
-  const stop = usePress(() => {
-    if (!runId || disabled) return
+  const canStop = Boolean(runId && h.canStop && h.writable && h.status === 'online' && !stopping)
+  const triggerStop = useCallback(() => {
+    if (!runId || !canStop) return
     run(async () => {
       const warning = await mobile.stopRun(h.key, id, runId)
       mark(runId)
@@ -360,91 +565,87 @@ function useTurnControls(
           ),
         )
     })
-  })
+  }, [runId, canStop, run, h.key, id, notice, t])
+  const stopPress = usePress(triggerStop)
+
   if (!runId) return {}
-  function stopButton(compact: boolean, submitting = false) {
-    const label = stopping
-      ? t('停止中', 'Stopping')
-      : compact || narrow
-        ? t('停止', 'Stop')
-        : t('停止本轮', 'Stop turn')
+
+  function inlineStopButton(submitting = false) {
+    const disabled = !canStop || submitting
     return (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
-        accessibilityState={{ busy, disabled: disabled || submitting }}
-        disabled={disabled || submitting}
-        {...stop}
+        accessibilityState={{ busy, disabled }}
+        disabled={disabled}
+        {...stopPress}
         style={({ pressed }) => [
           styles.row,
           {
-            gap: 6,
-            minHeight: touch,
-            minWidth: touch,
-            maxWidth: compact ? '34%' : '55%',
-            justifyContent: compact && narrow ? 'center' : 'flex-end',
-            opacity: pressed ? 0.6 : 1,
+            gap: 5,
+            minHeight: touch - 8,
+            paddingHorizontal: 10,
+            borderRadius: 999,
+            backgroundColor: c.dangerSoft,
+            opacity: pressed ? 0.65 : 1,
           },
         ]}
       >
         {stopping ? (
-          <DelayedSpinner size="small" color={c.muted} />
+          <DelayedSpinner size="small" color={c.danger} />
         ) : (
-          <Square
-            size={compact && narrow ? 14 : 11}
-            strokeWidth={2.3}
-            color={disabled ? c.muted : c.text}
-            fill={disabled ? c.muted : c.text}
-          />
+          <Square size={10} strokeWidth={2.3} color={c.danger} fill={c.danger} />
         )}
-        {(!compact || !narrow) && (
-          <Txt kind="meta" style={{ flexShrink: 1, fontWeight: '500', color: disabled ? c.muted : c.text }}>
-            {label}
-          </Txt>
-        )}
+        <Txt kind="meta" style={{ fontWeight: '600', color: c.danger }}>
+          {stopping ? t('停止中', 'Stopping') : t('停止', 'Stop')}
+        </Txt>
       </Pressable>
     )
   }
+
   return {
     stopping,
-    stop: h.canStop && h.writable ? (submitting: boolean) => stopButton(true, submitting) : undefined,
+    canStop,
+    triggerStop,
+    stop: h.canStop && h.writable ? (submitting: boolean) => inlineStopButton(submitting) : undefined,
     bar: (
-      <View style={[styles.row, { paddingHorizontal: 20 }]}>
-        <View style={{ flex: 1 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={join(
-              waiting ? t('等待中', 'Waiting') : t('执行中', 'Working'),
-              t('查看本轮详情', 'View turn details'),
-            )}
-            {...press}
-            style={({ pressed }) => [
-              styles.row,
-              { minHeight: touch, gap: 4, alignSelf: 'flex-start', opacity: pressed ? 0.65 : 1 },
-            ]}
-          >
-            <RunStatus value={waiting ? 'Waiting' : 'Working'} />
-            <ChevronRight size={16} color={c.muted} />
-          </Pressable>
-          {h.status === 'online' && !h.canStop && (
-            <Txt kind="meta">{t('按轮次停止需更新电脑端', 'Update computer for safe stop')}</Txt>
+      <View style={[styles.row, { paddingHorizontal: 22, paddingTop: 4 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={join(
+            waiting ? t('等待中', 'Waiting') : t('工作中', 'Working'),
+            t('查看本轮详情', 'View turn details'),
           )}
-        </View>
-        {stopButton(false)}
+          {...press}
+          style={({ pressed }) => [
+            styles.row,
+            { flex: 1, minHeight: 32, gap: 4, opacity: pressed ? 0.65 : 1 },
+          ]}
+        >
+          <RunStatus value={waiting ? 'Waiting' : 'Working'} since={waiting ? undefined : since} />
+          <ChevronRight size={14} strokeWidth={1.75} color={c.muted} />
+          {h.status === 'online' && !h.canStop && (
+            <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {'· ' + t('更新电脑端可停止', 'Update Mac to stop')}
+            </Txt>
+          )}
+        </Pressable>
+        {hasDraftContent && h.canStop && h.writable && inlineStopButton(false)}
       </View>
     ),
   }
 }
+
 function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: Subagent }) {
-  const { open } = useFlow(),
-    { t } = useKit()
+  const { open } = useFlow()
+  const { t } = useKit()
   const { busy, run } = useAction()
   const task = x.currentTaskId
   function confirm() {
     if (!task) return
     Alert.alert(
       t('取消这次委派？', 'Cancel delegation?'),
-      join(h.label, x.name, task) +
+      join(h.label, x.name) +
         '\n' +
         t(
           '将取消这次委派和它的子任务。其他电脑上的协作仍可能继续。',
@@ -461,8 +662,10 @@ function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: 
     )
   }
   return (
-    <View>
+    <SurfaceCard style={{ marginHorizontal: 20, marginTop: 8 }}>
       <Row
+        inset={false}
+        hideBorder={!(stage >= 2 && h.writable && x.cancellable && !!task)}
         title={x.name}
         subtitle={join(x.waitingForInput && t('需要回答', 'Needs you'), x.activity, x.runtime, x.model)}
         onPress={
@@ -473,7 +676,7 @@ function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: 
         right={<RunStatus value={x.status} />}
       />
       {stage >= 2 && h.writable && x.cancellable && !!task && (
-        <View style={{ alignItems: 'flex-end', paddingHorizontal: 16 }}>
+        <View style={{ alignItems: 'flex-end', padding: 10 }}>
           <Button
             variant="danger"
             icon={Square}
@@ -483,13 +686,13 @@ function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: 
           />
         </View>
       )}
-    </View>
+    </SurfaceCard>
   )
 }
 
 function RequestNotice({ h, page, answered }: { h: Host; page: ChatPage; answered?: string }) {
-  const { t, c } = useKit(),
-    { replace } = useFlow()
+  const { t, c } = useKit()
+  const { replace } = useFlow()
   return (
     <View style={{ paddingHorizontal: 20, paddingVertical: 12, gap: 8 }}>
       <Txt style={{ color: c.muted }}>
@@ -518,14 +721,16 @@ function RequestNotice({ h, page, answered }: { h: Host; page: ChatPage; answere
 }
 
 export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) {
-  const { t, c, reduceMotion, notice } = useKit(),
-    flow = useFlow()
+  const { t, c, dark, feedback, reduceMotion, notice } = useKit()
+  const { hosts } = useDirectory()
+  const flow = useFlow()
   const { width, height, fontScale } = useWindowDimensions()
   const [viewport, resize] = useState(height)
   const [controlHeight, measureControls] = useState(0)
   const [answered, acknowledge] = useState<string>()
   const [folded, remember] = useState<string>()
   const [recording, setRecording] = useState(false)
+  const [composerPopover, setComposerPopover] = useState<ReactNode>(null)
   const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
   useFocusEffect(
     useCallback(() => {
@@ -538,14 +743,18 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       }
     }, []),
   )
-  const id = page.conversationId,
-    chat = h.chats[id],
-    thread = useMemo(() => h.threads.find((x) => x.id === id), [h.threads, id])
-  const botId = chat?.botId || thread?.botId,
-    bot = useMemo(() => (botId ? h.bots.find((b) => b.id === botId) : undefined), [h.bots, botId])
+  const id = page.conversationId
+  const chat = h.chats[id]
+  const thread = useMemo(() => h.threads.find((x) => x.id === id), [h.threads, id])
+  const botId = chat?.botId || thread?.botId
+  const bot = useMemo(() => (botId ? h.bots.find((b) => b.id === botId) : undefined), [h.bots, botId])
+  const tint = useMemo(
+    () => (bot ? botTint(resolveBotColor(bot, hosts), bot.avatar || bot.id, dark) : undefined),
+    [bot, hosts, dark],
+  )
   const anchor = page.messageId
-  const [error, fail] = useState(''),
-    [loading, load] = useState(true)
+  const [error, fail] = useState('')
+  const [loading, load] = useState(true)
   const [menu, show] = useState(false)
   const readSeq = useRef(0)
   const { busy, run } = useAction()
@@ -582,9 +791,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     t('回到最新', 'Jump to latest'),
     added > 0 ? t(added + ' 条新消息', added + ' new') : grew && t('有新内容', 'Updated'),
   )
+  const hasDraftContent = !!h.uploads[id]?.length || !!draftText(h, id).trim()
   const hasDraft = useCallback(() => !!h.uploads[id]?.length || !!draftText(h, id), [h, id])
-  // Decide once when a request arrives. A keyboard dismissal or draft write must
-  // never reopen a folded request or hide an answer the user is editing.
   const seen = useRef(keys)
   const [activeRequest, activate] = useState<string | undefined>(() =>
     requestVisible || (!hasDraft() && !keyboard) ? keys[0] : undefined,
@@ -604,18 +812,35 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )
       return
     }
+    feedback('select')
+    animateLayout(reduceMotion)
     Keyboard.dismiss()
     remember(key)
     activate((current) => (key === current ? undefined : key))
   }
   const { expanded: answering, selected, next } = requestSelection(keys, activeRequest, folded)
-  const turn = useTurnControls(h, id, chat?.runId, !!pending.length, () => show(true))
+  const activePending = useMemo(
+    () => relevant.find((_, i) => keys[i] === activeRequest),
+    [relevant, keys, activeRequest],
+  )
+  // T3 Prompt Contract: structured questions replace the composer when open;
+  // approvals stay stacked directly above the composer so steering remains live.
+  const answeringInput = answering && activePending?.kind === 'input'
+  const approvalActive = answering && !!activePending && activePending.kind !== 'input'
+
+  const turn = useTurnControls(
+    h,
+    id,
+    chat?.runId,
+    thread?.updatedAt || chat?.updatedAt,
+    !!pending.length,
+    hasDraftContent,
+    () => show(true),
+  )
   const visible = useMemo(
     () => conversationTickets(h, id),
     [h.key, h.deliveries, id, chat?.id, chat?.messages],
   )
-  // Keep actionable or unmatched receipts within reach. Only move a confirmed
-  // receipt onto its exact user message, never onto a reply that followed it.
   const accepted = useMemo(() => {
     const d = visible.find(({ delivery }) => delivery.state === 'accepted' && !delivery.error)?.delivery
     return d?.messageId && messages.find((m) => m.role === 'user')?.id === d.messageId ? d : undefined
@@ -660,20 +885,25 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const title = bot?.name || chat?.title || thread?.title || t('对话', 'Conversation')
   const owner = bot ? chat?.title : thread && source(h, thread)
   const agent = chat?.agent || thread?.agent
+  const stale = freshness(h, t)
   const narrowHeading = width < 360 || fontScale > 1.25
   const sub = narrowHeading
-    ? h.label
-    : join(owner !== title && owner, h.label, agent !== 'Kivio Agent' && agent)
+    ? join(h.label, stale)
+    : join(owner !== title && owner, h.label, stale || (agent !== 'Kivio Agent' && agent))
   const tools = (initial: 'files' | 'diff' | 'terminal' | 'output' | 'preview') => {
     show(false)
     flow.open({ name: 'tools', hostId: h.key, id, initial })
   }
+  const jumpPill = usePresence(Boolean(mark && !keyboard), reduceMotion)
+  const jumpFab = usePresence(Boolean(mark && keyboard && !answeringInput), reduceMotion)
+
   const item = useCallback(
     ({ item: m, index }: { item: Message; index: number }) => (
       <MessageRow
         m={m}
         gap={messageGap(m.role, messages[index + 1]?.role)}
         id={id}
+        bot={bot}
         isBot={!!botId}
         hostId={h.key}
         highlight={highlight && anchor === m.id}
@@ -681,7 +911,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         showProgress={!!m.streaming && !chat?.runId}
       />
     ),
-    [id, h.key, anchor, highlight, botId, accepted, chat?.runId, messages],
+    [id, h.key, anchor, highlight, bot, botId, accepted, chat?.runId, messages],
   )
   return (
     <>
@@ -689,15 +919,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         title={title}
         subtitle={sub}
         subtitleEllipsizeMode={narrowHeading ? 'middle' : 'tail'}
-        left={
-          !!bot &&
-          width >= 370 &&
-          fontScale <= 1.2 && (
-            <View style={{ marginRight: 8 }}>
-              <BotFace bot={bot} />
-            </View>
-          )
-        }
         onBack={flow.back}
         onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : () => show(true)}
         right={
@@ -707,30 +928,45 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           </>
         }
       />
-      {!!freshness(h, t) && (
-        <Txt kind="meta" style={{ paddingHorizontal: 16 }}>
-          {freshness(h, t)}
-        </Txt>
+      {!!error && (
+        <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+          <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
+        </View>
       )}
-      {!!error && <Button label={error + ' ' + t('重试', 'Retry')} variant="secondary" onPress={read} />}
       {missed && (
-        <Button
-          label={
-            anchor
-              ? t('重新定位原消息', 'Locate original message')
-              : t('恢复上次阅读位置', 'Restore reading position')
-          }
-          variant="plain"
-          onPress={timeline.retry}
-        />
+        <View style={{ paddingHorizontal: 20, paddingBottom: 4 }}>
+          <Button
+            label={
+              anchor
+                ? t('重新定位原消息', 'Locate original message')
+                : t('恢复上次阅读位置', 'Restore reading position')
+            }
+            variant="plain"
+            onPress={timeline.retry}
+          />
+        </View>
       )}
       <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
         <View style={{ flex: 1 }}>
+          {tint && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 64,
+                zIndex: 1,
+                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, transparent 100%)`,
+              }}
+            />
+          )}
           <FlatList
             ref={ref}
             inverted
             style={{ flex: 1 }}
-            contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end', paddingVertical: 8 }}
+            contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end', paddingVertical: 10 }}
             data={messages}
             keyExtractor={(m) => m.id}
             renderItem={item}
@@ -765,15 +1001,21 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             scrollEventThrottle={64}
             ListFooterComponent={
               <>
-                {chat?.warning && <Txt style={{ color: c.danger, padding: 16 }}>{chat.warning}</Txt>}
+                {chat?.warning && (
+                  <Txt style={{ color: c.danger, paddingHorizontal: 20, paddingVertical: 12 }}>
+                    {chat.warning}
+                  </Txt>
+                )}
                 {chat?.hasMore && (
-                  <Button
-                    label={t('查看更早的消息', 'Load older messages')}
-                    variant="plain"
-                    busy={busy}
-                    disabled={h.status !== 'online'}
-                    onPress={() => run(() => mobile.older(h.key, id))}
-                  />
+                  <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+                    <Button
+                      label={t('查看更早的消息', 'Load older messages')}
+                      variant="plain"
+                      busy={busy}
+                      disabled={h.status !== 'online'}
+                      onPress={() => run(() => mobile.older(h.key, id))}
+                    />
+                  </View>
                 )}
               </>
             }
@@ -803,7 +1045,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                   <RequestNotice h={h} page={page} answered={answered} />
                 )}
                 {!!anchor && !requestVisible && !loading && !exists && (
-                  <Txt kind="meta" style={{ padding: 16 }}>
+                  <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
                     {t(
                       '原消息已删除或不在当前窗口。',
                       'The original message was removed or is outside this window.',
@@ -813,30 +1055,79 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               </>
             }
           />
-          {mark && keyboard && !answering && (
-            <View style={{ position: 'absolute', bottom: 4, end: 8 }}>
+          {jumpFab.mounted && (
+            <Animated.View
+              style={{
+                position: 'absolute',
+                bottom: 6,
+                end: 12,
+                opacity: jumpFab.progress,
+                transform: [
+                  {
+                    translateY: jumpFab.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [12, 0],
+                    }),
+                  },
+                ],
+              }}
+            >
               <IconButton
                 icon={ArrowDown}
                 fill={c.surface}
                 label={jumpLabel}
-                onPress={() => timeline.jumpLatest(!reduceMotion)}
+                onPress={() => {
+                  feedback('select')
+                  timeline.jumpLatest(!reduceMotion)
+                }}
               />
-            </View>
+            </Animated.View>
           )}
-          {mark && !keyboard && (
-            <View style={{ position: 'absolute', bottom: 8, alignSelf: 'center', maxWidth: '90%' }}>
+          {jumpPill.mounted && (
+            <Animated.View
+              style={{
+                position: 'absolute',
+                bottom: 10,
+                alignSelf: 'center',
+                maxWidth: '90%',
+                opacity: jumpPill.progress,
+                transform: [
+                  {
+                    translateY: jumpPill.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [14, 0],
+                    }),
+                  },
+                ],
+              }}
+            >
               <Button
                 icon={ArrowDown}
                 variant="secondary"
                 label={jumpLabel}
-                onPress={() => timeline.jumpLatest(!reduceMotion)}
+                onPress={() => {
+                  feedback('select')
+                  timeline.jumpLatest(!reduceMotion)
+                }}
               />
+            </Animated.View>
+          )}
+          {composerPopover && (
+            <View
+              pointerEvents="box-none"
+              style={{
+                position: 'absolute',
+                left: 16,
+                right: 16,
+                bottom: 6,
+                zIndex: 20,
+              }}
+            >
+              {composerPopover}
             </View>
           )}
         </View>
         <View onLayout={(event) => measureControls(event.nativeEvent.layout.height)}>
-          {/* Forms stay mounted by request, outside the virtualized/inverted history.
-              Changing the visible form does not discard another pending answer. */}
           {relevant.map((p, i) => (
             <Question
               key={forms[i]}
@@ -857,39 +1148,48 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           ))}
           {!relevant.length && turn.bar}
         </View>
-        <View style={answering ? { display: 'none' } : undefined}>
-          <Composer
-            host={h}
-            id={id}
-            viewport={answering ? viewport : Math.max(0, viewport - controlHeight)}
-            recording={recording}
-            onRecordingChange={setRecording}
-          />
+        <View style={answeringInput ? { display: 'none' } : undefined}>
+          <ComposerPopoverContext.Provider value={setComposerPopover}>
+            <Composer
+              host={h}
+              id={id}
+              viewport={answeringInput ? viewport : Math.max(0, viewport - controlHeight)}
+              recording={recording}
+              onRecordingChange={setRecording}
+              onStop={turn.triggerStop}
+              canStop={turn.canStop}
+              stopping={!!turn.stopping}
+              approvalActive={approvalActive}
+              onOpenInfo={() => show(true)}
+            />
+          </ComposerPopoverContext.Provider>
         </View>
       </View>
       {menu && (
         <Sheet title={title} close={() => show(false)}>
           <View style={styles.pad}>
-            <View style={{ gap: 4 }}>
-              <Txt kind="meta">{t('对话来源', 'Conversation source')}</Txt>
-              <Txt selectable>{join(owner !== title && owner, h.label, agent, chat?.model)}</Txt>
-            </View>
-            {!!chat?.runId && (
-              <View style={{ gap: 4 }}>
-                <Txt kind="meta">{t('当前轮次', 'Current turn')}</Txt>
-                <Txt kind="mono" selectable>
-                  {chat.runId}
+            <SurfaceCard style={{ padding: 14, gap: 10 }}>
+              <View style={{ gap: 2 }}>
+                <Txt kind="meta">{t('对话来源', 'Conversation source')}</Txt>
+                <Txt kind="label" selectable>
+                  {join(owner !== title && owner, h.label, agent, chat?.model)}
                 </Txt>
               </View>
-            )}
-            {!!chat?.cwd && (
-              <View style={{ gap: 4 }}>
-                <Txt kind="meta">{t('工作目录', 'Working directory')}</Txt>
-                <Txt kind="mono" selectable>
-                  {chat.cwd}
-                </Txt>
-              </View>
-            )}
+              {!!chat?.runId && (
+                <View style={[styles.row, { justifyContent: 'space-between', paddingTop: 4 }]}>
+                  <Txt kind="meta">{t('当前状态', 'Current status')}</Txt>
+                  <RunStatus value="Working" since={thread?.updatedAt || chat?.updatedAt} />
+                </View>
+              )}
+              {!!chat?.cwd && (
+                <View style={{ gap: 2, paddingTop: 2 }}>
+                  <Txt kind="meta">{t('工作目录', 'Working directory')}</Txt>
+                  <Txt kind="mono" selectable style={{ color: c.secondary }}>
+                    {chat.cwd}
+                  </Txt>
+                </View>
+              )}
+            </SurfaceCard>
           </View>
           {botId && (
             <Row
@@ -903,6 +1203,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           )}
           {stage >= 2 && (
             <>
+              <Section title={t('开发与文件', 'Workspace tools')} />
               <Row icon={Files} title={t('项目文件', 'Project files')} onPress={() => tools('files')} />
               <Row icon={FolderGit2} title={t('当前改动', 'Current changes')} onPress={() => tools('diff')} />
               <Row
@@ -913,6 +1214,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               {stage >= 3 && <WorkspaceTools host={h} id={id} open={tools} />}
             </>
           )}
+          <Section title={t('会话操作', 'Actions')} />
           <Row
             icon={RefreshCw}
             title={t('刷新对话', 'Refresh conversation')}
@@ -927,8 +1229,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   )
 }
 
-// Resolve the exact workspace when the sheet opens. The destination verifies
-// access again before attaching a terminal or requesting a preview.
 function WorkspaceTools({
   host,
   id,
@@ -950,7 +1250,7 @@ function WorkspaceTools({
   const preview = canUseDock('preview', state.data?.cap ?? {}, stage, permitted)
   if (!terminal && !preview)
     return (
-      <Txt kind="meta" style={{ padding: 16 }}>
+      <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
         {host.status === 'online'
           ? t('电脑未授权交互终端或开发预览。', 'This computer has not granted terminal or preview access.')
           : t('重新连接后可检查更多开发工具。', 'Reconnect to check for more development tools.')}

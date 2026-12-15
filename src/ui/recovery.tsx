@@ -1,9 +1,25 @@
 import { routesOf } from '../core/devices'
-import { useMemo, useState, useSyncExternalStore } from 'react'
-import { Alert, FlatList, StyleSheet, View } from 'react-native'
-import { CheckCheck, CircleAlert, Clock3, Info } from 'lucide-react-native'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Alert, Animated, Easing, FlatList, I18nManager, StyleSheet, View } from 'react-native'
+import { CheckCheck, ChevronRight, CircleAlert, Clock3, Info } from 'lucide-react-native'
+import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Delivery, type Host } from '../core'
-import { Button, Empty, Header, IconButton, Sheet, Txt, styles, useKit, type Translate } from './kit'
+import {
+  Button,
+  Empty,
+  Header,
+  IconButton,
+  Sheet,
+  SurfaceCard,
+  Txt,
+  styles,
+  touch,
+  useKit,
+  usePresence,
+  usePress,
+  useScalePress,
+  type Translate,
+} from './kit'
 import { join, stamp, useAction, useFlow, useStateView } from './flow'
 
 const openCount = () =>
@@ -11,20 +27,97 @@ const openCount = () =>
     (sum, h) => sum + h.deliveries.filter((d) => d.state !== 'accepted').length,
     0,
   )
+
 export function Outstanding() {
   const count = useSyncExternalStore(mobile.subscribe, openCount)
-  const { t } = useKit(),
-    { open } = useFlow()
-  if (!count) return null
+  const { c, t, feedback, reduceMotion } = useKit()
+  const { open } = useFlow()
+  const lastCount = useRef(count || 1)
+  if (count > 0) lastCount.current = count
+  const { mounted, progress } = usePresence(count > 0, reduceMotion)
+  const press = usePress(() => {
+    feedback('select')
+    open({ name: 'receipts' })
+  })
+  const springPress = useScalePress(reduceMotion, 0.975)
+  if (!mounted) return null
+  const shown = count > 0 ? count : lastCount.current
+  const label = t(shown + ' 条待发或需核对的记录', shown + ' pending or unresolved commands')
+  const forward = I18nManager.isRTL ? { transform: [{ scaleX: -1 }] } : undefined
   return (
-    <Button
-      icon={Clock3}
-      variant="plain"
-      label={t(count + ' 条待发或需核对的记录', count + ' pending or unresolved commands')}
-      onPress={() => open({ name: 'receipts' })}
-    />
+    <Animated.View
+      style={{
+        paddingHorizontal: 20,
+        paddingTop: 6,
+        paddingBottom: 4,
+        opacity: progress,
+        transform: [
+          {
+            translateY: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [-8, 0],
+            }),
+          },
+          {
+            scale: Animated.multiply(
+              progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.97, 1],
+              }),
+              springPress.scale,
+            ),
+          },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            minHeight: touch - 2,
+            paddingVertical: 8,
+            paddingStart: 10,
+            paddingEnd: 14,
+            gap: 10,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.card,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            boxShadow: `0 4px 14px -8px ${c.shadowStrong}, 0 1px 2px ${c.shadow}`,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 26,
+              height: 26,
+              borderRadius: 13,
+              backgroundColor: c.warningSoft,
+            },
+          ]}
+        >
+          <Clock3 size={14} strokeWidth={2} color={c.warning} />
+        </View>
+        <Txt kind="label" numberOfLines={1} style={{ flex: 1, fontSize: 13.5 }}>
+          {label}
+        </Txt>
+        <ChevronRight size={15} strokeWidth={1.8} color={c.muted} style={forward} />
+      </Pressable>
+    </Animated.View>
   )
 }
+
 export function deliveryLabel(d: Delivery, t: Translate) {
   return {
     queued: t('等待连接', 'Waiting for connection'),
@@ -42,21 +135,128 @@ export function deliveryLabel(d: Delivery, t: Translate) {
     rejected: t('电脑已拒绝', 'Rejected by computer'),
   }[d.state]
 }
+
+const animatedReceipts = new Set<string>()
+function markAnimatedReceipt(key: string) {
+  if (animatedReceipts.has(key)) return false
+  if (animatedReceipts.size >= 96) {
+    const oldest = animatedReceipts.values().next().value
+    if (oldest !== undefined) animatedReceipts.delete(oldest)
+  }
+  animatedReceipts.add(key)
+  return true
+}
+
 export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const failed = d.state === 'rejected' || !!d.error
+  const inFlight = d.state === 'sending' || d.state === 'queued'
   const Icon = failed ? CircleAlert : d.state === 'accepted' ? CheckCheck : Clock3
   const color = failed ? c.danger : c.muted
+
+  const prevState = useRef(d.state)
+  const iconPop = useRef(new Animated.Value(1)).current
+  const labelEnter = useRef(new Animated.Value(1)).current
+  const flightPulse = useRef(new Animated.Value(1)).current
+
+  useEffect(() => {
+    const changedInPlace = prevState.current !== d.state
+    prevState.current = d.state
+    const freshTerminal =
+      !full &&
+      (d.state === 'accepted' || d.state === 'rejected') &&
+      Date.now() - d.createdAt < 6_000
+    const shouldPop =
+      !reduceMotion &&
+      (changedInPlace || freshTerminal) &&
+      markAnimatedReceipt(`${d.id}:${d.state}`)
+    if (shouldPop) {
+      iconPop.setValue(0.54)
+      labelEnter.setValue(0)
+      Animated.parallel([
+        Animated.spring(iconPop, {
+          toValue: 1,
+          damping: 12,
+          stiffness: 360,
+          mass: 0.58,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.spring(labelEnter, {
+          toValue: 1,
+          damping: 22,
+          stiffness: 310,
+          mass: 0.72,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]).start()
+    }
+  }, [d.id, d.state, d.createdAt, full, reduceMotion, iconPop, labelEnter])
+
+  useEffect(() => {
+    if (!inFlight || reduceMotion) {
+      flightPulse.setValue(1)
+      return
+    }
+    flightPulse.setValue(1)
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(flightPulse, {
+          toValue: 0.48,
+          duration: 750,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(flightPulse, {
+          toValue: 1,
+          duration: 750,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [inFlight, reduceMotion, flightPulse])
+
   return (
-    <View style={[styles.row, { justifyContent: full ? 'flex-start' : 'flex-end', gap: 4 }]}>
-      <Icon size={16} color={!failed && d.state === 'accepted' ? c.success : color} />
-      <Txt
-        kind="meta"
-        accessibilityLiveRegion={full ? 'none' : 'polite'}
-        style={{ color, textAlign: full ? 'left' : 'right', flexShrink: 1 }}
+    <View style={[styles.row, { justifyContent: full ? 'flex-start' : 'flex-end', gap: 5 }]}>
+      <Animated.View
+        style={{
+          opacity: flightPulse,
+          transform: [{ scale: iconPop }],
+        }}
       >
-        {join(deliveryLabel(d, t), stamp(d.createdAt, full))}
-      </Txt>
+        <Icon size={15} strokeWidth={1.85} color={!failed && d.state === 'accepted' ? c.success : color} />
+      </Animated.View>
+      <Animated.View
+        style={{
+          flexShrink: 1,
+          opacity: labelEnter.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0.45, 1],
+          }),
+          transform: [
+            {
+              translateX: labelEnter.interpolate({
+                inputRange: [0, 1],
+                outputRange: [full ? -4 : 4, 0],
+              }),
+            },
+          ],
+        }}
+      >
+        <Txt
+          kind="meta"
+          accessibilityLiveRegion={full ? 'none' : 'polite'}
+          style={{ color, textAlign: full ? 'left' : 'right', flexShrink: 1 }}
+        >
+          {join(deliveryLabel(d, t), stamp(d.createdAt, full))}
+        </Txt>
+      </Animated.View>
     </View>
   )
 }
@@ -134,29 +334,49 @@ export function ReceiptActions({
 const commands: Record<string, [string, string]> = {
   chat_cancel_delegated_task: ['停止子任务', 'Stop subtask'],
   bot_group_post: ['发送群组消息', 'Send group message'],
-  bots_transfer_host: ['跨设备协作', 'Cross-device collaboration'],
+  bots_transfer_host: ['跨设备协作委派', 'Cross-device delegation'],
+  bots_decide_item: ['提交事项决策', 'Submit item decision'],
+  bots_add_item_comment: ['发送事项说明', 'Add item comment'],
+  bots_save_memory: ['保存 Bot 记忆', 'Save Bot memory'],
+  bots_set_channel_enabled: ['切换消息渠道', 'Toggle connector'],
+  bots_reconnect_channel: ['重连消息渠道', 'Reconnect connector'],
   chat_send_message: ['发送消息', 'Send message'],
   chat_create_conversation: ['新建对话', 'Start conversation'],
-  chat_set_agent_runtime: ['设置 Agent', 'Set agent runtime'],
+  chat_set_agent_runtime: ['配置执行代理', 'Set agent runtime'],
   bots_create_topic_chat: ['新建 Bot 话题', 'Start Bot topic'],
   bots_open_home_chat: ['打开 Bot 主对话', 'Open main Bot conversation'],
   scheduled_task_run_now: ['运行定时任务', 'Run schedule'],
   scheduled_task_set_enabled: ['更改定时任务状态', 'Change schedule status'],
+  scheduled_task_set_daily_time: ['修改定时任务时间', 'Update schedule time'],
   scheduled_task_cancel_run: ['停止定时任务运行', 'Stop scheduled run'],
   automation_set_enabled: ['更改自动化状态', 'Change automation status'],
   automation_run: ['运行自动化', 'Run automation'],
   automation_cancel_run: ['停止自动化运行', 'Stop automation run'],
-  chat_stop_run: ['停止本轮', 'Stop turn'],
-  chat_consent_run: ['本轮授权决定', 'Turn consent decision'],
-  chat_confirm_tool_call: ['工具调用决定', 'Tool approval decision'],
-  chat_submit_user_choice: ['提交选择', 'Submit choices'],
-  dock_terminal_create: ['新建终端', 'Open terminal'],
-  dock_terminal_close: ['关闭终端', 'Close terminal'],
+  chat_stop_run: ['停止本轮运行', 'Stop turn'],
+  chat_consent_run: ['提交本轮授权', 'Turn consent decision'],
+  chat_confirm_tool_call: ['提交工具调用审批', 'Tool approval decision'],
+  chat_submit_user_choice: ['提交问题回答', 'Submit answer'],
+  dock_terminal_create: ['打开交互终端', 'Open terminal'],
+  dock_terminal_close: ['关闭交互终端', 'Close terminal'],
+  dock_terminal_write: ['发送终端输入', 'Terminal input'],
+  dock_terminal_resize: ['同步终端尺寸', 'Resize terminal'],
+  dock_project_preview: ['获取本地预览', 'Capture preview'],
 }
+
+function formatCommand(raw: string, t: Translate) {
+  const known = commands[raw]
+  if (known) return t(...known)
+  if (raw.startsWith('chat_')) return t('对话操作', 'Chat action')
+  if (raw.startsWith('bots_') || raw.startsWith('bot_')) return t('Bot 操作', 'Bot action')
+  if (raw.startsWith('scheduled_task_') || raw.startsWith('automation_')) return t('任务操作', 'Task action')
+  if (raw.startsWith('dock_')) return t('开发工具操作', 'Workspace tool action')
+  return t('远程操作', 'Remote command')
+}
+
 export function Receipts() {
-  const hosts = routesOf(useStateView()),
-    { t } = useKit(),
-    { back } = useFlow()
+  const hosts = routesOf(useStateView())
+  const { t } = useKit()
+  const { back } = useFlow()
   const data = useMemo(
     () =>
       hosts.flatMap((h) => h.deliveries.map((d) => ({ h, d }))).sort((a, b) => b.d.createdAt - a.d.createdAt),
@@ -167,13 +387,14 @@ export function Receipts() {
       <Header title={t('交付记录', 'Delivery history')} onBack={back} />
       <FlatList
         data={data}
+        contentContainerStyle={{ paddingBottom: 28, flexGrow: 1 }}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         keyExtractor={({ h, d }) => JSON.stringify([h.key, d.id])}
         ListHeaderComponent={
           data.length > 0 ? (
-            <Txt kind="meta" style={{ padding: 16 }}>
+            <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
               {t(
-                '电脑接收命令后仍需执行。无法确定时只查询原回执，不会再次执行。',
+                '电脑接收命令后仍需执行。无法确定时只查询原回执，不会重复执行。',
                 'Acceptance is separate from execution. Checking a receipt never resubmits a command.',
               )}
             </Txt>
@@ -185,10 +406,11 @@ export function Receipts() {
     </>
   )
 }
+
 function RecordRow({ h, d }: { h: Host; d: Delivery }) {
   const [details, show] = useState(false)
-  const { c, t } = useKit(),
-    { open } = useFlow()
+  const { c, t } = useKit()
+  const { open } = useFlow()
   const task = h.tasks.find(
     (x) =>
       x.id === d.conversationId &&
@@ -204,43 +426,61 @@ function RecordRow({ h, d }: { h: Host; d: Delivery }) {
     (d.state === 'accepted' &&
       ['chat_create_conversation', 'bots_open_home_chat', 'bots_create_topic_chat'].includes(d.command))
   const title = chat ? h.threads.find((x) => x.id === d.conversationId)?.title : task?.name
-  const command = commands[d.command]
-  const operation = command ? t(...command) : d.command
+  const operation = formatCommand(d.command, t)
   return (
-    <View
-      style={[styles.pad, { gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border }]}
-    >
-      <View style={[styles.row, { marginRight: -8 }]}>
-        <View style={{ flex: 1, gap: 4 }}>
-          <Txt kind="label">{title || operation}</Txt>
-          <Txt kind="meta">{join(h.label, h.kind === 'link' ? 'Link' : 'HTTPS', title && operation)}</Txt>
+    <SurfaceCard style={{ marginHorizontal: 20, marginTop: 10, padding: 14, gap: 10 }}>
+      <View style={[styles.row, { alignItems: 'flex-start' }]}>
+        <View style={{ flex: 1, gap: 3 }}>
+          <Txt kind="label" style={{ fontSize: 15, fontWeight: '600' }}>
+            {title || operation}
+          </Txt>
+          <Txt kind="meta">{join(h.label, h.kind === 'link' ? 'Kivio Link' : 'HTTPS', title && operation)}</Txt>
         </View>
         <IconButton
           icon={Info}
+          size={17}
           label={join(t('回执详情', 'Receipt details'), h.label, title || operation)}
           onPress={() => show(true)}
           color={c.muted}
         />
       </View>
-      {!!d.text && <Txt selectable>{d.text}</Txt>}
+      {!!d.text && (
+        <View
+          style={{
+            backgroundColor: c.surface,
+            borderRadius: 10,
+            padding: 10,
+          }}
+        >
+          <Txt selectable numberOfLines={4}>
+            {d.text}
+          </Txt>
+        </View>
+      )}
       <Receipt d={d} full />
       {details && (
         <Sheet title={t('回执详情', 'Receipt details')} close={() => show(false)}>
           <View style={styles.pad}>
-            <Txt kind="label">{join(h.label, operation)}</Txt>
-            <Receipt d={d} full />
-            <View style={{ gap: 4 }}>
-              <Txt kind="meta">{t('命令', 'Command')}</Txt>
-              <Txt kind="mono" selectable>
-                {d.command}
-              </Txt>
-            </View>
-            <View style={{ gap: 4 }}>
-              <Txt kind="meta">{t('命令编号', 'Command ID')}</Txt>
-              <Txt kind="mono" selectable>
-                {d.id}
-              </Txt>
-            </View>
+            <SurfaceCard style={{ padding: 14, gap: 10 }}>
+              <Txt kind="title">{join(h.label, operation)}</Txt>
+              <Receipt d={d} full />
+              <View style={{ gap: 2, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border }}>
+                <Txt kind="meta">{t('操作类型', 'Action type')}</Txt>
+                <Txt selectable>{operation}</Txt>
+              </View>
+              <View style={{ gap: 2 }}>
+                <Txt kind="meta">{t('协议指令', 'Protocol RPC')}</Txt>
+                <Txt kind="mono" selectable style={{ color: c.secondary }}>
+                  {d.command}
+                </Txt>
+              </View>
+              <View style={{ gap: 2 }}>
+                <Txt kind="meta">{t('回执编号', 'Receipt ID')}</Txt>
+                <Txt kind="mono" selectable style={{ color: c.muted }}>
+                  {d.id}
+                </Txt>
+              </View>
+            </SurfaceCard>
           </View>
         </Sheet>
       )}
@@ -248,7 +488,7 @@ function RecordRow({ h, d }: { h: Host; d: Delivery }) {
         {chat && (
           <Button
             variant="secondary"
-            label={t('查原对话', 'Open conversation')}
+            label={t('打开原对话', 'Open chat')}
             onPress={() =>
               open({
                 name: 'chat',
@@ -262,12 +502,12 @@ function RecordRow({ h, d }: { h: Host; d: Delivery }) {
         {task && (
           <Button
             variant="secondary"
-            label={t('查任务', 'View task')}
+            label={t('查看任务', 'View task')}
             onPress={() => open({ name: 'task', hostId: h.key, id: task.id, kind: task.kind })}
           />
         )}
         <ReceiptActions hostKey={h.key} writable={h.writable} d={d} />
       </View>
-    </View>
+    </SurfaceCard>
   )
 }

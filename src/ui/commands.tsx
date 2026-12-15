@@ -1,12 +1,12 @@
 import { createContext, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { Platform, View, useWindowDimensions } from 'react-native'
-import { ArrowUpRight, Command, MessageSquare, Search } from 'lucide-react-native'
+import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { ArrowUpRight, Command, Laptop, MessageSquare, Search } from 'lucide-react-native'
 import { navigationGlyphs } from './glyphs'
 import { mobile } from '../core'
 import { stage } from '../stage'
 import { type Destination, findCommands } from './commandSearch'
 import { useDirectory, type Page } from './flow'
-import { Button, Empty, IconButton, Row, SearchBar, Sheet, Txt, useKit } from './kit'
+import { Button, Empty, IconButton, Row, SearchBar, Section, Sheet, Txt, styles, useKit } from './kit'
 
 export const CommandContext = createContext<(button?: React.ElementRef<typeof View> | null) => void>(
   () => {},
@@ -26,10 +26,11 @@ export function Commands({
   close: () => void
   navigate: (destination: Destination) => void
 }) {
-  const { t, feedback } = useKit()
+  const { c, t, feedback } = useKit()
   const { hosts } = useDirectory()
   const { width, height, fontScale } = useWindowDimensions()
   const compact = width / fontScale < 300 || height / fontScale < 470
+  const showShortcut = width >= 600 && !compact
   const [input, change] = useState('')
   const query = useDeferredValue(input)
   const choices = useMemo(
@@ -45,18 +46,22 @@ export function Commands({
     close()
     navigate(to)
   }
+  const hasQuery = !!query.trim()
+  const actions = useMemo(
+    () => (hasQuery ? [] : choices.filter((x) => !x.detail)),
+    [choices, hasQuery],
+  )
+  const list = hasQuery ? choices : actions
   return (
     <Sheet
-      title={
-        t('快速前往', 'Quick switcher') + (compact ? '' : Platform.OS === 'ios' ? '   ⌘K' : '   Ctrl+K')
-      }
+      title={t('快速前往', 'Quick switcher')}
       restoreFocus={restore}
       close={() => {
         restore.current = true
         close()
       }}
       toolbar={
-        <View style={{ paddingTop: 12 }}>
+        <View style={{ paddingTop: 10 }}>
           <SearchBar
             autoFocus
             value={input}
@@ -69,13 +74,38 @@ export function Commands({
             }}
             placeholder={t('搜功能、对话、Bot 或任务', 'Find actions, chats, bots or tasks')}
           />
+          {showShortcut && (
+            <View
+              style={[
+                styles.row,
+                { paddingHorizontal: 20, paddingBottom: 6, justifyContent: 'space-between' },
+              ]}
+            >
+              <Txt kind="meta">
+                {t('长按底部导航也能打开', 'Long press a navigation tab to open')}
+              </Txt>
+              <View
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 6,
+                  backgroundColor: c.surface,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                }}
+              >
+                <Txt kind="mono" style={{ fontSize: 11.5, lineHeight: 15, color: c.muted }}>
+                  {Platform.OS === 'ios' ? '⌘K' : 'Ctrl+K'}
+                </Txt>
+              </View>
+            </View>
+          )}
         </View>
       }
     >
-      {!query && !compact && (
-        <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
-          {t('长按导航标签也能打开', 'Long press a navigation tab to open this list')}
-        </Txt>
+      {!hasQuery && list.length > 0 && <Section title={t('快捷操作', 'Quick actions')} />}
+      {hasQuery && list.length > 0 && (
+        <Section title={t('匹配结果', 'Matches')} count={list.length} />
       )}
       {!choices.length && (
         <Empty
@@ -90,7 +120,7 @@ export function Commands({
           />
         </Empty>
       )}
-      {choices.map(({ destination, title, detail }) => {
+      {list.map(({ destination, title, detail }) => {
         const name = typeof destination === 'string' ? destination : destination.name
         return (
           <Row
@@ -106,7 +136,11 @@ export function Commands({
                     ? navigationGlyphs.Bots
                     : name === 'task'
                       ? navigationGlyphs.Tasks
-                      : ArrowUpRight
+                      : name === 'device'
+                        ? Laptop
+                        : name === 'settings'
+                          ? navigationGlyphs.Settings
+                          : ArrowUpRight
             }
             disabled={query !== input}
             chevron={false}

@@ -1,11 +1,10 @@
 import { forwardRef, type ReactNode } from 'react'
 import type { LucideProps } from 'lucide-react-native'
 import Svg, { Circle, Path, Rect } from 'react-native-svg'
-import { momo } from '../generated/momo'
 import type { TabName } from './flow'
 
-// Match the existing icon API so routes, empty states and command results
-// use the same artwork. A selected tab supplies the ink for the cutouts.
+// Unified 24x24 geometric icon family (1.75px stroke) so navigation chrome,
+// metadata badges and empty states share identical optical weight and fill balance.
 type Ink = NonNullable<LucideProps['color']>
 type GlyphProps = LucideProps & { cutout?: Ink }
 
@@ -15,7 +14,7 @@ function glyph(
   { origin, grid } = { origin: 0, grid: 24 },
 ) {
   const Icon = forwardRef<Svg, GlyphProps>(function Glyph(
-    { size = 24, color = 'currentColor', strokeWidth = 1.8, cutout, ...props },
+    { size = 24, color = 'currentColor', strokeWidth = 1.75, cutout, ...props },
     ref,
   ) {
     return (
@@ -40,31 +39,31 @@ function glyph(
   return Icon
 }
 
-// A softly rounded roof and a doorway that stays open in the filled state.
+// Primary "对话 / Triage" speech bubble — clean rounded geometry at every scale.
 const HomeGlyph = glyph('HomeGlyph', (ink, cutout) => (
   <>
-    <Path d="M3.15 11.12c0-1.55.36-2.28 1.57-3.27l5.15-4.16C10.65 3.06 11.27 2.75 12 2.75s1.35.31 2.13.94l5.15 4.16c1.21.99 1.57 1.72 1.57 3.27v6.19c0 2.74-1.2 3.94-3.94 3.94H7.09c-2.74 0-3.94-1.2-3.94-3.94Z" />
-    <Path d="M9 20.85v-5.1a3 3 0 0 1 6 0v5.1" stroke={cutout ?? ink} fill="none" />
+    <Path d="M20.25 14.25a2.75 2.75 0 0 1-2.75 2.75H8.1l-4.35 3.5V6.5A2.75 2.75 0 0 1 6.5 3.75h11a2.75 2.75 0 0 1 2.75 2.75z" />
+    {cutout && (
+      <Path
+        d="M8.5 9.5h7M8.5 13h4.5"
+        stroke={cutout}
+        fill="none"
+        strokeWidth={1.85}
+      />
+    )}
   </>
 ))
 
-// The same silhouette and eyes as the default desktop Momo avatar. Scale
-// the outline back to the 24-unit tab grid, including at small metadata sizes.
-const mascot = momo.seahorse
-export const BotGlyph = glyph(
-  'BotGlyph',
-  (ink, cutout) => (
-    <>
-      <Path d={mascot.bodyD} />
-      {mascot.eyes.map((d) => (
-        <Path key={d} d={d} stroke="none" fill={cutout ?? ink} />
-      ))}
-    </>
-  ),
-  { origin: 16, grid: 208 },
-)
+// Geometric Bot face & antenna on the 24-unit grid (never blurs at 13–14px metadata sizes).
+export const BotGlyph = glyph('BotGlyph', (ink, cutout) => (
+  <>
+    <Path d="M12 3.5v3" fill="none" />
+    <Rect x={3.5} y={6.5} width={17} height={13} rx={4.5} />
+    <Circle cx={9.25} cy={13} r={1.2} stroke="none" fill={cutout ?? ink} />
+    <Circle cx={14.75} cy={13} r={1.2} stroke="none" fill={cutout ?? ink} />
+  </>
+))
 
-// Kivio desktop src/settings/NavIcons.tsx · ExtensionsIcon and TasksIcon.
 const WorkspaceGlyph = glyph('WorkspaceGlyph', () => (
   <>
     <Rect x={3.5} y={3.5} width={7} height={7} rx={2} />
@@ -76,14 +75,28 @@ const WorkspaceGlyph = glyph('WorkspaceGlyph', () => (
 
 const TasksGlyph = glyph('TasksGlyph', (ink, cutout) => (
   <>
-    {cutout ? <Circle cx={12} cy={12} r={8.75} /> : <Path d="M15.85 4.7 A8.25 8.25 0 1 0 20.2 11.15" />}
+    <Circle cx={12} cy={12} r={8.5} />
     <Path
-      d="M8.75 11.75 L11.5 14.5 L20 6"
-      transform={cutout ? 'translate(.15 3.1) scale(.82)' : undefined}
+      d="M8.6 12.2l2.3 2.3 4.6-4.8"
       fill="none"
       stroke={cutout ?? ink}
-      strokeWidth={cutout ? 2.65 : 2}
+      strokeWidth={cutout ? 2.1 : 1.8}
     />
+  </>
+))
+
+export const SettingsGlyph = glyph('SettingsGlyph', (ink, cutout) => (
+  <>
+    <Path d="M4 7.5h9.5M17.5 7.5H20M4 16.5h3.5M11.5 16.5H20" fill="none" />
+    <Circle cx={15.5} cy={7.5} r={2.1} fill={cutout ? ink : 'none'} />
+    <Circle cx={9.5} cy={16.5} r={2.1} fill={cutout ? ink : 'none'} />
+  </>
+))
+
+export const ComposeGlyph = glyph('ComposeGlyph', () => (
+  <>
+    <Path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13" fill="none" />
+    <Path d="M17.2 3.3a1.9 1.9 0 0 1 2.7 2.7L12 13.9l-3.4.7.7-3.4z" fill="none" />
   </>
 ))
 
@@ -92,6 +105,7 @@ export const navigationGlyphs = {
   Bots: BotGlyph,
   Workspace: WorkspaceGlyph,
   Tasks: TasksGlyph,
+  Settings: SettingsGlyph,
 } satisfies Record<TabName, typeof HomeGlyph>
 
 // Match the sign-in buttons in Kivio Desktop · settings/remote/KivioLinkSignIn.tsx.

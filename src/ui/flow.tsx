@@ -8,7 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { View } from 'react-native'
+import { Animated, Easing, View } from 'react-native'
 import { Laptop, Monitor, Server, Smartphone, MonitorSmartphone } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { machineClass, makeNamedSnapshot } from './catalog'
@@ -16,7 +16,7 @@ export { source } from './catalog'
 import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
 import { Button, DelayedSpinner, IconButton, Txt, styles, useKit, type Translate } from './kit'
 
-export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks'
+export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks' | 'Settings'
 export type Target = {
   hostId: string
   conversationId?: string
@@ -268,16 +268,81 @@ export function Device({ host }: { host: Host }) {
     />
   )
 }
-export function RunStatus({ value }: { value: string }) {
+export function formatElapsed(ms: number) {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(secs / 60)
+  const s = secs % 60
+  if (m >= 60) {
+    const h = Math.floor(m / 60)
+    return `${h}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+export function useElapsed(since?: number, active = true) {
+  const [now, tick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active || !since) return
+    tick(Date.now())
+    const timer = setInterval(() => tick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [since, active])
+  return since && since > 0 && now >= since ? formatElapsed(now - since) : undefined
+}
+
+export function RunStatus({ value, since }: { value: string; since?: number }) {
   const { c, zh } = useKit()
   const label = formatRunStatus(value, zh)
-  const color = c[runTone(value)]
+  const tone = runTone(value)
+  const live = tone === 'accent'
+  const color = live ? c.sky : c[tone]
+  const elapsed = useElapsed(since, live)
   return (
     <View style={[styles.row, { gap: 5, flexShrink: 1 }]}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
-      <Txt kind="meta" style={{ fontWeight: '600', color, flexShrink: 1 }}>
-        {label}
+      <StatusDot color={color} live={live} />
+      <Txt
+        kind="meta"
+        style={{ fontWeight: '500', color, flexShrink: 1, fontVariant: ['tabular-nums'] }}
+      >
+        {live && elapsed ? elapsed : label}
       </Txt>
+    </View>
+  )
+}
+// Active runs breathe with a soft halo so they read as live at a glance.
+function StatusDot({ color, live }: { color: string; live: boolean }) {
+  const { reduceMotion } = useKit()
+  const pulse = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    if (!live || reduceMotion) return pulse.setValue(0)
+    const loop = Animated.loop(
+      Animated.timing(pulse, {
+        toValue: 1,
+        duration: 1600,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [live, reduceMotion, pulse])
+  return (
+    <View style={[styles.centered, { width: 8, height: 8 }]}>
+      {live && !reduceMotion && (
+        <Animated.View
+          style={{
+            position: 'absolute',
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            backgroundColor: color,
+            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }),
+            transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 2.6] }) }],
+          }}
+        />
+      )}
+      <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />
     </View>
   )
 }

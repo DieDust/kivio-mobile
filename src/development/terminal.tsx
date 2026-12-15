@@ -1,12 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useIsFocused } from '@react-navigation/native'
-import { Alert, AppState, ScrollView, View } from 'react-native'
+import { Alert, AppState, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { WebView } from 'react-native-webview'
 import * as Clipboard from 'expo-clipboard'
-import { Button, Txt, styles, useKit } from '../ui/kit'
+import { FocusablePressable as Pressable } from '../ui/gestures'
+import { Button, Txt, styles, touch, useKit } from '../ui/kit'
 import { useAction } from '../ui/flow'
 import type { Dock } from './index'
 import { liveControls, type Control } from './controls'
+
 const source = {
   html: require('../generated/terminal.json').html as string,
   baseUrl: 'https://terminal.invalid/',
@@ -22,10 +24,12 @@ const keys = [
   ['Ctrl+D', '\x04'],
   ['Ctrl+L', '\x0c'],
   ['Enter', '\r'],
-]
+] as const
+
 type Output = { data: string; cursor: number; truncated: boolean; code?: number | null }
+
 export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
-  const { t, c, notice, reduceMotion } = useKit()
+  const { t, c, feedback, notice, reduceMotion } = useKit()
   const [stops, updateStops] = useState<number[]>([])
   const { busy, run } = useAction()
   const web = useRef<WebView<object>>(null)
@@ -34,8 +38,8 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
   const [failed, setFailed] = useState(false)
   const [truncated, setTruncated] = useState(false)
   const [exit, setExit] = useState<number>()
-  const size = useRef({ cols: 80, rows: 24 }),
-    cursor = useRef(0)
+  const size = useRef({ cols: 80, rows: 24 })
+  const cursor = useRef(0)
   const acknowledged = useRef<((cursor: number) => void) | undefined>(undefined)
   const controls = useRef<ReturnType<typeof liveControls> | undefined>(undefined)
   const epoch = useRef(0)
@@ -72,7 +76,6 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
       },
     )
     controls.current = input
-    // Resize before any input, including keys arriving during the first read.
     input.add(size.current)
     web.current?.injectJavaScript('window.inputEpoch=' + version + ';true')
     async function read() {
@@ -131,39 +134,54 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
       web.current?.injectJavaScript('window.inputEpoch=0;true')
     }
   }, [running, dock, sessionId])
+
   function control(payload: Control) {
     if (running && !closing.current && AppState.currentState === 'active') controls.current?.add(payload)
   }
+
   return (
-    <View style={{ flex: 1 }}>
-      <View style={[styles.wrap, { paddingHorizontal: 12 }]}>
+    <View style={{ flex: 1, backgroundColor: '#151618' }}>
+      <View
+        style={[
+          styles.wrap,
+          {
+            paddingHorizontal: 20,
+            paddingVertical: 8,
+            backgroundColor: c.surface,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          },
+        ]}
+      >
         {!sessionId ? (
-          <Button
-            busy={busy}
-            disabled={!online || !ready}
-            label={t('打开或恢复终端', 'Open or resume terminal')}
-            onPress={() =>
-              run(async () => {
-                const result = (await dock('dock_terminal_create', size.current)) as { sessionId: string }
-                if (!result?.sessionId) throw Error()
-                cursor.current = 0
-                setExit(undefined)
-                setFailed(false)
-                setTruncated(false)
-                setSession(result.sessionId)
-                web.current?.injectJavaScript('window.terminal.reset();window.terminal.focus();true')
-              })
-            }
-          />
+          <View style={{ flex: 1 }}>
+            <Button
+              busy={busy}
+              disabled={!online || !ready}
+              label={t('打开或恢复终端', 'Open or resume terminal')}
+              onPress={() =>
+                run(async () => {
+                  const result = (await dock('dock_terminal_create', size.current)) as { sessionId: string }
+                  if (!result?.sessionId) throw Error()
+                  cursor.current = 0
+                  setExit(undefined)
+                  setFailed(false)
+                  setTruncated(false)
+                  setSession(result.sessionId)
+                  web.current?.injectJavaScript('window.terminal.reset();window.terminal.focus();true')
+                })
+              }
+            />
+          </View>
         ) : (
           <>
             <Button
-              variant="plain"
-              label={t('复制选区', 'Copy selection')}
+              variant="secondary"
+              label={t('复制选区', 'Copy')}
               onPress={() => web.current?.injectJavaScript('window.copySelection();true')}
             />
             <Button
-              variant="plain"
+              variant="secondary"
               disabled={!running}
               label={t('粘贴', 'Paste')}
               onPress={() =>
@@ -181,11 +199,12 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
                 })
               }
             />
+            <View style={{ flex: 1 }} />
             <Button
               variant="danger"
               busy={busy}
               disabled={!online}
-              label={t('退出终端', 'Close')}
+              label={t('结束终端', 'End')}
               onPress={() => {
                 const end = () =>
                   run(async () => {
@@ -226,8 +245,19 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
         )}
       </View>
       {(truncated || !online || failed || exit !== undefined) && (
-        <View style={[styles.wrap, { paddingHorizontal: 16 }]}>
-          <Txt kind="meta" style={{ color: c.danger }}>
+        <View
+          style={[
+            styles.wrap,
+            {
+              paddingHorizontal: 20,
+              paddingVertical: 6,
+              backgroundColor: '#1d1e22',
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: '#2d2f36',
+            },
+          ]}
+        >
+          <Txt kind="meta" style={{ color: '#ff877a', flex: 1 }}>
             {!online
               ? t('已离线', 'Offline')
               : failed
@@ -290,9 +320,16 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
         }}
       />
       {!!sessionId && (
-        <View>
+        <View
+          style={{
+            backgroundColor: '#1b1c20',
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderColor: '#2e3038',
+          }}
+        >
           <ScrollView
             horizontal
+            showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
             directionalLockEnabled
             decelerationRate={reduceMotion ? 'normal' : 'fast'}
@@ -301,13 +338,13 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
                 ? stops.slice().sort((a, b) => a - b)
                 : undefined
             }
-            contentContainerStyle={{ paddingHorizontal: 8, gap: 4 }}
+            contentContainerStyle={{ paddingHorizontal: 10, gap: 6 }}
           >
             {keys.map(([label, data], index) => (
               <View
                 key={label}
                 onLayout={(e) => {
-                  const left = Math.max(0, e.nativeEvent.layout.x - 8)
+                  const left = Math.max(0, e.nativeEvent.layout.x - 10)
                   updateStops((old) => {
                     if (old[index] === left) return old
                     const next = Array.from({ length: keys.length }, (_, i) => old[i])
@@ -316,12 +353,54 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
                   })
                 }}
               >
-                <Button
-                  variant="secondary"
-                  label={label}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  accessibilityState={{ disabled: !running }}
                   disabled={!running}
-                  onPress={() => control({ data })}
-                />
+                  onPress={() => {
+                    feedback('select')
+                    control({ data })
+                  }}
+                  style={({ pressed }) => [
+                    styles.centered,
+                    {
+                      minHeight: touch - 2,
+                      paddingVertical: 5,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.centered,
+                      {
+                        minWidth: 42,
+                        height: 34,
+                        paddingHorizontal: 11,
+                        borderRadius: 8,
+                        borderCurve: 'continuous',
+                        backgroundColor: !running ? '#202126' : '#2a2c33',
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: '#3c3f49',
+                        opacity: !running ? 0.45 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.mono,
+                        {
+                          fontSize: 12.5,
+                          lineHeight: 16,
+                          fontWeight: '600',
+                          color: '#f2f2f5',
+                        },
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </View>
+                </Pressable>
               </View>
             ))}
           </ScrollView>
