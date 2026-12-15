@@ -25,6 +25,11 @@ else
 fi
 minify="${MINIFY:-true}"
 shrink="${SHRINK:-$minify}"
+for attempt in 1 2 3; do
+  if ( cd android && ./gradlew --version >/dev/null ); then break; fi
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep 5
+done
 ( cd android && ./gradlew --init-script ../scripts/align.gradle :app:assembleRelease --max-workers="${BUILD_JOBS:-4}" -PreactNativeArchitectures="${ABIS:-$default_abis}" -Pandroid.enableMinifyInReleaseBuilds="$minify" -Pandroid.enableShrinkResourcesInReleaseBuilds="$shrink" )
 src=android/app/build/outputs/apk/release/app-release-unsigned.apk
 mkdir -p artifacts

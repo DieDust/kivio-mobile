@@ -10,7 +10,6 @@ module.exports = (config) => {
   const build = config.ios.buildNumber
   withAppDelegate(config, (c) => {
     const src = c.modResults.contents
-    if (src.includes('func handleKivioShortcut(')) return c
     const shortcutBlock = `  private func kivioKeyCommand(
     _ input: String,
     modifiers: UIKeyModifierFlags,
@@ -19,12 +18,13 @@ module.exports = (config) => {
     priority: Bool = false
   ) -> UIKeyCommand {
     let cmd = UIKeyCommand(
+      title: title ?? "",
+      action: #selector(handleKivioShortcut(_:)),
       input: input,
       modifierFlags: modifiers,
-      action: #selector(handleKivioShortcut(_:)),
-      propertyList: action
+      propertyList: action,
+      discoverabilityTitle: title
     )
-    if let title { cmd.discoverabilityTitle = title }
     if priority { cmd.wantsPriorityOverSystemBehavior = true }
     return cmd
   }
@@ -52,8 +52,14 @@ module.exports = (config) => {
       userInfo: ["action": action]
     )
   }`
+    if (src.includes(shortcutBlock)) return c
+    const current = /  private func kivioKeyCommand\([\s\S]*?@objc private func handleKivioShortcut\(_ sender: UIKeyCommand\) \{[\s\S]*?\n  \}/
     const legacy = /  override var keyCommands: \[UIKeyCommand\]\? \{[\s\S]*?@objc private func showKivioCommands\(_ sender: UIKeyCommand\) \{[\s\S]*?\n  \}/
     const header = src.includes('import UIKit') ? '' : 'import UIKit\n'
+    if (current.test(src)) {
+      c.modResults.contents = header + src.replace(current, shortcutBlock)
+      return c
+    }
     if (legacy.test(src)) {
       c.modResults.contents = header + src.replace(legacy, shortcutBlock)
       return c

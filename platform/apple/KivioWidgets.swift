@@ -528,7 +528,7 @@ private struct WorkActivity: Widget {
       )
     } dynamicIsland: { context in
       let resolved = ResolvedActivity(state: context.state, isStale: context.isStale)
-      DynamicIsland {
+      return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           DynamicIslandLeadingView(resolved: resolved)
         }
