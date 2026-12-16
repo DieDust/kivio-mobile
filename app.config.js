@@ -1,8 +1,21 @@
 const build = Number(process.env.KIVIO_BUILD || 13)
 if (!Number.isSafeInteger(build) || build <= 0) throw new Error('Invalid build number')
-const version =
-  ['', '0.1.0', '0.2.0', '1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.4', '1.0.5', '1.0.5', '1.0.5', '1.0.5'][build] ||
-  require('./package.json').version
+// Preserve exact marketing version strings for historical builds 1..12; build 13+ reads package.json.
+const LEGACY_BUILD_VERSIONS = {
+  1: '0.1.0',
+  2: '0.2.0',
+  3: '1.0.0',
+  4: '1.0.1',
+  5: '1.0.2',
+  6: '1.0.3',
+  7: '1.0.4',
+  8: '1.0.4',
+  9: '1.0.5',
+  10: '1.0.5',
+  11: '1.0.5',
+  12: '1.0.5',
+}
+const version = LEGACY_BUILD_VERSIONS[build] || require('./package.json').version
 const apns = process.env.KIVIO_APNS_ENVIRONMENT
 if (apns && !['development', 'production'].includes(apns)) throw new Error('Invalid APNs environment')
 const appGroup = 'group.app.kivio.mobile'

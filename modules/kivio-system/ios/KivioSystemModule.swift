@@ -61,7 +61,7 @@ public final class KivioSystemModule: Module {
       DispatchQueue.main.async { self.speech.start(promise) }
     }
     AsyncFunction("cancelDictation") {
-      DispatchQueue.main.async { self.speech.finish(nil) }
+      DispatchQueue.main.async { self.speech.finish("") }
     }
     AsyncFunction("enable") { (enabled: Bool) async in
       await self.work.enable(enabled)
@@ -91,7 +91,7 @@ public final class KivioSystemModule: Module {
     OnDestroy {
       self.removeShortcut()
       let active = self.speech
-      DispatchQueue.main.async { active.finish(nil) }
+      DispatchQueue.main.async { active.finish("") }
     }
   }
   private func removeShortcut() {
@@ -187,7 +187,7 @@ private final class MobileSpeech {
     request = input
     observer = NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.finish(nil) }
+    ) { [weak self] _ in self?.finish("") }
     node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in input.append(buffer) }
     tap = true
     engine.prepare()
@@ -232,7 +232,7 @@ private final class MobileSpeech {
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       audioActive = false
     }
-    if let text, !text.isEmpty { promise.resolve(text) }
+    if let text { promise.resolve(text) }
     else { promise.reject("UNAVAILABLE", "On-device speech unavailable") }
   }
 }

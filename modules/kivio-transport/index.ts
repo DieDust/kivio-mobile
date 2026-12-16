@@ -183,8 +183,13 @@ export function setNetworkProxy(config: NetworkProxyConfig): Promise<NetworkProx
 export function testNetworkProxy(
   config: NetworkProxyConfig,
   target?: string,
+  targetKind?: 'link' | 'direct',
 ): Promise<NetworkProxyTestResult> {
-  return call('networkProxyTest', target ? { ...config, target } : config)
+  return call('networkProxyTest', {
+    ...config,
+    ...(target ? { target } : {}),
+    ...(targetKind ? { targetKind } : {}),
+  })
 }
 
 export type PushState = {

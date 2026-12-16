@@ -8,7 +8,7 @@ module.exports = (config) => {
   const bundle = config.ios.bundleIdentifier + '.widget'
   const version = config.version
   const build = config.ios.buildNumber
-  withAppDelegate(config, (c) => {
+  config = withAppDelegate(config, (c) => {
     const src = c.modResults.contents
     const shortcutBlock = `  private func kivioKeyCommand(
     _ input: String,
@@ -69,7 +69,7 @@ module.exports = (config) => {
     c.modResults.contents = header + src.replace(anchor, anchor + '\n\n' + shortcutBlock)
     return c
   })
-  withDangerousMod(config, [
+  config = withDangerousMod(config, [
     'ios',
     async (c) => {
       const { projectRoot, platformProjectRoot } = c.modRequest

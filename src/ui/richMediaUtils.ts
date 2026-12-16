@@ -86,11 +86,14 @@ export function buildThemedHtml(rawHtml: string, c: typeof light, dark: boolean,
   const themeStyle = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style id="kivio-mobile-theme">:root{color-scheme:${dark ? 'dark' : 'light'};${vars}}*{box-sizing:border-box}html{margin:0;padding:${inline ? '10px' : '14px'};background:transparent}body{margin:0;background:transparent;color:var(--foreground);font:14px/1.6 var(--font-sans);overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}a{color:var(--accent)}::selection{background:${c.soft}}</style>`
   const bridgeScript = `<script>(function(){function post(m){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(m));}catch(e){}}function sendPrompt(text){if(typeof text==='string'&&text.trim())post({type:'kivio_send_prompt',text:text.trim().slice(0,4000)});}function bindBridge(){window.sendPrompt=sendPrompt;window.kivioSendPrompt=sendPrompt;window.kivio=Object.assign(window.kivio||{},{sendPrompt:sendPrompt});}bindBridge();window.addEventListener('message',function(ev){var d=ev&&ev.data;if(!d||typeof d!=='object')return;if(d.kivioHtmlPreview==='prompt'&&typeof d.value==='string')sendPrompt(d.value);else if(d.kivioHtmlPreview==='open'&&typeof d.value==='string'&&/^https:\\/\\//i.test(d.value))post({type:'kivio_open_url',url:d.value});});var last=-1,lastVh=-1,lastD=0,frozen=false;function measure(){var root=document.documentElement;if(!document.body||frozen)return;var height=root.getBoundingClientRect().height;if(root.scrollHeight>root.clientHeight)height=Math.max(height,root.scrollHeight);var h=Math.ceil(height),vh=window.innerHeight,d=h-vh;if(d>0&&d===lastD&&vh!==lastVh&&lastVh>=0){frozen=true;root.style.overflowY='auto';post({type:'kivio_height',height:520});return;}lastVh=vh;lastD=d;if(h>20&&Math.abs(h-last)>2){last=h;post({type:'kivio_height',height:h});}}document.addEventListener('DOMContentLoaded',function(){bindBridge();if(window.ResizeObserver){try{var ro=new ResizeObserver(measure);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}catch(e){}}measure();});window.addEventListener('load',function(){bindBridge();measure();setTimeout(measure,160);});document.addEventListener('click',function(ev){var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(a&&/^https?:\\/\\//i.test(a.getAttribute('href')||'')){ev.preventDefault();post({type:'kivio_open_url',url:a.href});}},true);setTimeout(measure,60);})();</script>`
 
-  if (/<head[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${themeStyle}${bridgeScript}`)
+  if (/<head(?:\s[^>]*)?>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head(\s[^>]*)?>/i, (_, attrs = '') => `<head${attrs}>${themeStyle}${bridgeScript}`)
   }
-  if (/<html[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${themeStyle}${bridgeScript}</head>`)
+  if (/<html(?:\s[^>]*)?>/i.test(rawHtml)) {
+    return rawHtml.replace(
+      /<html(\s[^>]*)?>/i,
+      (_, attrs = '') => `<html${attrs}><head>${themeStyle}${bridgeScript}</head>`,
+    )
   }
   return `<!doctype html><html><head>${themeStyle}${bridgeScript}</head><body>${rawHtml}</body></html>`
 }

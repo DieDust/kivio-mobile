@@ -335,6 +335,68 @@ class TransportTest {
     assertEquals("custom", wire.currentProxy().mode)
     assertEquals("http://127.0.0.1:7890", wire.currentProxy().url)
     wire.close()
+
+    assertEquals(canonicalProxyHost("[fd00::1]"), canonicalProxyHost("FD00:0000:0000:0000:0000:0000:0000:0001"))
+  }
+
+  @Test fun socks5ProxyAuthenticatesCredentialsOverLoopbackSocket() {
+    val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+    val receivedUser = java.util.concurrent.atomic.AtomicReference("")
+    val receivedPass = java.util.concurrent.atomic.AtomicReference("")
+    val worker = Thread {
+      try {
+        server.accept().use { client ->
+          val input = client.getInputStream()
+          val output = client.getOutputStream()
+          val ver = input.read()
+          val nMethods = input.read()
+          if (ver == 5 && nMethods > 0) {
+            input.readNBytes(nMethods)
+            // Select RFC 1929 username/password auth (0x02)
+            output.write(byteArrayOf(5, 2))
+            output.flush()
+            val subVer = input.read()
+            if (subVer == 1) {
+              val uLen = input.read()
+              val user = String(input.readNBytes(uLen), Charsets.UTF_8)
+              val pLen = input.read()
+              val pass = String(input.readNBytes(pLen), Charsets.UTF_8)
+              receivedUser.set(user)
+              receivedPass.set(pass)
+              output.write(byteArrayOf(1, 0))
+              output.flush()
+              // Read CONNECT header and reply success so Socket.connect finishes cleanly
+              val header = input.readNBytes(4)
+              if (header.size == 4) {
+                when (header[3].toInt()) {
+                  1 -> input.readNBytes(4 + 2)
+                  3 -> {
+                    val dLen = input.read()
+                    input.readNBytes(dLen + 2)
+                  }
+                  4 -> input.readNBytes(16 + 2)
+                }
+                output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 80))
+                output.flush()
+              }
+            }
+          }
+        }
+      } catch (_: Exception) {}
+    }
+    worker.start()
+    val wire = Wire(NetworkProxyConfig("custom", "socks5://kivio_user:s3cr%2Bet@127.0.0.1:${server.localPort}", ""))
+    try {
+      java.net.Socket(java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress.createUnresolved("127.0.0.1", server.localPort))).use { sock ->
+        sock.connect(java.net.InetSocketAddress.createUnresolved("example.com", 443), 3000)
+      }
+      worker.join(2000)
+      assertEquals("kivio_user", receivedUser.get())
+      assertEquals("s3cr+et", receivedPass.get())
+    } finally {
+      wire.close()
+      runCatching { server.close() }
+    }
   }
 
   @Test fun retryAfterSecondsParsesAndClampsValidValues() {

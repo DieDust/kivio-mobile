@@ -48,6 +48,15 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Run Swift native transport unit tests
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          swiftc -swift-version 5 -parse-as-library \
+            modules/kivio-transport/ios/{Accounts,Push,Stream,Transport,Vault,Wire}.swift \
+            modules/kivio-transport/tests/StreamTest.swift \
+            -o "$tmp/stream-test"
+          "$tmp/stream-test"
       - name: Build simulator app and check embedded widget and JS
         run: bash scripts/ios.sh simulator-build
       - name: Launch and verify iPhone

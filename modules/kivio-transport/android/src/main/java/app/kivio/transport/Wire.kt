@@ -377,6 +377,18 @@ private class TlsProxySocketFactory(
     upgrade(Socket(address, port, localAddress, localPort))
 }
 
+/** Canonicalizes hostnames and compressed/expanded IPv6 literals for proxy credential lookup. */
+internal fun canonicalProxyHost(rawHost: String): String {
+  var clean = rawHost.trim().lowercase()
+  if (clean.startsWith("[") && clean.endsWith("]")) clean = clean.substring(1, clean.length - 1)
+  val zone = clean.indexOf('%')
+  if (zone >= 0) clean = clean.substring(0, zone)
+  parseIPv6Bytes(clean)?.let { bytes ->
+    return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+  }
+  return clean
+}
+
 /** Scoped SOCKS5 proxy authenticator keyed by (host, port) so multiple clients / tests stay isolated. */
 private object SocksProxyAuth {
   private data class Key(val host: String, val port: Int)
@@ -390,10 +402,21 @@ private object SocksProxyAuth {
     if (installed.compareAndSet(false, true)) {
       Authenticator.setDefault(object : Authenticator() {
         override fun getPasswordAuthentication(): PasswordAuthentication? {
-          if (requestorType != RequestorType.PROXY) return null
-          val reqHost = (requestingHost ?: requestingSite?.hostAddress ?: "").lowercase()
-          val list = entries[Key(reqHost, requestingPort)] ?: return null
-          return synchronized(list) { list.lastOrNull()?.auth }
+          // Java/Android SocksSocketImpl invokes the 6-arg Authenticator overload,
+          // which leaves requestorType == SERVER and sets requestingProtocol == "SOCKS5".
+          val isSocks = requestingProtocol?.startsWith("SOCKS", ignoreCase = true) == true
+          if (requestorType != RequestorType.PROXY && !isSocks) return null
+          val candidates = buildList {
+            requestingHost?.takeIf { it.isNotBlank() }?.let { add(canonicalProxyHost(it)) }
+            requestingSite?.hostAddress?.takeIf { it.isNotBlank() }?.let { add(canonicalProxyHost(it)) }
+            requestingSite?.hostName?.takeIf { it.isNotBlank() }?.let { add(canonicalProxyHost(it)) }
+          }.distinct()
+          for (candidate in candidates) {
+            val list = entries[Key(candidate, requestingPort)] ?: continue
+            val found = synchronized(list) { list.lastOrNull()?.auth }
+            if (found != null) return found
+          }
+          return null
         }
       })
     }
@@ -401,7 +424,7 @@ private object SocksProxyAuth {
 
   fun register(host: String, port: Int, user: String, pass: String): () -> Unit {
     ensureInstalled()
-    val key = Key(host.lowercase(), port)
+    val key = Key(canonicalProxyHost(host), port)
     val id = synchronized(this) { nextId++ }
     val entry = Entry(id, PasswordAuthentication(user, pass.toCharArray()))
     val list = entries.computeIfAbsent(key) { mutableListOf() }

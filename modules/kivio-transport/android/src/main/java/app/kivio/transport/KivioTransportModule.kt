@@ -177,8 +177,9 @@ class KivioTransportModule : Module() {
       "networkProxyTest" -> {
         val candidate = NetworkProxyConfig.from(params)
         val explicit = (params.opt("target") as? String)?.trim().orEmpty()
+        val probeSuffix = if (params.optString("targetKind") == "direct") "/api/v1/descriptor" else "/api/v1/status"
         val target = when {
-          explicit.isNotEmpty() -> secureBase(explicit) + "/api/v1/status"
+          explicit.isNotEmpty() -> secureBase(explicit) + probeSuffix
           else -> {
             val relay = runCatching { files.vault().optJSONObject("link")?.optString("relay") }.getOrNull()
             val clean = relay?.let { runCatching { secureBase(it) }.getOrNull() }

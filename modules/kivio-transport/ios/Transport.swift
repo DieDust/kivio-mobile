@@ -201,9 +201,10 @@ actor Hub {
       return next.row
     case "networkProxyTest":
       let candidate = try NetworkProxyConfig.from(p)
+      let probeSuffix = (p["targetKind"] as? String) == "direct" ? "/api/v1/descriptor" : "/api/v1/status"
       let target: String
       if let explicit = p["target"] as? String, !explicit.isEmpty {
-        target = try secureBase(explicit) + "/api/v1/status"
+        target = try secureBase(explicit) + probeSuffix
       } else if let relay = account?["relay"] as? String, let clean = try? secureBase(relay) {
         target = clean + "/api/v1/status"
       } else {

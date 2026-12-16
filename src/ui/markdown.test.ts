@@ -208,6 +208,12 @@ test('richMediaUtils decodes UTF-8 base64 HTML, injects Kivio theme bridge, and 
   assert.ok(fullDoc.includes('color-scheme:dark'))
   assert.ok(fullDoc.includes('<title>X</title>'))
 
+  // Ensure <header> is not mistaken for <head>, and $ patterns in attributes stay intact.
+  const headerFragment = buildThemedHtml('<header data-price="$100">Top</header><main>Body</main>', light, false, true)
+  assert.ok(headerFragment.includes('<header data-price="$100">Top</header>'))
+  const htmlNoHead = buildThemedHtml('<html lang="zh-CN" data-ref="$&"><body>Body</body></html>', light, false, true)
+  assert.ok(htmlNoHead.includes('<html lang="zh-CN" data-ref="$&"><head>'))
+
   assert.equal(isImageName('shot.PNG'), true)
   assert.equal(isImageName('blob', 'image/webp'), true)
   assert.equal(isImageName('Clipboard', 'image'), true)
