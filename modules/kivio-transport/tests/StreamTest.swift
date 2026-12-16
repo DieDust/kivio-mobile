@@ -118,5 +118,16 @@ private extension Hub {
     let loaded = try await reloaded.execute("networkProxyGet", [:]) as? Row
     precondition(loaded?["mode"] as? String == "custom" && loaded?["bypass"] as? String == "*.corp.local")
     print("PASS Swift network proxy parsing, bypass CIDR/wildcard matching, and vault persistence")
+
+    precondition(parseRetryAfterSeconds("12") == 12)
+    precondition(parseRetryAfterSeconds("  45  ") == 45)
+    precondition(parseRetryAfterSeconds("999") == 300)
+    precondition(parseRetryAfterSeconds("0") == nil)
+    precondition(parseRetryAfterSeconds("-5") == nil)
+    precondition(parseRetryAfterSeconds("Wed, 21 Oct 2026 07:28:00 GMT") == nil)
+    precondition(parseRetryAfterSeconds(nil) == nil)
+    let rateFault = Fault("RATE_LIMITED", 429, retryAfter: 18)
+    precondition(rateFault.retryAfter == 18)
+    print("PASS Swift Retry-After parsing and Fault propagation")
   }
 }

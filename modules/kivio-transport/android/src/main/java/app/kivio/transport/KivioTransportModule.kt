@@ -133,7 +133,10 @@ class KivioTransportModule : Module() {
             is android.system.ErrnoException -> "STORAGE"
             else -> "INVALID"
           }
-          json("error" to reason, "status" to ((exception as? Failure)?.status ?: 0))
+          val failure = exception as? Failure
+          json("error" to reason, "status" to (failure?.status ?: 0)).also { obj ->
+            failure?.retryAfter?.takeIf { it > 0 }?.let { obj.put("retryAfter", it) }
+          }
         }
         promise.resolve(response.toString())
       }

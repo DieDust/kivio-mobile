@@ -6,9 +6,11 @@ typealias Row = [String: Any]
 struct Fault: Error {
   let code: String
   let status: Int
-  init(_ code: String, _ status: Int = 0) {
+  let retryAfter: Int?
+  init(_ code: String, _ status: Int = 0, retryAfter: Int? = nil) {
     self.code = code
     self.status = status
+    self.retryAfter = retryAfter
   }
 }
 func identifier() -> String { UUID().uuidString.lowercased() }

@@ -102,7 +102,7 @@ function getBridge(): Bridge {
 // conversion and arbitrary platform exception messages in rejected promises.
 async function call<T>(action: string, input: object = {}): Promise<T> {
   const response = await getBridge().request(action, JSON.stringify(input))
-  let result: { value: T; error?: string; status?: number }
+  let result: { value: T; error?: string; status?: number; retryAfter?: number }
   try {
     result = JSON.parse(response)
     if (result && 'raw' in result && typeof result.raw === 'string') return JSON.parse(result.raw)
@@ -110,7 +110,13 @@ async function call<T>(action: string, input: object = {}): Promise<T> {
   } catch {
     throw new TransportError('INVALID')
   }
-  if (result.error) throw new TransportError(result.error, result.status)
+  if (result.error) {
+    const retryAfter =
+      typeof result.retryAfter === 'number' && Number.isFinite(result.retryAfter) && result.retryAfter > 0
+        ? result.retryAfter
+        : undefined
+    throw new TransportError(result.error, result.status, retryAfter)
+  }
   return result.value
 }
 

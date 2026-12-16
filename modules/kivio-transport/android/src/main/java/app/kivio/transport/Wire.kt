@@ -28,8 +28,14 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-internal class Failure(val code: String, val status: Int = 0) : Exception(code)
-internal fun fail(code: String, status: Int = 0): Nothing = throw Failure(code, status)
+internal class Failure(val code: String, val status: Int = 0, val retryAfter: Int? = null) : Exception(code)
+internal fun fail(code: String, status: Int = 0, retryAfter: Int? = null): Nothing = throw Failure(code, status, retryAfter)
+internal fun parseRetryAfterSeconds(raw: String?): Int? {
+  val text = raw?.trim().orEmpty()
+  if (text.isEmpty() || text.length > 6 || !text.all { it.isDigit() }) return null
+  val secs = text.toIntOrNull() ?: return null
+  return if (secs > 0) secs.coerceAtMost(300) else null
+}
 internal fun JSONObject.text(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() } ?: fail("INVALID")
 internal fun JSONObject.records() = keys().asSequence().map { getJSONObject(it) }.toList()
 internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
@@ -526,6 +532,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     call.execute().use { response ->
       current()
       if (response.code == 407) fail("PROXY_AUTH", 407)
+      val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
       val bodyIn = response.body ?: fail("INVALID", response.code)
       val type = bodyIn.contentType()?.let { it.type + "/" + it.subtype }
       if (response.code in 300..399) fail("REDIRECT", response.code)
@@ -534,13 +541,30 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       if (type == "application/octet-stream" && binary && response.isSuccessful) {
         return RawJson(json("__rawBase64" to bodyIn.byteString().base64()).toString())
       }
-      if (type != "application/json") fail(if (response.code >= 500) "NETWORK" else "INVALID", response.code)
+      if (type != "application/json") {
+        val nonJsonCode = when {
+          response.code == 429 -> "RATE_LIMITED"
+          response.code >= 500 -> "NETWORK"
+          else -> "INVALID"
+        }
+        val hint = if (response.code == 429 || response.code == 503) retryAfter else null
+        fail(nonJsonCode, response.code, hint)
+      }
       val text = bodyIn.string()
       if (!response.isSuccessful) {
-        val error = runCatching { JSONObject(text) }.getOrNull() ?: fail("INVALID", response.code)
+        val error = runCatching { JSONObject(text) }.getOrNull() ?: fail(
+          when {
+            response.code == 429 -> "RATE_LIMITED"
+            response.code >= 500 -> "NETWORK"
+            else -> "INVALID"
+          },
+          response.code,
+          if (response.code == 429 || response.code == 503) retryAfter else null
+        )
         val code = error.optString("error")
         val reason = error.optString("reason")
         val status = response.code
+        val hint = if (status == 429 || status == 503) retryAfter else null
         // Never forward arbitrary server messages, which may include request credentials.
         fail(when {
           status >= 500 || status == 408 -> "NETWORK"
@@ -562,7 +586,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
           status == 401 -> "DENIED"
           status in listOf(400, 403, 422) && error.has("error") -> "REJECTED"
           else -> "INVALID"
-        }, status)
+        }, status, hint)
       }
       if (text.isBlank()) fail("INVALID", response.code)
       current()
@@ -584,7 +608,9 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     call.execute().use { response ->
       if (response.code == 407) fail("PROXY_AUTH", 407)
       if (response.code in 300..399) fail("REDIRECT", response.code)
-      if (!response.isSuccessful) fail("NETWORK", response.code)
+      val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+      if (response.code == 429) fail("RATE_LIMITED", 429, retryAfter)
+      if (!response.isSuccessful) fail("NETWORK", response.code, if (response.code == 503) retryAfter else null)
       val bodyIn = response.body ?: fail("INVALID", response.code)
       val limit = 16L * 1024 * 1024
       if (bodyIn.contentLength() > limit || bodyIn.source().request(limit + 1)) fail("TOO_LARGE", response.code)
@@ -606,7 +632,9 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       call.execute().use { response ->
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
         if (response.code == 407) fail("PROXY_AUTH", 407)
-        if (!response.isSuccessful) fail("NETWORK", response.code)
+        val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+        if (response.code == 429) fail("RATE_LIMITED", 429, retryAfter)
+        if (!response.isSuccessful) fail("NETWORK", response.code, if (response.code == 503) retryAfter else null)
         return elapsedMs.coerceAtLeast(1L)
       }
     } finally {

@@ -1,4 +1,5 @@
 import { routeFor } from '../core/devices'
+import { retryAfterSeconds } from '../core/decode'
 import React, {
   createContext,
   useCallback,
@@ -102,6 +103,34 @@ export function problem(e: unknown, t: Translate) {
       return t('版本不兼容，请更新应用和电脑端。', 'Incompatible version. Update the app and computer.')
     case 'STALE':
       return t('内容已经改变，请刷新后核对。', 'The content changed. Refresh before continuing.')
+    case 'STALE_RUN':
+      return t(
+        '该任务已结束或不再有效，请刷新查看最新状态。',
+        'This run is no longer active. Refresh for the latest status.',
+      )
+    case 'CONFLICT':
+      return t('状态冲突，请刷新后重试。', 'Conflict detected. Refresh and try again.')
+    case 'REQUEST_REJECTED':
+      return t(
+        '该操作先前已被拒绝，请确认后重新发起。',
+        'This request was previously rejected. Review and retry.',
+      )
+    case 'TOO_LARGE':
+      return t(
+        '请求或返回内容过大，请缩小范围后重试。',
+        'Request or response is too large. Try a smaller item.',
+      )
+    case 'CLOCK':
+      return t(
+        '设备时间与服务器偏差较大，请开启系统自动校时后重试。',
+        'Device clock is out of sync. Enable automatic time and try again.',
+      )
+    case 'RATE_LIMITED': {
+      const secs = retryAfterSeconds(e)
+      return secs
+        ? t(`请求过于频繁，请 ${secs} 秒后再试。`, `Too many requests. Try again in ${secs}s.`)
+        : t('请求过于频繁，请稍后再试。', 'Too many requests. Please try again shortly.')
+    }
     case 'PROXY_AUTH':
       return t(
         '代理认证失败，请检查代理账号和密码。',

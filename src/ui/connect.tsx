@@ -1,4 +1,5 @@
 import { routesOf, sameDevice } from '../core/devices'
+import { retryAfterSeconds } from '../core/decode'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import {
@@ -15,6 +16,7 @@ import {
   StyleSheet,
   View,
 } from 'react-native'
+import * as Clipboard from 'expo-clipboard'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import {
   Bell,
@@ -22,6 +24,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  Copy,
   ExternalLink,
   Globe,
   Inbox,
@@ -698,7 +701,7 @@ function LinkServer({
 }
 
 export function LinkAccount() {
-  const { c, t } = useKit()
+  const { c, t, notice, feedback } = useKit()
   const flow = useFlow()
   const refreshConnection = useConnectionRefresh()
   const { account } = useDirectory()
@@ -776,8 +779,12 @@ export function LinkAccount() {
             if (state === 'approved') break
             if (state === 'slow_down') interval += 5000
           } catch (e) {
-            if (e instanceof Error && e.message === 'NETWORK') interval = Math.min(30000, interval + 5000)
-            else throw e
+            if (e instanceof Error && e.message === 'NETWORK') {
+              interval = Math.min(30000, interval + 5000)
+            } else if (e instanceof Error && e.message === 'RATE_LIMITED') {
+              const hintSec = retryAfterSeconds(e)
+              interval = Math.min(30000, Math.max(interval + 5000, (hintSec ?? 5) * 1000))
+            } else throw e
           }
         }
       } else {
@@ -858,6 +865,30 @@ export function LinkAccount() {
                     )
                   }
                 />
+                <Button
+                  variant="secondary"
+                  icon={Copy}
+                  label={t('复制授权链接', 'Copy sign-in link')}
+                  onPress={() =>
+                    Clipboard.setStringAsync(grant.url)
+                      .then(() => {
+                        feedback('confirm')
+                        notice(
+                          t(
+                            '已复制授权链接，可在电脑浏览器打开完成登录',
+                            'Sign-in link copied. Open it in any browser to finish signing in.',
+                          ),
+                        )
+                      })
+                      .catch(() => notice(t('复制失败', 'Could not copy')))
+                  }
+                />
+                <Txt kind="meta" style={{ textAlign: 'center', color: c.muted }}>
+                  {t(
+                    '如手机使用应用内代理且系统浏览器无法访问，可复制链接在电脑浏览器打开授权。',
+                    'If your phone browser cannot reach the server through the in-app proxy, open the copied link on another device.',
+                  )}
+                </Txt>
                 <Button variant="plain" label={t('取消登录', 'Cancel sign-in')} onPress={back} />
               </View>
             </>

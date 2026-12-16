@@ -166,7 +166,11 @@ actor Hub {
       } else {
         reason = Fault("INVALID")
       }
-      return (try? raw(["error": reason.code, "status": reason.status]))
+      var payload: Row = ["error": reason.code, "status": reason.status]
+      if let retryAfter = reason.retryAfter, retryAfter > 0 {
+        payload["retryAfter"] = retryAfter
+      }
+      return (try? raw(payload))
         ?? "{\"error\":\"INVALID\"}"
     }
   }

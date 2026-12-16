@@ -364,19 +364,21 @@ class Wire: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     completionHandler(nil)
   }
 
-  private func fault(_ status: Int, _ body: String, _ link: Bool) -> Fault {
+  private func fault(_ status: Int, _ body: String, _ link: Bool, retryAfter: Int? = nil) -> Fault {
     let response = try? object(body)
     let code = response?["error"] as? String ?? ""
     let reason = response?["reason"] as? String
     if (300...399).contains(status) { return Fault("REDIRECT", status) }
     if status == 407 { return Fault("PROXY_AUTH", status) }
-    if status >= 500 || status == 408 { return Fault("NETWORK", status) }
+    if status >= 500 || status == 408 {
+      return Fault("NETWORK", status, retryAfter: status == 503 ? retryAfter : nil)
+    }
     if (status == 409 && ["Run already finished", "This request is no longer pending", "Request expired"].contains(code))
       || (status == 400 && code == "The requested automation run is no longer active")
     { return Fault("STALE_RUN", status) }
     if status == 400 && code == "Command previously rejected" { return Fault("REQUEST_REJECTED", status) }
     if status == 409 { return Fault("CONFLICT", status) }
-    if status == 429 { return Fault("RATE_LIMITED", status) }
+    if status == 429 { return Fault("RATE_LIMITED", status, retryAfter: retryAfter) }
     if response?["dpopFailureReason"] as? String == "clock_skew" { return Fault("CLOCK", status) }
     if reason == "environment_link_not_found" || code == "session_revoked" {
       return Fault("REVOKED", status)
@@ -425,7 +427,10 @@ class Wire: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let (data, reply) = try await session(for: url).data(for: request)
     guard let http = reply as? HTTPURLResponse else { throw Fault("NETWORK") }
     if !(200...299).contains(http.statusCode) {
-      throw fault(http.statusCode, String(decoding: data.prefix(65536), as: UTF8.self), link)
+      let retryAfter = parseRetryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"))
+      throw fault(
+        http.statusCode, String(decoding: data.prefix(65536), as: UTF8.self), link,
+        retryAfter: retryAfter)
     }
     guard data.count <= 32 * 1024 * 1024 else { throw Fault("TOO_LARGE") }
     if binary && http.mimeType == "application/octet-stream" {
@@ -528,7 +533,11 @@ class Wire: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     guard let http = reply as? HTTPURLResponse else { throw Fault("NETWORK") }
     if http.statusCode == 407 { throw Fault("PROXY_AUTH", 407) }
     if (300...399).contains(http.statusCode) { throw Fault("REDIRECT", http.statusCode) }
-    guard (200...299).contains(http.statusCode) else { throw Fault("NETWORK", http.statusCode) }
+    let retryAfter = parseRetryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"))
+    if http.statusCode == 429 { throw Fault("RATE_LIMITED", 429, retryAfter: retryAfter) }
+    guard (200...299).contains(http.statusCode) else {
+      throw Fault("NETWORK", http.statusCode, retryAfter: http.statusCode == 503 ? retryAfter : nil)
+    }
     guard data.count <= 16 * 1024 * 1024, let text = String(data: data, encoding: .utf8)
     else { throw Fault("TOO_LARGE") }
     return text
@@ -549,7 +558,19 @@ class Wire: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let elapsed = Int((DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000)
     guard let http = reply as? HTTPURLResponse else { throw Fault("NETWORK") }
     if http.statusCode == 407 { throw Fault("PROXY_AUTH", 407) }
-    guard (200...299).contains(http.statusCode) else { throw Fault("NETWORK", http.statusCode) }
+    let retryAfter = parseRetryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"))
+    if http.statusCode == 429 { throw Fault("RATE_LIMITED", 429, retryAfter: retryAfter) }
+    guard (200...299).contains(http.statusCode) else {
+      throw Fault("NETWORK", http.statusCode, retryAfter: http.statusCode == 503 ? retryAfter : nil)
+    }
     return max(1, elapsed)
   }
+}
+
+func parseRetryAfterSeconds(_ raw: String?) -> Int? {
+  guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+    !text.isEmpty, text.count <= 6, text.allSatisfy(\.isNumber),
+    let secs = Int(text), secs > 0
+  else { return nil }
+  return min(secs, 300)
 }

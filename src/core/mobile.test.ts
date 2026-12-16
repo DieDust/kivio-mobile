@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { Transport, TransportEvent, Catalog, Descriptor } from '../../modules/kivio-transport'
+import { TransportError } from '../../modules/kivio-transport/error'
 import { createMobile } from './mobile'
+import { reason, retryAfterSeconds } from './decode'
 import { Journal, baseline, canResume, submit, isPlain } from './journal'
 import { applyDirectory, orderThreads } from './directory'
 import { applyEvent, appendHistory, eventValue, pendingRows, readWindow, recover, syncValue } from './chat'
@@ -2577,4 +2579,40 @@ test('ordinary option receipts survive a lost response while secret or free-text
   assert.equal(host('A').deliveries.length, 1)
   assert.equal(submitted, 3)
   assert.ok([...store.saved.values()].every((v) => !/sensitive-input|custom-answer/.test(v)))
+})
+
+test('session reconnect honors server Retry-After hints and decode maps all transport error codes', async (t) => {
+  assert.equal(retryAfterSeconds(new TransportError('RATE_LIMITED', 429, 12)), 12)
+  assert.equal(retryAfterSeconds(new TransportError('RATE_LIMITED', 429, 999)), 300)
+  assert.equal(retryAfterSeconds(new TransportError('NETWORK', 503)), undefined)
+  assert.match(reason(new TransportError('RATE_LIMITED', 429, 15)), /15/)
+  assert.match(reason(new TransportError('PROXY_AUTH', 407)), /代理认证/)
+  assert.match(reason(new TransportError('CLOCK', 401)), /时间/)
+  assert.match(reason(new TransportError('TOO_LARGE', 413)), /过大/)
+  assert.match(reason(new TransportError('CONFLICT', 409)), /冲突/)
+  assert.match(reason(new TransportError('STALE_RUN', 409)), /结束|有效/)
+  assert.match(reason(new TransportError('REQUEST_REJECTED', 400)), /拒绝/)
+
+  const { mobile, native, host } = environment()
+  t.after(() => mobile.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const originalConnect = native.connect!
+  let attempts = 0
+  native.connect = async (id, gen) => {
+    if (id === 'A' && ++attempts === 1) {
+      throw new TransportError('RATE_LIMITED', 429, 12)
+    }
+    return originalConnect(id, gen)
+  }
+  await mobile.start()
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(host('A').status, 'offline')
+  assert.equal(attempts, 1)
+  // Standard first backoff would have been <= 1s, but Retry-After: 12 must hold off until 12s.
+  t.mock.timers.tick(11_000)
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(attempts, 1)
+  t.mock.timers.tick(1_500)
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(attempts, 2)
 })

@@ -2,7 +2,7 @@ import type { Host as Registration, Transport, TransportEvent } from '../../modu
 import type { ChatProtocolEvent } from '../generated/chatProtocol'
 import { observeFiles } from './files'
 import type { Agent, Chat, FileLocation, FileResult, Host, Pending } from './types'
-import { check, errorCode, object, reason, str, record, id, type Row } from './decode'
+import { check, errorCode, object, reason, retryAfterSeconds, str, record, id, type Row } from './decode'
 import { applyDirectory, orderThreads, pins, type Pins, type Shell } from './directory'
 import {
   delegationRows,
@@ -457,7 +457,12 @@ export class Session {
       this.timer('reconnect', 5000, () => void this.connect())
     } else if (status === 'offline' && !this.needsIntervention) {
       const limit = Math.min(30000, 1000 * 2 ** Math.min(this.attempt++, 5))
-      this.timer('reconnect', Math.round(limit * (0.5 + Math.random() / 2)), () => void this.connect())
+      const jittered = Math.round(limit * (0.5 + Math.random() / 2))
+      const retryHintSec = retryAfterSeconds(error)
+      const delay = retryHintSec
+        ? Math.max(jittered, Math.min(60000, retryHintSec * 1000))
+        : jittered
+      this.timer('reconnect', delay, () => void this.connect())
     }
   }
   connect() {

@@ -336,4 +336,16 @@ class TransportTest {
     assertEquals("http://127.0.0.1:7890", wire.currentProxy().url)
     wire.close()
   }
+
+  @Test fun retryAfterSecondsParsesAndClampsValidValues() {
+    assertEquals(12, parseRetryAfterSeconds("12"))
+    assertEquals(45, parseRetryAfterSeconds("  45 "))
+    assertEquals(300, parseRetryAfterSeconds("999"))
+    assertNull(parseRetryAfterSeconds("0"))
+    assertNull(parseRetryAfterSeconds("-1"))
+    assertNull(parseRetryAfterSeconds("abc"))
+    assertNull(parseRetryAfterSeconds(null))
+    val failure = Failure("RATE_LIMITED", 429, 18)
+    assertEquals(18, failure.retryAfter)
+  }
 }

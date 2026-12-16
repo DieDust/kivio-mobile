@@ -47,6 +47,11 @@ export function agent(value: unknown): string | undefined {
 export function errorCode(error: unknown) {
   return record(error) ? str(error.code) : undefined
 }
+export function retryAfterSeconds(error: unknown): number | undefined {
+  if (!record(error)) return undefined
+  const raw = error.retryAfter
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.min(300, Math.round(raw)) : undefined
+}
 export function reason(error: unknown) {
   switch (errorCode(error)) {
     case 'MISMATCH':
@@ -61,8 +66,24 @@ export function reason(error: unknown) {
       return '协议版本不兼容，请更新设备'
     case 'REJECTED':
       return '电脑已拒绝操作，请核对权限与原始记录'
+    case 'REQUEST_REJECTED':
+      return '该操作先前已被拒绝，请确认后重新发起'
     case 'STALE':
       return '连接已更新，请重新检查状态'
+    case 'STALE_RUN':
+      return '该任务已结束或不再有效，请刷新查看最新状态'
+    case 'CONFLICT':
+      return '状态冲突，请刷新后重试'
+    case 'TOO_LARGE':
+      return '请求或返回内容过大'
+    case 'CLOCK':
+      return '设备时间与服务器偏差较大，请开启自动校时'
+    case 'PROXY_AUTH':
+      return '代理认证失败，请检查代理账号和密码'
+    case 'RATE_LIMITED': {
+      const secs = retryAfterSeconds(error)
+      return secs ? `请求过于频繁，请 ${secs} 秒后再试` : '请求过于频繁，请稍后再试'
+    }
     case 'NETWORK':
       return '设备暂时离线'
     default:
