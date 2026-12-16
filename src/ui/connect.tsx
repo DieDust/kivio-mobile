@@ -62,7 +62,7 @@ import { platform } from './catalog'
 import { GitHubMark, GoogleMark } from './glyphs'
 import { ApprovalSteps, CopyCodeButton } from './welcome'
 import { useConnectionRefresh } from './firstConnection'
-import { httpsAddress, previousPairStep, type PairStep } from './pairingSteps'
+import { httpsAddress, isTailscaleHttpsAddress, previousPairStep, type PairStep } from './pairingSteps'
 import { PushControls } from './push'
 import { disableNotifications, notificationState, requestNotifications } from '../system'
 import {
@@ -383,8 +383,8 @@ export function Pair() {
               </Txt>
               <Txt kind="meta">
                 {t(
-                  '直连需要手机可访问的可信 HTTPS 地址。',
-                  'Use a trusted HTTPS address reachable from your phone.',
+                  '直连需要受信任的 HTTPS 地址（推荐在电脑端开启 Tailscale HTTPS 后扫码）。',
+                  'Use a trusted HTTPS address (recommended: enable Tailscale HTTPS on your computer and scan).',
                 )}
               </Txt>
             </SurfaceCard>
@@ -491,7 +491,7 @@ export function Pair() {
                 <Field
                   label={t('电脑的 HTTPS 地址', 'Computer HTTPS address')}
                   value={step.address}
-                  placeholder="https://"
+                  placeholder="https://mac.tailxxxx.ts.net"
                   autoCapitalize="none"
                   autoCorrect={false}
                   keyboardType="url"
@@ -1195,7 +1195,9 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
                 ? t('多条线路', 'Multiple routes')
                 : h.kind === 'link'
                   ? 'Kivio Link'
-                  : t('独立直连', 'Direct'),
+                  : isTailscaleHttpsAddress(h.base)
+                    ? t('Tailscale 直连', 'Tailscale Direct')
+                    : t('独立直连', 'Direct'),
               h.os && platform(h.os),
               h.status !== 'online' &&
                 h.lastSync &&
@@ -1347,7 +1349,12 @@ function RouteOption({
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const Icon = route.kind === 'link' ? Link2 : ShieldCheck
-  const name = route.kind === 'link' ? 'Kivio Link' : 'HTTPS'
+  const name =
+    route.kind === 'link'
+      ? 'Kivio Link'
+      : isTailscaleHttpsAddress(route.base)
+        ? 'Tailscale HTTPS'
+        : 'HTTPS'
   const press = usePress(
     onSelect
       ? () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { httpsAddress, previousPairStep } from './pairingSteps'
+import { httpsAddress, isTailscaleHttpsAddress, previousPairStep } from './pairingSteps'
 
 const address = 'https://work.example.invalid:8443/office'
 const target = {
@@ -39,4 +39,12 @@ test('manual entry supports service prefixes but rejects pasted pairing codes an
     address + '\\path',
   ])
     assert.equal(httpsAddress(invalid), undefined)
+})
+
+test('recognizes Tailscale MagicDNS HTTPS endpoints for direct labeling', () => {
+  assert.equal(isTailscaleHttpsAddress('https://zmair-mac.tail1a2b.ts.net'), true)
+  assert.equal(isTailscaleHttpsAddress('https://ZHY.TAIL1A2B.TS.NET/'), true)
+  assert.equal(isTailscaleHttpsAddress('http://zmair-mac.tail1a2b.ts.net'), false)
+  assert.equal(isTailscaleHttpsAddress('https://evil.ts.net.example.com'), false)
+  assert.equal(isTailscaleHttpsAddress('https://kivio-desktop.xyz'), false)
 })

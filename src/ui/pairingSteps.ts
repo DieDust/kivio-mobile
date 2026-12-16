@@ -21,3 +21,13 @@ export function httpsAddress(value: string) {
   if (!/^https:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(trimmed)) return
   return trimmed.replace(/\/+$/, '')
 }
+
+export function isTailscaleHttpsAddress(value: string) {
+  const normalized = httpsAddress(value)
+  if (!normalized) return false
+  try {
+    return new URL(normalized).hostname.toLowerCase().endsWith('.ts.net')
+  } catch {
+    return false
+  }
+}
