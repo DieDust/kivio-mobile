@@ -260,7 +260,9 @@ export function FilePreviewSheet({
           />
         )}
 
-        {online && ws.busy && !root && <Loading state={ws} />}
+        {online && ws.busy && !root && (
+          <Loading state={ws} variant="inline" inset={false} label={t('正在核验工作区…', 'Verifying workspace…')} />
+        )}
 
         {online && !ws.busy && !doc.busy && !first && (!root || relPath === undefined) && (
           <Empty
@@ -285,7 +287,9 @@ export function FilePreviewSheet({
           />
         )}
 
-        {readableFile && doc.busy && !first && <Loading state={doc} />}
+        {readableFile && doc.busy && !first && (
+          <Loading state={doc} variant="code" inset={false} label={t('正在读取文件…', 'Reading file…')} />
+        )}
 
         {readableFile && !!doc.failure && !first && (
           <Empty

@@ -70,7 +70,9 @@ function Summary({ host: h, range }: { host: Host; range: (typeof ranges)[number
         subtitle={join(freshness(h, t) || deviceStatus(h, t), available && u && stamp(u.sampledAt, true))}
         onPress={() => open({ name: 'device', hostId: h.key })}
       />
-      {(!u || !!state.failure) && <Loading state={state} />}
+      {(!u || !!state.failure) && (
+        <Loading state={state} variant="cards" label={t('正在统计用量…', 'Loading usage…')} />
+      )}
       {available && u ? (
         <View style={{ padding: 16, gap: 14 }}>
           <View style={styles.row}>

@@ -43,6 +43,7 @@ import { botTurn } from './botTurn'
 import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
 import { observeEscape } from '../system'
 import { HtmlCardWebView } from './richMedia'
+import { TopSyncBar } from './chatLoading'
 import { BotGlyph } from './glyphs'
 import { stage } from '../stage'
 import { FocusablePressable as Pressable } from './gestures'
@@ -72,6 +73,7 @@ import {
   type Translate,
 } from './kit'
 import {
+  ConnectionStatus,
   HostAction,
   Loading,
   RunStatus,
@@ -382,6 +384,10 @@ export function Bots() {
           </View>
         }
       />
+      <TopSyncBar
+        inline
+        visible={(selectedHost ? [selectedHost] : hosts).some((h) => h.status === 'connecting')}
+      />
       {value !== null && (
         <SearchBar
           autoFocus
@@ -543,13 +549,24 @@ export function Bots() {
           {hosts.map((h) => (
             <Row
               key={h.key}
-              icon={h.status === 'online' ? machine(h) : CloudOff}
-              iconColor={h.status === 'online' ? c.success : c.muted}
+              icon={machine(h)}
+              iconColor={
+                h.status === 'online'
+                  ? c.success
+                  : h.status === 'connecting' || h.status === 'approval'
+                    ? c.sky
+                    : c.muted
+              }
               title={h.label}
-              subtitle={join(deviceStatus(h, t), t(`${h.bots.length} 个 Bot`, `${h.bots.length} Bots`))}
+              subtitle={t(`${h.bots.length} 个 Bot`, `${h.bots.length} Bots`)}
               selected={selectedHost?.key === h.key}
               chevron={false}
-              right={selectedHost?.key === h.key && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+              right={
+                <View style={[styles.row, { gap: 8 }]}>
+                  <ConnectionStatus host={h} />
+                  {selectedHost?.key === h.key && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+                </View>
+              }
               onPress={() => {
                 setHostFilter(h.key)
                 setHostSheet(false)

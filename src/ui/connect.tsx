@@ -55,10 +55,13 @@ import {
   formatProxySummary,
   isProxyAddressValid,
   normalizeProxyConfig,
+  shouldBypassProxy,
 } from '../core/networkProxy'
 import { stage } from '../stage'
 import { mobile, type Host } from '../core'
 import { platform } from './catalog'
+import { ShimmerLabel, ThinkingOrb, TopSyncBar } from './chatLoading'
+import { formatElapsed, useSecondClock } from './motionClock'
 import { GitHubMark, GoogleMark } from './glyphs'
 import { ApprovalSteps, CopyCodeButton } from './welcome'
 import { useConnectionRefresh } from './firstConnection'
@@ -67,7 +70,6 @@ import { PushControls } from './push'
 import { disableNotifications, notificationState, requestNotifications } from '../system'
 import {
   Button,
-  DelayedSpinner,
   Field,
   Header,
   Row,
@@ -86,6 +88,7 @@ import {
   useTabReselect,
 } from './kit'
 import {
+  ConnectionStatus,
   deviceStatus,
   join,
   machine,
@@ -224,6 +227,8 @@ export function Pair() {
   const stepEnter = useRef(new Animated.Value(1)).current
   const firstStep = useRef(true)
   const scanPulse = useRef(new Animated.Value(1)).current
+  const scanSweep = useRef(new Animated.Value(0)).current
+  const [cutoutHeight, setCutoutHeight] = useState(220)
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false })
     if (firstStep.current) {
@@ -247,10 +252,12 @@ export function Pair() {
   useEffect(() => {
     if (step.kind !== 'scan' || reduceMotion) {
       scanPulse.setValue(1)
+      scanSweep.setValue(0)
       return
     }
     scanPulse.setValue(0.75)
-    const loop = Animated.loop(
+    scanSweep.setValue(0)
+    const pulseLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(scanPulse, {
           toValue: 1,
@@ -268,9 +275,31 @@ export function Pair() {
         }),
       ]),
     )
-    loop.start()
-    return () => loop.stop()
-  }, [step.kind, reduceMotion, scanPulse])
+    const sweepLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scanSweep, {
+          toValue: 1,
+          duration: 1850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(scanSweep, {
+          toValue: 0,
+          duration: 1850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]),
+    )
+    pulseLoop.start()
+    sweepLoop.start()
+    return () => {
+      pulseLoop.stop()
+      sweepLoop.stop()
+    }
+  }, [step.kind, reduceMotion, scanPulse, scanSweep])
   useEffect(() => {
     if (!visible || permission?.canAskAgain !== false) return
     const sub = AppState.addEventListener('change', (state) => {
@@ -455,24 +484,74 @@ export function Pair() {
                 <View style={{ flexDirection: 'row', height: '72%' }}>
                   <View style={{ flex: 1, backgroundColor: maskBg }} />
                   <Animated.View
+                    onLayout={(e) => setCutoutHeight(Math.max(120, e.nativeEvent.layout.height))}
                     style={{
                       width: '72%',
                       height: '100%',
-                      borderRadius: 18,
+                      borderRadius: 20,
                       borderCurve: 'continuous',
-                      borderWidth: 2,
-                      borderColor: 'rgba(255, 255, 255, 0.92)',
+                      borderWidth: 1.5,
+                      borderColor: 'rgba(255, 255, 255, 0.34)',
+                      overflow: 'hidden',
                       opacity: scanPulse,
                       transform: [
                         {
                           scale: scanPulse.interpolate({
                             inputRange: [0.75, 1],
-                            outputRange: [0.988, 1.006],
+                            outputRange: [0.99, 1.005],
                           }),
                         },
                       ],
                     }}
-                  />
+                  >
+                    {/* Crisp 4-corner viewfinder brackets */}
+                    {(
+                      [
+                        { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 20 },
+                        { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 20 },
+                        { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 20 },
+                        { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 20 },
+                      ] as const
+                    ).map((corner, idx) => (
+                      <View
+                        key={idx}
+                        style={[
+                          {
+                            position: 'absolute',
+                            width: 28,
+                            height: 28,
+                            borderColor: '#ffffff',
+                          },
+                          corner,
+                        ]}
+                      />
+                    ))}
+                    {!reduceMotion && (
+                      <Animated.View
+                        style={{
+                          position: 'absolute',
+                          left: 14,
+                          right: 14,
+                          height: 2,
+                          borderRadius: 1,
+                          backgroundColor: '#85adff',
+                          boxShadow: '0 0 12px 2px rgba(133, 173, 255, 0.65)',
+                          opacity: scanSweep.interpolate({
+                            inputRange: [0, 0.12, 0.88, 1],
+                            outputRange: [0.25, 0.92, 0.92, 0.25],
+                          }),
+                          transform: [
+                            {
+                              translateY: scanSweep.interpolate({
+                                inputRange: [0, 1],
+                                outputRange: [14, Math.max(24, cutoutHeight - 16)],
+                              }),
+                            },
+                          ],
+                        }}
+                      />
+                    )}
+                  </Animated.View>
                   <View style={{ flex: 1, backgroundColor: maskBg }} />
                 </View>
                 <View style={{ flex: 1, backgroundColor: maskBg }} />
@@ -569,9 +648,39 @@ export function Pair() {
           <>
             <SurfaceCard style={{ padding: 16, gap: 12 }}>
               <View style={[styles.row, { gap: 12 }]}>
-                <Monitor color={c.secondary} strokeWidth={1.75} size={24} />
-                <View style={{ flex: 1 }}>
-                  <Txt kind="title">{step.target.label}</Txt>
+                <View
+                  style={[
+                    styles.centered,
+                    {
+                      width: 42,
+                      height: 42,
+                      borderRadius: 13,
+                      borderCurve: 'continuous',
+                      backgroundColor: c.successSoft,
+                    },
+                  ]}
+                >
+                  <Monitor color={c.success} strokeWidth={1.8} size={22} />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <View style={[styles.wrap, { gap: 6 }]}>
+                    <Txt kind="title">{step.target.label}</Txt>
+                    <View
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                        borderCurve: 'continuous',
+                        backgroundColor: c.soft,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: c.softLine,
+                      }}
+                    >
+                      <Txt kind="meta" style={{ fontSize: 11, lineHeight: 15, color: c.accent, fontWeight: '600' }}>
+                        {isTailscaleHttpsAddress(step.address) ? 'Tailscale HTTPS' : 'HTTPS Direct'}
+                      </Txt>
+                    </View>
+                  </View>
                   <Txt kind="meta" selectable>
                     {join(platform(step.target.platform.os), step.target.serverVersion)}
                   </Txt>
@@ -711,8 +820,10 @@ export function LinkAccount() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, fail] = useState('')
-  const [grant, setGrant] = useState<{ auth: DeviceAuth; url: string }>()
+  const [grant, setGrant] = useState<{ auth: DeviceAuth; url: string; expiresAt: number }>()
   const [signingIn, setSigningIn] = useState<string>()
+  const authClock = useSecondClock(Boolean(grant))
+  const authRemainingMs = grant ? Math.max(0, grant.expiresAt - (authClock > 0 ? authClock : Date.now())) : 0
   const busy = !!signingIn
   const attempt = useRef(0)
   const active = useRef('')
@@ -764,12 +875,12 @@ export function LinkAccount() {
         active.current = auth.id
         const href =
           url + '/api/v1/auth/' + provider + '/start?user_code=' + encodeURIComponent(auth.userCode)
-        setGrant({ auth, url: href })
+        const expires = Date.now() + auth.expiresIn * 1000
+        setGrant({ auth, url: href, expiresAt: expires })
         await Linking.openURL(href).catch(() =>
           fail(t('请手动打开浏览器。', 'Open the browser to continue.')),
         )
         let interval = Math.max(1, auth.interval) * 1000
-        const expires = Date.now() + auth.expiresIn * 1000
         while (id === attempt.current) {
           await new Promise((resolve) => setTimeout(resolve, interval))
           if (id !== attempt.current) return
@@ -825,11 +936,35 @@ export function LinkAccount() {
           {grant ? (
             <>
               <View style={layout.cluster}>
-                <View style={styles.row}>
-                  <DelayedSpinner color={c.accent} />
-                  <Txt kind="title" style={{ flex: 1 }}>
-                    {t('等待浏览器授权', 'Waiting for authorization')}
-                  </Txt>
+                <View style={[styles.row, { justifyContent: 'space-between', gap: 10 }]}>
+                  <View style={[styles.row, { flex: 1, gap: 10 }]}>
+                    <ThinkingOrb size={20} color={c.accent} />
+                    <ShimmerLabel
+                      text={t('等待浏览器授权…', 'Waiting for authorization…')}
+                      fontSize={16}
+                      lineHeight={22}
+                      color={c.secondary}
+                      highlightColor={c.text}
+                      weight="600"
+                    />
+                  </View>
+                  {authRemainingMs > 0 && (
+                    <View
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        borderRadius: 999,
+                        borderCurve: 'continuous',
+                        backgroundColor: c.surface,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: c.border,
+                      }}
+                    >
+                      <Txt kind="meta" style={{ fontVariant: ['tabular-nums'], fontWeight: '500' }}>
+                        {formatElapsed(authRemainingMs)}
+                      </Txt>
+                    </View>
+                  )}
                 </View>
                 <Txt style={{ color: c.muted }}>
                   {t(
@@ -837,13 +972,22 @@ export function LinkAccount() {
                     'Match this code in your browser, then return here after signing in.',
                   )}
                 </Txt>
-                <SurfaceCard style={{ padding: 18, alignItems: 'center', gap: 12, marginVertical: 4 }}>
+                <SurfaceCard
+                  style={{
+                    padding: 20,
+                    alignItems: 'center',
+                    gap: 14,
+                    marginVertical: 4,
+                    borderColor: c.softLine,
+                  }}
+                >
+                  <Txt kind="meta">{t('设备核验码', 'Verification code')}</Txt>
                   <Txt
                     kind="mono"
                     selectable
                     style={{
-                      fontSize: 26,
-                      lineHeight: 34,
+                      fontSize: 27,
+                      lineHeight: 35,
                       fontWeight: '600',
                       letterSpacing: 3,
                       textAlign: 'center',
@@ -935,11 +1079,13 @@ export function LinkAccount() {
                 />
               </View>
               {status.busy && (
-                <View style={[styles.row, styles.centered]}>
-                  <DelayedSpinner color={c.accent} />
-                  <Txt accessibilityLiveRegion="polite" kind="meta" style={{ flexShrink: 1 }}>
-                    {t('正在检查登录方式…', 'Checking sign-in options…')}
-                  </Txt>
+                <View style={[styles.row, styles.centered, { paddingVertical: 6, gap: 9 }]}>
+                  <ThinkingOrb size={16} color={c.accent} />
+                  <ShimmerLabel
+                    text={t('正在检查登录方式…', 'Checking sign-in options…')}
+                    fontSize={13}
+                    lineHeight={18}
+                  />
                 </View>
               )}
               {canRetry && (
@@ -1017,102 +1163,6 @@ export function LinkAccount() {
         </ScrollView>
       )}
     </>
-  )
-}
-
-function ConnectionStatus({ host }: { host: Host }) {
-  const { c, t, reduceMotion } = useKit()
-  const activePulse = host.status === 'connecting' || host.status === 'approval'
-  const halo = useRef(new Animated.Value(0)).current
-  const dotPop = useRef(new Animated.Value(1)).current
-  const prevStatus = useRef(host.status)
-
-  useEffect(() => {
-    if (prevStatus.current !== host.status) {
-      const becameOnline = host.status === 'online'
-      prevStatus.current = host.status
-      if (becameOnline && !reduceMotion) {
-        dotPop.setValue(0.55)
-        Animated.spring(dotPop, {
-          toValue: 1,
-          damping: 12,
-          stiffness: 360,
-          mass: 0.6,
-          useNativeDriver: true,
-          isInteraction: false,
-        }).start()
-      }
-    }
-  }, [host.status, reduceMotion, dotPop])
-
-  useEffect(() => {
-    if (!activePulse || reduceMotion) {
-      halo.setValue(0)
-      return
-    }
-    halo.setValue(0)
-    const loop = Animated.loop(
-      Animated.timing(halo, {
-        toValue: 1,
-        duration: 1450,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-        isInteraction: false,
-      }),
-    )
-    loop.start()
-    return () => loop.stop()
-  }, [activePulse, reduceMotion, halo])
-
-  const color =
-    host.status === 'online'
-      ? c.success
-      : activePulse
-        ? c.sky
-        : host.status === 'offline'
-          ? c.muted
-          : c.danger
-  return (
-    <View style={[styles.row, { gap: 6 }]}>
-      <View style={[styles.centered, { width: 12, height: 12 }]}>
-        {activePulse && !reduceMotion && (
-          <Animated.View
-            pointerEvents="none"
-            style={{
-              position: 'absolute',
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: color,
-              opacity: halo.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.55, 0],
-              }),
-              transform: [
-                {
-                  scale: halo.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [1, 2.35],
-                  }),
-                },
-              ],
-            }}
-          />
-        )}
-        <Animated.View
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
-            backgroundColor: color,
-            transform: [{ scale: dotPop }],
-          }}
-        />
-      </View>
-      <Txt kind="meta" style={{ color, fontWeight: '500', flexShrink: 1 }}>
-        {deviceStatus(host, t)}
-      </Txt>
-    </View>
   )
 }
 
@@ -1539,6 +1589,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
   return (
     <>
       <Header title={t('电脑详情', 'Computer details')} onBack={back} />
+      <TopSyncBar inline visible={h.status === 'connecting'} />
       <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16, paddingBottom: 36 }]}>
         <View style={layout.group}>
           <SurfaceCard style={{ padding: 16, gap: 12 }}>
@@ -1547,22 +1598,48 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 style={[
                   styles.centered,
                   {
-                    width: 44,
-                    height: 44,
-                    borderRadius: 14,
-                    backgroundColor: c.surface,
+                    width: 46,
+                    height: 46,
+                    borderRadius: 15,
+                    borderCurve: 'continuous',
+                    backgroundColor:
+                      h.status === 'online'
+                        ? c.successSoft
+                        : h.status === 'connecting' || h.status === 'approval'
+                          ? c.skySoft
+                          : c.surface,
                   },
                 ]}
               >
-                <Machine size={22} color={c.text} strokeWidth={1.75} />
+                <Machine
+                  size={22}
+                  color={
+                    h.status === 'online'
+                      ? c.success
+                      : h.status === 'connecting' || h.status === 'approval'
+                        ? c.sky
+                        : c.text
+                  }
+                  strokeWidth={1.75}
+                />
               </View>
-              <View style={[layout.fact, { flex: 1 }]}>
+              <View style={[layout.fact, { flex: 1, gap: 5 }]}>
                 <Txt kind="title" selectable>
                   {h.label}
                 </Txt>
-                <View style={styles.wrap}>
-                  <ConnectionStatus host={h} />
-                  <Txt kind="meta">{join(platform(h.os), h.serverVersion)}</Txt>
+                <View style={[styles.wrap, { gap: 8 }]}>
+                  <ConnectionStatus host={h} variant="pill" />
+                  <Txt kind="meta">
+                    {join(
+                      h.kind === 'link'
+                        ? 'Kivio Link'
+                        : isTailscaleHttpsAddress(h.base)
+                          ? 'Tailscale HTTPS'
+                          : 'HTTPS',
+                      platform(h.os),
+                      h.serverVersion,
+                    )}
+                  </Txt>
                 </View>
               </View>
             </View>
@@ -1572,7 +1649,12 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                     '经 Kivio Link 中继，数据会经过 Link 服务器。',
                     'Relayed via Kivio Link. Data passes through the Link server.',
                   )
-                : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
+                : isTailscaleHttpsAddress(h.base)
+                  ? t(
+                      '经 Tailscale MagicDNS 可信 HTTPS 端到端直连电脑。',
+                      'Direct end-to-end HTTPS connection over Tailscale MagicDNS.',
+                    )
+                  : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
             </Txt>
           </SurfaceCard>
           {h.status === 'mismatch' && <Issue message={problem('MISMATCH', t)} />}
@@ -1777,7 +1859,14 @@ export function Notifications() {
       <ScrollView contentContainerStyle={[layout.settings, { paddingBottom: 36 }]}>
         <Section title={activity} />
         <View style={layout.group}>
-          {state ? <Txt style={{ color: c.muted }}>{description}</Txt> : <DelayedSpinner color={c.accent} />}
+          {state ? (
+            <Txt style={{ color: c.muted }}>{description}</Txt>
+          ) : (
+            <View style={[styles.row, { gap: 8, paddingVertical: 4 }]}>
+              <ThinkingOrb size={15} color={c.accent} />
+              <ShimmerLabel text={t('正在检查通知状态…', 'Checking notification status…')} fontSize={13} lineHeight={18} />
+            </View>
+          )}
           {!!state && state !== 'unsupported' && (
             <Button
               variant="secondary"
@@ -1866,6 +1955,7 @@ export function NetworkProxy() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [selectedProbeBase, setSelectedProbeBase] = useState<string>()
   const [testOutcome, setTestOutcome] = useState<{
     key: string
     ok: boolean
@@ -1900,12 +1990,48 @@ export function NetworkProxy() {
     url: trimmedUrl,
     bypass: trimmedBypass,
   }
-  const draftKey = JSON.stringify(normalizedDraft)
   const dirty =
     normalizedDraft.mode !== saved.mode ||
     normalizedDraft.url !== saved.url ||
     normalizedDraft.bypass !== saved.bypass
-  const testTarget = directory.account?.relay || defaultLink
+
+  // Build smart probe targets: Link relay if signed in, paired Direct HTTPS hosts, and fallback Link.
+  const probeTargets = (() => {
+    const out: { base: string; kind: 'link' | 'direct'; label: string }[] = []
+    const seen = new Set<string>()
+    if (directory.account?.relay) {
+      seen.add(directory.account.relay)
+      out.push({
+        base: directory.account.relay,
+        kind: 'link',
+        label: directory.account.relay === defaultLink ? 'Kivio Link' : directory.account.relay.replace(/^https:\/\//i, ''),
+      })
+    }
+    for (const r of routesOf(directory)) {
+      if (r.kind === 'direct' && !seen.has(r.base)) {
+        seen.add(r.base)
+        out.push({
+          base: r.base,
+          kind: 'direct',
+          label: r.label || r.base.replace(/^https:\/\//i, ''),
+        })
+      }
+    }
+    if (!out.length) {
+      out.push({ base: defaultLink, kind: 'link', label: 'Kivio Link' })
+    }
+    return out
+  })()
+  const activeTarget = probeTargets.find((x) => x.base === selectedProbeBase) ?? probeTargets[0]!
+  const targetHost = (() => {
+    try {
+      return new URL(activeTarget.base).hostname
+    } catch {
+      return ''
+    }
+  })()
+  const targetBypassed = custom && !!targetHost && shouldBypassProxy(targetHost, trimmedBypass)
+  const draftKey = JSON.stringify([normalizedDraft, activeTarget.base, activeTarget.kind])
 
   const handleModeChange = (index: number) => {
     const mode = PROXY_MODES[index] ?? 'system'
@@ -1921,20 +2047,23 @@ export function NetworkProxy() {
     setTesting(true)
     setTestOutcome(null)
     try {
-      const outcome = await testNetworkProxy(normalizedDraft, testTarget)
+      const outcome = await testNetworkProxy(normalizedDraft, activeTarget.base, activeTarget.kind)
       if (!mounted.current) return
       feedback('confirm')
       setTestOutcome({
         key: draftKey,
         ok: true,
-        text: t(`连接成功 · ${outcome.latencyMs} ms`, `Connected · ${outcome.latencyMs} ms`),
+        text: t(
+          `连通正常 · ${outcome.latencyMs} ms${targetBypassed ? '（规则已绕过代理直连）' : ''}`,
+          `Connected · ${outcome.latencyMs} ms${targetBypassed ? ' (bypassed proxy)' : ''}`,
+        ),
       })
     } catch (e) {
       if (!mounted.current) return
       setTestOutcome({
         key: draftKey,
         ok: false,
-        text: `${t('代理测试失败', 'Proxy test failed')}: ${problem(e, t)}`,
+        text: `${t('探测未通过', 'Probe failed')}: ${problem(e, t)}`,
       })
     } finally {
       if (mounted.current) setTesting(false)
@@ -2043,29 +2172,114 @@ export function NetworkProxy() {
 
         <Section title={t('测试与生效', 'Test and apply')} />
         <View style={layout.group}>
-          <SurfaceCard style={{ gap: 10 }}>
-            <View style={{ gap: 2 }}>
-              <Txt style={{ fontSize: 15, fontWeight: '500' }}>{t('测试连接', 'Test connection')}</Txt>
+          <SurfaceCard style={{ padding: 16, gap: 12 }}>
+            <View style={{ gap: 4 }}>
+              <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+                <Txt style={{ fontSize: 15, fontWeight: '600', flex: 1 }}>
+                  {t('测试连接', 'Test connection')}
+                </Txt>
+                {custom && !urlInvalid && (
+                  <View
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 2,
+                      borderRadius: 999,
+                      borderCurve: 'continuous',
+                      backgroundColor: targetBypassed ? c.surface : c.soft,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: targetBypassed ? c.border : c.softLine,
+                    }}
+                  >
+                    <Txt
+                      kind="meta"
+                      style={{
+                        fontSize: 11,
+                        lineHeight: 15,
+                        color: targetBypassed ? c.secondary : c.accent,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {targetBypassed ? t('规则绕过', 'Bypassed') : t('经由代理', 'Via proxy')}
+                    </Txt>
+                  </View>
+                )}
+              </View>
               <Txt kind="meta">
                 {t(
-                  `使用上方当前设置（无需先保存）探测 ${testTarget.replace(/^https:\/\//, '')}。`,
-                  `Probes ${testTarget.replace(/^https:\/\//, '')} with the settings above without saving first.`,
+                  `使用上方当前设置（无需先保存）探测 ${activeTarget.base.replace(/^https:\/\//i, '')}。`,
+                  `Probes ${activeTarget.base.replace(/^https:\/\//i, '')} with the settings above without saving first.`,
                 )}
               </Txt>
             </View>
+            {probeTargets.length > 1 && (
+              <View style={[styles.wrap, { gap: 6 }]}>
+                {probeTargets.map((item) => {
+                  const selected = item.base === activeTarget.base
+                  return (
+                    <Pressable
+                      key={item.base}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => {
+                        feedback('select')
+                        setSelectedProbeBase(item.base)
+                      }}
+                      style={({ pressed }) => [
+                        styles.row,
+                        {
+                          gap: 5,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 999,
+                          borderCurve: 'continuous',
+                          backgroundColor: selected ? c.soft : pressed ? c.hover : c.surface,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: selected ? c.softLine : c.border,
+                        },
+                      ]}
+                    >
+                      <Txt
+                        kind="meta"
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 12,
+                          color: selected ? c.accent : c.secondary,
+                          fontWeight: selected ? '600' : '500',
+                          maxWidth: 180,
+                        }}
+                      >
+                        {item.label}
+                      </Txt>
+                    </Pressable>
+                  )
+                })}
+              </View>
+            )}
             {testOutcome?.key === draftKey && (
-              <Txt
-                kind="meta"
+              <View
                 style={{
-                  color: testOutcome.ok ? c.success : c.danger,
-                  fontWeight: '500',
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  borderRadius: 12,
+                  borderCurve: 'continuous',
+                  backgroundColor: testOutcome.ok ? c.successSoft : c.dangerSoft,
                 }}
               >
-                {testOutcome.text}
-              </Txt>
+                <Txt
+                  kind="meta"
+                  style={{
+                    color: testOutcome.ok ? c.success : c.danger,
+                    fontWeight: '500',
+                    fontVariant: ['tabular-nums'],
+                  }}
+                >
+                  {testOutcome.text}
+                </Txt>
+              </View>
             )}
             <Button
-              label={testing ? t('测试中…', 'Testing…') : t('测试代理连接', 'Test connection')}
+              variant="secondary"
+              label={testing ? t('正在探测…', 'Testing…') : t('测试代理连接', 'Test connection')}
               icon={RefreshCw}
               busy={testing}
               disabled={loading || testing || urlInvalid}

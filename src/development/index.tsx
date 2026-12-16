@@ -194,7 +194,7 @@ export default function Development(props: Props) {
         <Empty title={t('此操作需要电脑授予完整控制权限', 'Full access is required on this computer')} />
       ) : (
         <>
-          <Loading state={state} />
+          <Loading state={state} variant="code" label={t('正在读取文件…', 'Reading file…')} />
           {!online && !root && (
             <Empty
               title={t('等待电脑重新连接', 'Waiting for reconnection')}
@@ -634,7 +634,7 @@ function Document({
   )
   return (
     <>
-      <Loading state={state} />
+      <Loading state={state} variant="code" label={t('正在读取文件…', 'Reading file…')} />
       {!first && !online && <Empty title={t('重新连接后读取文件', 'Reconnect to read this file')} />}
       {first && last && (
         <>
@@ -735,7 +735,8 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
     [file, expanded],
   )
   if (!state.data && !online) return <Empty title={t('重新连接后查看改动', 'Reconnect to view changes')} />
-  if (!state.data || state.failure) return <Loading state={state} />
+  if (!state.data || state.failure)
+    return <Loading state={state} variant="code" label={t('正在读取改动…', 'Loading diff…')} />
   const diffView = file && lines ? (
     <View style={styles.page}>
       <View

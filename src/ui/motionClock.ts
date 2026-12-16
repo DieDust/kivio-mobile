@@ -126,3 +126,23 @@ export function useScreenFocused(enabled = true): boolean {
 
   return enabled ? (nav ? focused : true) : false
 }
+
+export function formatElapsed(ms: number) {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(secs / 60)
+  const s = secs % 60
+  if (m >= 60) {
+    const h = Math.floor(m / 60)
+    return `${h}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+export function useElapsed(since?: number, active = true) {
+  const enabled = Boolean(active && since && since > 0)
+  const focused = useScreenFocused(enabled)
+  const now = useSecondClock(enabled && focused)
+  if (!enabled || !since) return undefined
+  const current = now > 0 ? now : Date.now()
+  return formatElapsed(Math.max(0, current - since))
+}

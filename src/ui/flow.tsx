@@ -9,14 +9,16 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { Animated, Easing, View } from 'react-native'
-import { Laptop, Monitor, Server, Smartphone, MonitorSmartphone } from 'lucide-react-native'
+import { Animated, Easing, StyleSheet, View } from 'react-native'
+import { CircleAlert, Laptop, Monitor, MonitorSmartphone, RefreshCw, Server, Smartphone } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { machineClass, makeNamedSnapshot } from './catalog'
 export { source } from './catalog'
 import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
-import { Button, DelayedSpinner, IconButton, Txt, styles, useKit, type Translate } from './kit'
-import { useAppActive, useScreenFocused, useSecondClock } from './motionClock'
+import { Button, IconButton, SurfaceCard, Txt, styles, useKit, type Translate } from './kit'
+import { ShimmerLabel, SectionSkeleton, useMotionActive, type LoadingVariant } from './chatLoading'
+import { formatElapsed, useAppActive, useElapsed, useScreenFocused } from './motionClock'
+export { formatElapsed, useElapsed }
 
 export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks' | 'Settings'
 export type Target = {
@@ -228,17 +230,63 @@ export function useLoad<T>(load: () => Promise<T>, deps: React.DependencyList, e
 }
 export function Loading({
   state,
+  variant = 'rows',
+  label,
+  inset = true,
 }: {
   state: { data?: unknown; busy: boolean; failure: string; reload: () => void }
+  variant?: LoadingVariant
+  label?: string
+  inset?: boolean
 }) {
   const { t, c } = useKit()
   if (state.busy && state.data !== undefined) return null
-  if (state.busy) return <DelayedSpinner style={{ padding: 20 }} color={c.accent} />
+  if (state.busy) return <SectionSkeleton variant={variant} label={label} inset={inset} />
   if (!state.failure) return null
   return (
-    <View style={styles.pad}>
-      <Txt style={{ color: c.danger }}>{state.failure}</Txt>
-      <Button variant="secondary" label={t('重新加载', 'Reload')} onPress={state.reload} />
+    <View style={{ paddingHorizontal: inset ? 20 : 0, paddingVertical: 12 }}>
+      <SurfaceCard
+        style={{
+          padding: 14,
+          borderRadius: 16,
+          gap: 12,
+          borderColor: c.dangerSoft,
+        }}
+      >
+        <View style={[styles.row, { alignItems: 'flex-start', gap: 10 }]}>
+          <View
+            style={[
+              styles.centered,
+              {
+                width: 28,
+                height: 28,
+                borderRadius: 9,
+                borderCurve: 'continuous',
+                backgroundColor: c.dangerSoft,
+                flexShrink: 0,
+              },
+            ]}
+          >
+            <CircleAlert size={15} strokeWidth={1.85} color={c.danger} />
+          </View>
+          <Txt
+            kind="meta"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            style={{ color: c.danger, flex: 1, fontSize: 13.5, lineHeight: 19.5, paddingTop: 3 }}
+          >
+            {state.failure}
+          </Txt>
+        </View>
+        <View style={{ alignSelf: 'flex-start' }}>
+          <Button
+            variant="secondary"
+            icon={RefreshCw}
+            label={t('重新加载', 'Reload')}
+            onPress={state.reload}
+          />
+        </View>
+      </SurfaceCard>
     </View>
   )
 }
@@ -302,34 +350,169 @@ export function HostAction({ host }: { host: Host }) {
 export function Device({ host }: { host: Host }) {
   const { open } = useFlow(),
     { c, t } = useKit()
+  const connecting = host.status === 'connecting' || host.status === 'approval'
   return (
     <IconButton
       label={join(host.label, deviceStatus(host, t), t('查看电脑', 'Computer details'))}
-      color={host.status === 'online' ? c.muted : c.danger}
+      color={host.status === 'online' ? c.muted : connecting ? c.sky : c.danger}
       size={18}
       icon={machine(host)}
       onPress={() => open({ name: 'device', hostId: host.key })}
     />
   )
 }
-export function formatElapsed(ms: number) {
-  const secs = Math.max(0, Math.floor(ms / 1000))
-  const m = Math.floor(secs / 60)
-  const s = secs % 60
-  if (m >= 60) {
-    const h = Math.floor(m / 60)
-    return `${h}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  }
-  return `${m}:${String(s).padStart(2, '0')}`
-}
 
-export function useElapsed(since?: number, active = true) {
-  const enabled = Boolean(active && since && since > 0)
-  const focused = useScreenFocused(enabled)
-  const now = useSecondClock(enabled && focused)
-  if (!enabled || !since) return undefined
-  const current = now > 0 ? now : Date.now()
-  return formatElapsed(Math.max(0, current - since))
+/**
+ * Shared connection status indicator with breathing live halo during handshake,
+ * subtle shimmer text while connecting, spring pop when transitioning online,
+ * and automatic battery-saving pause when off-screen or backgrounded.
+ */
+export function ConnectionStatus({
+  host,
+  variant = 'inline',
+}: {
+  host: Host
+  variant?: 'inline' | 'pill'
+}) {
+  const { c, t, reduceMotion } = useKit()
+  const activePulse = host.status === 'connecting' || host.status === 'approval'
+  const animatePulse = useMotionActive(activePulse)
+  const halo = useRef(new Animated.Value(0)).current
+  const dotPop = useRef(new Animated.Value(1)).current
+  const prevStatus = useRef(host.status)
+
+  useEffect(() => {
+    if (prevStatus.current !== host.status) {
+      const becameOnline = host.status === 'online'
+      prevStatus.current = host.status
+      if (becameOnline && !reduceMotion) {
+        dotPop.setValue(0.5)
+        Animated.spring(dotPop, {
+          toValue: 1,
+          damping: 12,
+          stiffness: 360,
+          mass: 0.6,
+          useNativeDriver: true,
+          isInteraction: false,
+        }).start()
+      }
+    }
+  }, [host.status, reduceMotion, dotPop])
+
+  useEffect(() => {
+    if (!animatePulse) {
+      halo.setValue(0)
+      return
+    }
+    halo.setValue(0)
+    const loop = Animated.loop(
+      Animated.timing(halo, {
+        toValue: 1,
+        duration: 1450,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [animatePulse, halo])
+
+  const color =
+    host.status === 'online'
+      ? c.success
+      : activePulse
+        ? c.sky
+        : host.status === 'offline'
+          ? c.muted
+          : c.danger
+  const tintBg =
+    host.status === 'online'
+      ? c.successSoft
+      : activePulse
+        ? c.skySoft
+        : host.status === 'offline'
+          ? c.surface
+          : c.dangerSoft
+  const label = deviceStatus(host, t)
+
+  const inner = (
+    <>
+      <View style={[styles.centered, { width: 12, height: 12 }]}>
+        {animatePulse && (
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: color,
+              opacity: halo.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.58, 0],
+              }),
+              transform: [
+                {
+                  scale: halo.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1, 2.45],
+                  }),
+                },
+              ],
+            }}
+          />
+        )}
+        <Animated.View
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: color,
+            transform: [{ scale: dotPop }],
+          }}
+        />
+      </View>
+      {host.status === 'connecting' ? (
+        <ShimmerLabel
+          text={label}
+          fontSize={12.5}
+          lineHeight={17}
+          color={color}
+          highlightColor={c.text}
+          weight="500"
+        />
+      ) : (
+        <Txt kind="meta" style={{ color, fontWeight: '500', flexShrink: 1 }}>
+          {label}
+        </Txt>
+      )}
+    </>
+  )
+
+  if (variant === 'pill') {
+    return (
+      <View
+        style={[
+          styles.row,
+          {
+            gap: 5,
+            paddingHorizontal: 9,
+            paddingVertical: 3,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: tintBg,
+            borderWidth: host.status === 'offline' ? StyleSheet.hairlineWidth : 0,
+            borderColor: c.border,
+          },
+        ]}
+      >
+        {inner}
+      </View>
+    )
+  }
+
+  return <View style={[styles.row, { gap: 6 }]}>{inner}</View>
 }
 
 export function RunStatus({

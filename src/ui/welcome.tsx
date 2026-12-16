@@ -1,14 +1,15 @@
 import { transport } from '../../modules/kivio-transport'
 import { useEffect, useRef, useState } from 'react'
-import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Animated, Easing, StyleSheet, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Check, Copy, Laptop, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
+import { Check, Copy, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
 import { mobile } from '../core'
 import { Demo } from './demo'
 import { DevicesArt } from './devicesArt'
 import { useConnectionRefresh, useDiscovering } from './firstConnection'
-import { deviceStatus, useAction, useDirectory, useFlow } from './flow'
-import { Button, DelayedSpinner, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
+import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
+import { ConnectionStatus, freshness, machine, useAction, useDirectory, useFlow } from './flow'
+import { Button, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 
 export function CopyCodeButton({ code }: { code: string }) {
   const { t, notice, feedback, reduceMotion } = useKit()
@@ -203,31 +204,92 @@ function AwaitingAccess() {
   const { open } = useFlow()
   const { run, busy } = useAction()
   const single = hosts.length === 1 ? hosts[0] : undefined
+  const activeMotion = useMotionActive(Boolean(single?.status === 'approval'))
+  const shieldRing = useRef(new Animated.Value(0)).current
+
+  useEffect(() => {
+    if (!activeMotion) {
+      shieldRing.setValue(0)
+      return
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(shieldRing, {
+          toValue: 1,
+          duration: 1650,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(shieldRing, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.delay(250),
+      ]),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [activeMotion, shieldRing])
+
   if (single?.status === 'approval')
     return (
       <View style={{ gap: 16 }}>
-        <View
-          style={[
-            styles.centered,
-            {
-              width: 56,
-              height: 56,
-              borderRadius: 18,
-              alignSelf: 'center',
-              backgroundColor: c.surface,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-            },
-          ]}
-        >
-          <ShieldCheck size={26} strokeWidth={1.75} color={c.secondary} />
+        <View style={[styles.centered, { width: 72, height: 72, alignSelf: 'center' }]}>
+          {activeMotion && (
+            <Animated.View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                width: 58,
+                height: 58,
+                borderRadius: 20,
+                borderCurve: 'continuous',
+                borderWidth: 1.5,
+                borderColor: c.sky,
+                opacity: shieldRing.interpolate({
+                  inputRange: [0, 0.25, 1],
+                  outputRange: [0.15, 0.55, 0],
+                }),
+                transform: [
+                  {
+                    scale: shieldRing.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.96, 1.32],
+                    }),
+                  },
+                ],
+              }}
+            />
+          )}
+          <View
+            style={[
+              styles.centered,
+              {
+                width: 56,
+                height: 56,
+                borderRadius: 18,
+                borderCurve: 'continuous',
+                backgroundColor: c.skySoft,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: c.softLine,
+              },
+            ]}
+          >
+            <ShieldCheck size={26} strokeWidth={1.75} color={c.sky} />
+          </View>
         </View>
         <Txt accessibilityRole="header" kind="headline" style={{ textAlign: 'center' }}>
           {t('在电脑上批准连接', 'Approve on your computer')}
         </Txt>
-        <Txt kind="title" style={{ textAlign: 'center', color: c.secondary }}>
-          {single.label}
-        </Txt>
+        <View style={[styles.centered, { gap: 8 }]}>
+          <Txt kind="title" style={{ textAlign: 'center', color: c.secondary }}>
+            {single.label}
+          </Txt>
+          <ConnectionStatus host={single} variant="pill" />
+        </View>
         <ApprovalSteps route={single.key} />
         <Button
           label={t('检查连接', 'Check connection')}
@@ -243,27 +305,48 @@ function AwaitingAccess() {
         />
       </View>
     )
+
+  const anyConnecting = hosts.some((h) => h.status === 'connecting')
+  const anyOffline = hosts.some((h) => h.status === 'offline')
   return (
-    <View style={{ gap: 12 }}>
-      <Txt accessibilityRole="header" kind="headline">
-        {hosts.some((h) => h.status === 'approval')
-          ? t('选择电脑核对验证码', 'Choose a computer to verify')
-          : t('正在连接电脑', 'Connecting to your computer')}
-      </Txt>
+    <View style={{ gap: 14 }}>
+      <View style={[styles.row, { gap: 9 }]}>
+        {anyConnecting && <ThinkingOrb size={20} color={c.sky} />}
+        <Txt accessibilityRole="header" kind="headline" style={{ flex: 1 }}>
+          {hosts.some((h) => h.status === 'approval')
+            ? t('选择电脑核对验证码', 'Choose a computer to verify')
+            : t('正在连接电脑', 'Connecting to your computer')}
+        </Txt>
+      </View>
       <SurfaceCard>
+        <TopSyncBar inline visible={anyConnecting} />
         {hosts.map((host, index) => (
           <Row
             key={host.key}
             inset={false}
             hideBorder={index === hosts.length - 1}
-            icon={Laptop}
+            icon={machine(host)}
             title={host.label}
-            subtitle={deviceStatus(host, t)}
+            subtitle={
+              host.status === 'offline' && host.lastSync
+                ? freshness(host, t)
+                : host.base.replace(/^https:\/\//i, '')
+            }
+            right={<ConnectionStatus host={host} variant="pill" />}
             onPress={() => open({ name: 'device', hostId: host.key })}
             full
           />
         ))}
       </SurfaceCard>
+      {anyOffline && (
+        <Button
+          variant="secondary"
+          icon={RefreshCw}
+          busy={busy}
+          label={t('重新尝试连接', 'Retry connection')}
+          onPress={() => run(() => mobile.refresh())}
+        />
+      )}
     </View>
   )
 }
@@ -345,12 +428,22 @@ export function Welcome() {
       {hosts.length ? (
         <AwaitingAccess />
       ) : searching && !busy ? (
-        <View style={[styles.centered, { gap: 16 }]}>
-          <DelayedSpinner color={c.accent} />
-          <Txt style={{ color: c.muted }} accessibilityLiveRegion="polite">
-            {t('正在查找电脑…', 'Finding computers…')}
-          </Txt>
-        </View>
+        <SurfaceCard style={{ padding: 28, alignItems: 'center', gap: 14 }}>
+          <ThinkingOrb size={32} color={c.accent} />
+          <View style={[styles.centered, { gap: 4 }]}>
+            <ShimmerLabel
+              text={t('正在查找电脑…', 'Finding computers…')}
+              fontSize={15}
+              lineHeight={21}
+              color={c.secondary}
+              highlightColor={c.text}
+              weight="600"
+            />
+            <Txt kind="meta" style={{ textAlign: 'center' }} accessibilityLiveRegion="polite">
+              {t('正在同步账号下的在线设备与授权信息', 'Checking online computers and access grants')}
+            </Txt>
+          </View>
+        </SurfaceCard>
       ) : (
         <>
           {height >= 510 && fontScale < 1.6 && <DevicesArt compact={compact} />}

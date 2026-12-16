@@ -95,6 +95,7 @@ import { Usage } from './usage'
 import { Receipts } from './recovery'
 import { Team } from './collaboration'
 import { Conversation } from './conversation'
+import { LaunchSplash } from './chatLoading'
 import { purgeMediaCache } from './richMedia'
 
 type StackParams = { List: undefined; Detail: Page }
@@ -338,12 +339,7 @@ function Navigation({ target, launchReady }: Props) {
     }),
     [base, c],
   )
-  if (!ready || !place || !preferencesReady || !launchReady)
-    return (
-      <View style={[styles.page, styles.centered]}>
-        <DelayedSpinner color={c.accent} />
-      </View>
-    )
+  if (!ready || !place || !preferencesReady || !launchReady) return <LaunchSplash />
   return (
     <LayoutMetricsContext.Provider value={layoutMetrics}>
       <CommandContext.Provider value={openCommands}>

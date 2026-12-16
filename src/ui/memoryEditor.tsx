@@ -67,7 +67,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
             )}
           </Txt>
         )}
-        <Loading state={source} />
+        <Loading state={source} variant="code" inset={false} label={t('正在读取记忆…', 'Reading memory…')} />
         {latest && (
           <>
             {comparison?.state === 'conflict' && (

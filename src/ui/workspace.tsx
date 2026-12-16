@@ -19,6 +19,7 @@ import { routesOf } from '../core/devices'
 import { mobile, type Agent, type Group, type Host, type Thread } from '../core'
 import { stage } from '../stage'
 import { cancelDictation, dictation, observeShortcut } from '../system'
+import { TopSyncBar } from './chatLoading'
 import { BotGlyph } from './glyphs'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -371,6 +372,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
           </View>
         }
       />
+      <TopSyncBar inline visible={hosts.some((h) => h.status === 'connecting')} />
       {searching && (
         <SearchBar
           autoFocus={!fromLink}

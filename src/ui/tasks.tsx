@@ -23,6 +23,7 @@ import {
 } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { stage } from '../stage'
+import { TopSyncBar } from './chatLoading'
 import { FocusablePressable as Pressable } from './gestures'
 import {
   Button,
@@ -191,6 +192,7 @@ export function Tasks({ history = false }: { history?: boolean }) {
           </View>
         }
       />
+      <TopSyncBar inline visible={hosts.some((h) => h.status === 'connecting')} />
       {q !== null && (
         <SearchBar autoFocus placeholder={t('搜索任务、电脑或时间', 'Find a task, computer or time')} value={q} onChange={set} />
       )}

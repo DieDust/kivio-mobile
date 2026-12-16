@@ -2,9 +2,20 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Animated, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ChevronRight, Sparkles } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
-import { Txt, animateLayout, styles, useKit, usePresence, useRotation, useScalePress, usePress } from './kit'
-import { useElapsed } from './flow'
-import { useAppActive, useScreenFocused, useSecondClock } from './motionClock'
+import {
+  Logo,
+  SurfaceCard,
+  Txt,
+  animateLayout,
+  styles,
+  useDelayed,
+  useKit,
+  usePresence,
+  useRotation,
+  useScalePress,
+  usePress,
+} from './kit'
+import { useAppActive, useElapsed, useScreenFocused, useSecondClock } from './motionClock'
 import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS, reasoningSummary, reasoningTail } from './streamMotion'
 
 /**
@@ -248,7 +259,7 @@ export function ShimmerLabel({
  * refreshing a cached chat. Absolute positioning avoids any 2px FlatList jump,
  * and usePresence lets it fade out smoothly when syncing finishes.
  */
-export function TopSyncBar({ visible }: { visible: boolean }) {
+export function TopSyncBar({ visible, inline = false }: { visible: boolean; inline?: boolean }) {
   const { c, reduceMotion } = useKit()
   const { width } = useWindowDimensions()
   const presence = usePresence(visible, reduceMotion)
@@ -288,17 +299,27 @@ export function TopSyncBar({ visible }: { visible: boolean }) {
   return (
     <Animated.View
       pointerEvents="none"
-      style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        zIndex: 12,
-        height: 2,
-        backgroundColor: c.border,
-        overflow: 'hidden',
-        opacity: presence.progress,
-      }}
+      style={
+        inline
+          ? {
+              height: 2,
+              width: '100%',
+              backgroundColor: c.border,
+              overflow: 'hidden',
+              opacity: presence.progress,
+            }
+          : {
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              zIndex: 12,
+              height: 2,
+              backgroundColor: c.border,
+              overflow: 'hidden',
+              opacity: presence.progress,
+            }
+      }
     >
       <Animated.View
         style={{
@@ -956,5 +977,330 @@ export function StreamEntryMotion({
     >
       {children}
     </Animated.View>
+  )
+}
+
+export type LoadingVariant = 'rows' | 'code' | 'cards' | 'inline'
+
+/**
+ * Context-aware Paper-Warmth skeleton used across lists, code/diff readers,
+ * metric cards, and inline lookups. Waits 130ms before appearing so instant
+ * local/cached responses never flash decorative placeholders.
+ */
+export function SectionSkeleton({
+  variant = 'rows',
+  label,
+  inset = true,
+}: {
+  variant?: LoadingVariant
+  label?: string
+  inset?: boolean
+}) {
+  const { c, t, reduceMotion } = useKit()
+  const visible = useDelayed(true, 130)
+  const opacity = useSkeletonPulse(visible)
+  const enter = useRef(new Animated.Value(0)).current
+
+  useEffect(() => {
+    if (!visible) {
+      enter.setValue(0)
+      return
+    }
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [visible, reduceMotion, enter])
+
+  if (!visible) return <View style={{ minHeight: variant === 'inline' ? 36 : 72 }} />
+
+  const statusLabel =
+    label ??
+    (variant === 'code'
+      ? t('正在读取内容…', 'Reading content…')
+      : variant === 'cards'
+        ? t('正在加载数据…', 'Loading data…')
+        : t('正在同步…', 'Syncing…'))
+  const padX = inset ? 20 : 0
+
+  if (variant === 'inline') {
+    return (
+      <Animated.View
+        accessibilityRole="progressbar"
+        accessibilityLiveRegion="polite"
+        style={[
+          styles.row,
+          {
+            paddingHorizontal: padX,
+            paddingVertical: 12,
+            gap: 9,
+            opacity: enter,
+          },
+        ]}
+      >
+        <ThinkingOrb size={16} color={c.accent} />
+        <ShimmerLabel text={statusLabel} fontSize={13.5} lineHeight={19} />
+      </Animated.View>
+    )
+  }
+
+  const tone = c.hover
+  const softTone = c.surface
+
+  return (
+    <Animated.View
+      accessibilityRole="progressbar"
+      accessibilityLiveRegion="polite"
+      style={{
+        paddingHorizontal: padX,
+        paddingVertical: 14,
+        gap: 14,
+        opacity: enter,
+      }}
+    >
+      <View style={[styles.row, { gap: 8 }]}>
+        <ThinkingOrb size={15} color={c.accent} />
+        <ShimmerLabel text={statusLabel} fontSize={13} lineHeight={18} />
+      </View>
+
+      {variant === 'code' ? (
+        <Animated.View style={{ opacity }} pointerEvents="none">
+          <SurfaceCard style={{ padding: 14, gap: 10, borderRadius: 16 }}>
+            <View style={[styles.row, { justifyContent: 'space-between', paddingBottom: 4 }]}>
+              <SkeletonBar width="36%" height={11} radius={5} color={tone} />
+              <SkeletonBar width={48} height={10} radius={5} color={softTone} />
+            </View>
+            <SkeletonBar width="88%" height={11} radius={5} color={softTone} />
+            <SkeletonBar width="74%" height={11} radius={5} color={softTone} />
+            <SkeletonBar width="92%" height={11} radius={5} color={tone} />
+            <SkeletonBar width="62%" height={11} radius={5} color={softTone} />
+            <SkeletonBar width="80%" height={11} radius={5} color={softTone} />
+          </SurfaceCard>
+        </Animated.View>
+      ) : variant === 'cards' ? (
+        <Animated.View style={{ gap: 12, opacity }} pointerEvents="none">
+          {(['72%', '58%'] as const).map((w, idx) => (
+            <SurfaceCard key={idx} style={{ padding: 16, gap: 10, borderRadius: 18 }}>
+              <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                <SkeletonBar width="34%" height={11} radius={5} color={softTone} />
+                <SkeletonBar width={44} height={11} radius={5} color={softTone} />
+              </View>
+              <SkeletonBar width={w} height={18} radius={7} color={tone} />
+              <SkeletonBar width="84%" height={11} radius={5} color={softTone} />
+            </SurfaceCard>
+          ))}
+        </Animated.View>
+      ) : (
+        <Animated.View style={{ gap: 14, opacity }} pointerEvents="none">
+          {([
+            ['66%', '84%'],
+            ['52%', '70%'],
+            ['60%', '46%'],
+          ] as const).map(([titleW, subW], idx) => (
+            <View
+              key={idx}
+              style={[
+                styles.row,
+                {
+                  gap: 12,
+                  paddingVertical: 4,
+                },
+              ]}
+            >
+              <View
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 10,
+                  borderCurve: 'continuous',
+                  backgroundColor: softTone,
+                }}
+              />
+              <View style={{ flex: 1, gap: 7 }}>
+                <SkeletonBar width={titleW} height={13} radius={6} color={tone} />
+                <SkeletonBar width={subW} height={11} radius={5} color={softTone} />
+              </View>
+              <SkeletonBar width={36} height={10} radius={5} color={softTone} />
+            </View>
+          ))}
+        </Animated.View>
+      )}
+    </Animated.View>
+  )
+}
+
+/**
+ * Interactive card / image placeholder skeleton used inside RichMedia cards.
+ */
+export function MediaTileSkeleton({
+  height = 148,
+  label,
+  compact = false,
+}: {
+  height?: number
+  label?: string
+  compact?: boolean
+}) {
+  const { c } = useKit()
+  const opacity = useSkeletonPulse(true)
+  if (compact) {
+    return (
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          styles.centered,
+          { backgroundColor: c.surface, opacity, padding: 12, gap: 8 },
+        ]}
+      >
+        <View
+          style={{
+            width: 30,
+            height: 30,
+            borderRadius: 9,
+            borderCurve: 'continuous',
+            backgroundColor: c.hover,
+          }}
+        />
+        <SkeletonBar width="64%" height={9} radius={4} color={c.hover} />
+      </Animated.View>
+    )
+  }
+  return (
+    <View style={{ minHeight: height, padding: 16, justifyContent: 'space-between', gap: 14 }}>
+      <Animated.View pointerEvents="none" style={{ gap: 10, opacity }}>
+        <SkeletonBar width="48%" height={13} radius={6} color={c.hover} />
+        <SkeletonBar width="88%" height={11} radius={5} color={c.surface} />
+        <SkeletonBar width="72%" height={11} radius={5} color={c.surface} />
+      </Animated.View>
+      {!!label && (
+        <View style={[styles.row, { gap: 8 }]}>
+          <ThinkingOrb size={15} color={c.accent} />
+          <ShimmerLabel text={label} fontSize={12.5} lineHeight={17} />
+        </View>
+      )}
+    </View>
+  )
+}
+
+/**
+ * Quiet cold-launch splash shown only when initial storage/route restoration
+ * takes longer than 160ms, preventing blank white/dark flashes or raw spinners.
+ */
+export function LaunchSplash() {
+  const { c, t, reduceMotion } = useKit()
+  const visible = useDelayed(true, 160)
+  const active = useMotionActive(visible)
+  const enter = useRef(new Animated.Value(0)).current
+  const breathe = useRef(new Animated.Value(0)).current
+
+  useEffect(() => {
+    if (!visible) return
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [visible, reduceMotion, enter])
+
+  useEffect(() => {
+    if (!active) {
+      breathe.setValue(0)
+      return
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(breathe, {
+          toValue: 1,
+          duration: 1300,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(breathe, {
+          toValue: 0,
+          duration: 1300,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [active, breathe])
+
+  if (!visible) return <View style={[styles.page, { backgroundColor: c.bg }]} />
+
+  return (
+    <View style={[styles.page, styles.centered, { backgroundColor: c.bg }]}>
+      <Animated.View
+        style={[
+          styles.centered,
+          {
+            gap: 16,
+            opacity: enter,
+            transform: [
+              {
+                scale: enter.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.95, 1],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
+        <View style={[styles.centered, { width: 68, height: 68 }]}>
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              width: 64,
+              height: 64,
+              borderRadius: 22,
+              borderCurve: 'continuous',
+              backgroundColor: c.soft,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.softLine,
+              opacity: active
+                ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0.95] })
+                : 0.75,
+              transform: [
+                {
+                  scale: active
+                    ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1.06] })
+                    : 1,
+                },
+              ],
+            }}
+          />
+          <Logo size={34} />
+        </View>
+        <View style={[styles.row, { gap: 7 }]}>
+          <ThinkingOrb size={14} color={c.accent} />
+          <ShimmerLabel
+            text={t('正在准备…', 'Preparing…')}
+            fontSize={13}
+            lineHeight={18}
+            color={c.muted}
+            highlightColor={c.text}
+          />
+        </View>
+      </Animated.View>
+    </View>
   )
 }

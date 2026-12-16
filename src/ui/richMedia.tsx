@@ -17,6 +17,7 @@ import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles,
 import { mobile, type Artifact, type HtmlRenderRef } from '../core'
 import { observeEscape } from '../system'
 import { FocusablePressable as Pressable } from './gestures'
+import { MediaTileSkeleton, ThinkingOrb } from './chatLoading'
 import { IconButton, SurfaceCard, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import type { FileLink } from './markdown'
 import { MediaLruCache, buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
@@ -359,10 +360,10 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
             onSendPrompt={onSendPrompt}
           />
         ) : loading ? (
-          <View style={[styles.centered, { paddingVertical: 28, gap: 8 }]}>
-            <ActivityIndicator size="small" color={c.accent} />
-            <Txt kind="meta">{t('正在加载交互卡片…', 'Loading interactive card…')}</Txt>
-          </View>
+          <MediaTileSkeleton
+            height={Math.min(240, Math.max(128, Math.round((reference.height ?? 200) * 0.6)))}
+            label={t('正在加载交互卡片…', 'Loading interactive card…')}
+          />
         ) : (
           <View style={{ padding: 14, gap: 6 }}>
             <Txt kind="meta" style={{ color: c.muted }}>
@@ -606,6 +607,8 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
       >
         {thumb ? (
           <Image source={{ uri: thumb }} resizeMode="cover" style={{ width: '100%', height: '100%' }} />
+        ) : !failed && online && path ? (
+          <MediaTileSkeleton compact />
         ) : (
           <View style={[styles.centered, { padding: 10, gap: 6 }]}>
             <ImageIcon size={22} color={c.muted} strokeWidth={1.65} />
@@ -619,10 +622,22 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
             style={[
               StyleSheet.absoluteFill,
               styles.centered,
-              { backgroundColor: 'rgba(0,0,0,0.28)' },
+              { backgroundColor: 'rgba(10, 10, 14, 0.34)' },
             ]}
           >
-            <ActivityIndicator size="small" color="#ffffff" />
+            <View
+              style={[
+                styles.centered,
+                {
+                  width: 34,
+                  height: 34,
+                  borderRadius: 17,
+                  backgroundColor: 'rgba(20, 20, 26, 0.78)',
+                },
+              ]}
+            >
+              <ThinkingOrb size={18} color="#ffffff" />
+            </View>
           </View>
         )}
       </Pressable>

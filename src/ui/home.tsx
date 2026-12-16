@@ -14,6 +14,7 @@ import {
   Laptop,
   MessageCircleQuestion,
   MessagesSquare,
+  RefreshCw,
   Search,
   Settings,
 } from 'lucide-react-native'
@@ -24,6 +25,7 @@ import { matchesTerms, searchTerms } from './filters'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Bot, type Host } from '../core'
 import { resourceKey } from '../core/devices'
+import { ShimmerLabel, ThinkingOrb, TopSyncBar } from './chatLoading'
 import {
   Avatar,
   Button,
@@ -44,6 +46,7 @@ import {
   animateLayout,
   styles,
   touch,
+  useDelayed,
   useKit,
   useLayoutMetrics,
   usePress,
@@ -52,6 +55,7 @@ import {
   type Translate,
 } from './kit'
 import {
+  ConnectionStatus,
   RunStatus,
   deviceStatus,
   freshness,
@@ -859,8 +863,11 @@ export function Home() {
   )
   const settledTotal = filteredResults.length + filteredSettledThreads.length
   const unreadInbox = state.hosts.reduce((n, h) => n + h.unread, 0)
-  const disconnectedHosts = scopedHosts.filter(
-    (h) => h.status === 'offline' || h.status === 'connecting' || h.status === 'upgrade',
+  const anyConnecting = scopedHosts.some((h) => h.status === 'connecting')
+  // Grace delay avoids flashing a connection banner during fast (<320ms) foreground handshakes.
+  const showConnectingRows = useDelayed(anyConnecting, 320)
+  const bannerHosts = scopedHosts.filter(
+    (h) => h.status === 'offline' || h.status === 'upgrade' || (h.status === 'connecting' && showConnectingRows),
   )
 
   const toggleSection = (key: 'pending' | 'running' | 'results') =>
@@ -913,6 +920,7 @@ export function Home() {
           )
         }
       />
+      <TopSyncBar inline visible={!setup && anyConnecting} />
       {!setup && search !== null && (
         <SearchBar
           autoFocus
@@ -962,19 +970,86 @@ export function Home() {
                 />
               </SurfaceCard>
             )}
-            {disconnectedHosts.length > 0 && (
+            {bannerHosts.length > 0 && (
               <SurfaceCard style={{ marginHorizontal: 20, marginTop: 6, marginBottom: 4 }}>
-                {disconnectedHosts.map((h, i) => (
-                  <Row
-                    key={h.key}
-                    inset={false}
-                    hideBorder={i === disconnectedHosts.length - 1}
-                    icon={CloudOff}
-                    title={h.label}
-                    subtitle={freshness(h, t) || deviceStatus(h, t)}
-                    onPress={() => flow.open({ name: 'device', hostId: h.key })}
-                  />
-                ))}
+                {bannerHosts.map((h, i) => {
+                  const connecting = h.status === 'connecting'
+                  const upgrade = h.status === 'upgrade'
+                  return (
+                    <Row
+                      key={h.key}
+                      inset={false}
+                      hideBorder={i === bannerHosts.length - 1}
+                      leading={
+                        connecting ? (
+                          <View
+                            style={[
+                              styles.centered,
+                              {
+                                width: 32,
+                                height: 32,
+                                borderRadius: 10,
+                                borderCurve: 'continuous',
+                                backgroundColor: c.skySoft,
+                              },
+                            ]}
+                          >
+                            <ThinkingOrb size={16} color={c.sky} />
+                          </View>
+                        ) : undefined
+                      }
+                      icon={connecting ? undefined : upgrade ? CircleAlert : CloudOff}
+                      iconColor={upgrade ? c.warning : c.muted}
+                      title={h.label}
+                      subtitle={
+                        connecting
+                          ? join(
+                              t('正在重新连接…', 'Reconnecting…'),
+                              h.lastSync && t(stamp(h.lastSync) + ' 更新', 'Updated ' + stamp(h.lastSync)),
+                            )
+                          : freshness(h, t) || deviceStatus(h, t)
+                      }
+                      chevron={!connecting && h.status !== 'offline'}
+                      right={
+                        connecting ? (
+                          <ShimmerLabel
+                            text={t('连接中', 'Connecting')}
+                            fontSize={12}
+                            lineHeight={16}
+                            color={c.sky}
+                            highlightColor={c.text}
+                          />
+                        ) : h.status === 'offline' ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={join(t('重连', 'Reconnect'), h.label)}
+                            hitSlop={8}
+                            onPress={() => void mobile.retry(h.key).catch(() => {})}
+                            style={({ pressed }) => [
+                              styles.row,
+                              {
+                                gap: 4,
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                borderCurve: 'continuous',
+                                backgroundColor: pressed ? c.hover : c.surface,
+                                borderWidth: StyleSheet.hairlineWidth,
+                                borderColor: c.border,
+                              },
+                            ]}
+                          >
+                            <RefreshCw size={12} strokeWidth={1.85} color={c.accent} />
+                            <Txt kind="meta" style={{ color: c.accent, fontWeight: '600', fontSize: 12 }}>
+                              {t('重连', 'Retry')}
+                            </Txt>
+                          </Pressable>
+                        ) : undefined
+                      }
+                      onPress={() => flow.open({ name: 'device', hostId: h.key })}
+                    />
+                  )
+                })}
               </SurfaceCard>
             )}
             <Outstanding />
@@ -1108,13 +1183,24 @@ export function Home() {
           {state.hosts.map((h) => (
             <Row
               key={h.key}
-              icon={h.status === 'online' ? machine(h) : CloudOff}
-              iconColor={h.status === 'online' ? c.success : c.muted}
+              icon={machine(h)}
+              iconColor={
+                h.status === 'online'
+                  ? c.success
+                  : h.status === 'connecting' || h.status === 'approval'
+                    ? c.sky
+                    : c.muted
+              }
               title={h.label}
-              subtitle={deviceStatus(h, t)}
+              subtitle={freshness(h, t) || undefined}
               selected={selectedHost?.key === h.key}
               chevron={false}
-              right={selectedHost?.key === h.key && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+              right={
+                <View style={[styles.row, { gap: 8 }]}>
+                  <ConnectionStatus host={h} />
+                  {selectedHost?.key === h.key && <Check size={18} strokeWidth={1.85} color={c.accent} />}
+                </View>
+              }
               onPress={() => {
                 setHostFilter(h.key)
                 setHostSheet(false)
