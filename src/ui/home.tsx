@@ -184,15 +184,20 @@ export function useOpenBot() {
   const flow = useFlow()
   const { run, busy } = useAction()
   const show = useCallback(
-    (h: Host, b: Bot) =>
-      run(async () => {
-        if (!b.homeConversationId && !h.writable) {
-          flow.open({ name: 'bot', id: b.id, hostId: h.key })
-          return
-        }
-        const id = b.homeConversationId || (await mobile.botChat(h.key, b.id))
+    (h: Host, b: Bot) => {
+      if (b.homeConversationId) {
+        if (flow.isVisible()) flow.open({ name: 'chat', hostId: h.key, conversationId: b.homeConversationId })
+        return Promise.resolve()
+      }
+      if (!h.writable) {
+        flow.open({ name: 'bot', id: b.id, hostId: h.key })
+        return Promise.resolve()
+      }
+      return run(async () => {
+        const id = await mobile.botChat(h.key, b.id)
         if (flow.isVisible()) flow.open({ name: 'chat', hostId: h.key, conversationId: id })
-      }),
+      })
+    },
     [flow, run],
   )
   return useMemo(() => ({ busy, show }), [busy, show])

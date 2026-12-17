@@ -78,8 +78,6 @@ import {
   HostAction,
   Loading,
   RunStatus,
-  deviceStatus,
-  freshness,
   join,
   machine,
   stamp,
@@ -319,8 +317,8 @@ export function Bots() {
   )
   const scopedHosts = useMemo(() => (selectedHost ? [selectedHost] : hosts), [hosts, selectedHost])
   const onlineCount = useMemo(
-    () => hosts.filter((h) => h.status === 'online').length,
-    [hosts],
+    () => hosts.filter((h) => conn.displayFor(h).effectiveStatus === 'online').length,
+    [hosts, conn],
   )
 
   const directory = useMemo(() => {
@@ -745,8 +743,7 @@ const BotMessageRow = memo(function BotMessageRow({
   const handleProfile = useCallback(() => onOpenProfile(h.key, b.id), [onOpenProfile, h.key, b.id])
   const intent = b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
   const press = usePress(handleOpen, intent)
-  const statusNote = h.status !== 'online' ? deviceStatus(h, t) : undefined
-  const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), statusNote)
+  const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), stale)
 
   return (
     <View style={{ position: 'relative' }}>
@@ -916,6 +913,8 @@ const BotMessageRow = memo(function BotMessageRow({
 export function BotDetails({ host: h, id }: { host: Host; id: string }) {
   const flow = useFlow()
   const { t, c, dark, zh, feedback, reduceMotion } = useKit()
+  const hostList = useMemo(() => [h], [h])
+  const conn = useStabilizedConnections(hostList)
   const { run, busy } = useAction()
   const { show, busy: opening } = useOpenBot()
   const bot = h.bots.find((b) => b.id === id)
@@ -965,19 +964,21 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
   )
   const extraPad = useReadingExtraPad()
   const insets = useSafeAreaInsets()
+  const stale = conn.quietFreshness(h, t)
   return (
     <>
       <Header
         title={t('Bot 资料', 'Bot profile')}
-        subtitle={join(h.label, freshness(h, t))}
+        subtitle={join(h.label, stale)}
         onBack={flow.back}
         right={<HostAction host={h} />}
       />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       <FlatList
         data={threads}
         contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingHorizontal: extraPad }}
         keyExtractor={(x) => x.id}
-        renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} />}
+        renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} staleText={stale} />}
         refreshControl={
           <RefreshControl
             colors={[c.accent]}
@@ -1477,6 +1478,8 @@ function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => 
 export function BotItemView({ host: h, botId, id }: { host: Host; botId: string; id: string }) {
   const { back, open } = useFlow()
   const { t, c } = useKit()
+  const hostList = useMemo(() => [h], [h])
+  const conn = useStabilizedConnections(hostList)
   const details = useLoad(() => mobile.items(h.key, botId), [h.key, botId], h.status === 'online')
   const item = details.data?.find((x) => x.uid === id)
   const name = h.bots.find((bot) => bot.id === botId)?.name
@@ -1488,9 +1491,10 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
       <Header
         onBack={back}
         title={join(t('工作事项', 'Item'), item && '#' + item.number)}
-        subtitle={join(h.label, name, freshness(h, t))}
+        subtitle={join(h.label, name, conn.quietFreshness(h, t))}
         right={<HostAction host={h} />}
       />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.pad, { paddingHorizontal: 20 + extraPad }]}

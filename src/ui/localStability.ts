@@ -15,6 +15,7 @@ export type HostConnectionDisplay = {
   showSyncBar: boolean
   showOfflineBanner: boolean
   showRowStaleMeta: boolean
+  effectiveStatus: Host['status']
 }
 
 export function evaluateHostConnectionDisplay(
@@ -27,6 +28,7 @@ export function evaluateHostConnectionDisplay(
       showSyncBar: false,
       showOfflineBanner: false,
       showRowStaleMeta: false,
+      effectiveStatus: 'online',
     }
   }
   if (
@@ -40,26 +42,29 @@ export function evaluateHostConnectionDisplay(
       showSyncBar: false,
       showOfflineBanner: host.status === 'upgrade',
       showRowStaleMeta: true,
+      effectiveStatus: host.status,
     }
   }
 
   const hasCachedState = Boolean(host.lastSync)
   const elapsed = unhealthySinceMs !== undefined ? Math.max(0, nowMs - unhealthySinceMs) : 0
+  const graceExpired = !hasCachedState || elapsed >= OFFLINE_BANNER_GRACE_MS
 
   if (host.status === 'connecting') {
     return {
       showSyncBar: !hasCachedState || elapsed >= SYNC_BAR_DELAY_MS,
       showOfflineBanner: false,
-      showRowStaleMeta: !hasCachedState || elapsed >= OFFLINE_BANNER_GRACE_MS,
+      showRowStaleMeta: graceExpired,
+      effectiveStatus: graceExpired ? 'connecting' : 'online',
     }
   }
 
   // `offline`
-  const graceExpired = !hasCachedState || elapsed >= OFFLINE_BANNER_GRACE_MS
   return {
     showSyncBar: false,
     showOfflineBanner: graceExpired,
     showRowStaleMeta: graceExpired,
+    effectiveStatus: graceExpired ? 'offline' : 'online',
   }
 }
 

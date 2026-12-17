@@ -53,7 +53,6 @@ import {
   HostAction,
   Loading,
   RunStatus,
-  freshness,
   join,
   stamp,
   useAction,
@@ -189,7 +188,7 @@ const TaskRow = memo(function TaskRow({
         last,
         x.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused'),
         status && formatRunStatus(status, zh),
-        freshness(h, t),
+        stale,
       )}
       right={statusBadge}
       onPress={handlePress}
@@ -506,6 +505,8 @@ function MinuteStops({
 function Plan({ host: h, task: x }: { host: Host; task: Task }) {
   const { back, open, isVisible } = useFlow()
   const { t, c, zh, notice, feedback, reduceMotion } = useKit()
+  const hostList = useMemo(() => [h], [h])
+  const conn = useStabilizedConnections(hostList)
   const focused = useIsFocused()
   const { fontScale } = useWindowMetrics()
   const extraPad = useReadingExtraPad()
@@ -560,10 +561,11 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
     <>
       <Header
         title={x.name}
-        subtitle={join(h.label, freshness(h, t))}
+        subtitle={join(h.label, conn.quietFreshness(h, t))}
         onBack={back}
         right={<HostAction host={h} />}
       />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       <FlatList
         data={list.data || []}
         keyboardShouldPersistTaps="handled"
@@ -809,6 +811,8 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
 function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: string }) {
   const { back, open } = useFlow()
   const { t, c, zh, feedback, reduceMotion } = useKit()
+  const hostList = useMemo(() => [h], [h])
+  const conn = useStabilizedConnections(hostList)
   const focused = useIsFocused()
   const [expanded, expand] = useState(false)
   const detailsChevron = useRotation(expanded, reduceMotion, '0deg', '180deg')
@@ -827,10 +831,11 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
     <>
       <Header
         title={x.name}
-        subtitle={join(h.label, freshness(h, t))}
+        subtitle={join(h.label, conn.quietFreshness(h, t))}
         onBack={back}
         right={<HostAction host={h} />}
       />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       <ScrollView
         contentContainerStyle={{ paddingHorizontal: 20 + extraPad, paddingVertical: 16, gap: 16 }}
         refreshControl={

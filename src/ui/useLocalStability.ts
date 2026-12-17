@@ -169,7 +169,8 @@ function sameDisplayMap(
       !o ||
       o.showSyncBar !== v.showSyncBar ||
       o.showOfflineBanner !== v.showOfflineBanner ||
-      o.showRowStaleMeta !== v.showRowStaleMeta
+      o.showRowStaleMeta !== v.showRowStaleMeta ||
+      o.effectiveStatus !== v.effectiveStatus
     ) {
       return false
     }

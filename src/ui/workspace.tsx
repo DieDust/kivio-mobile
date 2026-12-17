@@ -1546,6 +1546,7 @@ function ProjectSwitcherSheet({
   const [search, setSearch] = useState('')
   const query = useDeferredValue(search)
   const usable = useMemo(() => hosts.filter((item) => !needsAuth(item) && item.status !== 'upgrade'), [hosts])
+  const conn = useStabilizedConnections(usable)
   const multi = usable.length > 1
   const terms = useMemo(() => searchTerms(query), [query])
 
@@ -1597,7 +1598,7 @@ function ProjectSwitcherSheet({
                 title={g.name}
                 titleLines={2}
                 leading={<ProjectBadge name={g.name} size={24} />}
-                subtitle={join(multi && item.label, shortWorkspacePath(g.workspaceRoot), freshness(item, t))}
+                subtitle={join(multi && item.label, shortWorkspacePath(g.workspaceRoot), conn.quietFreshness(item, t))}
                 chevron={false}
                 selected={active}
                 right={active && <Check color={c.accent} size={20} />}
@@ -1621,7 +1622,7 @@ function ProjectSwitcherSheet({
                 title={g.name}
                 titleLines={2}
                 leading={<ProjectBadge name={g.name} size={24} round icon={Layers} />}
-                subtitle={join(multi && item.label, freshness(item, t))}
+                subtitle={join(multi && item.label, conn.quietFreshness(item, t))}
                 chevron={false}
                 selected={active}
                 right={active && <Check color={c.accent} size={20} />}

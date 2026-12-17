@@ -70,6 +70,7 @@ test('evaluateHostConnectionDisplay suppresses transient wakeup sync bars, offli
     showSyncBar: false,
     showOfflineBanner: false,
     showRowStaleMeta: false,
+    effectiveStatus: 'online',
   })
 
   // 2. Foreground wakeup reconnect (< 900ms) on cached host -> zero sync bar, zero offline banner, zero row stale text
@@ -77,15 +78,32 @@ test('evaluateHostConnectionDisplay suppresses transient wakeup sync bars, offli
     showSyncBar: false,
     showOfflineBanner: false,
     showRowStaleMeta: false,
+    effectiveStatus: 'online',
   })
 
-  // 3. Connecting past 900ms -> thin TopSyncBar appears, rows still steady without stale text
+  // 3. Connecting past 900ms -> thin TopSyncBar appears, rows & online pill still steady without stale text
   assert.deepEqual(
     evaluateHostConnectionDisplay({ status: 'connecting', lastSync: 10_000 }, 20_000, 20_000 + SYNC_BAR_DELAY_MS),
     {
       showSyncBar: true,
       showOfflineBanner: false,
       showRowStaleMeta: false,
+      effectiveStatus: 'online',
+    },
+  )
+
+  // 3b. Connecting past 2.6s grace window -> stale metadata and connecting effectiveStatus surface
+  assert.deepEqual(
+    evaluateHostConnectionDisplay(
+      { status: 'connecting', lastSync: 10_000 },
+      20_000,
+      20_000 + OFFLINE_BANNER_GRACE_MS,
+    ),
+    {
+      showSyncBar: true,
+      showOfflineBanner: false,
+      showRowStaleMeta: true,
+      effectiveStatus: 'connecting',
     },
   )
 
@@ -94,6 +112,7 @@ test('evaluateHostConnectionDisplay suppresses transient wakeup sync bars, offli
     showSyncBar: false,
     showOfflineBanner: false,
     showRowStaleMeta: false,
+    effectiveStatus: 'online',
   })
 
   // 5. Genuinely offline (>= 2.6s) -> banner and row stale timestamp surface cleanly
@@ -103,19 +122,31 @@ test('evaluateHostConnectionDisplay suppresses transient wakeup sync bars, offli
       showSyncBar: false,
       showOfflineBanner: true,
       showRowStaleMeta: true,
+      effectiveStatus: 'offline',
     },
   )
+
+  // 5b. Uncached host (no lastSync) surfaces connecting immediately
+  assert.deepEqual(evaluateHostConnectionDisplay({ status: 'connecting' }, 20_000, 20_000), {
+    showSyncBar: true,
+    showOfflineBanner: false,
+    showRowStaleMeta: true,
+    effectiveStatus: 'connecting',
+  })
 
   // 6. Actionable auth/version states always surface immediately at 0ms
   assert.deepEqual(evaluateHostConnectionDisplay({ status: 'upgrade', lastSync: 10_000 }, 20_000, 20_000), {
     showSyncBar: false,
     showOfflineBanner: true,
     showRowStaleMeta: true,
+    effectiveStatus: 'upgrade',
   })
-  assert.equal(
-    evaluateHostConnectionDisplay({ status: 'login', lastSync: 10_000 }, 20_000, 20_000).showRowStaleMeta,
-    true,
-  )
+  assert.deepEqual(evaluateHostConnectionDisplay({ status: 'login', lastSync: 10_000 }, 20_000, 20_000), {
+    showSyncBar: false,
+    showOfflineBanner: false,
+    showRowStaleMeta: true,
+    effectiveStatus: 'login',
+  })
 
   // 7. Transient sync error classification
   assert.equal(isTransientSyncError(new Error('OFFLINE')), true)
