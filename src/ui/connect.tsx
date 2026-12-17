@@ -60,7 +60,7 @@ import {
 import { stage } from '../stage'
 import { mobile, type Host } from '../core'
 import { platform } from './catalog'
-import { ShimmerLabel, ThinkingOrb, TopSyncBar } from './chatLoading'
+import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
 import { formatElapsed, useSecondClock } from './motionClock'
 import { GitHubMark, GoogleMark } from './glyphs'
 import { ApprovalSteps, CopyCodeButton } from './welcome'
@@ -70,6 +70,7 @@ import { PushControls } from './push'
 import { disableNotifications, notificationState, requestNotifications } from '../system'
 import {
   Button,
+  EASE_OUT,
   Field,
   Header,
   Row,
@@ -228,6 +229,7 @@ export function Pair() {
   const firstStep = useRef(true)
   const scanPulse = useRef(new Animated.Value(1)).current
   const scanSweep = useRef(new Animated.Value(0)).current
+  const scanActive = useMotionActive(step.kind === 'scan')
   const [cutoutHeight, setCutoutHeight] = useState(220)
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false })
@@ -240,17 +242,16 @@ export function Pair() {
       return
     }
     stepEnter.setValue(0)
-    Animated.spring(stepEnter, {
+    Animated.timing(stepEnter, {
       toValue: 1,
-      damping: 23,
-      stiffness: 310,
-      mass: 0.78,
+      duration: 180,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
   }, [step.kind, reduceMotion, stepEnter])
   useEffect(() => {
-    if (step.kind !== 'scan' || reduceMotion) {
+    if (!scanActive) {
       scanPulse.setValue(1)
       scanSweep.setValue(0)
       return
@@ -299,7 +300,7 @@ export function Pair() {
       pulseLoop.stop()
       sweepLoop.stop()
     }
-  }, [step.kind, reduceMotion, scanPulse, scanSweep])
+  }, [scanActive, scanPulse, scanSweep])
   useEffect(() => {
     if (!visible || permission?.canAskAgain !== false) return
     const sub = AppState.addEventListener('change', (state) => {
@@ -392,7 +393,7 @@ export function Pair() {
               {
                 translateY: stepEnter.interpolate({
                   inputRange: [0, 1],
-                  outputRange: [10, 0],
+                  outputRange: [8, 0],
                 }),
               },
             ],

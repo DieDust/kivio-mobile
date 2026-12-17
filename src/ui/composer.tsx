@@ -72,16 +72,20 @@ import { BotFace } from './home'
 import {
   Button,
   DelayedSpinner,
+  EASE_OUT,
   IconButton,
   Row,
   Sheet,
   Txt,
   animateLayout,
+  easedBackdropGradient,
   styles,
   touch,
   useKit,
+  usePresence,
   usePress,
   useReadingExtraPad,
+  useScalePress,
 } from './kit'
 import { Loading, problem, useAction, useFlow, useLoad } from './flow'
 import { useDraft } from './draft'
@@ -149,30 +153,38 @@ const AttachmentPreview = memo(function AttachmentPreview({
   index: number
   show: (i: number) => void
 }) {
-  const { c } = useKit()
+  const { c, reduceMotion } = useKit()
   const press = usePress(() => show(index))
+  const springPress = useScalePress(reduceMotion, 0.97)
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={file.name}
-      {...press}
-      style={({ pressed }) => [
-        styles.row,
-        { minHeight: touch - 4, minWidth: touch - 4, maxWidth: 180, opacity: pressed ? 0.65 : 1 },
-      ]}
-    >
-      {file.mimeType.startsWith('image/') ? (
-        <Image
-          source={{ uri: 'data:' + file.mimeType + ';base64,' + file.base64 }}
-          style={{ width: 34, height: 34, borderRadius: 8 }}
-        />
-      ) : (
-        <FileText size={17} strokeWidth={1.75} color={c.muted} />
-      )}
-      <Txt numberOfLines={1} kind="meta" style={{ flexShrink: 1 }}>
-        {file.name}
-      </Txt>
-    </Pressable>
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={file.name}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          { minHeight: touch - 4, minWidth: touch - 4, maxWidth: 180, opacity: pressed ? 0.72 : 1 },
+        ]}
+      >
+        {file.mimeType.startsWith('image/') ? (
+          <Image
+            source={{ uri: 'data:' + file.mimeType + ';base64,' + file.base64 }}
+            style={{ width: 34, height: 34, borderRadius: 8, flexShrink: 0 }}
+          />
+        ) : (
+          <FileText size={17} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
+        )}
+        <Txt numberOfLines={1} kind="meta" style={{ flexShrink: 1 }}>
+          {file.name}
+        </Txt>
+      </Pressable>
+    </Animated.View>
   )
 })
 
@@ -426,25 +438,11 @@ export function Composer({
         })
       : []
 
-  const popoverEnter = useRef(new Animated.Value(1)).current
   const popoverVisible = slashOpen || mentionOpen
-  const prevPopover = useRef(false)
-  useEffect(() => {
-    if (popoverVisible && !prevPopover.current && !reduceMotion) {
-      popoverEnter.setValue(0)
-      Animated.spring(popoverEnter, {
-        toValue: 1,
-        damping: 24,
-        stiffness: 360,
-        mass: 0.65,
-        useNativeDriver: true,
-        isInteraction: false,
-      }).start()
-    } else if (reduceMotion) {
-      popoverEnter.setValue(1)
-    }
-    prevPopover.current = popoverVisible
-  }, [popoverVisible, reduceMotion, popoverEnter])
+  const popoverPresence = usePresence(popoverVisible, reduceMotion, {
+    enterDuration: 165,
+    exitDuration: 120,
+  })
 
   const applyEditWithCursor = (nextText: string, nextCursor: number) => {
     void edit(nextText)
@@ -522,6 +520,7 @@ export function Composer({
     feedback('select')
   }, [completion, h.key, id, text, edit, feedback])
   const completePress = usePress(accept)
+  const completeSpring = useScalePress(reduceMotion, 0.98)
   useEffect(() => {
     if (completion) return observeCompletion(accept)
   }, [completion, accept])
@@ -691,32 +690,55 @@ export function Composer({
   const file = typeof menu === 'number' ? uploads[menu] : undefined
   // T3 ThreadComposer.tsx pattern: when a turn is actively running and the draft is empty,
   // morph the Send slot into a crisp Stop button instead of cluttering above the composer.
+  // Per Emil Kowalski's frequency gate, never bounce on ordinary keystrokes (disabled <-> ready);
+  // only play a crisp, non-overshooting 0.93 -> 1 morph when the semantic role swaps (send <-> stop).
   const showStopInSlot = !!onStop && !hasContent && !recording && !busy
-  const slotMode = showStopInSlot ? 'stop' : blocked ? 'disabled' : 'ready'
+  const slotRole = showStopInSlot ? 'stop' : 'send'
   const slotPop = useRef(new Animated.Value(1)).current
-  const prevSlotMode = useRef(slotMode)
+  const prevSlotRole = useRef(slotRole)
   useEffect(() => {
-    if (prevSlotMode.current !== slotMode && !reduceMotion) {
-      slotPop.setValue(0.76)
-      Animated.spring(slotPop, {
+    if (prevSlotRole.current !== slotRole && !reduceMotion) {
+      slotPop.setValue(0.93)
+      Animated.timing(slotPop, {
         toValue: 1,
-        damping: 15,
-        stiffness: 420,
-        mass: 0.55,
+        duration: 140,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }).start()
     }
-    prevSlotMode.current = slotMode
-  }, [slotMode, reduceMotion, slotPop])
+    prevSlotRole.current = slotRole
+  }, [slotRole, reduceMotion, slotPop])
 
-  // T3 ComposerCommandPopover: translucent glass card + micro uppercase label + single-line 38px rows,
-  // mounted in Conversation's floating overlay host so opening / or @ never shifts the chat list.
+  // T3 ComposerCommandPopover: origin-aware card anchored to the bottom composer edge,
+  // staying mounted through a 120ms EASE_OUT exit with immediate pointer-events pass-through.
   const popoverMaxH = Math.min(184, Math.max(84, Math.round((viewport || 320) - 110)))
   const groupTitle = activeToken ? popoverGroupLabel(activeToken.trigger, mentionItems, zh) : ''
+  const popoverSnapRef = useRef<{
+    slashOpen: boolean
+    trigger: '/' | '$' | '@'
+    groupTitle: string
+    slashItems: SlashSuggestion[]
+    mentionItems: MentionSuggestion[]
+    slashLoading: boolean
+    fileLoading: boolean
+  } | null>(null)
+  if (popoverVisible && activeToken) {
+    popoverSnapRef.current = {
+      slashOpen,
+      trigger: activeToken.trigger,
+      groupTitle,
+      slashItems,
+      mentionItems,
+      slashLoading,
+      fileLoading,
+    }
+  }
+  const snap = popoverSnapRef.current
   const popoverCard =
-    popoverVisible && activeToken ? (
+    popoverPresence.mounted && snap ? (
       <Animated.View
+        pointerEvents={popoverVisible ? 'auto' : 'none'}
         style={{
           borderRadius: 16,
           borderCurve: 'continuous',
@@ -725,12 +747,19 @@ export function Composer({
           borderColor: c.border,
           boxShadow: `0 12px 28px -10px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
           overflow: 'hidden',
-          opacity: popoverEnter,
+          transformOrigin: '50% 100%',
+          opacity: popoverPresence.progress,
           transform: [
             {
-              translateY: popoverEnter.interpolate({
+              translateY: popoverPresence.progress.interpolate({
                 inputRange: [0, 1],
                 outputRange: [6, 0],
+              }),
+            },
+            {
+              scale: popoverPresence.progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.97, 1],
               }),
             },
           ],
@@ -748,12 +777,12 @@ export function Composer({
               color: c.muted,
             }}
           >
-            {groupTitle}
+            {snap.groupTitle}
           </Txt>
-          {(slashLoading || fileLoading) && <DelayedSpinner size="small" color={c.accent} />}
+          {(snap.slashLoading || snap.fileLoading) && <DelayedSpinner size="small" color={c.accent} />}
         </View>
-        {slashOpen ? (
-          slashItems.length > 0 ? (
+        {snap.slashOpen ? (
+          snap.slashItems.length > 0 ? (
             <ScrollView
               style={{ maxHeight: popoverMaxH }}
               keyboardShouldPersistTaps="always"
@@ -761,8 +790,8 @@ export function Composer({
               directionalLockEnabled
               overScrollMode="never"
             >
-              {slashItems.map((item, idx) => {
-                const isLast = idx === slashItems.length - 1
+              {snap.slashItems.map((item, idx) => {
+                const isLast = idx === snap.slashItems.length - 1
                 return (
                   <Pressable
                     key={item.id}
@@ -822,15 +851,15 @@ export function Composer({
           ) : (
             <View style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
               <Txt kind="meta" style={{ fontSize: 12, color: c.muted }}>
-                {slashLoading
+                {snap.slashLoading
                   ? t('正在加载…', 'Loading…')
-                  : activeToken.trigger === '$'
+                  : snap.trigger === '$'
                     ? t('未找到匹配的技能。', 'No skills found.')
                     : t('没有匹配的命令。', 'No matching commands.')}
               </Txt>
             </View>
           )
-        ) : mentionItems.length > 0 ? (
+        ) : snap.mentionItems.length > 0 ? (
           <ScrollView
             style={{ maxHeight: popoverMaxH }}
             keyboardShouldPersistTaps="always"
@@ -838,8 +867,8 @@ export function Composer({
             directionalLockEnabled
             overScrollMode="never"
           >
-            {mentionItems.map((item, idx) => {
-              const isLast = idx === mentionItems.length - 1
+            {snap.mentionItems.map((item, idx) => {
+              const isLast = idx === snap.mentionItems.length - 1
               return (
                 <Pressable
                   key={item.id}
@@ -901,7 +930,7 @@ export function Composer({
         ) : (
           <View style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
             <Txt kind="meta" style={{ fontSize: 12, color: c.muted }}>
-              {fileLoading
+              {snap.fileLoading
                 ? t('正在搜索文件…', 'Searching files…')
                 : t('没有匹配的引用。', 'No matching mentions.')}
             </Txt>
@@ -926,9 +955,9 @@ export function Composer({
       style={{
         paddingHorizontal: 16 + extraPad,
         paddingBottom: bottomPadding,
-        paddingTop: tight ? 2 : 6,
+        paddingTop: tight ? 2 : 10,
         gap: 6,
-        backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)`,
+        backgroundImage: easedBackdropGradient(c.bg, 62),
       }}
     >
       {!!error && (
@@ -1007,29 +1036,37 @@ export function Composer({
       )}
       {!setOverlayPopover && popoverCard}
       {!!completion && (
-        <Pressable
-          {...completePress}
-          accessibilityRole="button"
-          accessibilityLabel={t('从本对话补全为 ', 'Complete from this conversation with ') + completion}
-          accessibilityHint={t('仅填入草稿', 'Inserts into your draft only')}
-          style={({ pressed }) => [
-            styles.row,
-            {
-              minHeight: touch - 4,
-              paddingHorizontal: 10,
-              borderRadius: 12,
-              backgroundColor: pressed ? c.surface : undefined,
-            },
-          ]}
-        >
-          <History size={15} strokeWidth={1.75} color={c.muted} />
-          <Txt numberOfLines={1} kind="meta" style={{ flex: 1 }}>
-            {completion}
-          </Txt>
-          <Txt kind="meta" style={{ color: c.accent, fontWeight: '500' }}>
-            {compact ? t('补全', 'Fill') : t('补全 · Tab', 'Fill · Tab')}
-          </Txt>
-        </Pressable>
+        <Animated.View style={{ transform: [{ scale: completeSpring.scale }] }}>
+          <Pressable
+            {...completePress}
+            onPressIn={() => {
+              completePress.onPressIn?.()
+              completeSpring.onPressIn()
+            }}
+            onPressOut={completeSpring.onPressOut}
+            accessibilityRole="button"
+            accessibilityLabel={t('从本对话补全为 ', 'Complete from this conversation with ') + completion}
+            accessibilityHint={t('仅填入草稿', 'Inserts into your draft only')}
+            style={({ pressed }) => [
+              styles.row,
+              {
+                minHeight: touch - 4,
+                paddingHorizontal: 10,
+                borderRadius: 12,
+                borderCurve: 'continuous',
+                backgroundColor: pressed ? c.surface : undefined,
+              },
+            ]}
+          >
+            <History size={15} strokeWidth={1.75} color={c.muted} />
+            <Txt numberOfLines={1} kind="meta" style={{ flex: 1 }}>
+              {completion}
+            </Txt>
+            <Txt kind="meta" style={{ color: c.accent, fontWeight: '500' }}>
+              {compact ? t('补全', 'Fill') : t('补全 · Tab', 'Fill · Tab')}
+            </Txt>
+          </Pressable>
+        </Animated.View>
       )}
       <View
         onLayout={(e) => measureFrame(e.nativeEvent.layout.y)}

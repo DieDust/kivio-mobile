@@ -3,6 +3,7 @@ import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
 import { Check, MessageCircle, Plus, Send, Users } from 'lucide-react-native'
 import { mobile, type Bot, type BotGroup, type Collaboration, type Host } from '../core'
 import { stage } from '../stage'
+import { pluralEn } from './motion'
 import {
   Button,
   Empty,
@@ -178,7 +179,7 @@ export function Team({
                   key={r.id}
                   title={r.title}
                   subtitle={join(
-                    t(r.members.length + ' 名接收者', r.members.length + ' recipients'),
+                    t(r.members.length + ' 名接收者', pluralEn(r.members.length, 'recipient')),
                     stamp(r.posts.at(-1)?.createdAt),
                   )}
                   onPress={() => flow.open({ name: 'team', mode: 'room', id: r.id, hostId: h.key, botId })}

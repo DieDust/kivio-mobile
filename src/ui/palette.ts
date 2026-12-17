@@ -102,12 +102,21 @@ function hashSeed(input: string) {
   return h
 }
 
+function firstGrapheme(input: string): string {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(input)
+    const first = seg[Symbol.iterator]().next().value
+    if (first?.segment) return first.segment
+  }
+  return Array.from(input)[0] || 'K'
+}
+
 export function projectMonogram(name: string) {
   const trimmed = name.trim()
   if (!trimmed) return 'K'
-  const latin = trimmed.match(/[A-Za-z0-9]/)
-  if (latin) return latin[0]!.toUpperCase()
-  return Array.from(trimmed)[0] || 'K'
+  const letterOrDigit = trimmed.match(/[\p{L}\p{N}]/u)
+  if (letterOrDigit) return letterOrDigit[0]!.toLocaleUpperCase()
+  return firstGrapheme(trimmed)
 }
 
 export function projectTint(name: string, dark: boolean) {
@@ -162,4 +171,30 @@ export function botTint(rawColor: string | undefined, seed: string, dark: boolea
     wash: `rgba(${entry.rgb}, ${dark ? 0.13 : 0.08})`,
     washEnd: `rgba(${entry.rgb}, 0)`,
   }
+}
+
+// Multi-stop cubic-eased vertical backdrop gradient so floating docks and composers
+// melt into the page without a visible 2-stop linear Mach-band seam.
+const EASED_STOPS: readonly [pos: number, alpha: number][] = [
+  [0, 0],
+  [0.18, 0.06],
+  [0.36, 0.22],
+  [0.54, 0.48],
+  [0.72, 0.75],
+  [0.88, 0.93],
+  [1, 1],
+]
+
+export function easedBackdropGradient(hexColor: string, solidAtPercent = 82): string {
+  const rgb = hexToRgbTuple(hexColor)
+  if (!rgb) return `linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, ${hexColor} ${solidAtPercent}%)`
+  const clamped = Math.max(40, Math.min(100, solidAtPercent))
+  const stops = EASED_STOPS.map(([t, a]) => {
+    const pct = Number((t * clamped).toFixed(1))
+    return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${a}) ${pct}%`
+  })
+  if (clamped < 100) {
+    stops.push(`rgb(${rgb.r}, ${rgb.g}, ${rgb.b}) 100%`)
+  }
+  return `linear-gradient(180deg, ${stops.join(', ')})`
 }

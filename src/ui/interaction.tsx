@@ -23,6 +23,7 @@ import { mobile, type Answers, type Host, type Pending } from '../core'
 import {
   Button,
   DelayedSpinner,
+  EASE_OUT,
   Field,
   Txt,
   animateLayout,
@@ -86,61 +87,74 @@ function Choice({
   divider?: boolean
   onPress: () => void
 }) {
-  const { c, feedback } = useKit()
+  const { c, feedback, reduceMotion } = useKit()
   const press = usePress(() => {
     feedback('select')
     onPress()
   })
+  const springPress = useScalePress(reduceMotion, 0.985, disabled)
   return (
-    <Pressable
-      accessibilityRole={multiple ? 'checkbox' : 'radio'}
-      accessibilityLabel={[label, description].filter(Boolean).join(', ')}
-      accessibilityState={{ checked: selected, disabled }}
-      disabled={disabled}
-      {...press}
-      style={({ pressed }) => [
-        styles.row,
-        card.option,
-        {
-          borderTopWidth: divider ? StyleSheet.hairlineWidth : 0,
-          borderColor: c.border,
-          backgroundColor: selected ? c.soft : pressed ? c.hover : undefined,
-        },
-      ]}
+    <Animated.View
+      style={{
+        borderTopWidth: divider ? StyleSheet.hairlineWidth : 0,
+        borderColor: c.border,
+        transform: [{ scale: springPress.scale }],
+      }}
     >
-      <View
-        style={[
-          styles.centered,
-          card.mark,
+      <Pressable
+        accessibilityRole={multiple ? 'checkbox' : 'radio'}
+        accessibilityLabel={[label, description].filter(Boolean).join(', ')}
+        accessibilityState={{ checked: selected, disabled }}
+        disabled={disabled}
+        {...press}
+        onPressIn={() => {
+          press.onPressIn?.()
+          springPress.onPressIn()
+        }}
+        onPressOut={springPress.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          card.option,
           {
-            borderRadius: multiple ? 5 : 9,
-            borderWidth: 1.5,
-            borderColor: selected ? (disabled ? c.muted : c.prominent) : c.strong,
-            backgroundColor: selected ? (disabled ? c.muted : c.prominent) : 'transparent',
+            backgroundColor: selected ? c.soft : pressed ? c.hover : undefined,
           },
         ]}
       >
-        {selected &&
-          (multiple ? (
-            <Check size={12} strokeWidth={2.6} color={c.onProminent} />
-          ) : (
-            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.onProminent }} />
-          ))}
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <Txt
-          style={{
-            fontSize: 14.5,
-            lineHeight: 20,
-            color: disabled ? c.muted : c.text,
-            fontWeight: selected ? '600' : '500',
-          }}
+        <View
+          style={[
+            styles.centered,
+            card.mark,
+            {
+              flexShrink: 0,
+              borderRadius: multiple ? 5 : 9,
+              borderWidth: 1.5,
+              borderColor: selected ? (disabled ? c.muted : c.prominent) : c.strong,
+              backgroundColor: selected ? (disabled ? c.muted : c.prominent) : 'transparent',
+            },
+          ]}
         >
-          {label}
-        </Txt>
-        {!!description && <Txt kind="meta">{description}</Txt>}
-      </View>
-    </Pressable>
+          {selected &&
+            (multiple ? (
+              <Check size={12} strokeWidth={2.6} color={c.onProminent} />
+            ) : (
+              <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.onProminent }} />
+            ))}
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Txt
+            style={{
+              fontSize: 14.5,
+              lineHeight: 20,
+              color: disabled ? c.muted : c.text,
+              fontWeight: selected ? '600' : '500',
+            }}
+          >
+            {label}
+          </Txt>
+          {!!description && <Txt kind="meta">{description}</Txt>}
+        </View>
+      </Pressable>
+    </Animated.View>
   )
 }
 
@@ -182,11 +196,10 @@ export function Question({
       return
     }
     enter.setValue(0)
-    Animated.spring(enter, {
+    Animated.timing(enter, {
       toValue: 1,
-      damping: 24,
-      stiffness: 320,
-      mass: 0.78,
+      duration: 190,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -378,7 +391,13 @@ export function Question({
             {
               translateY: enter.interpolate({
                 inputRange: [0, 1],
-                outputRange: [18, 0],
+                outputRange: [8, 0],
+              }),
+            },
+            {
+              scale: enter.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.985, 1],
               }),
             },
           ],

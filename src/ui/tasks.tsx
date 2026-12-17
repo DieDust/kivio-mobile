@@ -401,6 +401,7 @@ function MinuteStops({
             accessibilityRole="button"
             accessibilityLabel={value}
             accessibilityState={{ selected, disabled }}
+            hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
             disabled={disabled}
             onPress={() => {
               if (!selected) feedback('select')
@@ -416,7 +417,8 @@ function MinuteStops({
                 backgroundColor: selected ? c.prominent : c.surface,
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: selected ? c.prominent : c.border,
-                opacity: disabled ? 0.45 : pressed ? 0.72 : 1,
+                opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+                transform: pressed && !disabled ? [{ scale: 0.96 }] : undefined,
               },
             ]}
           >
@@ -426,6 +428,7 @@ function MinuteStops({
                 fontSize: 13,
                 fontWeight: selected ? '600' : '500',
                 color: selected ? c.onProminent : c.text,
+                fontVariant: ['tabular-nums'],
               }}
             >
               {value}

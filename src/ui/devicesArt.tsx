@@ -1,14 +1,16 @@
 import { memo, useEffect, useRef } from 'react'
 import { Animated, Easing, StyleSheet, View } from 'react-native'
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg'
-import { useKit } from './kit'
+import { useMotionActive } from './chatLoading'
+import { EASE_OUT, useKit } from './kit'
 
 // Layered 120fps native-driver hero illustration:
-// 1. Desktop canvas settles first.
-// 2. Foreground phone springs in with subtle idle breathing float.
-// 3. Signal wave & sync check pulse gently to convey live cross-device continuity.
+// 1. Desktop canvas settles first (Lead, 12px rise).
+// 2. Foreground phone overlaps at 55ms (10px rise) with subtle idle float paused when blurred/backgrounded.
+// 3. Signal wave pulses gently to convey live cross-device continuity.
 export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boolean }) {
   const { c, dark, reduceMotion } = useKit()
+  const activeMotion = useMotionActive(true)
   const frame = dark ? '#acbfe2' : '#2a406d'
   const trim = dark ? '#485e83' : '#cbdbf8'
   const screen = dark ? '#202b40' : '#ffffff'
@@ -23,46 +25,52 @@ export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boole
     if (reduceMotion) {
       desktopEnter.setValue(1)
       phoneEnter.setValue(1)
-      floatLoop.setValue(0)
-      pulseLoop.setValue(1)
       return
     }
     desktopEnter.setValue(0)
     phoneEnter.setValue(0)
-    floatLoop.setValue(0)
-    pulseLoop.setValue(0.45)
 
-    const intro = Animated.stagger(85, [
-      Animated.spring(desktopEnter, {
+    const intro = Animated.stagger(55, [
+      Animated.timing(desktopEnter, {
         toValue: 1,
-        damping: 23,
-        stiffness: 260,
-        mass: 0.85,
+        duration: 260,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),
-      Animated.spring(phoneEnter, {
+      Animated.timing(phoneEnter, {
         toValue: 1,
-        damping: 19,
-        stiffness: 250,
-        mass: 0.8,
+        duration: 240,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),
     ])
+    intro.start()
+    return () => intro.stop()
+  }, [reduceMotion, desktopEnter, phoneEnter])
+
+  useEffect(() => {
+    if (!activeMotion) {
+      floatLoop.setValue(0)
+      pulseLoop.setValue(1)
+      return
+    }
+    floatLoop.setValue(0)
+    pulseLoop.setValue(0.45)
 
     const bobbing = Animated.loop(
       Animated.sequence([
         Animated.timing(floatLoop, {
           toValue: 1,
-          duration: 2100,
+          duration: 1850,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
           isInteraction: false,
         }),
         Animated.timing(floatLoop, {
           toValue: 0,
-          duration: 2100,
+          duration: 1850,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
           isInteraction: false,
@@ -89,16 +97,14 @@ export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boole
       ]),
     )
 
-    intro.start()
     bobbing.start()
     signalPulse.start()
 
     return () => {
-      intro.stop()
       bobbing.stop()
       signalPulse.stop()
     }
-  }, [reduceMotion, desktopEnter, phoneEnter, floatLoop, pulseLoop])
+  }, [activeMotion, floatLoop, pulseLoop])
 
   const desktopTransform = {
     opacity: desktopEnter,
@@ -106,13 +112,13 @@ export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boole
       {
         translateY: desktopEnter.interpolate({
           inputRange: [0, 1],
-          outputRange: [10, 0],
+          outputRange: [12, 0],
         }),
       },
       {
         scale: desktopEnter.interpolate({
           inputRange: [0, 1],
-          outputRange: [0.95, 1],
+          outputRange: [0.96, 1],
         }),
       },
     ],
@@ -121,11 +127,11 @@ export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boole
   const phoneOffset = Animated.add(
     phoneEnter.interpolate({
       inputRange: [0, 1],
-      outputRange: [16, 0],
+      outputRange: [10, 0],
     }),
     floatLoop.interpolate({
       inputRange: [0, 1],
-      outputRange: [0, -4.5],
+      outputRange: [0, -3.5],
     }),
   )
 
@@ -136,7 +142,7 @@ export const DevicesArt = memo(function DevicesArt({ compact }: { compact: boole
       {
         scale: phoneEnter.interpolate({
           inputRange: [0, 1],
-          outputRange: [0.91, 1],
+          outputRange: [0.95, 1],
         }),
       },
     ],

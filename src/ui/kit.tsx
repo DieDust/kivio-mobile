@@ -54,6 +54,9 @@ import {
 import Svg, { Path } from 'react-native-svg'
 import { momo } from '../generated/momo'
 import {
+  EASE_IN_OUT,
+  EASE_OUT,
+  EASE_SHEET,
   FocusColor,
   FocusablePressable as Pressable,
   animateLayout,
@@ -62,14 +65,16 @@ import {
   useScalePress,
   useSegmentTrack,
   useSheetDrag,
+  useToastDrag,
 } from './gestures'
+import { useAppActive } from './motionClock'
 import { haptic, observeEscape, setActivityLanguage, setNavigationAppearance } from '../system'
 import { transport } from '../../modules/kivio-transport'
 
-import { botTint, light, night, projectTint } from './palette'
+import { botTint, easedBackdropGradient, light, night, projectTint } from './palette'
 import { rowLayout, type DirectoryKind } from './rowLayout'
-export { botTint, light, night, projectMonogram, projectTint } from './palette'
-export { animateLayout, usePresence, useRotation, useScalePress }
+export { botTint, easedBackdropGradient, light, night, projectMonogram, projectTint } from './palette'
+export { EASE_IN_OUT, EASE_OUT, EASE_SHEET, animateLayout, usePresence, useRotation, useScalePress }
 
 // Active dock tab re-tap bus: tapping an already-focused tab scrolls its root list to top.
 const tabReselectListeners = new Map<string, Set<() => void>>()
@@ -210,11 +215,6 @@ export function KitProvider({ children }: { children: ReactNode }) {
       sub.remove()
     }
   }, [])
-  useEffect(() => {
-    if (!message) return
-    const timer = setTimeout(() => notice(''), 4800)
-    return () => clearTimeout(timer)
-  }, [message])
   const followSystem = settings.theme === 'system'
   const dark = followSystem ? system === 'dark' : settings.theme === 'dark'
   useEffect(() => setNavigationAppearance(dark, followSystem), [dark, followSystem])
@@ -252,7 +252,7 @@ export function KitProvider({ children }: { children: ReactNode }) {
           including Android edge-to-edge and devices that already resized. */}
             <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
               <View style={{ flex: 1 }}>{children}</View>
-              {!!message && <Toast message={message} dismiss={() => notice('')} />}
+              <Toast message={message} dismiss={() => notice('')} />
             </KeyboardAvoidingView>
           </SafeAreaView>
         </FocusColor.Provider>
@@ -262,60 +262,107 @@ export function KitProvider({ children }: { children: ReactNode }) {
 }
 
 // Compact floating capsule seated just below the 58px header so back navigation stays reachable.
+// Follows Sonner principles: stays mounted through asymmetric exit, retargets without jumping to 0
+// when a newer notice arrives, pauses auto-dismiss while dragging or backgrounded, and swipes up to dismiss.
 function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
-  const { c, dark, reduceMotion } = useKit()
-  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  const { c, dark, feedback, reduceMotion } = useKit()
+  const visible = Boolean(message)
+  const [shownMessage, setShownMessage] = useState(message)
+  const presence = usePresence(visible, reduceMotion, { enterDuration: 220, exitDuration: 170 })
+  const pulse = useRef(new Animated.Value(1)).current
+  const prevMessage = useRef('')
+  const appActive = useAppActive(presence.mounted)
+  const drag = useToastDrag(
+    () => {
+      feedback('select')
+      dismiss()
+    },
+    reduceMotion,
+  )
+  const pressScale = useScalePress(reduceMotion, 0.975)
+
   useEffect(() => {
-    if (reduceMotion) return enter.setValue(1)
-    enter.setValue(0)
-    Animated.spring(enter, {
-      toValue: 1,
-      damping: 22,
-      stiffness: 280,
-      mass: 0.85,
-      useNativeDriver: true,
-    }).start()
-  }, [message, reduceMotion, enter])
+    if (message) {
+      const wasActive = Boolean(prevMessage.current)
+      setShownMessage(message)
+      drag.reset()
+      if (wasActive && prevMessage.current !== message && !reduceMotion) {
+        // Already on-screen: subtle pulse in place instead of teleporting back to opacity 0.
+        pulse.setValue(0.975)
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 130,
+          easing: EASE_OUT,
+          useNativeDriver: true,
+          isInteraction: false,
+        }).start()
+      }
+    }
+    prevMessage.current = message
+  }, [message, reduceMotion, pulse, drag])
+
+  useEffect(() => {
+    if (!message || drag.dragging || !appActive) return
+    const timer = setTimeout(dismiss, 4800)
+    return () => clearTimeout(timer)
+  }, [message, drag.dragging, appActive, dismiss])
+
+  if (!presence.mounted || !shownMessage) return null
   const ink = '#f5f5f7'
+  const combinedScale = Animated.multiply(
+    Animated.multiply(
+      presence.progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }),
+      pulse,
+    ),
+    pressScale.scale,
+  )
+  const combinedY = Animated.add(
+    presence.progress.interpolate({ inputRange: [0, 1], outputRange: [-14, 0] }),
+    drag.dragY,
+  )
   return (
     <Animated.View
-      pointerEvents="box-none"
+      pointerEvents={visible ? 'box-none' : 'none'}
       style={{
         position: 'absolute',
         top: 62,
         left: 16,
         right: 16,
+        zIndex: 40,
         alignItems: 'center',
-        opacity: enter,
-        transform: [
-          { translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) },
-          { scale: enter.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
-        ],
+        opacity: presence.progress,
+        transform: [{ translateY: combinedY }, { scale: combinedScale }],
       }}
     >
-      <Pressable
-        accessibilityRole="alert"
-        accessibilityLiveRegion="polite"
-        onPress={dismiss}
-        style={{
-          maxWidth: 440,
-          borderRadius: 999,
-          borderCurve: 'continuous',
-          backgroundColor: dark ? '#24242b' : '#1c1c1e',
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: 'rgba(255, 255, 255, 0.12)',
-          paddingVertical: 10,
-          paddingStart: 18,
-          paddingEnd: 14,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 10,
-          boxShadow: `0 12px 28px -8px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
-        }}
-      >
-        <Text style={[styles.label, { flexShrink: 1, color: ink }]}>{message}</Text>
-        <X color={ink} opacity={0.72} size={16} strokeWidth={1.85} />
-      </Pressable>
+      <View {...drag.handlers}>
+        <Pressable
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          hitSlop={8}
+          onPressIn={pressScale.onPressIn}
+          onPressOut={pressScale.onPressOut}
+          onPress={dismiss}
+          style={{
+            maxWidth: 440,
+            minHeight: 40,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: dark ? '#24242b' : '#1c1c1e',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: 'rgba(255, 255, 255, 0.14)',
+            paddingVertical: 10,
+            paddingStart: 18,
+            paddingEnd: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            boxShadow: `0 12px 28px -8px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
+          }}
+        >
+          <Text style={[styles.label, { flexShrink: 1, color: ink }]}>{shownMessage}</Text>
+          <X color={ink} opacity={0.72} size={16} strokeWidth={1.85} />
+        </Pressable>
+      </View>
     </Animated.View>
   )
 }
@@ -382,7 +429,7 @@ const markPath =
 export const Logo = memo(function Logo({ size = 28 }: { size?: number }) {
   const { c } = useKit()
   return (
-    <Svg width={size} height={size} viewBox="0 0 100 100" accessible={false}>
+    <Svg width={size} height={size} viewBox="0 0 100 100" accessible={false} style={{ flexShrink: 0 }}>
       <Path d={markPath} fill={c.text} />
     </Svg>
   )
@@ -399,7 +446,7 @@ export const Avatar = memo(function Avatar({ id, size = 36, color }: { id: strin
     ) >
     0.72 * 255
   return (
-    <Svg width={size} height={size} viewBox="16 16 208 208" accessible={false}>
+    <Svg width={size} height={size} viewBox="16 16 208 208" accessible={false} style={{ flexShrink: 0 }}>
       <Path
         d={shape.bodyD}
         fill={ink}
@@ -442,6 +489,7 @@ export const ProjectBadge = memo(function ProjectBadge({
         {
           width: size,
           height: size,
+          flexShrink: 0,
           borderRadius: round ? size / 2 : Math.round(size * 0.275),
           borderCurve: 'continuous',
           backgroundColor: bg,
@@ -516,14 +564,15 @@ export function FilterPill({
     feedback('select')
     onPress()
   })
-  const springPress = useScalePress(reduceMotion, 0.945)
+  const springPress = useScalePress(reduceMotion, 0.97)
   const fg = active ? c.accent : c.secondary
   return (
-    <Animated.View style={{ transform: [{ scale: springPress.scale }], borderRadius: 999, overflow: 'hidden' }}>
+    <Animated.View style={{ transform: [{ scale: springPress.scale }], borderRadius: 999 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ selected: active }}
+        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
         android_ripple={androidRipple(c.hover)}
         {...press}
         onPressIn={() => {
@@ -670,7 +719,7 @@ export function IconButton({
 }: Action & { icon: LucideIcon; color?: string; fill?: string; size?: number; compact?: boolean }) {
   const { c, reduceMotion } = useKit()
   const press = usePress(onPress)
-  const springPress = useScalePress(reduceMotion, fill ? 0.9 : 0.93, Boolean(disabled || busy))
+  const springPress = useScalePress(reduceMotion, fill ? 0.95 : 0.96, Boolean(disabled || busy))
   const progress = useDelayed(!!busy)
   const hit = compact ? 32 : touch
   const inner = compact ? 30 : fill ? 34 : 36
@@ -679,7 +728,7 @@ export function IconButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: disabled || busy, busy }}
-      hitSlop={compact ? 6 : undefined}
+      hitSlop={compact ? (Platform.OS === 'android' ? 8 : 6) : undefined}
       android_ripple={disabled || busy ? undefined : androidRipple(c.hover, true, Math.round(hit / 2))}
       disabled={disabled || busy}
       {...press}
@@ -723,7 +772,7 @@ export function IconButton({
 // Split-view root detail panes suppress redundant Back chevrons next to the persistent sidebar.
 export const DetailAtRoot = createContext(false)
 
-export const READING_MAX_WIDTH = 780
+export const READING_MAX_WIDTH = 720
 
 export type LayoutMetrics = {
   rail: number
@@ -774,15 +823,7 @@ export function HeaderActionPill({ children }: { children: ReactNode }) {
         backgroundColor: dark ? c.surface : c.card,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: c.border,
-        ...(dark
-          ? {}
-          : {
-              shadowColor: '#000',
-              shadowOpacity: 0.045,
-              shadowRadius: 6,
-              shadowOffset: { width: 0, height: 1 },
-              elevation: 1,
-            }),
+        boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
       }}
     >
       {children}
@@ -813,13 +854,15 @@ export function Header({
   onTitle?: () => void
   compact?: boolean
 }) {
-  const { t, c, dark } = useKit()
+  const { t, c, dark, reduceMotion } = useKit()
   const { fontScale } = useWindowDimensions()
   const splitRoot = useContext(DetailAtRoot)
   const layout = useLayoutMetrics()
   const showBack = !!onBack && !splitRoot
   const showSidebarToggle = !!onBack && splitRoot && layout.canSplit
   const titlePress = usePress(onTitle)
+  const backSpring = useScalePress(reduceMotion, 0.95)
+  const sidebarSpring = useScalePress(reduceMotion, 0.95)
   const detail = !!onBack || compact
   const pillSurface = {
     width: 36,
@@ -829,19 +872,11 @@ export function Header({
     backgroundColor: dark ? c.surface : c.card,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.border,
-    ...(dark
-      ? {}
-      : {
-          shadowColor: '#000',
-          shadowOpacity: 0.045,
-          shadowRadius: 6,
-          shadowOffset: { width: 0, height: 1 },
-          elevation: 1,
-        }),
+    boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
   }
   const content = (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flexShrink: 1 }}>
-      {leading}
+      {leading && <View style={{ flexShrink: 0 }}>{leading}</View>}
       <View style={{ flexShrink: 1, gap: 1 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
           <Txt
@@ -898,46 +933,54 @@ export function Header({
       }}
     >
       {showBack && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('返回', 'Back')}
-          hitSlop={6}
-          onPress={onBack}
-          style={({ pressed }) => [
-            styles.centered,
-            pillSurface,
-            pressed && { backgroundColor: c.hover, transform: [{ scale: 0.94 }] },
-          ]}
-        >
-          {I18nManager.isRTL ? (
-            <ChevronRight size={19} strokeWidth={2} color={c.text} />
-          ) : (
-            <ChevronLeft size={19} strokeWidth={2} color={c.text} style={{ marginRight: 1 }} />
-          )}
-        </Pressable>
+        <Animated.View style={{ transform: [{ scale: backSpring.scale }], flexShrink: 0 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('返回', 'Back')}
+            hitSlop={6}
+            onPressIn={backSpring.onPressIn}
+            onPressOut={backSpring.onPressOut}
+            onPress={onBack}
+            style={({ pressed }) => [
+              styles.centered,
+              pillSurface,
+              pressed && { backgroundColor: c.hover },
+            ]}
+          >
+            {I18nManager.isRTL ? (
+              <ChevronRight size={19} strokeWidth={2} color={c.text} />
+            ) : (
+              <ChevronLeft size={19} strokeWidth={2} color={c.text} style={{ marginRight: 1 }} />
+            )}
+          </Pressable>
+        </Animated.View>
       )}
       {showSidebarToggle && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            layout.sidebarCollapsed
-              ? t('展开侧边栏', 'Show sidebar')
-              : t('收起侧边栏', 'Hide sidebar')
-          }
-          hitSlop={6}
-          onPress={layout.toggleSidebar}
-          style={({ pressed }) => [
-            styles.centered,
-            pillSurface,
-            pressed && { backgroundColor: c.hover, transform: [{ scale: 0.94 }] },
-          ]}
-        >
-          {layout.sidebarCollapsed ? (
-            <PanelLeftOpen size={17} strokeWidth={1.85} color={c.secondary} />
-          ) : (
-            <PanelLeftClose size={17} strokeWidth={1.85} color={c.secondary} />
-          )}
-        </Pressable>
+        <Animated.View style={{ transform: [{ scale: sidebarSpring.scale }], flexShrink: 0 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              layout.sidebarCollapsed
+                ? t('展开侧边栏', 'Show sidebar')
+                : t('收起侧边栏', 'Hide sidebar')
+            }
+            hitSlop={6}
+            onPressIn={sidebarSpring.onPressIn}
+            onPressOut={sidebarSpring.onPressOut}
+            onPress={layout.toggleSidebar}
+            style={({ pressed }) => [
+              styles.centered,
+              pillSurface,
+              pressed && { backgroundColor: c.hover },
+            ]}
+          >
+            {layout.sidebarCollapsed ? (
+              <PanelLeftOpen size={17} strokeWidth={1.85} color={c.secondary} />
+            ) : (
+              <PanelLeftClose size={17} strokeWidth={1.85} color={c.secondary} />
+            )}
+          </Pressable>
+        </Animated.View>
       )}
       {left}
       {onTitle ? (
@@ -1084,6 +1127,8 @@ export function Section({
 export const ListPaneWidth = createContext<number | null>(null)
 export const ListAtRoot = createContext(true)
 export const SheetPresence = createContext<(delta: 1 | -1) => void>(() => {})
+// Choreography rule ("One entrance per container"): children inside a Sheet skip redundant nested entrances.
+export const InsideSheet = createContext(false)
 
 export function Row({
   title,
@@ -1393,22 +1438,23 @@ export function SearchBar({
   noMargin?: boolean
 }) {
   const { c, dark, t, reduceMotion } = useKit()
+  const inSheet = useContext(InsideSheet)
   const [focused, focus] = useState(false)
-  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  const skipEnter = reduceMotion || inSheet
+  const enter = useRef(new Animated.Value(skipEnter ? 1 : 0)).current
   useEffect(() => {
-    if (reduceMotion) {
+    if (skipEnter) {
       enter.setValue(1)
       return
     }
-    Animated.spring(enter, {
+    Animated.timing(enter, {
       toValue: 1,
-      damping: 24,
-      stiffness: 340,
-      mass: 0.7,
+      duration: 160,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
-  }, [reduceMotion, enter])
+  }, [skipEnter, enter])
   const { width, fontScale } = useWindowDimensions()
   const short = ((useContext(ListPaneWidth) ?? width) - 80) / fontScale < 204
   return (
@@ -1432,7 +1478,7 @@ export function SearchBar({
             {
               translateY: enter.interpolate({
                 inputRange: [0, 1],
-                outputRange: [-6, 0],
+                outputRange: [-4, 0],
               }),
             },
           ],
@@ -1614,16 +1660,33 @@ export function Segments({
             },
           ]}
         >
-          <Txt
-            kind="label"
-            style={{
-              textAlign: 'center',
-              fontWeight: index === i ? '600' : '500',
-              color: index === i ? c.text : c.muted,
-            }}
-          >
-            {label}
-          </Txt>
+          <View style={styles.centered}>
+            {/* Hidden bold copy reserves the 600-weight width so selecting a tab never nudges its neighbors */}
+            <Txt
+              kind="label"
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={{
+                textAlign: 'center',
+                fontWeight: '600',
+                height: 0,
+                opacity: 0,
+              }}
+            >
+              {label}
+            </Txt>
+            <Txt
+              kind="label"
+              style={{
+                textAlign: 'center',
+                fontWeight: index === i ? '600' : '500',
+                color: index === i ? c.text : c.muted,
+              }}
+            >
+              {label}
+            </Txt>
+          </View>
         </Pressable>
       ))}
       {slider.bottom != null && (() => {
@@ -1711,6 +1774,7 @@ export function Sheet({
   toolbar,
   restoreFocus,
   tall = false,
+  instant = false,
 }: {
   title: string
   close: () => void
@@ -1719,6 +1783,8 @@ export function Sheet({
   restoreFocus?: RefObject<boolean>
   /** Keep a fixed tall height on mobile so searching or switching groups inside the sheet never causes height bounce. */
   tall?: boolean
+  /** Skip open/close motion for keyboard-triggered surfaces (e.g. ⌘K command palette). */
+  instant?: boolean
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const { width, height } = useWindowDimensions()
@@ -1742,7 +1808,10 @@ export function Sheet({
     presence(1)
     return () => presence(-1)
   }, [presence, switcher])
-  const drag = useSheetDrag(close, reduceMotion, () => feedback('select'), asDialog)
+  const drag = useSheetDrag(close, reduceMotion, () => feedback('select'), asDialog, {
+    instant,
+    windowHeight: height,
+  })
   useEffect(() => observeEscape(drag.dismiss), [drag.dismiss])
   const heading = useRef<ElementRef<typeof Text>>(null)
   const lastPress = useContext(FocusReturn)
@@ -1805,6 +1874,7 @@ export function Sheet({
           style={[StyleSheet.absoluteFill, { backgroundColor: c.scrim, opacity: drag.backdropOpacity }]}
         />
         <Pressable
+          pointerEvents={drag.closing ? 'none' : 'auto'}
           style={StyleSheet.absoluteFill}
           accessible={false}
           focusable={false}
@@ -1812,6 +1882,7 @@ export function Sheet({
           onPress={drag.dismiss}
         />
         <Animated.View
+          pointerEvents={drag.closing ? 'none' : 'auto'}
           onLayout={(e) => {
             drag.height.current = e.nativeEvent.layout.height
           }}
@@ -1914,17 +1985,19 @@ export function Sheet({
                 <IconButton icon={X} label={t('关闭', 'Close')} onPress={drag.dismiss} />
               </View>
             </View>
-            {toolbar}
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-              automaticallyAdjustKeyboardInsets={false}
-              directionalLockEnabled
-              overScrollMode="never"
-              contentContainerStyle={{ paddingBottom: 16 }}
-            >
-              {children}
-            </ScrollView>
+            <InsideSheet.Provider value={true}>
+              {toolbar}
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                automaticallyAdjustKeyboardInsets={false}
+                directionalLockEnabled
+                overScrollMode="never"
+                contentContainerStyle={{ paddingBottom: 16 }}
+              >
+                {children}
+              </ScrollView>
+            </InsideSheet.Provider>
           </SafeAreaView>
         </Animated.View>
       </KeyboardAvoidingView>

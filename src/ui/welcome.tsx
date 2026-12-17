@@ -1,6 +1,6 @@
 import { transport } from '../../modules/kivio-transport'
 import { useEffect, useRef, useState } from 'react'
-import { Animated, Easing, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { Check, Copy, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
 import { mobile } from '../core'
@@ -9,7 +9,7 @@ import { DevicesArt } from './devicesArt'
 import { useConnectionRefresh, useDiscovering } from './firstConnection'
 import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
 import { ConnectionStatus, freshness, machine, useAction, useDirectory, useFlow } from './flow'
-import { Button, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
+import { Button, EASE_OUT, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 
 export function CopyCodeButton({ code }: { code: string }) {
   const { t, notice, feedback, reduceMotion } = useKit()
@@ -36,12 +36,11 @@ export function CopyCodeButton({ code }: { code: string }) {
               feedback('confirm')
               setCopied(true)
               if (!reduceMotion) {
-                pop.setValue(0.92)
-                Animated.spring(pop, {
+                pop.setValue(0.96)
+                Animated.timing(pop, {
                   toValue: 1,
-                  damping: 14,
-                  stiffness: 360,
-                  mass: 0.65,
+                  duration: 150,
+                  easing: EASE_OUT,
                   useNativeDriver: true,
                   isInteraction: false,
                 }).start()
@@ -217,7 +216,7 @@ function AwaitingAccess() {
         Animated.timing(shieldRing, {
           toValue: 1,
           duration: 1650,
-          easing: Easing.out(Easing.cubic),
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
@@ -365,7 +364,9 @@ export function Welcome() {
   const expired = error === 'LOGIN' || error === 'REVOKED'
   const signedIn = !!account && !expired
 
-  // Five-stage staggered reveal: Hero Canvas -> Narrative Copy -> Action Stack.
+  // Choreographed first-run wave (Emil Kowalski choreography rules):
+  // Lead (DevicesArt: 0ms, 12px) -> Support 1 (Narrative Copy: 55ms, 8px) -> Support 2 (Actions: 95ms, 5px).
+  // Non-uniform shrinking delays (55ms -> 40ms) and diminishing travel read as one organic wave under ~315ms.
   const copyEnter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
   const actionsEnter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
   const heroVisible = !hosts.length && !(searching && !busy)
@@ -378,27 +379,26 @@ export function Welcome() {
     }
     copyEnter.setValue(0)
     actionsEnter.setValue(0)
-    const sequence = Animated.stagger(75, [
-      Animated.spring(copyEnter, {
+    const sequence = Animated.parallel([
+      Animated.timing(copyEnter, {
         toValue: 1,
-        damping: 24,
-        stiffness: 290,
-        mass: 0.8,
+        duration: 240,
+        delay: 55,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),
-      Animated.spring(actionsEnter, {
+      Animated.timing(actionsEnter, {
         toValue: 1,
-        damping: 22,
-        stiffness: 280,
-        mass: 0.82,
+        duration: 220,
+        delay: 95,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),
     ])
-    const timer = setTimeout(() => sequence.start(), 65)
+    sequence.start()
     return () => {
-      clearTimeout(timer)
       sequence.stop()
     }
   }, [heroVisible, reduceMotion, copyEnter, actionsEnter])
@@ -454,7 +454,7 @@ export function Welcome() {
                 {
                   translateY: copyEnter.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [12, 0],
+                    outputRange: [8, 0],
                   }),
                 },
               ],
@@ -520,7 +520,7 @@ export function Welcome() {
                 {
                   translateY: actionsEnter.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [14, 0],
+                    outputRange: [5, 0],
                   }),
                 },
               ],

@@ -4,8 +4,11 @@ import { Alert, Animated, Easing, FlatList, I18nManager, StyleSheet, View } from
 import { CheckCheck, ChevronRight, CircleAlert, Clock3, Info } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Delivery, type Host } from '../core'
+import { useMotionActive } from './chatLoading'
+import { pluralEn } from './motion'
 import {
   Button,
+  EASE_OUT,
   Empty,
   Header,
   IconButton,
@@ -43,10 +46,11 @@ export function Outstanding() {
   const springPress = useScalePress(reduceMotion, 0.975)
   if (!mounted) return null
   const shown = count > 0 ? count : lastCount.current
-  const label = t(shown + ' 条待发或需核对的记录', shown + ' pending or unresolved commands')
+  const label = t(shown + ' 条待发或需核对的记录', pluralEn(shown, 'pending or unresolved command'))
   const forward = I18nManager.isRTL ? { transform: [{ scaleX: -1 }] } : undefined
   return (
     <Animated.View
+      pointerEvents={count > 0 ? 'auto' : 'none'}
       style={{
         paddingHorizontal: 20,
         paddingTop: 6,
@@ -152,6 +156,7 @@ export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
   const { c, t, reduceMotion } = useKit()
   const failed = d.state === 'rejected' || !!d.error
   const inFlight = d.state === 'sending' || d.state === 'queued'
+  const activePulse = useMotionActive(inFlight)
   const Icon = failed ? CircleAlert : d.state === 'accepted' ? CheckCheck : Clock3
   const color = failed ? c.danger : c.muted
 
@@ -172,22 +177,20 @@ export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
       (changedInPlace || freshTerminal) &&
       markAnimatedReceipt(`${d.id}:${d.state}`)
     if (shouldPop) {
-      iconPop.setValue(0.54)
+      iconPop.setValue(0.9)
       labelEnter.setValue(0)
       Animated.parallel([
-        Animated.spring(iconPop, {
+        Animated.timing(iconPop, {
           toValue: 1,
-          damping: 12,
-          stiffness: 360,
-          mass: 0.58,
+          duration: 180,
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
-        Animated.spring(labelEnter, {
+        Animated.timing(labelEnter, {
           toValue: 1,
-          damping: 22,
-          stiffness: 310,
-          mass: 0.72,
+          duration: 180,
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
@@ -196,7 +199,7 @@ export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
   }, [d.id, d.state, d.createdAt, full, reduceMotion, iconPop, labelEnter])
 
   useEffect(() => {
-    if (!inFlight || reduceMotion) {
+    if (!activePulse) {
       flightPulse.setValue(1)
       return
     }
@@ -221,7 +224,7 @@ export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
     )
     loop.start()
     return () => loop.stop()
-  }, [inFlight, reduceMotion, flightPulse])
+  }, [activePulse, flightPulse])
 
   return (
     <View style={[styles.row, { justifyContent: full ? 'flex-start' : 'flex-end', gap: 5 }]}>

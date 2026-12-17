@@ -81,7 +81,7 @@ function Summary({ host: h, range }: { host: Host; range: (typeof ranges)[number
               <Txt
                 kind="headline"
                 selectable
-                style={{ fontSize: 26, lineHeight: 32, fontVariant: ['tabular-nums'] }}
+                style={{ fontSize: 26, lineHeight: 32, letterSpacing: -0.5, fontVariant: ['tabular-nums'] }}
               >
                 {format(u.totalTokens)}
               </Txt>

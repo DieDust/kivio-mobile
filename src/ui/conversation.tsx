@@ -158,7 +158,7 @@ function TurnFold({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        hitSlop={4}
+        hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
         {...press}
         onPressIn={() => {
           press.onPressIn?.()
@@ -865,11 +865,13 @@ function useTurnControls(
   },
   details: () => void,
 ) {
-  const { t, c, notice } = useKit()
+  const { t, c, notice, reduceMotion } = useKit()
   const { busy, run } = useAction()
   const [stopped, mark] = useState<string>()
   const stopping = busy || stopped === runId
   const press = usePress(details)
+  const barSpring = useScalePress(reduceMotion, 0.97)
+  const stopSpring = useScalePress(reduceMotion, 0.96)
   const canStop = Boolean(runId && h.canStop && h.writable && h.status === 'online' && !stopping)
   const triggerStop = useCallback(() => {
     if (!runId || !canStop) return
@@ -931,33 +933,42 @@ function useTurnControls(
   function inlineStopButton(submitting = false) {
     const disabled = !canStop || submitting
     return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
-        accessibilityState={{ busy, disabled }}
-        disabled={disabled}
-        {...stopPress}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            gap: 5,
-            minHeight: touch - 8,
-            paddingHorizontal: 10,
-            borderRadius: 999,
-            backgroundColor: c.dangerSoft,
-            opacity: pressed ? 0.65 : 1,
-          },
-        ]}
-      >
-        {stopping ? (
-          <DelayedSpinner size="small" color={c.danger} />
-        ) : (
-          <Square size={10} strokeWidth={2.3} color={c.danger} fill={c.danger} />
-        )}
-        <Txt kind="meta" style={{ fontWeight: '600', color: c.danger }}>
-          {stopping ? t('停止中', 'Stopping') : t('停止', 'Stop')}
-        </Txt>
-      </Pressable>
+      <Animated.View style={{ transform: [{ scale: stopSpring.scale }], flexShrink: 0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
+          accessibilityState={{ busy, disabled }}
+          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          disabled={disabled}
+          {...stopPress}
+          onPressIn={() => {
+            stopPress.onPressIn?.()
+            if (!disabled) stopSpring.onPressIn()
+          }}
+          onPressOut={stopSpring.onPressOut}
+          style={({ pressed }) => [
+            styles.row,
+            {
+              gap: 5,
+              minHeight: touch - 8,
+              paddingHorizontal: 10,
+              borderRadius: 999,
+              borderCurve: 'continuous',
+              backgroundColor: c.dangerSoft,
+              opacity: pressed ? 0.76 : 1,
+            },
+          ]}
+        >
+          {stopping ? (
+            <DelayedSpinner size="small" color={c.danger} />
+          ) : (
+            <Square size={10} strokeWidth={2.3} color={c.danger} fill={c.danger} />
+          )}
+          <Txt kind="meta" style={{ fontWeight: '600', color: c.danger }}>
+            {stopping ? t('停止中', 'Stopping') : t('停止', 'Stop')}
+          </Txt>
+        </Pressable>
+      </Animated.View>
     )
   }
 
@@ -974,26 +985,33 @@ function useTurnControls(
           { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 2, justifyContent: 'space-between' },
         ]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={join(activity.label || t('工作中', 'Working'), t('查看本轮详情', 'View turn details'))}
-          {...press}
-          style={({ pressed }) => [
-            styles.row,
-            {
-              flexShrink: 1,
-              minHeight: 30,
-              paddingHorizontal: 11,
-              paddingVertical: 5,
-              borderRadius: 999,
-              borderCurve: 'continuous',
-              backgroundColor: pressed ? c.hover : c.surface,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: activity.phase === 'tool' ? c.softLine : c.border,
-              gap: 6,
-            },
-          ]}
-        >
+        <Animated.View style={{ flexShrink: 1, transform: [{ scale: barSpring.scale }] }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={join(activity.label || t('工作中', 'Working'), t('查看本轮详情', 'View turn details'))}
+            hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
+            {...press}
+            onPressIn={() => {
+              press.onPressIn?.()
+              barSpring.onPressIn()
+            }}
+            onPressOut={barSpring.onPressOut}
+            style={({ pressed }) => [
+              styles.row,
+              {
+                flexShrink: 1,
+                minHeight: 30,
+                paddingHorizontal: 11,
+                paddingVertical: 5,
+                borderRadius: 999,
+                borderCurve: 'continuous',
+                backgroundColor: pressed ? c.hover : c.surface,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: activity.phase === 'tool' ? c.softLine : c.border,
+                gap: 6,
+              },
+            ]}
+          >
           {isWaiting ? (
             <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: phaseColor }} />
           ) : (
@@ -1023,7 +1041,8 @@ function useTurnControls(
               {'· ' + t('更新电脑端可停止', 'Update Mac to stop')}
             </Txt>
           )}
-        </Pressable>
+          </Pressable>
+        </Animated.View>
         {hasDraftContent && h.canStop && h.writable && inlineStopButton(false)}
       </View>
     ),
@@ -1372,8 +1391,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     show(false)
     flow.open({ name: 'tools', hostId: h.key, id, initial })
   }
-  const jumpPill = usePresence(Boolean(mark && !keyboard), reduceMotion)
-  const jumpFab = usePresence(Boolean(mark && keyboard && !answeringInput), reduceMotion)
+  const jumpPillVisible = Boolean(mark && !keyboard)
+  const jumpFabVisible = Boolean(mark && keyboard && !answeringInput)
+  const jumpPill = usePresence(jumpPillVisible, reduceMotion)
+  const jumpFab = usePresence(jumpFabVisible, reduceMotion)
+  const missedPill = usePresence(Boolean(missed), reduceMotion)
+  const jumpPillSpring = useScalePress(reduceMotion, 0.97)
+  const missedPillSpring = useScalePress(reduceMotion, 0.97)
 
   const replyImageCtx = useMemo(
     () => ({ hostId: h.key, conversationId: id, online: h.status === 'online' }),
@@ -1551,9 +1575,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
         <View style={{ flex: 1 }}>
           <TopSyncBar visible={loading && !!chat} />
-          {missed && (
-            <View
-              pointerEvents="box-none"
+          {missedPill.mounted && (
+            <Animated.View
+              pointerEvents={missed ? 'box-none' : 'none'}
               style={{
                 position: 'absolute',
                 top: 8,
@@ -1561,15 +1585,36 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                 right: 0,
                 zIndex: 14,
                 alignItems: 'center',
+                opacity: missedPill.progress,
+                transform: [
+                  {
+                    translateY: missedPill.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-8, 0],
+                    }),
+                  },
+                  {
+                    scale: Animated.multiply(
+                      missedPill.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0.96, 1],
+                      }),
+                      missedPillSpring.scale,
+                    ),
+                  },
+                ],
               }}
             >
               <Pressable
                 accessibilityRole="button"
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 accessibilityLabel={
                   anchor
                     ? t('重新定位原消息', 'Locate original message')
                     : t('恢复上次阅读位置', 'Restore reading position')
                 }
+                onPressIn={missedPillSpring.onPressIn}
+                onPressOut={missedPillSpring.onPressOut}
                 onPress={() => {
                   feedback('select')
                   timeline.retry()
@@ -1594,7 +1639,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     : t('恢复上次阅读位置', 'Restore reading position')}
                 </Txt>
               </Pressable>
-            </View>
+            </Animated.View>
           )}
           <ReplyFileHandlerContext.Provider value={setPreviewFile}>
             <ReplyImageContext.Provider value={replyImageCtx}>
@@ -1743,6 +1788,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           </ReplyFileHandlerContext.Provider>
           {jumpFab.mounted && (
             <Animated.View
+              pointerEvents={jumpFabVisible ? 'box-none' : 'none'}
               style={{
                 position: 'absolute',
                 bottom: 6,
@@ -1752,13 +1798,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                   {
                     translateY: jumpFab.progress.interpolate({
                       inputRange: [0, 1],
-                      outputRange: [12, 0],
+                      outputRange: [10, 0],
                     }),
                   },
                   {
                     scale: jumpFab.progress.interpolate({
                       inputRange: [0, 1],
-                      outputRange: [0.9, 1],
+                      outputRange: [0.94, 1],
                     }),
                   },
                 ],
@@ -1777,6 +1823,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           )}
           {jumpPill.mounted && (
             <Animated.View
+              pointerEvents={jumpPillVisible ? 'box-none' : 'none'}
               style={{
                 position: 'absolute',
                 bottom: 10,
@@ -1787,14 +1834,17 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                   {
                     translateY: jumpPill.progress.interpolate({
                       inputRange: [0, 1],
-                      outputRange: [14, 0],
+                      outputRange: [10, 0],
                     }),
                   },
                   {
-                    scale: jumpPill.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.92, 1],
-                    }),
+                    scale: Animated.multiply(
+                      jumpPill.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0.95, 1],
+                      }),
+                      jumpPillSpring.scale,
+                    ),
                   },
                 ],
               }}
@@ -1802,6 +1852,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={jumpLabel}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                onPressIn={jumpPillSpring.onPressIn}
+                onPressOut={jumpPillSpring.onPressOut}
                 onPress={() => {
                   feedback('select')
                   timeline.jumpLatest(!reduceMotion)
@@ -1817,11 +1870,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     backgroundColor: pressed ? c.hover : c.card,
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
-                    shadowColor: '#000',
-                    shadowOpacity: dark ? 0.32 : 0.08,
-                    shadowRadius: 10,
-                    shadowOffset: { width: 0, height: 3 },
-                    elevation: 3,
+                    boxShadow: `0 8px 22px -8px ${c.shadowStrong}, 0 1px 4px ${c.shadow}`,
                   },
                 ]}
               >

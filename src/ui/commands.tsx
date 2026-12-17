@@ -9,23 +9,25 @@ import { useDirectory, type Page } from './flow'
 import { BotFace, resolveEntryBot } from './home'
 import { Button, Empty, IconButton, Row, SearchBar, Section, Sheet, Txt, styles, useKit, useLayoutMetrics } from './kit'
 
-export const CommandContext = createContext<(button?: React.ElementRef<typeof View> | null) => void>(
-  () => {},
-)
+export const CommandContext = createContext<
+  (button?: React.ElementRef<typeof View> | null, viaKeyboard?: boolean) => void
+>(() => {})
 export function CommandButton() {
   const { t } = useKit()
   const open = useContext(CommandContext)
-  return <IconButton icon={Command} label={t('快速前往', 'Quick switcher')} onPress={open} />
+  return <IconButton icon={Command} label={t('快速前往', 'Quick switcher')} onPress={() => open()} />
 }
 
 export function Commands({
   close,
   navigate,
   context,
+  instant = false,
 }: {
   context?: Page
   close: () => void
   navigate: (destination: Destination) => void
+  instant?: boolean
 }) {
   const { c, t, feedback } = useKit()
   const { rail } = useLayoutMetrics()
@@ -62,6 +64,7 @@ export function Commands({
   return (
     <Sheet
       title={t('快速前往', 'Quick switcher')}
+      instant={instant}
       restoreFocus={restore}
       close={() => {
         restore.current = true

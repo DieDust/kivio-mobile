@@ -1,4 +1,9 @@
 // RN reports layout and touch positions in logical pixels, velocity in points/ms.
+// Canonical Emil Kowalski design-engineering cubic-bezier tuples:
+export const CURVE_OUT = [0.23, 1, 0.32, 1] as const
+export const CURVE_IN_OUT = [0.77, 0, 0.175, 1] as const
+export const CURVE_SHEET = [0.32, 0.72, 0, 1] as const
+
 export const tapSlop = 12
 export function moved(dx: number, dy: number) {
   return dx * dx + dy * dy > tapSlop * tapSlop
@@ -15,6 +20,14 @@ export function direction(dx: number, dy: number): Axis {
 // Keep a small amount of travel at either edge without moving off the control.
 export function resist(distance: number, limit: number) {
   return (limit * distance) / (limit + Math.abs(distance))
+}
+
+/**
+ * Apple WWDC "Designing Fluid Interfaces" exponential-decay momentum projection.
+ * `velocity` is in points/ms (React Native PanResponder `vx` / `vy`).
+ */
+export function project(velocity: number, decelerationRate = 0.998) {
+  return (velocity * decelerationRate) / (1 - decelerationRate)
 }
 
 export function detent(centers: number[], current: number, x: number, margin = 5) {
@@ -51,6 +64,15 @@ export function shouldDismiss(height: number, dy: number, vy: number) {
 }
 
 /**
+ * Top-anchored toast dismissal: enters from top (-Y), so an upward swipe or
+ * quick upward flick dismisses along the exact same spatial axis.
+ */
+export function shouldDismissToast(dy: number, vy: number) {
+  if (vy > 0.15) return false
+  return dy < -20 || (dy < -6 && vy < -0.14) || dy + project(vy, 0.992) < -32
+}
+
+/**
  * Scales sheet exit timing to remaining travel and downward fling velocity
  * so fast flicks feel physically connected to the user's thumb.
  */
@@ -61,4 +83,8 @@ export function dismissDuration(height: number, currentY = 0, vy = 0) {
   const base = 90 + 75 * ratio
   const speedFactor = vy > 0.3 ? 1 + (vy - 0.3) * 0.4 : 1
   return Math.max(85, Math.min(170, Math.round(base / speedFactor)))
+}
+
+export function pluralEn(count: number, singular: string, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`
 }

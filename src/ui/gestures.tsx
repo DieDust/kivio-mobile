@@ -10,7 +10,20 @@ import {
   type GestureResponderEvent,
   type LayoutRectangle,
 } from 'react-native'
-import { detent, direction, dismissDuration, moved, releaseTab, resist, shouldDismiss, type Axis } from './motion'
+import {
+  CURVE_IN_OUT,
+  CURVE_OUT,
+  CURVE_SHEET,
+  detent,
+  direction,
+  dismissDuration,
+  moved,
+  releaseTab,
+  resist,
+  shouldDismiss,
+  shouldDismissToast,
+  type Axis,
+} from './motion'
 
 if (
   Platform.OS === 'android' &&
@@ -20,12 +33,18 @@ if (
   UIManager.setLayoutAnimationEnabledExperimental(true)
 }
 
-const spring = { damping: 25, stiffness: 310, mass: 0.9, useNativeDriver: true, isInteraction: false }
+// Emil Kowalski's canonical strong custom easing curves (never Easing.in on UI):
+export const EASE_OUT = Easing.bezier(CURVE_OUT[0], CURVE_OUT[1], CURVE_OUT[2], CURVE_OUT[3])
+export const EASE_IN_OUT = Easing.bezier(CURVE_IN_OUT[0], CURVE_IN_OUT[1], CURVE_IN_OUT[2], CURVE_IN_OUT[3])
+export const EASE_SHEET = Easing.bezier(CURVE_SHEET[0], CURVE_SHEET[1], CURVE_SHEET[2], CURVE_SHEET[3])
+
+// Critically-damped settle spring (dampingRatio ≈ 1.0, zero uninvited bounce).
+const spring = { damping: 30, stiffness: 320, mass: 0.85, useNativeDriver: true, isInteraction: false }
 
 export function animateLayout(reduce: boolean) {
   if (reduce) return
   LayoutAnimation.configureNext({
-    duration: 185,
+    duration: 180,
     create: {
       type: LayoutAnimation.Types.easeInEaseOut,
       property: LayoutAnimation.Properties.opacity,
@@ -40,31 +59,30 @@ export function animateLayout(reduce: boolean) {
   })
 }
 
-// Physical 120fps native-driver press compression & elastic rebound.
-export function useScalePress(reduce: boolean, pressedScale = 0.965, disabled = false) {
+// Crisp 120fps native-driver press feedback (110ms EASE_OUT press-in, 150ms EASE_OUT release, zero rubber overshoot).
+export function useScalePress(reduce: boolean, pressedScale = 0.97, disabled = false) {
   const scale = useRef(new Animated.Value(1)).current
+  const clampedScale = Math.max(0.94, Math.min(0.99, pressedScale))
   const pressIn = useCallback(() => {
     if (reduce || disabled) return
-    Animated.spring(scale, {
-      toValue: pressedScale,
-      damping: 26,
-      stiffness: 520,
-      mass: 0.55,
+    Animated.timing(scale, {
+      toValue: clampedScale,
+      duration: 110,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
-  }, [reduce, disabled, pressedScale, scale])
+  }, [reduce, disabled, clampedScale, scale])
 
   const pressOut = useCallback(() => {
     if (reduce) {
       scale.setValue(1)
       return
     }
-    Animated.spring(scale, {
+    Animated.timing(scale, {
       toValue: 1,
-      damping: 16,
-      stiffness: 340,
-      mass: 0.65,
+      duration: 150,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -77,7 +95,7 @@ export function useScalePress(reduce: boolean, pressedScale = 0.965, disabled = 
   return { scale, onPressIn: pressIn, onPressOut: pressOut }
 }
 
-// Smooth native-driver chevron rotation.
+// Interruptible native-driver chevron rotation without overshoot wobble.
 export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg', openDeg = '0deg') {
   const progress = useRef(new Animated.Value(open ? 1 : 0)).current
   useEffect(() => {
@@ -85,11 +103,10 @@ export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg'
       progress.setValue(open ? 1 : 0)
       return
     }
-    Animated.spring(progress, {
+    Animated.timing(progress, {
       toValue: open ? 1 : 0,
-      damping: 22,
-      stiffness: 320,
-      mass: 0.7,
+      duration: 180,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -109,8 +126,15 @@ export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg'
   )
 }
 
-// Keeps transient UI (floating pills, inline bars) mounted through a smooth exit transition.
-export function usePresence(visible: boolean, reduce: boolean) {
+// Keeps transient UI (floating pills, popovers, toasts) mounted through an asymmetric, interruptible exit.
+// Never uses Easing.in; retargets smoothly from the current presentation value if re-opened mid-exit.
+export function usePresence(
+  visible: boolean,
+  reduce: boolean,
+  options?: { enterDuration?: number; exitDuration?: number },
+) {
+  const enterDuration = options?.enterDuration ?? 200
+  const exitDuration = options?.exitDuration ?? 150
   const [mounted, setMounted] = useState(visible)
   const mountedRef = useRef(visible)
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current
@@ -126,11 +150,10 @@ export function usePresence(visible: boolean, reduce: boolean) {
       if (!wasMounted) {
         progress.setValue(0)
       }
-      Animated.spring(progress, {
+      Animated.timing(progress, {
         toValue: 1,
-        damping: 22,
-        stiffness: 320,
-        mass: 0.75,
+        duration: enterDuration,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }).start()
@@ -147,8 +170,8 @@ export function usePresence(visible: boolean, reduce: boolean) {
       }
       Animated.timing(progress, {
         toValue: 0,
-        duration: 150,
-        easing: Easing.in(Easing.quad),
+        duration: exitDuration,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }).start(({ finished }) => {
@@ -158,7 +181,7 @@ export function usePresence(visible: boolean, reduce: boolean) {
         }
       })
     }
-  }, [visible, reduce, progress])
+  }, [visible, reduce, enterDuration, exitDuration, progress])
   return { mounted: visible || mounted, progress }
 }
 
@@ -172,7 +195,7 @@ function useTap(onPress?: ((event: GestureResponderEvent) => unknown) | null) {
       origin.cancelled = true
   }
   return {
-    pressRetentionOffset: 8,
+    pressRetentionOffset: 12,
     onTouchStart: ({ nativeEvent: e }: GestureResponderEvent) => {
       start.current = { x: e.pageX, y: e.pageY, cancelled: e.touches.length > 1 }
     },
@@ -247,17 +270,37 @@ export function useSegmentTrack(
 ) {
   const [bounds, set] = useState<LayoutRectangle[]>([])
   const track = useRef(new Animated.Value(0)).current
+  const liveTrack = useRef(0)
   const first = useRef(true)
   const landing = useRef<number | undefined>(undefined)
   const live = useRef({ bounds, choose, count, index, reduce, onDetent })
   live.current = { bounds, choose, count, index, reduce, onDetent }
+
+  useEffect(() => {
+    const id = track.addListener(({ value }) => {
+      if (Number.isFinite(value)) liveTrack.current = value
+    })
+    return () => track.removeListener(id)
+  }, [track])
+
   const center = (r: LayoutRectangle) => r.x + r.width / 2
   const current = bounds[index]
   const target = current && center(current)
   useEffect(() => {
     if (target == null) return
-    if (first.current || reduce) track.setValue(target)
-    else if (target !== landing.current) Animated.spring(track, { ...spring, toValue: target }).start()
+    if (first.current || reduce) {
+      liveTrack.current = target
+      track.setValue(target)
+    } else if (target !== landing.current) {
+      // Discrete tap on a segment moves across screen with EASE_IN_OUT (no uninvited bounce).
+      Animated.timing(track, {
+        toValue: target,
+        duration: 210,
+        easing: EASE_IN_OUT,
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start()
+    }
     landing.current = undefined
     first.current = false
   }, [target, reduce, track])
@@ -276,8 +319,13 @@ export function useSegmentTrack(
       const { index, choose, bounds, reduce } = live.current
       if (!bounds[next] || next >= live.current.count) return
       const toValue = center(bounds[next])
-      if (reduce) track.setValue(toValue)
-      else Animated.spring(track, { ...spring, toValue, velocity: velocity * 1000 }).start()
+      if (reduce) {
+        liveTrack.current = toValue
+        track.setValue(toValue)
+      } else {
+        // Momentum drag release hands off velocity to a critically-damped spring.
+        Animated.spring(track, { ...spring, toValue, velocity: velocity * 1000 }).start()
+      }
       if (next !== index) {
         landing.current = toValue
         choose(next)
@@ -302,11 +350,14 @@ export function useSegmentTrack(
       onPanResponderGrant: () => {
         cancelled = false
         active = live.current.index
-        origin = centers[active]
+        const currentX = liveTrack.current
+        origin = Number.isFinite(currentX) && currentX > 0 ? currentX : centers[active]
+        active = detent(centers, active, origin)
         const turn = ++gesture
         track.stopAnimation((value) => {
           if (turn !== gesture || !Number.isFinite(value)) return
           origin = value
+          liveTrack.current = value
           active = detent(centers, active, origin)
         })
       },
@@ -322,8 +373,7 @@ export function useSegmentTrack(
         const near = centers[active]
         const offset = x - near
         if (live.current.reduce) track.setValue(near)
-        else if (x < minCenter || x > maxCenter)
-          track.setValue(near + resist(offset, 15))
+        else if (x < minCenter || x > maxCenter) track.setValue(near + resist(offset, 15))
         else {
           const attraction = Math.max(0, 1 - Math.abs(offset) / 16)
           track.setValue(x - 0.7 * attraction * offset)
@@ -365,44 +415,76 @@ export function useSheetDrag(
   reduce: boolean,
   onThreshold?: () => void,
   dialog = false,
+  options?: { instant?: boolean; windowHeight?: number },
 ) {
+  const instant = Boolean(options?.instant)
+  const skipMotion = reduce || instant
+  const initialSheetOffset = Math.max(420, Math.round((options?.windowHeight || 680) * 0.72))
   const height = useRef(0)
   const mounted = useRef(true)
   const closing = useRef(false)
-  const translateY = useRef(new Animated.Value(reduce ? 0 : dialog ? 18 : 320)).current
-  const scale = useRef(new Animated.Value(reduce || !dialog ? 1 : 0.96)).current
-  const scrim = useRef(new Animated.Value(reduce ? 1 : 0)).current
-  const live = useRef({ close, reduce, onThreshold, dialog })
-  live.current = { close, reduce, onThreshold, dialog }
+  const [isClosing, setIsClosing] = useState(false)
+  const initialY = skipMotion ? 0 : dialog ? 12 : initialSheetOffset
+  const translateY = useRef(new Animated.Value(initialY)).current
+  const liveY = useRef(initialY)
+  const scale = useRef(new Animated.Value(skipMotion || !dialog ? 1 : 0.96)).current
+  const scrim = useRef(new Animated.Value(skipMotion ? 1 : 0)).current
+  const live = useRef({ close, skipMotion, reduce, onThreshold, dialog, initialSheetOffset })
+  live.current = { close, skipMotion, reduce, onThreshold, dialog, initialSheetOffset }
+
+  useEffect(() => {
+    const id = translateY.addListener(({ value }) => {
+      if (Number.isFinite(value)) liveY.current = value
+    })
+    return () => translateY.removeListener(id)
+  }, [translateY])
 
   useEffect(() => {
     mounted.current = true
-    if (reduce) {
+    if (skipMotion) {
+      liveY.current = 0
       translateY.setValue(0)
       scale.setValue(1)
       scrim.setValue(1)
-    } else {
+    } else if (dialog) {
       Animated.parallel([
-        Animated.spring(translateY, {
+        Animated.timing(translateY, {
           toValue: 0,
-          damping: 26,
-          stiffness: 320,
-          mass: 0.85,
+          duration: 200,
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
-        Animated.spring(scale, {
+        Animated.timing(scale, {
           toValue: 1,
-          damping: 24,
-          stiffness: 340,
-          mass: 0.78,
+          duration: 200,
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
         Animated.timing(scrim, {
           toValue: 1,
-          duration: 170,
-          easing: Easing.out(Easing.quad),
+          duration: 180,
+          easing: EASE_OUT,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]).start()
+    } else {
+      Animated.parallel([
+        Animated.spring(translateY, {
+          toValue: 0,
+          damping: 32,
+          stiffness: 340,
+          mass: 0.85,
+          overshootClamping: true,
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(scrim, {
+          toValue: 1,
+          duration: 220,
+          easing: EASE_SHEET,
           useNativeDriver: true,
           isInteraction: false,
         }),
@@ -411,33 +493,51 @@ export function useSheetDrag(
     return () => {
       mounted.current = false
     }
-  }, [reduce, translateY, scale, scrim])
+  }, [skipMotion, dialog, translateY, scale, scrim])
 
   const dismissWith = useCallback(
-    (currentY = 0, velocityY = 0) => {
+    (currentY?: number, velocityY = 0) => {
       if (closing.current) return
-      if (live.current.reduce) {
+      if (live.current.skipMotion) {
         live.current.close()
         return
       }
+      const startY = currentY ?? liveY.current
       closing.current = true
+      setIsClosing(true)
       const isDialog = live.current.dialog
-      const distance = isDialog ? 14 : Math.max(height.current || 0, 360)
-      const duration = isDialog ? 140 : dismissDuration(height.current, currentY, velocityY)
+      const sheetTravel = Math.max(height.current || 0, live.current.initialSheetOffset)
+      const distance = isDialog ? 10 : sheetTravel
+      const duration = isDialog ? 145 : dismissDuration(sheetTravel, startY, velocityY)
+
+      const sheetExit =
+        !isDialog && velocityY > 0.25
+          ? Animated.spring(translateY, {
+              toValue: distance,
+              velocity: velocityY * 1000,
+              damping: 30,
+              stiffness: 360,
+              mass: 0.8,
+              overshootClamping: true,
+              useNativeDriver: true,
+              isInteraction: false,
+            })
+          : Animated.timing(translateY, {
+              toValue: distance,
+              duration: isDialog ? duration : Math.max(duration, 185),
+              easing: isDialog ? EASE_OUT : EASE_SHEET,
+              useNativeDriver: true,
+              isInteraction: false,
+            })
+
       Animated.parallel([
-        Animated.timing(translateY, {
-          toValue: distance,
-          duration,
-          easing: velocityY > 0.45 ? Easing.out(Easing.quad) : Easing.in(Easing.cubic),
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
+        sheetExit,
         ...(isDialog
           ? [
               Animated.timing(scale, {
                 toValue: 0.96,
                 duration,
-                easing: Easing.in(Easing.quad),
+                easing: EASE_OUT,
                 useNativeDriver: true,
                 isInteraction: false,
               }),
@@ -446,7 +546,7 @@ export function useSheetDrag(
         Animated.timing(scrim, {
           toValue: 0,
           duration,
-          easing: Easing.in(Easing.quad),
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }),
@@ -456,12 +556,14 @@ export function useSheetDrag(
         // If the sheet stayed mounted (e.g. a dirty form raised a confirmation alert), restore smoothly.
         setTimeout(() => {
           if (mounted.current) {
+            setIsClosing(false)
             Animated.parallel([
-              Animated.spring(translateY, { ...spring, toValue: 0 }),
-              Animated.spring(scale, { ...spring, toValue: 1 }),
+              Animated.spring(translateY, { ...spring, overshootClamping: true, toValue: 0 }),
+              Animated.spring(scale, { ...spring, overshootClamping: true, toValue: 1 }),
               Animated.timing(scrim, {
                 toValue: 1,
-                duration: 150,
+                duration: 160,
+                easing: EASE_OUT,
                 useNativeDriver: true,
                 isInteraction: false,
               }),
@@ -472,7 +574,7 @@ export function useSheetDrag(
     },
     [translateY, scale, scrim],
   )
-  const dismiss = useCallback(() => dismissWith(0, 0), [dismissWith])
+  const dismiss = useCallback(() => dismissWith(undefined, 0), [dismissWith])
 
   const axis = useDragAxis()
   const responder = useMemo(() => {
@@ -482,20 +584,28 @@ export function useSheetDrag(
     const settle = (velocity: number) => {
       dragging = false
       crossed = false
-      if (live.current.reduce) translateY.setValue(0)
-      else Animated.spring(translateY, { ...spring, toValue: 0, velocity: velocity * 1000 }).start()
+      if (live.current.reduce) {
+        liveY.current = 0
+        translateY.setValue(0)
+      } else {
+        Animated.spring(translateY, { ...spring, toValue: 0, velocity: velocity * 1000 }).start()
+      }
     }
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
-      onStartShouldSetPanResponder: (_, g) => !live.current.dialog && g.numberActiveTouches === 1 && !closing.current,
+      onStartShouldSetPanResponder: (_, g) =>
+        !live.current.dialog && g.numberActiveTouches === 1 && !closing.current,
       onMoveShouldSetPanResponderCapture: (_, g) =>
         !live.current.dialog && !closing.current && axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
       onPanResponderGrant: () => {
-        origin = 0
+        origin = liveY.current
         dragging = true
         crossed = false
         translateY.stopAnimation((value) => {
-          if (dragging) origin = value
+          if (dragging && Number.isFinite(value)) {
+            origin = value
+            liveY.current = value
+          }
         })
       },
       onPanResponderMove: (_, g) => {
@@ -507,7 +617,9 @@ export function useSheetDrag(
           crossed = over
           if (over) live.current.onThreshold?.()
         }
-        translateY.setValue(y < 0 ? resist(y, 18) : y)
+        const clamped = y < 0 ? resist(y, 18) : y
+        liveY.current = clamped
+        translateY.setValue(clamped)
       },
       onPanResponderRelease: (_, g) => {
         if (!dragging) return settle(0)
@@ -526,12 +638,12 @@ export function useSheetDrag(
       Animated.multiply(
         scrim,
         translateY.interpolate({
-          inputRange: [0, 320],
-          outputRange: [1, 0.22],
+          inputRange: [0, Math.max(initialSheetOffset, 360)],
+          outputRange: [1, 0],
           extrapolate: 'clamp',
         }),
       ),
-    [scrim, translateY],
+    [scrim, translateY, initialSheetOffset],
   )
 
   return {
@@ -541,6 +653,108 @@ export function useSheetDrag(
     scale,
     backdropOpacity,
     contentOpacity: dialog ? scrim : 1,
+    closing: isClosing,
     dismiss,
   }
+}
+
+/**
+ * Top-anchored Toast 1:1 drag & upward flick-to-dismiss with downward rubber-banding.
+ */
+export function useToastDrag(
+  dismiss: () => void,
+  reduce: boolean,
+  onSnapBack?: () => void,
+) {
+  const dragY = useRef(new Animated.Value(0)).current
+  const liveY = useRef(0)
+  const [dragging, setDragging] = useState(false)
+  const live = useRef({ dismiss, reduce, onSnapBack })
+  live.current = { dismiss, reduce, onSnapBack }
+
+  useEffect(() => {
+    const id = dragY.addListener(({ value }) => {
+      if (Number.isFinite(value)) liveY.current = value
+    })
+    return () => dragY.removeListener(id)
+  }, [dragY])
+
+  const reset = useCallback(() => {
+    liveY.current = 0
+    dragY.setValue(0)
+  }, [dragY])
+
+  const axis = useDragAxis()
+  const responder = useMemo(() => {
+    let origin = 0
+    let active = false
+    const settleBack = (vy: number) => {
+      active = false
+      setDragging(false)
+      if (live.current.reduce) {
+        liveY.current = 0
+        dragY.setValue(0)
+      } else {
+        Animated.spring(dragY, {
+          toValue: 0,
+          velocity: vy * 1000,
+          damping: 26,
+          stiffness: 360,
+          mass: 0.75,
+          useNativeDriver: true,
+          isInteraction: false,
+        }).start()
+      }
+    }
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
+      onMoveShouldSetPanResponderCapture: (_, g) =>
+        axis.claim(g.dx, g.dy) === 'y' && g.numberActiveTouches === 1,
+      onPanResponderGrant: () => {
+        origin = liveY.current
+        active = true
+        setDragging(true)
+        dragY.stopAnimation((value) => {
+          if (active && Number.isFinite(value)) {
+            origin = value
+            liveY.current = value
+          }
+        })
+      },
+      onPanResponderMove: (_, g) => {
+        if (g.numberActiveTouches !== 1) active = false
+        if (!active || live.current.reduce) return
+        const raw = origin + g.dy
+        // Upward drag moves 1:1 toward dismissal; downward pull rubber-bands softly.
+        const next = raw <= 0 ? raw : resist(raw, 14)
+        liveY.current = next
+        dragY.setValue(next)
+      },
+      onPanResponderRelease: (_, g) => {
+        if (!active) return settleBack(0)
+        active = false
+        setDragging(false)
+        const currentY = origin + g.dy
+        if (shouldDismissToast(currentY, g.vy)) {
+          if (live.current.reduce) {
+            live.current.dismiss()
+          } else {
+            Animated.timing(dragY, {
+              toValue: -64,
+              duration: 140,
+              easing: EASE_OUT,
+              useNativeDriver: true,
+              isInteraction: false,
+            }).start(() => live.current.dismiss())
+          }
+        } else {
+          if (Math.abs(currentY) > 10) live.current.onSnapBack?.()
+          settleBack(Math.max(-1.5, Math.min(1.5, g.vy)))
+        }
+      },
+      onPanResponderTerminate: () => settleBack(0),
+    })
+  }, [axis, dragY])
+
+  return { dragY, dragging, reset, handlers: responder.panHandlers }
 }

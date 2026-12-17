@@ -4,6 +4,7 @@ import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { ChevronRight, Sparkles } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import {
+  EASE_OUT,
   Logo,
   SurfaceCard,
   Txt,
@@ -393,7 +394,7 @@ export function ChatSkeleton() {
     Animated.timing(enter, {
       toValue: 1,
       duration: 180,
-      easing: Easing.out(Easing.cubic),
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -719,7 +720,7 @@ export function FirstTokenHandoff({
     Animated.timing(progress, {
       toValue: 1,
       duration: 140,
-      easing: Easing.out(Easing.cubic),
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -910,8 +911,8 @@ export function StreamEntryMotion({
     if (!shouldAnimate) return
     Animated.timing(progress, {
       toValue: 1,
-      duration: fromUser ? 190 : 210,
-      easing: Easing.out(Easing.cubic),
+      duration: fromUser ? 180 : 200,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -971,7 +972,7 @@ export function SectionSkeleton({
     Animated.timing(enter, {
       toValue: 1,
       duration: 180,
-      easing: Easing.out(Easing.cubic),
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()
@@ -1045,34 +1046,38 @@ export function SectionSkeleton({
           ))}
         </Animated.View>
       ) : (
-        <Animated.View style={{ gap: 12, opacity }} pointerEvents="none">
+        <Animated.View style={{ opacity }} pointerEvents="none">
           {([
-            ['62%', '78%'],
-            ['48%', '64%'],
-            ['56%', '42%'],
-          ] as const).map(([titleW, subW], idx) => (
+            ['58%', '76%'],
+            ['46%', '62%'],
+            ['54%', '44%'],
+          ] as const).map(([titleW, subW], idx, arr) => (
             <View
               key={idx}
               style={[
                 styles.row,
                 {
-                  gap: 12,
-                  paddingVertical: 3,
+                  gap: 10,
+                  minHeight: 58,
+                  paddingVertical: 11,
+                  borderBottomWidth: idx < arr.length - 1 ? StyleSheet.hairlineWidth : 0,
+                  borderColor: c.border,
                 },
               ]}
             >
               <View
                 style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 9,
+                  width: 28,
+                  height: 28,
+                  flexShrink: 0,
+                  borderRadius: 8,
                   borderCurve: 'continuous',
                   backgroundColor: softTone,
                 }}
               />
-              <View style={{ flex: 1, gap: 6 }}>
-                <SkeletonBar width={titleW} height={11} radius={5.5} color={tone} />
-                <SkeletonBar width={subW} height={9.5} radius={4.75} color={softTone} />
+              <View style={{ flex: 1, gap: 7 }}>
+                <SkeletonBar width={titleW} height={13} radius={6} color={tone} />
+                <SkeletonBar width={subW} height={10.5} radius={5} color={softTone} />
               </View>
             </View>
           ))}
@@ -1155,8 +1160,8 @@ export function LaunchSplash() {
     }
     Animated.timing(enter, {
       toValue: 1,
-      duration: 220,
-      easing: Easing.out(Easing.cubic),
+      duration: 210,
+      easing: EASE_OUT,
       useNativeDriver: true,
       isInteraction: false,
     }).start()

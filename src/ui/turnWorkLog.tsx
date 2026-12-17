@@ -125,7 +125,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
         accessibilityRole={hasPayload ? 'button' : 'text'}
         accessibilityState={hasPayload ? { expanded: open } : undefined}
         disabled={!hasPayload}
-        hitSlop={4}
+        hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
         onPress={toggle}
         style={({ pressed }) => ({
           flexDirection: 'row',
@@ -334,7 +334,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        hitSlop={4}
+        hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
         {...pressFold}
         style={({ pressed }) => ({
           flexDirection: 'row',
@@ -469,7 +469,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ expanded: reasoningOpen }}
-                  hitSlop={4}
+                  hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
                   onPress={() => {
                     feedback('select')
                     animateLayout(reduceMotion)

@@ -45,6 +45,7 @@ import { observeEscape } from '../system'
 import { HtmlCardWebView } from './richMedia'
 import { TopSyncBar } from './chatLoading'
 import { BotGlyph } from './glyphs'
+import { pluralEn } from './motion'
 import { stage } from '../stage'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -213,7 +214,7 @@ const BotRosterChip = memo(function BotRosterChip({
   onLongPress: () => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
-  const springPress = useScalePress(reduceMotion, 0.9, disabled)
+  const springPress = useScalePress(reduceMotion, 0.95, disabled)
   return (
     <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
       <Pressable
@@ -558,7 +559,7 @@ export function Bots() {
                     : c.muted
               }
               title={h.label}
-              subtitle={t(`${h.bots.length} 个 Bot`, `${h.bots.length} Bots`)}
+              subtitle={t(`${h.bots.length} 个 Bot`, pluralEn(h.bots.length, 'Bot'))}
               selected={selectedHost?.key === h.key}
               chevron={false}
               right={
@@ -604,11 +605,12 @@ function BotQuickDecisionCard({
   const b = entry.bot!
   const p = entry.pending
   const question = p?.questions?.[0]
+  const itemCount = entry.items || 1
   const prompt =
     question?.prompt?.trim() ||
     p?.title?.trim() ||
     entry.preview ||
-    t(`${entry.items || 1} 个工作事项等待你确认`, `${entry.items || 1} items waiting for your decision`)
+    t(`${itemCount} 个工作事项等待你确认`, `${pluralEn(itemCount, 'item')} waiting for your decision`)
   const options = question?.options?.slice(0, 2) || []
   const kindLabel =
     p?.kind === 'approval' || p?.kind === 'consent'

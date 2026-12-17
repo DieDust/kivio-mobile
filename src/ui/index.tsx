@@ -49,6 +49,7 @@ import {
   Button,
   DelayedSpinner,
   DetailAtRoot,
+  EASE_OUT,
   Empty,
   Header,
   IconButton,
@@ -57,6 +58,7 @@ import {
   ListPaneWidth,
   ListAtRoot,
   SheetPresence,
+  easedBackdropGradient,
   emitTabReselect,
   useCommandOrigin,
   useLayoutMetrics,
@@ -180,7 +182,7 @@ function Navigation({ target, launchReady }: Props) {
   const { rail } = layoutMetrics
   const navigation = useNavigationContainerRef<TabParams>()
   const [mounted, setMounted] = useState(false)
-  const [commands, show] = useState(false)
+  const [commands, show] = useState<'keyboard' | 'pointer' | false>(false)
   const [sheets, updateSheets] = React.useReducer((value: number, delta: 1 | -1) => value + delta, 0)
   const [filter, setFilter] = useState<WorkspaceFilter>()
   const [place, start] = useState<Place>()
@@ -188,16 +190,16 @@ function Navigation({ target, launchReady }: Props) {
   const last = useRef<LaunchTarget | undefined>(undefined)
   const rememberOrigin = useCommandOrigin()
   const openCommands = useCallback(
-    (button?: React.ElementRef<typeof View> | null) => {
+    (button?: React.ElementRef<typeof View> | null, viaKeyboard = false) => {
       if (!sheets && AppState.currentState === 'active') {
         if (button !== undefined) rememberOrigin(button)
         pending.current = false
-        show(true)
+        show(viaKeyboard ? 'keyboard' : 'pointer')
       }
     },
     [sheets, rememberOrigin],
   )
-  useEffect(() => observeCommands(() => openCommands(null)), [openCommands])
+  useEffect(() => observeCommands(() => openCommands(null, true)), [openCommands])
   useEffect(() => {
     hydrateComposeMemory()
     let active = true
@@ -390,6 +392,7 @@ function Navigation({ target, launchReady }: Props) {
         </SheetPresence.Provider>
         {commands && (
           <Commands
+            instant={commands === 'keyboard'}
             context={navigation.getCurrentRoute()?.params as Page | undefined}
             close={() => show(false)}
             navigate={(to) => {
@@ -466,7 +469,8 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
     () => feedback('select'),
   )
 
-  const composeSpring = useScalePress(reduceMotion, 0.9)
+  const composeSpring = useScalePress(reduceMotion, 0.96)
+  const switcherSpring = useScalePress(reduceMotion, 0.96)
   const dockHidden = (activeName === 'Home' && isSetup) || (!rail && (keyboard || inDetail))
   const dockEnter = useRef(new Animated.Value(dockHidden ? 0 : 1)).current
   const prevDockHidden = useRef(dockHidden)
@@ -479,11 +483,10 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         return
       }
       dockEnter.setValue(0)
-      Animated.spring(dockEnter, {
+      Animated.timing(dockEnter, {
         toValue: 1,
-        damping: 22,
-        stiffness: 340,
-        mass: 0.72,
+        duration: 180,
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }).start()
@@ -554,7 +557,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         {Boolean(rail) && selected && (
           <TabPill color={c.dockActive} border={c.glassBorder} shadow={c.shadow} radius={16} />
         )}
-        <DockIconLift selected={selected} reduceMotion={reduceMotion}>
+        <View style={[styles.centered, { width: 44, height: 22 }]}>
           <Icon
             color={color}
             size={20}
@@ -593,13 +596,14 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
               </Txt>
             </View>
           )}
-        </DockIconLift>
+        </View>
         <Txt
           kind="meta"
           numberOfLines={1}
           style={{
             fontSize: 10.5,
             lineHeight: 14,
+            letterSpacing: 0.1,
             maxWidth: '100%',
             fontWeight: selected ? '600' : '500',
             textAlign: 'center',
@@ -684,33 +688,37 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         {children}
         {!isSetup && (
           <View style={[styles.centered, { marginTop: 'auto', paddingTop: 12 }]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('快速前往', 'Quick switcher')}
-              onPress={(e) => {
-                feedback('select')
-                openCommands(typeof e.currentTarget === 'number' ? null : e.currentTarget)
-              }}
-              style={({ pressed }) => [
-                styles.centered,
-                {
-                  width: '100%',
-                  minHeight: 50,
-                  borderRadius: 16,
-                  borderCurve: 'continuous',
-                  gap: 2,
-                  paddingVertical: 6,
-                  backgroundColor: pressed ? c.hover : c.surface,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: c.border,
-                },
-              ]}
-            >
-              <Search size={17} strokeWidth={1.85} color={c.secondary} />
-              <Txt kind="mono" style={{ fontSize: 10, lineHeight: 13, color: c.muted }}>
-                {Platform.OS === 'ios' ? '⌘K' : 'Ctrl K'}
-              </Txt>
-            </Pressable>
+            <Animated.View style={{ width: '100%', transform: [{ scale: switcherSpring.scale }] }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('快速前往', 'Quick switcher')}
+                onPressIn={switcherSpring.onPressIn}
+                onPressOut={switcherSpring.onPressOut}
+                onPress={(e) => {
+                  feedback('select')
+                  openCommands(typeof e.currentTarget === 'number' ? null : e.currentTarget)
+                }}
+                style={({ pressed }) => [
+                  styles.centered,
+                  {
+                    width: '100%',
+                    minHeight: 50,
+                    borderRadius: 16,
+                    borderCurve: 'continuous',
+                    gap: 2,
+                    paddingVertical: 6,
+                    backgroundColor: pressed ? c.hover : c.surface,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                  },
+                ]}
+              >
+                <Search size={17} strokeWidth={1.85} color={c.secondary} />
+                <Txt kind="mono" style={{ fontSize: 10, lineHeight: 13, color: c.muted }}>
+                  {Platform.OS === 'ios' ? '⌘K' : 'Ctrl K'}
+                </Txt>
+              </Pressable>
+            </Animated.View>
           </View>
         )}
       </ScrollView>
@@ -727,15 +735,15 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         alignItems: 'center',
         gap: width < 340 ? 6 : 10,
         paddingHorizontal: width < 340 ? 10 : 14,
-        paddingTop: 14,
+        paddingTop: 18,
         paddingBottom: 8,
-        backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 78%)`,
+        backgroundImage: easedBackdropGradient(c.bg, 80),
         opacity: dockEnter,
         transform: [
           {
             translateY: dockEnter.interpolate({
               inputRange: [0, 1],
-              outputRange: [12, 0],
+              outputRange: [10, 0],
             }),
           },
         ],
@@ -781,70 +789,7 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   )
 }
 
-function DockIconLift({
-  selected,
-  reduceMotion,
-  children,
-}: {
-  selected: boolean
-  reduceMotion: boolean
-  children: React.ReactNode
-}) {
-  const anim = useRef(new Animated.Value(0)).current
-  const prev = useRef(selected)
-  useEffect(() => {
-    if (selected && !prev.current && !reduceMotion) {
-      anim.setValue(0)
-      Animated.sequence([
-        Animated.spring(anim, {
-          toValue: 1,
-          damping: 14,
-          stiffness: 420,
-          mass: 0.5,
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-        Animated.spring(anim, {
-          toValue: 0,
-          damping: 18,
-          stiffness: 300,
-          mass: 0.6,
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-      ]).start()
-    }
-    prev.current = selected
-  }, [selected, reduceMotion, anim])
-  return (
-    <Animated.View
-      style={[
-        styles.centered,
-        {
-          width: 44,
-          height: 22,
-          transform: [
-            {
-              scale: anim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [1, 1.11],
-              }),
-            },
-            {
-              translateY: anim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0, -1.5],
-              }),
-            },
-          ],
-        },
-      ]}
-    >
-      {children}
-    </Animated.View>
-  )
-}
-// The selected tab's backdrop grows out from the icon, like a pressed key.
+// High-frequency tab rail indicator: crisp active pill with zero scaleX corner smearing or uninvited bounce.
 function TabPill({
   color,
   border,
@@ -856,20 +801,8 @@ function TabPill({
   shadow: string
   radius?: number
 }) {
-  const { reduceMotion } = useKit()
-  const grow = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
-  useEffect(() => {
-    if (reduceMotion) return grow.setValue(1)
-    Animated.spring(grow, {
-      toValue: 1,
-      damping: 18,
-      stiffness: 310,
-      mass: 0.8,
-      useNativeDriver: true,
-    }).start()
-  }, [grow, reduceMotion])
   return (
-    <Animated.View
+    <View
       pointerEvents="none"
       style={[
         StyleSheet.absoluteFill,
@@ -880,8 +813,6 @@ function TabPill({
           borderWidth: StyleSheet.hairlineWidth,
           borderColor: border,
           boxShadow: `0 1px 3px ${shadow}`,
-          opacity: grow,
-          transform: [{ scaleX: grow.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }) }],
         },
       ]}
     />

@@ -9,13 +9,13 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { Animated, Easing, StyleSheet, View } from 'react-native'
+import { Animated, StyleSheet, View } from 'react-native'
 import { CircleAlert, Laptop, Monitor, MonitorSmartphone, RefreshCw, Server, Smartphone } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { machineClass, makeNamedSnapshot } from './catalog'
 export { source } from './catalog'
 import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
-import { Button, IconButton, SurfaceCard, Txt, styles, useKit, type Translate } from './kit'
+import { Button, EASE_OUT, IconButton, SurfaceCard, Txt, styles, useKit, type Translate } from './kit'
 import { ShimmerLabel, SectionSkeleton, useMotionActive, type LoadingVariant } from './chatLoading'
 import { formatElapsed, useAppActive, useElapsed, useScreenFocused } from './motionClock'
 export { formatElapsed, useElapsed }
@@ -291,7 +291,7 @@ export function Loading({
   )
 }
 export function stamp(at?: number, full = false) {
-  if (!at) return ''
+  if (!at || at <= 0) return ''
   const date = new Date(at)
   if (!Number.isFinite(date.getTime())) return ''
   const hhmm = [date.getHours(), date.getMinutes()].map((v) => String(v).padStart(2, '0')).join(':')
@@ -387,12 +387,11 @@ export function ConnectionStatus({
       const becameOnline = host.status === 'online'
       prevStatus.current = host.status
       if (becameOnline && !reduceMotion) {
-        dotPop.setValue(0.5)
-        Animated.spring(dotPop, {
+        dotPop.setValue(0.9)
+        Animated.timing(dotPop, {
           toValue: 1,
-          damping: 12,
-          stiffness: 360,
-          mass: 0.6,
+          duration: 180,
+          easing: EASE_OUT,
           useNativeDriver: true,
           isInteraction: false,
         }).start()
@@ -410,7 +409,7 @@ export function ConnectionStatus({
       Animated.timing(halo, {
         toValue: 1,
         duration: 1450,
-        easing: Easing.out(Easing.cubic),
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),
@@ -559,7 +558,7 @@ function StatusDot({ color, live }: { color: string; live: boolean }) {
       Animated.timing(pulse, {
         toValue: 1,
         duration: 1600,
-        easing: Easing.out(Easing.quad),
+        easing: EASE_OUT,
         useNativeDriver: true,
         isInteraction: false,
       }),

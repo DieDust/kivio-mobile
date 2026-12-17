@@ -1,10 +1,11 @@
 import { useDeferredValue, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, View } from 'react-native'
+import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import { Check, Search } from 'lucide-react-native'
 import type { Agent } from '../core'
 import { matchesTerms, searchTerms } from './filters'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, Empty, SearchBar, SurfaceCard, Txt, styles, useKit } from './kit'
+import { Button, Empty, SearchBar, SurfaceCard, Txt, styles, useKit, useScalePress } from './kit'
+import { pluralEn } from './motion'
 import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
 import {
   detectModelBrand,
@@ -13,6 +14,128 @@ import {
   modelTags,
   type ModelLike,
 } from './modelMeta'
+
+function AgentChipCard({
+  agent: a,
+  active,
+  lockedOut,
+  disabled,
+  sub,
+  onSelect,
+}: {
+  agent: Agent
+  active: boolean
+  lockedOut: boolean
+  disabled: boolean
+  sub: string
+  onSelect: (agent: Agent) => void
+}) {
+  const { c, dark, feedback, reduceMotion } = useKit()
+  const springPress = useScalePress(reduceMotion, 0.97, disabled)
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: active, disabled }}
+        disabled={disabled}
+        onPressIn={springPress.onPressIn}
+        onPressOut={springPress.onPressOut}
+        onPress={() => {
+          feedback('select')
+          onSelect(a)
+        }}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            minWidth: 124,
+            maxWidth: 196,
+            paddingHorizontal: 11,
+            paddingVertical: 9,
+            gap: 9,
+            borderRadius: 14,
+            borderCurve: 'continuous',
+            backgroundColor: active
+              ? pressed
+                ? c.softDeep
+                : c.soft
+              : pressed
+                ? c.hover
+                : dark
+                  ? c.surface
+                  : c.card,
+            borderWidth: 1,
+            borderColor: active ? c.accent : c.border,
+            opacity: a.unavailable || lockedOut ? 0.48 : 1,
+            boxShadow: !dark && !active ? `0 1px 3px ${c.shadow}` : undefined,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 30,
+              height: 30,
+              flexShrink: 0,
+              borderRadius: 9,
+              borderCurve: 'continuous',
+              backgroundColor: active ? c.card : dark ? c.bg : c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: active ? c.softLine : c.border,
+            },
+          ]}
+        >
+          <AgentBrandIcon id={a.id} name={a.name} size={18} />
+        </View>
+        <View style={{ flexShrink: 1, gap: 1, paddingRight: 16 }}>
+          <Txt
+            kind="label"
+            numberOfLines={1}
+            style={{
+              fontSize: 13.5,
+              lineHeight: 18,
+              color: active ? c.accent : c.text,
+              fontWeight: active ? '600' : '500',
+            }}
+          >
+            {a.name}
+          </Txt>
+          <Txt
+            kind="meta"
+            numberOfLines={1}
+            style={{
+              fontSize: 11,
+              lineHeight: 14,
+              color: a.unavailable ? c.danger : active ? c.accent : c.muted,
+              opacity: active ? 0.85 : 1,
+            }}
+          >
+            {sub}
+          </Txt>
+        </View>
+        {active && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.centered,
+              {
+                position: 'absolute',
+                top: 6,
+                right: 6,
+                width: 16,
+                height: 16,
+                borderRadius: 8,
+                backgroundColor: c.accent,
+              },
+            ]}
+          >
+            <Check size={10} strokeWidth={2.7} color={c.onAccent} />
+          </View>
+        )}
+      </Pressable>
+    </Animated.View>
+  )
+}
 
 export function AgentSelectorRow({
   agents,
@@ -27,7 +150,7 @@ export function AgentSelectorRow({
   lockedOther?: boolean
   onSelect: (agent: Agent) => void
 }) {
-  const { c, t, dark, feedback } = useKit()
+  const { c, t } = useKit()
   if (!agents.length) return null
 
   return (
@@ -73,115 +196,19 @@ export function AgentSelectorRow({
                   ? t('轻量对话', 'Quick chat')
                   : t('内置代理', 'Built-in')
                 : a.models.length > 0
-                  ? t(`${a.models.length} 个模型`, `${a.models.length} models`)
+                  ? t(`${a.models.length} 个模型`, pluralEn(a.models.length, 'model'))
                   : 'CLI'
 
           return (
-            <Pressable
+            <AgentChipCard
               key={a.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active, disabled }}
+              agent={a}
+              active={active}
+              lockedOut={lockedOut}
               disabled={disabled}
-              onPress={() => {
-                feedback('select')
-                onSelect(a)
-              }}
-              style={({ pressed }) => [
-                styles.row,
-                {
-                  minWidth: 124,
-                  maxWidth: 196,
-                  paddingHorizontal: 11,
-                  paddingVertical: 9,
-                  gap: 9,
-                  borderRadius: 14,
-                  borderCurve: 'continuous',
-                  backgroundColor: active
-                    ? pressed
-                      ? c.softDeep
-                      : c.soft
-                    : pressed
-                      ? c.hover
-                      : dark
-                        ? c.surface
-                        : c.card,
-                  borderWidth: 1,
-                  borderColor: active ? c.accent : c.border,
-                  opacity: a.unavailable || lockedOut ? 0.48 : 1,
-                  ...(!dark && !active
-                    ? {
-                        shadowColor: '#000',
-                        shadowOpacity: 0.035,
-                        shadowRadius: 5,
-                        shadowOffset: { width: 0, height: 1 },
-                        elevation: 1,
-                      }
-                    : {}),
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.centered,
-                  {
-                    width: 30,
-                    height: 30,
-                    borderRadius: 9,
-                    borderCurve: 'continuous',
-                    backgroundColor: active ? c.card : dark ? c.bg : c.surface,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: active ? c.softLine : c.border,
-                  },
-                ]}
-              >
-                <AgentBrandIcon id={a.id} name={a.name} size={18} />
-              </View>
-              <View style={{ flexShrink: 1, gap: 1, paddingRight: 16 }}>
-                <Txt
-                  kind="label"
-                  numberOfLines={1}
-                  style={{
-                    fontSize: 13.5,
-                    lineHeight: 18,
-                    color: active ? c.accent : c.text,
-                    fontWeight: active ? '600' : '500',
-                  }}
-                >
-                  {a.name}
-                </Txt>
-                <Txt
-                  kind="meta"
-                  numberOfLines={1}
-                  style={{
-                    fontSize: 11,
-                    lineHeight: 14,
-                    color: a.unavailable ? c.danger : active ? c.accent : c.muted,
-                    opacity: active ? 0.85 : 1,
-                  }}
-                >
-                  {sub}
-                </Txt>
-              </View>
-              {active && (
-                <View
-                  pointerEvents="none"
-                  style={[
-                    styles.centered,
-                    {
-                      position: 'absolute',
-                      top: 6,
-                      right: 6,
-                      width: 16,
-                      height: 16,
-                      borderRadius: 8,
-                      backgroundColor: c.accent,
-                    },
-                  ]}
-                >
-                  <Check size={10} strokeWidth={2.7} color={c.onAccent} />
-                </View>
-              )}
-            </Pressable>
+              sub={sub}
+              onSelect={onSelect}
+            />
           )
         })}
       </ScrollView>
@@ -263,7 +290,7 @@ export function ModelGroupList<T extends ModelLike>({
         <Txt kind="meta" style={{ fontSize: 11.5 }}>
           {query
             ? t(`${totalFiltered} / ${models.length}`, `${totalFiltered} / ${models.length}`)
-            : t(`${models.length} 个模型`, `${models.length} models`)}
+            : t(`${models.length} 个模型`, pluralEn(models.length, 'model'))}
         </Txt>
       </View>
 

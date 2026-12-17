@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, memo, useEffect, useMemo, useState } from 'react'
 import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
@@ -26,7 +26,7 @@ import {
 } from '../core'
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit, useRotation } from './kit'
+import { Button, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit, useRotation, useScalePress } from './kit'
 import { Loading, join, useAction, useLoad } from './flow'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
@@ -93,49 +93,56 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
         )
       : t('上下文已压缩', 'Context compacted')
   const expandable = !isClear && Boolean(marker.summary?.trim())
+  const pillSpring = useScalePress(reduceMotion, 0.97, !expandable)
 
   return (
     <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4, gap: 6 }}>
       <View style={[styles.row, { gap: 10 }]}>
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
-        <Pressable
-          disabled={!expandable}
-          accessibilityRole={expandable ? 'button' : 'text'}
-          accessibilityState={expandable ? { expanded: open } : undefined}
-          accessibilityLabel={label}
-          onPress={() => {
-            if (!expandable) return
-            feedback('select')
-            animateLayout(reduceMotion)
-            setOpen((v) => !v)
-          }}
-          style={({ pressed }) => [
-            styles.row,
-            {
-              gap: 5,
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 999,
-              backgroundColor: pressed ? c.hover : c.surface,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-            },
-          ]}
-        >
-          {isClear ? (
-            <Eraser size={12} strokeWidth={1.85} color={c.muted} />
-          ) : (
-            <Sparkles size={12} strokeWidth={1.85} color={c.indigo} />
-          )}
-          <Txt kind="meta" style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'] }}>
-            {label}
-          </Txt>
-          {expandable && (
-            <Animated.View style={chevronStyle}>
-              <ChevronRight size={12} strokeWidth={2} color={c.muted} />
-            </Animated.View>
-          )}
-        </Pressable>
+        <Animated.View style={{ transform: [{ scale: pillSpring.scale }] }}>
+          <Pressable
+            disabled={!expandable}
+            hitSlop={expandable ? { top: 8, bottom: 8, left: 6, right: 6 } : undefined}
+            accessibilityRole={expandable ? 'button' : 'text'}
+            accessibilityState={expandable ? { expanded: open } : undefined}
+            accessibilityLabel={label}
+            onPressIn={pillSpring.onPressIn}
+            onPressOut={pillSpring.onPressOut}
+            onPress={() => {
+              if (!expandable) return
+              feedback('select')
+              animateLayout(reduceMotion)
+              setOpen((v) => !v)
+            }}
+            style={({ pressed }) => [
+              styles.row,
+              {
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderCurve: 'continuous',
+                backgroundColor: pressed ? c.hover : c.surface,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: c.border,
+              },
+            ]}
+          >
+            {isClear ? (
+              <Eraser size={12} strokeWidth={1.85} color={c.muted} />
+            ) : (
+              <Sparkles size={12} strokeWidth={1.85} color={c.indigo} />
+            )}
+            <Txt kind="meta" style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'] }}>
+              {label}
+            </Txt>
+            {expandable && (
+              <Animated.View style={chevronStyle}>
+                <ChevronRight size={12} strokeWidth={2} color={c.muted} />
+              </Animated.View>
+            )}
+          </Pressable>
+        </Animated.View>
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
       </View>
       {open && !!marker.summary && (
@@ -148,6 +155,52 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
     </View>
   )
 })
+
+function ProgressStripPill({
+  label,
+  borderColor,
+  maxWidth,
+  onPress,
+  children,
+}: {
+  label: string
+  borderColor: string
+  maxWidth?: number
+  onPress: () => void
+  children: ReactNode
+}) {
+  const { c, reduceMotion } = useKit()
+  const springPress = useScalePress(reduceMotion, 0.97)
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
+        onPressIn={springPress.onPressIn}
+        onPressOut={springPress.onPressOut}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            gap: 6,
+            minHeight: 30,
+            paddingHorizontal: 11,
+            paddingVertical: 5,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor,
+            maxWidth,
+          },
+        ]}
+      >
+        {children}
+      </Pressable>
+    </Animated.View>
+  )
+}
 
 export const WorkProgressStrip = memo(function WorkProgressStrip({
   todos,
@@ -202,28 +255,14 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
         }}
       >
         {hasTodos && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('查看代理待办清单', 'View agent checklist')}
+          <ProgressStripPill
+            label={t('查看代理待办清单', 'View agent checklist')}
+            borderColor={activeTodo ? c.softLine : c.border}
+            maxWidth={260}
             onPress={() => {
               feedback('select')
               setSheet('todos')
             }}
-            style={({ pressed }) => [
-              styles.row,
-              {
-                gap: 6,
-                minHeight: 30,
-                paddingHorizontal: 11,
-                paddingVertical: 5,
-                borderRadius: 999,
-                borderCurve: 'continuous',
-                backgroundColor: pressed ? c.hover : c.surface,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: activeTodo ? c.softLine : c.border,
-                maxWidth: 260,
-              },
-            ]}
           >
             {activeTodo ? (
               <ThinkingOrb size={13} color={c.accent} />
@@ -246,37 +285,19 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 : t(`待办 ${todoDone}/${todoTotal}`, `Tasks ${todoDone}/${todoTotal}`)}
             </Txt>
             <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </Pressable>
+          </ProgressStripPill>
         )}
         {hasGoal && goal && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('查看目标验收进度', 'View goal criteria')}
+          <ProgressStripPill
+            label={t('查看目标验收进度', 'View goal criteria')}
+            borderColor={goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border}
+            maxWidth={240}
             onPress={() => {
               feedback('select')
               setSheet('goal')
             }}
-            style={({ pressed }) => [
-              styles.row,
-              {
-                gap: 6,
-                minHeight: 30,
-                paddingHorizontal: 11,
-                paddingVertical: 5,
-                borderRadius: 999,
-                borderCurve: 'continuous',
-                backgroundColor: pressed ? c.hover : c.surface,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border,
-                maxWidth: 240,
-              },
-            ]}
           >
-            <Target
-              size={13}
-              strokeWidth={1.85}
-              color={goalColor}
-            />
+            <Target size={13} strokeWidth={1.85} color={goalColor} />
             <Txt
               kind="meta"
               numberOfLines={1}
@@ -293,37 +314,23 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 : goal.objective || t('目标进度', 'Goal')}
             </Txt>
             <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </Pressable>
+          </ProgressStripPill>
         )}
         {hasPlan && plan && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('查看执行方案', 'View plan')}
+          <ProgressStripPill
+            label={t('查看执行方案', 'View plan')}
+            borderColor={c.border}
             onPress={() => {
               feedback('select')
               setSheet('plan')
             }}
-            style={({ pressed }) => [
-              styles.row,
-              {
-                gap: 6,
-                minHeight: 30,
-                paddingHorizontal: 11,
-                paddingVertical: 5,
-                borderRadius: 999,
-                borderCurve: 'continuous',
-                backgroundColor: pressed ? c.hover : c.surface,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: c.border,
-              },
-            ]}
           >
             <FileText size={13} strokeWidth={1.85} color={c.secondary} />
             <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: c.text }}>
               {t('执行方案', 'Plan')}
             </Txt>
             <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </Pressable>
+          </ProgressStripPill>
         )}
       </ScrollView>
 
@@ -597,18 +604,20 @@ export function RuntimePickerSheet({
           >
             {REASONING_LEVELS.map((lvl) => {
               const active = reasoning === lvl.id
+              const text = t(lvl.zh, lvl.en)
               return (
                 <Pressable
                   key={lvl.id || 'default'}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
+                  hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
                   disabled={busy}
                   onPress={() => {
                     feedback('select')
                     setReasoning(lvl.id)
                   }}
                   style={({ pressed }) => [
-                    styles.row,
+                    styles.centered,
                     {
                       minHeight: 34,
                       paddingHorizontal: 13,
@@ -618,9 +627,19 @@ export function RuntimePickerSheet({
                       backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
                       borderWidth: 1,
                       borderColor: active ? c.softLine : c.border,
+                      transform: pressed ? [{ scale: 0.97 }] : undefined,
                     },
                   ]}
                 >
+                  <Txt
+                    kind="meta"
+                    accessible={false}
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                    style={{ fontSize: 13, fontWeight: '600', height: 0, opacity: 0 }}
+                  >
+                    {text}
+                  </Txt>
                   <Txt
                     kind="meta"
                     style={{
@@ -629,7 +648,7 @@ export function RuntimePickerSheet({
                       fontWeight: active ? '600' : '500',
                     }}
                   >
-                    {t(lvl.zh, lvl.en)}
+                    {text}
                   </Txt>
                 </Pressable>
               )

@@ -3,7 +3,21 @@ import test from 'node:test'
 import type { Host } from '../core/types'
 import { readPlace, rememberPlace, resumePage } from './resume'
 import { findCommands } from './commandSearch'
-import { detent, direction, dismissDuration, moved, releaseTab, resist, shouldDismiss } from './motion'
+import {
+  CURVE_IN_OUT,
+  CURVE_OUT,
+  CURVE_SHEET,
+  detent,
+  direction,
+  dismissDuration,
+  moved,
+  pluralEn,
+  project,
+  releaseTab,
+  resist,
+  shouldDismiss,
+  shouldDismissToast,
+} from './motion'
 
 function device(key: string): Host {
   return {
@@ -118,6 +132,25 @@ test('a short pull rebounds, sustained pulls and flings dismiss, reversing cance
   assert.ok(dismissDuration(500, 260, 0) < dismissDuration(500, 0, 0))
   assert.ok(dismissDuration(500, 120, 2.2) < dismissDuration(500, 120, 0.1))
   assert.ok(dismissDuration(500, 480, 3.0) >= 85)
+})
+
+test('canonical curves, momentum projection, toast flick dismissal and English pluralization', () => {
+  assert.deepEqual(CURVE_OUT, [0.23, 1, 0.32, 1])
+  assert.deepEqual(CURVE_IN_OUT, [0.77, 0, 0.175, 1])
+  assert.deepEqual(CURVE_SHEET, [0.32, 0.72, 0, 1])
+  assert.ok(project(-0.4) < -150)
+  assert.equal(project(0), 0)
+  // Upward flick or sustained upward swipe dismisses top toast; downward drag cancels.
+  assert.equal(shouldDismissToast(-8, -0.25), true)
+  assert.equal(shouldDismissToast(-26, 0), true)
+  assert.equal(shouldDismissToast(-5, 0), false)
+  assert.equal(shouldDismissToast(18, 0.3), false)
+  assert.equal(shouldDismissToast(-28, 0.25), false)
+  assert.equal(pluralEn(0, 'computer'), '0 computers')
+  assert.equal(pluralEn(1, 'computer'), '1 computer')
+  assert.equal(pluralEn(2, 'computer'), '2 computers')
+  assert.equal(pluralEn(1, 'Bot'), '1 Bot')
+  assert.equal(pluralEn(3, 'Bot'), '3 Bots')
 })
 
 test('a late exact command match outranks thousands of partial titles, development context stays in the chat', () => {

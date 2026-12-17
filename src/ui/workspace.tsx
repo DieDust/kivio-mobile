@@ -42,6 +42,7 @@ import {
   SurfaceCard,
   Txt,
   animateLayout,
+  easedBackdropGradient,
   styles,
   touch,
   useKit,
@@ -570,25 +571,8 @@ export function NewConversation({
   const ready = h.writable && !!group && !list.busy && !list.failure && !staleModel && !!text.trim()
   const canSend = ready && !!agent && !agent.unavailable && !needsLookup && !recovered && !recording
 
-  const slotPop = useRef(new Animated.Value(1)).current
-  const prevCanSend = useRef(canSend)
-  useEffect(() => {
-    if (prevCanSend.current !== canSend && !reduceMotion) {
-      slotPop.setValue(0.76)
-      Animated.spring(slotPop, {
-        toValue: 1,
-        damping: 15,
-        stiffness: 420,
-        mass: 0.55,
-        useNativeDriver: true,
-        isInteraction: false,
-      }).start()
-    }
-    prevCanSend.current = canSend
-  }, [canSend, reduceMotion, slotPop])
-
-  const projectSpring = useScalePress(reduceMotion, 0.96)
-  const modelSpring = useScalePress(reduceMotion, 0.96)
+  const projectSpring = useScalePress(reduceMotion, 0.97)
+  const modelSpring = useScalePress(reduceMotion, 0.97)
 
   async function speak() {
     const turn = ++dictationSeq.current
@@ -789,6 +773,7 @@ export function NewConversation({
               </View>
               <Pressable
                 accessibilityRole="button"
+                hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
                 accessibilityLabel={join(h.label, freshness(h, t) || t('已连接', 'Connected'))}
                 onPress={() => {
                   feedback('select')
@@ -809,6 +794,7 @@ export function NewConversation({
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
                     maxWidth: '88%',
+                    transform: pressed ? [{ scale: 0.97 }] : undefined,
                   },
                 ]}
               >
@@ -908,6 +894,7 @@ export function NewConversation({
           >
             <Pressable
               accessibilityRole="button"
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
               accessibilityLabel={t('切换项目或集', 'Switch project or set')}
               onPress={() => {
                 feedback('select')
@@ -927,6 +914,7 @@ export function NewConversation({
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: group ? c.border : c.danger,
                   maxWidth: 220,
+                  transform: pressed ? [{ scale: 0.97 }] : undefined,
                 },
               ]}
             >
@@ -948,6 +936,7 @@ export function NewConversation({
             {(hosts.length > 1 || h.status !== 'online') && (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 accessibilityLabel={h.label}
                 onPress={() => {
                   feedback('select')
@@ -967,6 +956,7 @@ export function NewConversation({
                     backgroundColor: pressed ? c.hover : c.surface,
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
+                    transform: pressed ? [{ scale: 0.97 }] : undefined,
                   },
                 ]}
               >
@@ -986,10 +976,10 @@ export function NewConversation({
         <View
           style={{
             paddingHorizontal: 16 + extraPad,
-            paddingTop: 2,
+            paddingTop: 8,
             paddingBottom: tight ? 4 : 12,
             gap: 6,
-            backgroundImage: `linear-gradient(180deg, ${c.bgZero} 0%, ${c.bg} 55%)`,
+            backgroundImage: easedBackdropGradient(c.bg, 62),
           }}
         >
           {!!error && (
@@ -1076,6 +1066,7 @@ export function NewConversation({
               <Animated.View style={{ flexShrink: 1, transform: [{ scale: modelSpring.scale }] }}>
                 <Pressable
                   accessibilityRole="button"
+                  hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
                   accessibilityLabel={
                     t('代理与模型', 'Agent and model') + ' · ' + modelPillLabel
                   }
@@ -1150,18 +1141,16 @@ export function NewConversation({
                     onPress={speak}
                   />
                 )}
-                <Animated.View style={{ transform: [{ scale: slotPop }] }}>
-                  <IconButton
-                    icon={ArrowUp}
-                    size={18}
-                    label={t('创建并发送', 'Create and send')}
-                    fill={canSend ? c.prominent : c.hover}
-                    color={canSend ? c.onProminent : c.muted}
-                    disabled={!canSend}
-                    busy={busy}
-                    onPress={submit}
-                  />
-                </Animated.View>
+                <IconButton
+                  icon={ArrowUp}
+                  size={18}
+                  label={t('创建并发送', 'Create and send')}
+                  fill={canSend ? c.prominent : c.hover}
+                  color={canSend ? c.onProminent : c.muted}
+                  disabled={!canSend}
+                  busy={busy}
+                  onPress={submit}
+                />
               </View>
             </View>
           </View>

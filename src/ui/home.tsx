@@ -26,6 +26,7 @@ import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Bot, type Host } from '../core'
 import { resourceKey } from '../core/devices'
 import { TopSyncBar } from './chatLoading'
+import { pluralEn } from './motion'
 import {
   Avatar,
   Button,
@@ -51,6 +52,7 @@ import {
   usePresence,
   usePress,
   useReadingExtraPad,
+  useScalePress,
   useTabReselect,
   type Translate,
 } from './kit'
@@ -127,11 +129,14 @@ export const BotFace = memo(function BotFace({ bot, size = 40 }: { bot: Bot; siz
   const color = useMemo(() => resolveBotColor(bot, hosts), [bot, hosts])
   if (bot.avatar?.startsWith('data:image/'))
     return (
-      <Image source={{ uri: bot.avatar }} style={{ width: size, height: size, borderRadius: size / 2 }} />
+      <Image
+        source={{ uri: bot.avatar }}
+        style={{ width: size, height: size, borderRadius: size / 2, flexShrink: 0 }}
+      />
     )
   if (bot.avatar && /[^\x00-\x7F]/.test(bot.avatar) && bot.avatar.length <= 8)
     return (
-      <View style={[styles.centered, { width: size, height: size }]}>
+      <View style={[styles.centered, { width: size, height: size, flexShrink: 0 }]}>
         <Txt style={{ fontSize: Math.round(size * 0.72), lineHeight: size, textAlign: 'center' }}>
           {bot.avatar}
         </Txt>
@@ -866,7 +871,9 @@ export function Home() {
   // Only surface actionable offline / upgrade states as inline banners; transient connecting
   // is shown via the zero-height TopSyncBar overlay so the feed never shifts vertically.
   const bannerHosts = scopedHosts.filter((h) => h.status === 'offline' || h.status === 'upgrade')
-  const changedPill = usePresence(!setup && changed, reduceMotion)
+  const changedVisible = !setup && changed
+  const changedPill = usePresence(changedVisible, reduceMotion)
+  const changedSpring = useScalePress(reduceMotion, 0.97)
 
   const toggleSection = (key: 'pending' | 'running' | 'results') =>
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -930,7 +937,7 @@ export function Home() {
       <View style={{ flex: 1 }}>
         {changedPill.mounted && (
           <Animated.View
-            pointerEvents="box-none"
+            pointerEvents={changedVisible ? 'box-none' : 'none'}
             style={{
               position: 'absolute',
               top: 8,
@@ -943,15 +950,27 @@ export function Home() {
                 {
                   translateY: changedPill.progress.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [-10, 0],
+                    outputRange: [-8, 0],
                   }),
+                },
+                {
+                  scale: Animated.multiply(
+                    changedPill.progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.96, 1],
+                    }),
+                    changedSpring.scale,
+                  ),
                 },
               ],
             }}
           >
             <Pressable
               accessibilityRole="button"
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               accessibilityLabel={t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
+              onPressIn={changedSpring.onPressIn}
+              onPressOut={changedSpring.onPressOut}
               onPress={() => {
                 feedback('select')
                 hold(undefined)
@@ -1027,7 +1046,7 @@ export function Home() {
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={join(t('重连', 'Reconnect'), h.label)}
-                            hitSlop={8}
+                            hitSlop={10}
                             onPress={() => void mobile.retry(h.key).catch(() => {})}
                             style={({ pressed }) => [
                               styles.row,
@@ -1040,6 +1059,7 @@ export function Home() {
                                 backgroundColor: pressed ? c.hover : c.surface,
                                 borderWidth: StyleSheet.hairlineWidth,
                                 borderColor: c.border,
+                                transform: pressed ? [{ scale: 0.96 }] : undefined,
                               },
                             ]}
                           >
@@ -1176,7 +1196,7 @@ export function Home() {
           <Row
             icon={Laptop}
             title={t('全部电脑', 'All computers')}
-            subtitle={t(`${state.hosts.length} 台设备`, `${state.hosts.length} computers`)}
+            subtitle={t(`${state.hosts.length} 台设备`, pluralEn(state.hosts.length, 'computer'))}
             selected={!selectedHost}
             chevron={false}
             right={!selectedHost && <Check size={18} strokeWidth={1.85} color={c.accent} />}
@@ -1229,7 +1249,7 @@ export function Home() {
             title={t('通知收件箱', 'Notification inbox')}
             subtitle={
               unreadInbox
-                ? t(`${unreadInbox} 条未读通知`, `${unreadInbox} unread notifications`)
+                ? t(`${unreadInbox} 条未读通知`, pluralEn(unreadInbox, 'unread notification'))
                 : t('查看所有历史运行通知', 'All past run notifications')
             }
             unread={!!unreadInbox}
