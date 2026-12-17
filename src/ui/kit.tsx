@@ -18,6 +18,7 @@ import {
   ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Modal,
   Platform,
   Animated,
@@ -39,7 +40,7 @@ import {
   type ViewStyle,
 } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useLocales } from 'expo-localization'
 import {
   ChevronDown,
@@ -120,6 +121,7 @@ type Kit = {
   zh: boolean
   reduceMotion: boolean
   preferencesReady: boolean
+  keyboardOpen: boolean
   feedback: typeof haptic
   settings: Preferences
   change: (patch: Partial<Preferences>) => void
@@ -171,12 +173,27 @@ export function KitProvider({ children }: { children: ReactNode }) {
   const [message, notice] = useState('')
   const [preferencesReady, loaded] = useState(false)
   const [reduceMotion, reduce] = useState(true)
+  const reduceMotionRef = useRef(reduceMotion)
+  reduceMotionRef.current = reduceMotion
   const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
     const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
-    const down = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false))
+    const down = Keyboard.addListener(hideEvent, (event) => {
+      if (Platform.OS === 'ios' && !reduceMotionRef.current && event?.duration && event.duration > 10) {
+        LayoutAnimation.configureNext({
+          duration: event.duration,
+          update: {
+            duration: event.duration,
+            type:
+              (event.easing && LayoutAnimation.Types[event.easing as keyof typeof LayoutAnimation.Types]) ||
+              LayoutAnimation.Types.keyboard,
+          },
+        })
+      }
+      setKeyboardOpen(false)
+    })
     return () => {
       up.remove()
       down.remove()
@@ -236,25 +253,33 @@ export function KitProvider({ children }: { children: ReactNode }) {
     if (live.current.haptics) haptic(kind)
   }, [])
   const kit = useMemo(
-    () => ({ c, t, dark, zh, settings, change, notice, reduceMotion, preferencesReady, feedback }),
-    [c, t, dark, zh, settings, change, reduceMotion, preferencesReady, feedback],
+    () => ({
+      c,
+      t,
+      dark,
+      zh,
+      settings,
+      change,
+      notice,
+      reduceMotion,
+      preferencesReady,
+      keyboardOpen,
+      feedback,
+    }),
+    [c, t, dark, zh, settings, change, reduceMotion, preferencesReady, keyboardOpen, feedback],
   )
   return (
     <FocusReturn.Provider value={source}>
       <Context.Provider value={kit}>
         <FocusColor.Provider value={c.accent}>
           <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
-          <SafeAreaView
-            edges={keyboardOpen ? ['top', 'left', 'right'] : undefined}
-            style={{ flex: 1, backgroundColor: c.bg }}
-          >
-            {/* RN calculates max(0, frame.bottom - keyboard.screenY) on each layout,
-          including Android edge-to-edge and devices that already resized. */}
-            <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-              <View style={{ flex: 1 }}>{children}</View>
-              <Toast message={message} dismiss={() => notice('')} />
-            </KeyboardAvoidingView>
-          </SafeAreaView>
+          {/* True edge-to-edge root: NavigationContainer and RNSScreenStack occupy the full physical
+              screen (0..W, 0..H) so native iOS swipe-back dimming/shadows and bottom dock gradients
+              extend seamlessly behind the Dynamic Island and Home Indicator without blank bars. */}
+          <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior="padding">
+            <View style={{ flex: 1, backgroundColor: c.bg }}>{children}</View>
+            <Toast message={message} dismiss={() => notice('')} />
+          </KeyboardAvoidingView>
         </FocusColor.Provider>
       </Context.Provider>
     </FocusReturn.Provider>
@@ -266,6 +291,7 @@ export function KitProvider({ children }: { children: ReactNode }) {
 // when a newer notice arrives, pauses auto-dismiss while dragging or backgrounded, and swipes up to dismiss.
 function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
   const { c, dark, feedback, reduceMotion } = useKit()
+  const insets = useSafeAreaInsets()
   const visible = Boolean(message)
   const [shownMessage, setShownMessage] = useState(message)
   const presence = usePresence(visible, reduceMotion, { enterDuration: 220, exitDuration: 170 })
@@ -325,9 +351,9 @@ function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
       pointerEvents={visible ? 'box-none' : 'none'}
       style={{
         position: 'absolute',
-        top: 62,
-        left: 16,
-        right: 16,
+        top: insets.top + 56,
+        left: 16 + insets.left,
+        right: 16 + insets.right,
         zIndex: 40,
         alignItems: 'center',
         opacity: presence.progress,
@@ -831,6 +857,9 @@ export function HeaderActionPill({ children }: { children: ReactNode }) {
   )
 }
 
+// Choreography rule ("One entrance per container"): children inside a Sheet skip redundant nested entrances.
+export const InsideSheet = createContext(false)
+
 export function Header({
   title,
   subtitle,
@@ -856,6 +885,9 @@ export function Header({
 }) {
   const { t, c, dark, reduceMotion } = useKit()
   const { fontScale } = useWindowDimensions()
+  const insets = useSafeAreaInsets()
+  const inSheet = useContext(InsideSheet)
+  const topInset = inSheet ? 0 : insets.top
   const splitRoot = useContext(DetailAtRoot)
   const layout = useLayoutMetrics()
   const showBack = !!onBack && !splitRoot
@@ -925,8 +957,9 @@ export function Header({
         gap: detail ? 10 : 6,
         paddingLeft: showBack || showSidebarToggle ? 12 : 20,
         paddingRight: detail ? 12 : 10,
-        minHeight: detail ? 54 : 58,
-        paddingVertical: 6,
+        minHeight: topInset + (detail ? 54 : 58),
+        paddingTop: topInset + 6,
+        paddingBottom: 6,
         backgroundColor: c.bg,
         borderBottomWidth: detail ? StyleSheet.hairlineWidth : 0,
         borderColor: c.border,
@@ -1127,8 +1160,6 @@ export function Section({
 export const ListPaneWidth = createContext<number | null>(null)
 export const ListAtRoot = createContext(true)
 export const SheetPresence = createContext<(delta: 1 | -1) => void>(() => {})
-// Choreography rule ("One entrance per container"): children inside a Sheet skip redundant nested entrances.
-export const InsideSheet = createContext(false)
 
 export function Row({
   title,
@@ -1792,12 +1823,27 @@ export function Sheet({
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
   const fixedHeight = switcher || tall
+  const sheetReduceRef = useRef(reduceMotion)
+  sheetReduceRef.current = reduceMotion
   const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
     const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
-    const down = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false))
+    const down = Keyboard.addListener(hideEvent, (event) => {
+      if (Platform.OS === 'ios' && !sheetReduceRef.current && event?.duration && event.duration > 10) {
+        LayoutAnimation.configureNext({
+          duration: event.duration,
+          update: {
+            duration: event.duration,
+            type:
+              (event.easing && LayoutAnimation.Types[event.easing as keyof typeof LayoutAnimation.Types]) ||
+              LayoutAnimation.Types.keyboard,
+          },
+        })
+      }
+      setKeyboardOpen(false)
+    })
     return () => {
       up.remove()
       down.remove()

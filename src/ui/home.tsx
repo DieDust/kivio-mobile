@@ -1,5 +1,6 @@
 import React, { memo, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Animated, Image, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Check,
   ChevronDown,
@@ -85,6 +86,8 @@ import {
 import { Outstanding } from './recovery'
 import { Welcome } from './welcome'
 import { setupOnly } from './connectionState'
+import { isTransientSyncError } from './localStability'
+import { useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
 
 export function useRefresh() {
   const { busy, run } = useAction()
@@ -194,10 +197,12 @@ const ResultPreview = memo(function ResultPreview({
   group,
   multi,
   compact,
+  staleText,
 }: {
   group: ResultGroup
   multi: boolean
   compact: boolean
+  staleText?: string
 }) {
   const [expanded, expand] = useState(false)
   const { t, feedback, reduceMotion } = useKit()
@@ -211,6 +216,7 @@ const ResultPreview = memo(function ResultPreview({
         fullTime={expanded}
         multi={multi}
         compact={compact}
+        staleText={staleText}
         group={
           earlier.length
             ? {
@@ -230,7 +236,15 @@ const ResultPreview = memo(function ResultPreview({
         earlier
           .slice(0, 4)
           .map((entry) => (
-            <TriageRow key={entry.key} entry={entry} settled multi={multi} compact={compact} fullTime />
+            <TriageRow
+              key={entry.key}
+              entry={entry}
+              settled
+              multi={multi}
+              compact={compact}
+              staleText={staleText}
+              fullTime
+            />
           ))}
       {expanded && earlier.length > 4 && (
         <View style={{ paddingHorizontal: 20, paddingVertical: 4 }}>
@@ -251,6 +265,7 @@ const TriageRow = memo(function TriageRow({
   settled = false,
   compact = false,
   fullTime = false,
+  staleText,
   group,
 }: {
   entry: Entry
@@ -258,6 +273,7 @@ const TriageRow = memo(function TriageRow({
   settled?: boolean
   compact?: boolean
   fullTime?: boolean
+  staleText?: string
   group?: { count: number; unread: number; expanded: boolean; toggle: () => void }
 }) {
   const { c, t } = useKit()
@@ -318,7 +334,7 @@ const TriageRow = memo(function TriageRow({
           deviceName,
         )
       : join(!b && owner !== title && owner, deviceName, action)
-  const stale = entry.device ? '' : freshness(h, t)
+  const stale = entry.device ? '' : staleText !== undefined ? staleText : freshness(h, t)
   const unread = group && !group.expanded ? !!group.unread : n ? !n.read : !!x?.unread
   const failed = n?.kind === 'failed' || entry.device
   const isSlimSettled = settled && !failed && !unread
@@ -333,6 +349,8 @@ const TriageRow = memo(function TriageRow({
   const cid = p?.conversationId || n?.conversationId || x?.id
   const { show: openBot } = useOpenBot()
 
+  const isInteractivePrompt = Boolean(p || n?.kind === 'question' || n?.kind === 'approval')
+
   function visit() {
     if (entry.device) return open({ name: 'device', hostId: h.key })
     if (b) {
@@ -340,12 +358,31 @@ const TriageRow = memo(function TriageRow({
       return open({ name: 'bot', hostId: h.key, id: b.id })
     }
     if (!cid) return
-    if (!p && !n) return open({ name: 'chat', hostId: h.key, conversationId: cid })
+    // Non-interactive conversations (settled results, running threads) and offline taps
+    // navigate immediately in 0ms from local cache without blocking on `refreshInbox`.
+    if (!isInteractivePrompt || h.status !== 'online') {
+      return open({
+        name: 'chat',
+        hostId: h.key,
+        conversationId: cid,
+        ...(h.status === 'online' && n && !isInteractivePrompt
+          ? {
+              notificationId: n.id,
+              messageId: n.messageId,
+              runId: n.runId,
+            }
+          : {}),
+      })
+    }
     void run(async () => {
       await mobile.refreshInbox(h.key)
       if (!isVisible()) return
       const current = mobile.snapshot().hosts.find((item) => item.key === h.key)
-      if (!currentInboxEntry(current, h, n, p)) throw Error('STALE')
+      if (!currentInboxEntry(current, h, n, p)) {
+        // Prompt was already answered on desktop — open the conversation cleanly instead of erroring.
+        open({ name: 'chat', hostId: h.key, conversationId: cid })
+        return
+      }
       open({
         name: 'chat',
         hostId: h.key,
@@ -353,13 +390,13 @@ const TriageRow = memo(function TriageRow({
         interactionId: p?.interactionId || n?.interactionId,
         notificationId: n?.id,
         messageId: n?.messageId,
-        fromEvent: !!p || n?.kind === 'question' || n?.kind === 'approval',
+        fromEvent: true,
         runId: p?.runId || n?.runId,
       })
     })
   }
 
-  const intent = cid && !p && !n ? () => mobile.prefetch(h.key, cid) : undefined
+  const intent = cid && h.status === 'online' ? () => mobile.prefetch(h.key, cid) : undefined
   const tap = usePress(visit, intent)
   const toggle = usePress(group?.toggle)
 
@@ -544,11 +581,13 @@ function FeedRow({
   multi,
   compact = false,
   fullTime = false,
+  staleText,
 }: {
   entry: Entry
   multi: boolean
   compact?: boolean
   fullTime?: boolean
+  staleText?: string
 }) {
   const { c, t } = useKit()
   const { open, selection, isVisible } = useFlow()
@@ -611,7 +650,7 @@ function FeedRow({
     )
   const deviceName = (duplicate || multi) && h.label !== title && h.label
   const summary = join(!p && !b && owner !== title && owner, !p && deviceName, action)
-  const stale = entry.device ? '' : freshness(h, t)
+  const stale = entry.device ? '' : staleText !== undefined ? staleText : freshness(h, t)
   const unread = !!n && !n.read
   const selected =
     selection?.name === 'chat' &&
@@ -628,12 +667,28 @@ function FeedRow({
     if (entry.device) return open({ name: 'device', hostId: h.key })
     if (b) return open({ name: 'bot', hostId: h.key, id: b.id })
     if (!cid) return
-    if (!p && !n) return open({ name: 'chat', hostId: h.key, conversationId: cid })
+    if (!isQuestion || h.status !== 'online') {
+      return open({
+        name: 'chat',
+        hostId: h.key,
+        conversationId: cid,
+        ...(h.status === 'online' && n && !isQuestion
+          ? {
+              notificationId: n.id,
+              messageId: n.messageId,
+              runId: n.runId,
+            }
+          : {}),
+      })
+    }
     void run(async () => {
       await mobile.refreshInbox(h.key)
       if (!isVisible()) return
       const current = mobile.snapshot().hosts.find((item) => item.key === h.key)
-      if (!currentInboxEntry(current, h, n, p)) throw Error('STALE')
+      if (!currentInboxEntry(current, h, n, p)) {
+        open({ name: 'chat', hostId: h.key, conversationId: cid })
+        return
+      }
       open({
         name: 'chat',
         hostId: h.key,
@@ -641,12 +696,12 @@ function FeedRow({
         interactionId: p?.interactionId || n?.interactionId,
         notificationId: n?.id,
         messageId: n?.messageId,
-        fromEvent: !!p || n?.kind === 'question' || n?.kind === 'approval',
+        fromEvent: true,
         runId: p?.runId || n?.runId,
       })
     })
   }
-  const intent = cid && !p && !n ? () => mobile.prefetch(h.key, cid) : undefined
+  const intent = cid && h.status === 'online' ? () => mobile.prefetch(h.key, cid) : undefined
   return (
     <Row
       title={p ? action || title : title}
@@ -700,7 +755,9 @@ const headings = (t: Translate) => ({
 })
 
 export function FeedList({ section }: { section: SectionName }) {
-  const { hosts } = useDirectory()
+  const { hosts: rawHosts } = useDirectory()
+  const hosts = useOptimisticHosts(rawHosts)
+  const conn = useStabilizedConnections(hosts)
   const { t } = useKit()
   const { back } = useFlow()
   const [search, set] = useState<string | null>(null)
@@ -749,7 +806,13 @@ export function FeedList({ section }: { section: SectionName }) {
         data={data}
         keyExtractor={(e) => e.key}
         renderItem={({ item }) => (
-          <FeedRow entry={item} multi={hosts.length > 1} compact={compact} fullTime={section === 'results'} />
+          <FeedRow
+            entry={item}
+            multi={hosts.length > 1}
+            compact={compact}
+            fullTime={section === 'results'}
+            staleText={item.device ? '' : conn.quietFreshness(item.host, t)}
+          />
         )}
         ListEmptyComponent={
           query ? (
@@ -768,6 +831,7 @@ export function FeedList({ section }: { section: SectionName }) {
 export function Home() {
   const state = useDirectory()
   const { t, c, feedback, reduceMotion } = useKit()
+  const insets = useSafeAreaInsets()
   const flow = useFlow()
   const refresh = useRefresh()
   const { fontScale, width } = useWindowDimensions()
@@ -792,13 +856,16 @@ export function Home() {
   const deferredSearch = useDeferredValue(search?.trim())
   const query = search === null ? '' : deferredSearch || ''
 
+  const optimisticHosts = useOptimisticHosts(state.hosts)
+  const conn = useStabilizedConnections(optimisticHosts)
+
   const selectedHost = useMemo(
-    () => (hostFilter ? state.hosts.find((h) => h.key === hostFilter) : undefined),
-    [state.hosts, hostFilter],
+    () => (hostFilter ? optimisticHosts.find((h) => h.key === hostFilter) : undefined),
+    [optimisticHosts, hostFilter],
   )
   const scopedHosts = useMemo(
-    () => (selectedHost ? [selectedHost] : state.hosts),
-    [state.hosts, selectedHost],
+    () => (selectedHost ? [selectedHost] : optimisticHosts),
+    [optimisticHosts, selectedHost],
   )
 
   const live = directoryFeed(scopedHosts)
@@ -867,10 +934,10 @@ export function Home() {
   )
   const settledTotal = filteredResults.length + filteredSettledThreads.length
   const unreadInbox = state.hosts.reduce((n, h) => n + h.unread, 0)
-  const anyConnecting = scopedHosts.some((h) => h.status === 'connecting')
-  // Only surface actionable offline / upgrade states as inline banners; transient connecting
-  // is shown via the zero-height TopSyncBar overlay so the feed never shifts vertically.
-  const bannerHosts = scopedHosts.filter((h) => h.status === 'offline' || h.status === 'upgrade')
+  // Stabilize transient wakeup / handoff transitions so sub-2.6s reconnects never flash banners or sync bars.
+  const bannerHosts = scopedHosts.filter((h) => conn.displayFor(h).showOfflineBanner)
+  const showDirectoryError =
+    Boolean(state.error) && (!isTransientSyncError(state.error) || bannerHosts.length > 0)
   const changedVisible = !setup && changed
   const changedPill = usePresence(changedVisible, reduceMotion)
   const changedSpring = useScalePress(reduceMotion, 0.97)
@@ -925,7 +992,7 @@ export function Home() {
           )
         }
       />
-      <TopSyncBar inline visible={!setup && anyConnecting} />
+      <TopSyncBar inline visible={!setup && conn.anySyncBar} />
       {!setup && search !== null && (
         <SearchBar
           autoFocus
@@ -1000,7 +1067,7 @@ export function Home() {
         )}
         <ScrollView
         ref={list}
-        contentContainerStyle={{ paddingBottom: rail ? 24 : 96, flexGrow: 1 }}
+        contentContainerStyle={{ paddingBottom: (rail ? 24 : 96) + insets.bottom, flexGrow: 1 }}
         refreshControl={refresh}
         directionalLockEnabled
         scrollEventThrottle={80}
@@ -1014,7 +1081,7 @@ export function Home() {
           <Welcome />
         ) : (
           <>
-            {!!state.error && (
+            {showDirectoryError && (
               <SurfaceCard style={{ marginHorizontal: 20, marginTop: 6, marginBottom: 4 }}>
                 <Row
                   inset={false}
@@ -1099,7 +1166,15 @@ export function Home() {
                 {!collapsed.pending &&
                   pendingEntries
                     .slice(0, query ? 20 : 5)
-                    .map((e) => <TriageRow key={e.key} entry={e} multi={multi} compact={compact} />)}
+                    .map((e) => (
+                      <TriageRow
+                        key={e.key}
+                        entry={e}
+                        multi={multi}
+                        compact={compact}
+                        staleText={e.device ? '' : conn.quietFreshness(e.host, t)}
+                      />
+                    ))}
               </>
             )}
 
@@ -1123,7 +1198,15 @@ export function Home() {
                 {!collapsed.running &&
                   runningEntries
                     .slice(0, query ? 20 : 6)
-                    .map((e) => <TriageRow key={e.key} entry={e} multi={multi} compact={compact} />)}
+                    .map((e) => (
+                      <TriageRow
+                        key={e.key}
+                        entry={e}
+                        multi={multi}
+                        compact={compact}
+                        staleText={e.device ? '' : conn.quietFreshness(e.host, t)}
+                      />
+                    ))}
               </>
             )}
 
@@ -1143,10 +1226,23 @@ export function Home() {
                 {!collapsed.results && (
                   <>
                     {filteredResults.map((group) => (
-                      <ResultPreview key={group.latest.key} group={group} multi={multi} compact={compact} />
+                      <ResultPreview
+                        key={group.latest.key}
+                        group={group}
+                        multi={multi}
+                        compact={compact}
+                        staleText={conn.quietFreshness(group.latest.host, t)}
+                      />
                     ))}
                     {filteredSettledThreads.map((e) => (
-                      <TriageRow key={e.key} entry={e} settled multi={multi} compact={compact} />
+                      <TriageRow
+                        key={e.key}
+                        entry={e}
+                        settled
+                        multi={multi}
+                        compact={compact}
+                        staleText={conn.quietFreshness(e.host, t)}
+                      />
                     ))}
                   </>
                 )}

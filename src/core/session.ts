@@ -216,7 +216,7 @@ export class Session {
     if (!this.directory || !lastSync) return
     const recent = Object.values(chats)
       .sort((a, b) => Number(b.id === this.focus) - Number(a.id === this.focus) || b.updatedAt - a.updatedAt)
-      .slice(0, 8)
+      .slice(0, 16)
     const compact = Object.fromEntries(
       recent.map((c) => {
         const {
@@ -224,25 +224,63 @@ export class Session {
           retryStatus: _retryStatus,
           compacting: _compacting,
           cliConnectingAgent: _cliConnectingAgent,
-          todos: _todos,
-          plan: _plan,
-          goal: _goal,
-          contextUsage: _contextUsage,
-          compactions: _compactions,
-          agentId: _agentId,
-          reasoningEffort: _reasoningEffort,
-          runtimeLocked: _runtimeLocked,
+          todos,
+          plan,
+          goal,
+          contextUsage,
+          compactions,
           ...persisted
         } = c
         return [
           c.id,
           {
             ...persisted,
+            ...(todos?.length ? { todos: todos.slice(0, 40) } : {}),
+            ...(plan
+              ? {
+                  plan: {
+                    mode: plan.mode,
+                    status: plan.status,
+                    updatedAt: plan.updatedAt,
+                    ...(plan.title ? { title: plan.title.slice(0, 240) } : {}),
+                    ...(plan.plan ? { plan: plan.plan.slice(0, 16384) } : {}),
+                  },
+                }
+              : {}),
+            ...(goal
+              ? {
+                  goal: {
+                    id: goal.id,
+                    objective: goal.objective.slice(0, 1024),
+                    status: goal.status,
+                    updatedAt: goal.updatedAt,
+                    ...(goal.progressSummary ? { progressSummary: goal.progressSummary.slice(0, 512) } : {}),
+                    ...(goal.statusReason ? { statusReason: goal.statusReason.slice(0, 512) } : {}),
+                    criteria: goal.criteria.slice(0, 30).map((cr) => ({
+                      id: cr.id,
+                      text: cr.text.slice(0, 512),
+                      verified: cr.verified,
+                      ...(cr.evidence ? { evidence: cr.evidence.slice(0, 512) } : {}),
+                    })),
+                  },
+                }
+              : {}),
+            ...(contextUsage ? { contextUsage } : {}),
+            ...(compactions?.length
+              ? {
+                  compactions: compactions.slice(-24).map((cm) => ({
+                    ...cm,
+                    ...(cm.summary ? { summary: cm.summary.slice(0, 2048) } : {}),
+                  })),
+                }
+              : {}),
             messages: c.messages.slice(-48).map(({ artifacts: _artifacts, ...m }) => ({
               ...m,
               ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
               tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
-              attachments: m.attachments?.map(({ name }) => ({ name })),
+              attachments: m.attachments?.map(({ name, mimeType }) =>
+                mimeType ? { name, mimeType } : { name },
+              ),
             })),
             hasMore: c.hasMore || c.messages.length > 48,
           },
@@ -1347,7 +1385,7 @@ export class Session {
     check(!this.journal.entries.some((e) => e !== own && blocksSend(e, cid, offline)), 'UNKNOWN')
     return chat && baseline(chat)
   }
-  async queue(cid: string, text: string) {
+  async queue(cid: string, text: string, clientMessageId?: string) {
     const chat = this.state.chats[cid]
     this.ensureSendable(cid, true)
     check(chat, 'STALE')
@@ -1363,7 +1401,12 @@ export class Session {
       text,
       queued: true,
       baseline: baseline(chat),
-      args: { conversationId: cid, userMessageId: 'msg_' + this.uuid(), content: text, attachments: [] },
+      args: {
+        conversationId: cid,
+        userMessageId: clientMessageId ? id(clientMessageId) : 'msg_' + this.uuid(),
+        content: text,
+        attachments: [],
+      },
     })
     void this.expire()
     if (this.state.writable) void this.drain().catch(drop)

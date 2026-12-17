@@ -5,13 +5,14 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ElementRef,
   type ReactNode,
 } from 'react'
 import {
+  ActivityIndicator,
   Animated,
   BackHandler,
   Image,
@@ -19,7 +20,6 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
-  Text,
   TextInput,
   View,
   useWindowDimensions,
@@ -30,13 +30,16 @@ import {
   AtSign,
   Blocks,
   Camera,
+  ChevronDown,
   FileCode,
   FileText,
   Folder,
   FolderGit2,
   History,
   Images,
+  ListPlus,
   MessageSquare,
+  MessageSquareQuote,
   Mic,
   Plus,
   Slash,
@@ -44,13 +47,14 @@ import {
   Stars,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react-native'
 import * as Picker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
 import { File, Paths } from 'expo-file-system'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import { composeState, localCompletion } from './composition'
-import { composerLayout, editorPadding } from './composerLayout'
+import { nextComposerExpansion, type ComposerExpansionState } from './composerLayout'
 import {
   applyComposerToken,
   buildMentionSuggestions,
@@ -64,10 +68,16 @@ import {
   type MentionSuggestion,
   type SlashSuggestion,
 } from './composerTokens'
-import { check, object, rows } from '../core/decode'
-import { mobile, type Host, type Upload } from '../core'
+import { check, errorCode, object, rows } from '../core/decode'
+import { mobile, type Chat, type Host, type Upload } from '../core'
 import { stage } from '../stage'
 import { cancelDictation, dictation, observeCompletion, observeEscape, observeShortcut } from '../system'
+import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
+import {
+  formatQuotedMarkdown,
+  resolveSendPresentation,
+  type ActiveTurnSendMode,
+} from './followUpQueue'
 import { BotFace } from './home'
 import {
   Button,
@@ -77,7 +87,6 @@ import {
   Row,
   Sheet,
   Txt,
-  animateLayout,
   easedBackdropGradient,
   styles,
   touch,
@@ -88,11 +97,23 @@ import {
   useScalePress,
 } from './kit'
 import { Loading, problem, useAction, useFlow, useLoad } from './flow'
-import { useDraft } from './draft'
+import { composerScopeKey, draftText, registerDraftLoader, useDraft } from './draft'
+import {
+  beginLocalSend,
+  createClientMessageId,
+  endLocalSend,
+  getLocalOutbox,
+  hasActiveLocalSend,
+  localOutboxScope,
+  settleLocalSend,
+  subscribeLocalOutbox,
+} from './optimisticTimeline'
 
 const cap = 16 * 1024 * 1024 - 8192
-const framePadding = 3
-const border = 1
+const COMPOSER_FONT_SIZE = 16
+const COMPOSER_LINE_HEIGHT = 22
+const MIN_MEASURABLE_SLOT_WIDTH = 3 * COMPOSER_FONT_SIZE
+
 async function pick(source: 'camera' | 'photos' | 'files'): Promise<Upload[]> {
   let picked: { name: string; uri: string; mimeType?: string }[]
   if (source === 'files') {
@@ -169,18 +190,18 @@ const AttachmentPreview = memo(function AttachmentPreview({
         onPressOut={springPress.onPressOut}
         style={({ pressed }) => [
           styles.row,
-          { minHeight: touch - 4, minWidth: touch - 4, maxWidth: 180, opacity: pressed ? 0.72 : 1 },
+          { minHeight: 36, maxWidth: 176, gap: 7, opacity: pressed ? 0.72 : 1 },
         ]}
       >
         {file.mimeType.startsWith('image/') ? (
           <Image
             source={{ uri: 'data:' + file.mimeType + ';base64,' + file.base64 }}
-            style={{ width: 34, height: 34, borderRadius: 8, flexShrink: 0 }}
+            style={{ width: 30, height: 30, borderRadius: 7, flexShrink: 0 }}
           />
         ) : (
-          <FileText size={17} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
+          <FileText size={16} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
         )}
-        <Txt numberOfLines={1} kind="meta" style={{ flexShrink: 1 }}>
+        <Txt numberOfLines={1} kind="meta" style={{ flexShrink: 1, fontSize: 12.5 }}>
           {file.name}
         </Txt>
       </Pressable>
@@ -210,21 +231,182 @@ function Skills({
   )
 }
 
+function formatEffortShort(effort?: string, zh = false) {
+  if (!effort) return ''
+  const key = effort.toLowerCase()
+  if (key === 'low') return zh ? '低' : 'Low'
+  if (key === 'medium') return zh ? '中' : 'Med'
+  if (key === 'high') return zh ? '高' : 'High'
+  if (key === 'xhigh' || key === 'max') return zh ? '极高' : 'Max'
+  return effort
+}
+
+// T3 Code Mobile ModelChip: icon + chevron in single-line mode so it never crowds out typing
+// space; spells out `Model · Effort` once expanded into the two-row toolbar.
+const ComposerModelChip = memo(function ComposerModelChip({
+  agentId,
+  agentName,
+  model,
+  reasoningEffort,
+  compact,
+  disabled,
+  onPress,
+}: {
+  agentId?: string
+  agentName?: string
+  model?: string
+  reasoningEffort?: string
+  compact: boolean
+  disabled?: boolean
+  onPress?: () => void
+}) {
+  const { c, t, zh, feedback, reduceMotion } = useKit()
+  const spring = useScalePress(reduceMotion, 0.96, disabled || !onPress)
+  const displayName = model || agentName
+  if (!displayName && !onPress) return null
+  const effort = formatEffortShort(reasoningEffort, zh)
+  const fullLabel = [displayName || t('默认模型', 'Default model'), effort].filter(Boolean).join(' · ')
+
+  return (
+    <Animated.View
+      style={{
+        flexShrink: compact ? 0 : 1,
+        minWidth: 0,
+        transform: [{ scale: spring.scale }],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('代理与模型', 'Agent and model') + ' · ' + fullLabel}
+        disabled={disabled || !onPress}
+        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+        onPressIn={spring.onPressIn}
+        onPressOut={spring.onPressOut}
+        onPress={() => {
+          feedback('select')
+          Keyboard.dismiss()
+          onPress?.()
+        }}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            height: 36,
+            paddingHorizontal: compact ? 7 : 10,
+            gap: 5,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : compact ? 'transparent' : c.surface,
+            borderWidth: compact ? 0 : StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            opacity: disabled ? 0.55 : 1,
+          },
+        ]}
+      >
+        {model ? (
+          <ModelBrandIcon model={model} name={model} size={15} />
+        ) : (
+          <AgentBrandIcon id={agentId} name={agentName} size={15} />
+        )}
+        {!compact && (
+          <Txt
+            kind="meta"
+            numberOfLines={1}
+            style={{
+              fontSize: 12.5,
+              lineHeight: 16,
+              fontWeight: '500',
+              color: c.text,
+              flexShrink: 1,
+            }}
+          >
+            {fullLabel}
+          </Txt>
+        )}
+        {!!onPress && <ChevronDown size={11} strokeWidth={2} color={c.muted} />}
+      </Pressable>
+    </Animated.View>
+  )
+})
+
+// T3 Code Mobile RoundButton: 42pt touch target around a crisp 32pt filled action circle
+// (or clean icon glyph), with optional long-press follow-up menu.
+function RoundActionButton({
+  role,
+  enabled,
+  busy,
+  label,
+  hint,
+  onPress,
+  onLongPress,
+}: {
+  role: 'stop' | 'send' | 'queue'
+  enabled: boolean
+  busy?: boolean
+  label: string
+  hint?: string
+  onPress: () => void
+  onLongPress?: () => void
+}) {
+  const { c, reduceMotion } = useKit()
+  const spring = useScalePress(reduceMotion, 0.94, !enabled || busy)
+  const isStop = role === 'stop'
+  const circleFill = !enabled && !busy ? c.hover : isStop ? c.dangerSoft : c.prominent
+  const iconColor = !enabled && !busy ? c.muted : isStop ? c.danger : c.onProminent
+
+  return (
+    <Animated.View style={{ transform: [{ scale: spring.scale }] }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={hint}
+        accessibilityState={{ disabled: !enabled || !!busy, busy: !!busy }}
+        disabled={!enabled || !!busy}
+        delayLongPress={320}
+        onPressIn={spring.onPressIn}
+        onPressOut={spring.onPressOut}
+        onPress={() => {
+          if (enabled && !busy) onPress()
+        }}
+        onLongPress={
+          onLongPress && enabled && !busy
+            ? () => {
+                spring.onPressOut()
+                onLongPress()
+              }
+            : undefined
+        }
+        style={[styles.centered, { width: 42, height: 42 }]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              borderCurve: 'continuous',
+              backgroundColor: circleFill,
+            },
+          ]}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={iconColor} />
+          ) : isStop ? (
+            <Square size={12.5} strokeWidth={2.4} color={iconColor} fill={iconColor} />
+          ) : role === 'queue' ? (
+            <ListPlus size={16} strokeWidth={2.2} color={iconColor} />
+          ) : (
+            <ArrowUp size={16.5} strokeWidth={2.35} color={iconColor} />
+          )}
+        </View>
+      </Pressable>
+    </Animated.View>
+  )
+}
+
 export const ComposerPopoverContext = createContext<((node: ReactNode) => void) | null>(null)
 
-export function Composer({
-  host: h,
-  id,
-  viewport,
-  recording,
-  onRecordingChange: record,
-  onStop,
-  canStop,
-  stopping,
-  approvalActive,
-  onOpenInfo,
-  onSent,
-}: {
+export type ComposerProps = {
   host: Host
   id: string
   viewport: number
@@ -234,25 +416,132 @@ export function Composer({
   canStop?: boolean
   stopping?: boolean
   approvalActive?: boolean
+  agentLabel?: string
   onOpenInfo?: () => void
+  onOpenRuntime?: () => void
+  onQueueFollowUp?: (
+    item: { text: string; uploads: Upload[]; skillId?: string; skillName?: string },
+    mode: ActiveTurnSendMode,
+  ) => void
   onSent?: () => void
-}) {
+}
+
+function lastPlainUserMessageId(chat?: Chat) {
+  if (!chat?.messages.length) return ''
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    if (chat.messages[i]?.role === 'user') return chat.messages[i]!.id
+  }
+  return ''
+}
+
+// Isolate Composer from 25fps assistant streaming text_delta / reasoning_delta / tool_updated
+// broadcasts so typing and CJK IME composition never contend with streaming re-renders.
+function sameComposerProps(prev: ComposerProps, next: ComposerProps) {
+  if (
+    prev.id !== next.id ||
+    prev.viewport !== next.viewport ||
+    prev.recording !== next.recording ||
+    prev.canStop !== next.canStop ||
+    prev.stopping !== next.stopping ||
+    prev.approvalActive !== next.approvalActive ||
+    prev.agentLabel !== next.agentLabel ||
+    Boolean(prev.onStop) !== Boolean(next.onStop) ||
+    Boolean(prev.onOpenRuntime) !== Boolean(next.onOpenRuntime) ||
+    Boolean(prev.onQueueFollowUp) !== Boolean(next.onQueueFollowUp)
+  ) {
+    return false
+  }
+  const a = prev.host
+  const b = next.host
+  if (a === b) return true
+  if (
+    a.key !== b.key ||
+    a.environmentId !== b.environmentId ||
+    a.status !== b.status ||
+    a.writable !== b.writable ||
+    a.full !== b.full ||
+    a.canQueue !== b.canQueue ||
+    a.capabilities.attachmentUploads !== b.capabilities.attachmentUploads ||
+    a.uploads[prev.id] !== b.uploads[next.id] ||
+    a.deliveries !== b.deliveries ||
+    a.pending !== b.pending ||
+    a.bots !== b.bots ||
+    a.projects !== b.projects ||
+    a.threads !== b.threads
+  ) {
+    return false
+  }
+  const ca = a.chats[prev.id]
+  const cb = b.chats[next.id]
+  if (ca === cb) return true
+  return (
+    ca?.runId === cb?.runId &&
+    ca?.archived === cb?.archived &&
+    ca?.projectId === cb?.projectId &&
+    ca?.setId === cb?.setId &&
+    ca?.cwd === cb?.cwd &&
+    ca?.agent === cb?.agent &&
+    ca?.agentId === cb?.agentId &&
+    ca?.model === cb?.model &&
+    ca?.reasoningEffort === cb?.reasoningEffort &&
+    ca?.runtimeLocked === cb?.runtimeLocked &&
+    ca?.botId === cb?.botId &&
+    Boolean(ca?.messages.length) === Boolean(cb?.messages.length) &&
+    lastPlainUserMessageId(ca) === lastPlainUserMessageId(cb)
+  )
+}
+
+function useDelayedFlag(active: boolean, delayMs: number): boolean {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (!active) {
+      setShown(false)
+      return
+    }
+    const timer = setTimeout(() => setShown(true), delayMs)
+    return () => clearTimeout(timer)
+  }, [active, delayMs])
+  return active && shown
+}
+
+export const Composer = memo(function Composer({
+  host: h,
+  id,
+  viewport,
+  recording,
+  onRecordingChange: record,
+  onStop,
+  canStop,
+  stopping,
+  approvalActive,
+  agentLabel,
+  onOpenInfo,
+  onOpenRuntime,
+  onQueueFollowUp,
+  onSent,
+}: ComposerProps) {
   const { c, dark, t, zh, feedback, reduceMotion } = useKit()
   const setOverlayPopover = useContext(ComposerPopoverContext)
-  const { text, edit } = useDraft(h, id)
+  const { text, edit, flush } = useDraft(h, id)
   const inputRef = useRef<ElementRef<typeof TextInput>>(null)
   const { open, isVisible } = useFlow()
   const { height, width, fontScale } = useWindowDimensions()
   const { run, busy } = useAction()
   const files = useAction()
   const [undo, allowUndo] = useState<{ name: string; before: Upload[]; after: Upload[] | null }>()
-  const [menu, show] = useState<'add' | 'skills' | number>()
+  const [menu, show] = useState<'add' | 'skills' | 'sendMode' | number>()
   const [skill, select] = useState<{ id: string; name: string }>()
+  const [quotedPassage, setQuotedPassage] = useState('')
   const [error, fail] = useState('')
   const sequence = useRef(0)
   const [loading, load] = useState(false)
   const uploads = h.uploads[id] || []
   const chat = h.chats[id]
+
+  const composedPayload = quotedPassage
+    ? [formatQuotedMarkdown(quotedPassage), text.trim()].filter(Boolean).join('\n\n')
+    : text
+
   const {
     offline,
     queued,
@@ -261,12 +550,41 @@ export function Composer({
     hasConflict,
     waiting,
     plain,
-  } = composeState(h, id, stage, skill?.id, text)
+  } = composeState(h, id, stage, skill?.id, composedPayload)
+
   const [focused, focus] = useState(false)
   const active = useIsFocused()
   const [caret, moveCaret] = useState<number>()
   const [forcedSelection, forceSelection] = useState<{ start: number; end: number }>()
   const [dismissedTokenKey, dismissToken] = useState<string>()
+
+  // Reset transient quote / skill when switching threads
+  const prevScopeRef = useRef(`${h.key}:${id}`)
+  if (prevScopeRef.current !== `${h.key}:${id}`) {
+    prevScopeRef.current = `${h.key}:${id}`
+    if (quotedPassage) setQuotedPassage('')
+    if (skill) select(undefined)
+    if (error) fail('')
+  }
+
+  // Register live draft loader so timeline Quote / Queue Edit actions populate and focus immediately
+  useEffect(() => {
+    const scope = composerScopeKey(h.key, h.environmentId, id)
+    return registerDraftLoader(scope, {
+      replace: (next, shouldFocus = true) => {
+        void edit(next, true)
+        moveCaret(next.length)
+        if (shouldFocus) {
+          setTimeout(() => inputRef.current?.focus(), 40)
+        }
+      },
+      appendQuote: (passage) => {
+        setQuotedPassage(passage)
+        setTimeout(() => inputRef.current?.focus(), 40)
+      },
+    })
+  }, [h.key, h.environmentId, id, edit])
+
   const rawToken =
     focused && active && h.writable && !recording && menu === undefined
       ? findActiveComposerToken(text, caret)
@@ -292,7 +610,7 @@ export function Composer({
     }
   }, [activeToken, tokenKey])
 
-  const agentId = inferExternalAgentId(chat?.agent, chat?.model)
+  const agentId = chat?.agentId || inferExternalAgentId(chat?.agent, chat?.model)
   const canDock = stage >= 2 && h.status === 'online'
   const canTerminal = stage >= 3 && h.status === 'online' && h.full && h.writable
   const slashOpen = !!activeToken && (activeToken.trigger === '/' || activeToken.trigger === '$')
@@ -445,7 +763,7 @@ export function Composer({
   })
 
   const applyEditWithCursor = (nextText: string, nextCursor: number) => {
-    void edit(nextText)
+    void edit(nextText, true)
     moveCaret(nextCursor)
     forceSelection({ start: nextCursor, end: nextCursor })
   }
@@ -462,7 +780,7 @@ export function Composer({
       } else if (item.actionId === 'new' || item.actionId === 'clear') {
         open({ name: 'new', hostId: h.key, projectId: chat?.projectId, setId: chat?.setId })
       } else if (item.actionId === 'model') {
-        onOpenInfo?.()
+        ;(onOpenRuntime ?? onOpenInfo)?.()
       } else if (item.actionId === 'usage') {
         open({ name: 'usage' })
       } else {
@@ -491,11 +809,77 @@ export function Composer({
     focus(true)
     inputRef.current?.focus()
   }
+
   const editingFiles = loading || files.busy
-  const hasContent = !!text.trim() || uploads.length > 0
-  const blocked = !eligible || editingFiles || recording || !hasContent
+  const hasContent = !!composedPayload.trim() || uploads.length > 0
+  const running = Boolean(chat?.runId)
+  const outboxKey = localOutboxScope(h.key, h.environmentId, id)
+  const localSends = useSyncExternalStore(
+    subscribeLocalOutbox,
+    useCallback(() => getLocalOutbox(outboxKey), [outboxKey]),
+  )
+  const hasInFlightSend =
+    hasActiveLocalSend(localSends) ||
+    h.deliveries.some(
+      (d) =>
+        d.conversationId === id &&
+        d.command === 'chat_send_message' &&
+        (d.state === 'sending' || d.state === 'unknown'),
+    )
+  const hasBlockingFailure = h.deliveries.some(
+    (d) => d.conversationId === id && (d.state === 'paused' || d.state === 'rejected'),
+  )
+  const turnBusy = running || hasInFlightSend
+  const showOfflineNotice = useDelayedFlag(offline, 2200)
+  const canQueueWhileRunning =
+    Boolean(onQueueFollowUp) &&
+    h.writable &&
+    h.status === 'online' &&
+    !chat?.archived &&
+    !hasBlockingFailure &&
+    !waiting
+
+  const presentation = resolveSendPresentation({
+    running: turnBusy,
+    canStop: Boolean(running && onStop && canStop && !stopping),
+    canQueueWhileRunning,
+    hasContent,
+    eligibleWhenIdle: eligible,
+    busy,
+    recording,
+    editingFiles,
+  })
+
   const tight = viewport < 4 * touch
-  const bottomPadding = tight ? 2 : 12
+  const bottomPadding = tight ? 2 : 8
+  const scaledLineHeight = Math.ceil(COMPOSER_LINE_HEIGHT * fontScale)
+  const hasRichStrip = uploads.length > 0 || Boolean(skill) || Boolean(quotedPassage)
+  const [slotWidth, setSlotWidth] = useState(0)
+  const [expansion, setExpansion] = useState<ComposerExpansionState>({
+    height: scaledLineHeight,
+    expanded: false,
+    inlineWidth: 0,
+  })
+
+  useEffect(() => {
+    if (!text && !hasRichStrip) {
+      setExpansion((prev) =>
+        !prev.expanded && prev.height === scaledLineHeight
+          ? prev
+          : { height: scaledLineHeight, expanded: false, inlineWidth: prev.inlineWidth },
+      )
+    } else if (hasRichStrip || /[\r\n\u2028\u2029]/.test(text)) {
+      setExpansion((prev) => (prev.expanded ? prev : { ...prev, expanded: true }))
+    }
+  }, [text, hasRichStrip, scaledLineHeight])
+
+  const expanded = !tight && (expansion.expanded || hasRichStrip || /[\r\n\u2028\u2029]/.test(text))
+  const collapsedEditorHeight = Math.max(40, scaledLineHeight + 18)
+  const maxEditorHeight = Math.max(
+    scaledLineHeight * 2 + 16,
+    Math.min(148, Math.round((viewport || 360) * 0.36)),
+  )
+
   const suggest =
     focused &&
     active &&
@@ -508,22 +892,21 @@ export function Composer({
     !editingFiles &&
     !waiting &&
     !skill &&
+    !quotedPassage &&
     !uploads.length &&
     menu === undefined
   const completion = suggest ? localCompletion(text, chat?.messages) : undefined
   const accept = useCallback(() => {
     if (!completion) return
-    const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
-    if (current?.drafts[id] !== text || localCompletion(text, current.chats[id]?.messages) !== completion)
-      return
-    void edit(completion)
+    void edit(completion, true)
     feedback('select')
-  }, [completion, h.key, id, text, edit, feedback])
+  }, [completion, edit, feedback])
   const completePress = usePress(accept)
   const completeSpring = useScalePress(reduceMotion, 0.98)
   useEffect(() => {
     if (completion) return observeCompletion(accept)
   }, [completion, accept])
+
   const canUndo = !!undo && !hasConflict && (h.uploads[id] ?? null) === undo.after
   useEffect(() => {
     if (!undo) return
@@ -534,7 +917,9 @@ export function Composer({
     const timer = setTimeout(() => allowUndo(undefined), 8000)
     return () => clearTimeout(timer)
   }, [undo, active, canUndo])
+
   const [uploaded, progress] = useState(0)
+  const [uploadingTotal, setUploadingTotal] = useState(0)
   const listening = useRef(false)
   const picking = useRef(false)
   const mounted = useRef(true)
@@ -557,21 +942,7 @@ export function Composer({
       }
     }, [record]),
   )
-  const [wrapped, wrap] = useState(false)
-  const [frameTop, measureFrame] = useState(tight ? 2 : 8)
-  const [editorTop, measureEditor] = useState(framePadding + border)
-  const layout = composerLayout({
-    text,
-    wrapped,
-    tools: stage >= 2,
-    touch,
-    lineHeight: styles.body.lineHeight * fontScale,
-    viewport,
-    occupied: frameTop + editorTop + framePadding + border + bottomPadding,
-  })
-  useLayoutEffect(() => {
-    if (!layout.measure) wrap(layout.hardBreak)
-  }, [layout.measure, layout.hardBreak])
+
   const compact = width < 360 || fontScale > 1.2
 
   function remove(index: number) {
@@ -582,6 +953,7 @@ export function Composer({
       allowUndo({ name: uploads[index].name, before: uploads, after: next.length ? next : null })
     }, fail)
   }
+
   function restore() {
     if (!undo || !canUndo || busy || editingFiles) return
     files.run(async () => {
@@ -592,6 +964,7 @@ export function Composer({
       feedback('select')
     }, fail)
   }
+
   async function attach(source: Parameters<typeof pick>[0]) {
     if (picking.current || !canUpload || files.busy || busy) return
     const scope = `${h.key}:${id}`
@@ -622,6 +995,7 @@ export function Composer({
       if (mounted.current) load(false)
     }
   }
+
   async function speak() {
     const turn = ++sequence.current
     if (listening.current) {
@@ -636,8 +1010,8 @@ export function Composer({
     try {
       const speech = await dictation()
       if (sequence.current !== turn || !speech.trim()) return
-      const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
-      if (current) await mobile.draft(h.key, id, [current.drafts[id], speech].filter(Boolean).join(' '))
+      const latestText = await flush()
+      await edit([latestText, speech].filter(Boolean).join(' '), true)
     } catch {
       if (sequence.current === turn)
         fail(
@@ -653,31 +1027,144 @@ export function Composer({
       }
     }
   }
-  function send() {
-    if (blocked || busy) return
+
+  function submitFollowUp(mode: ActiveTurnSendMode) {
+    if (!onQueueFollowUp || !hasContent || busy || editingFiles || recording) return
+    const payload = composedPayload
+    const queuedUploads = uploads.slice()
+    const activeSkill = skill
+    fail('')
+    allowUndo(undefined)
+    feedback('confirm')
+    show(undefined)
+    void edit('', true)
+    if (queuedUploads.length) {
+      void mobile.draftUploads(h.key, id, [], h.uploads[id] ?? null).catch(() => {})
+    }
+    setQuotedPassage('')
+    select(undefined)
+    onQueueFollowUp(
+      {
+        text: payload,
+        uploads: queuedUploads,
+        skillId: activeSkill?.id,
+        skillName: activeSkill?.name,
+      },
+      mode,
+    )
+    if (mode === 'interrupt') onSent?.()
+  }
+
+  function send(followUpMode?: ActiveTurnSendMode) {
+    if (busy || editingFiles || recording) return
+    if (presentation.role === 'stop') {
+      if (!canStop || stopping) return
+      feedback('select')
+      onStop?.()
+      return
+    }
+    if (presentation.role === 'queue') {
+      if (!presentation.enabled) return
+      submitFollowUp(followUpMode ?? 'queue')
+      return
+    }
+    if (!presentation.enabled || !hasContent) return
+    if (picking.current || listening.current) {
+      fail(problem('STALE', t))
+      return
+    }
+    const payload = composedPayload
     const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
     if (
       !current ||
       current.status !== h.status ||
-      (current.drafts[id] || '') !== text ||
       current.uploads[id] !== h.uploads[id] ||
-      !composeState(current, id, stage, skill?.id).eligible ||
-      picking.current ||
-      listening.current
+      !composeState(current, id, stage, skill?.id, payload).eligible
     ) {
       fail(problem('STALE', t))
       return
     }
+
+    const msgId = createClientMessageId()
+    const targetScope = `${h.key}:${id}`
+    const targetOutboxKey = outboxKey
+    const sentUploads = uploads.slice()
+    const sentSkillId = skill?.id
+    const sentRawText = text
+    const sentQuote = quotedPassage
+    const afterMessageId = current.chats[id]?.messages.at(-1)?.id
+
     fail('')
     allowUndo(undefined)
-    progress(0)
+    beginLocalSend(targetOutboxKey, {
+      messageId: msgId,
+      text: payload,
+      uploads: sentUploads,
+      createdAt: Date.now(),
+      afterMessageId,
+    })
+    void edit('', true)
+    if (sentQuote) setQuotedPassage('')
+    if (skill) select(undefined)
+    if (sentUploads.length) {
+      progress(0)
+      setUploadingTotal(sentUploads.length)
+      void mobile.draftUploads(h.key, id, [], h.uploads[id] ?? null).catch(() => {})
+    }
     feedback('select')
     onSent?.()
-    run(async () => {
-      await mobile.send(h.key, id, text, uploads, skill?.id, progress)
-      select(undefined)
-      if (!offline && isVisible()) feedback('confirm')
-    }, fail)
+
+    void (async () => {
+      let discardImmediate = false
+      try {
+        await mobile.send(
+          h.key,
+          id,
+          payload,
+          sentUploads,
+          sentSkillId,
+          sentUploads.length > 0
+            ? (count) => {
+                if (!mounted.current || scopeRef.current !== targetScope) return
+                progress(count)
+                if (count >= sentUploads.length) setUploadingTotal(0)
+              }
+            : undefined,
+          msgId,
+        )
+        if (!offline && isVisible()) feedback('confirm')
+      } catch (err) {
+        const code = errorCode(err) || (err instanceof Error ? err.message : '')
+        // Long-running turns (>30s) hit the native HTTP timeout and transition to `unknown`
+        // while WebSocket continues streaming and Session auto-reconciles on completion.
+        if (code === 'UNKNOWN') return
+        const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+        const recorded =
+          latestHost?.deliveries.some((d) => d.messageId === msgId) ||
+          latestHost?.chats[id]?.messages.some((m) => m.id === msgId)
+        if (!recorded) {
+          discardImmediate = true
+          if (mounted.current && scopeRef.current === targetScope) {
+            fail(problem(err, t))
+            if (!draftText(latestHost ?? h, id).trim()) {
+              void edit(sentRawText, true)
+              if (sentQuote) setQuotedPassage(sentQuote)
+            }
+            if (sentUploads.length && !(latestHost?.uploads[id]?.length)) {
+              void mobile
+                .draftUploads(h.key, id, sentUploads, latestHost?.uploads[id] ?? null)
+                .catch(() => {})
+            }
+          }
+        }
+      } finally {
+        if (mounted.current && scopeRef.current === targetScope) {
+          setUploadingTotal(0)
+        }
+        if (discardImmediate) endLocalSend(targetOutboxKey, msgId)
+        else settleLocalSend(targetOutboxKey, msgId)
+      }
+    })()
   }
 
   const sendRef = useRef(send)
@@ -688,12 +1175,7 @@ export function Composer({
   }, [focused])
 
   const file = typeof menu === 'number' ? uploads[menu] : undefined
-  // T3 ThreadComposer.tsx pattern: when a turn is actively running and the draft is empty,
-  // morph the Send slot into a crisp Stop button instead of cluttering above the composer.
-  // Per Emil Kowalski's frequency gate, never bounce on ordinary keystrokes (disabled <-> ready);
-  // only play a crisp, non-overshooting 0.93 -> 1 morph when the semantic role swaps (send <-> stop).
-  const showStopInSlot = !!onStop && !hasContent && !recording && !busy
-  const slotRole = showStopInSlot ? 'stop' : 'send'
+  const slotRole = presentation.role
   const slotPop = useRef(new Animated.Value(1)).current
   const prevSlotRole = useRef(slotRole)
   useEffect(() => {
@@ -710,8 +1192,6 @@ export function Composer({
     prevSlotRole.current = slotRole
   }, [slotRole, reduceMotion, slotPop])
 
-  // T3 ComposerCommandPopover: origin-aware card anchored to the bottom composer edge,
-  // staying mounted through a 120ms EASE_OUT exit with immediate pointer-events pass-through.
   const popoverMaxH = Math.min(184, Math.max(84, Math.round((viewport || 320) - 110)))
   const groupTitle = activeToken ? popoverGroupLabel(activeToken.trigger, mentionItems, zh) : ''
   const popoverSnapRef = useRef<{
@@ -949,80 +1429,194 @@ export function Composer({
     return () => setOverlayPopover(null)
   }, [setOverlayPopover])
 
+  const attachBtn = stage >= 2 && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('附件和技能', 'Attachments and skills')}
+      disabled={busy || editingFiles}
+      onPress={() => {
+        feedback('select')
+        Keyboard.dismiss()
+        show('add')
+      }}
+      style={({ pressed }) => [
+        styles.centered,
+        {
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          backgroundColor: pressed ? c.hover : 'transparent',
+          opacity: busy || editingFiles ? 0.45 : 1,
+        },
+      ]}
+    >
+      <Plus size={20} strokeWidth={1.95} color={c.secondary} />
+    </Pressable>
+  )
+
+  const modelChip = !chat?.botId && (
+    <ComposerModelChip
+      agentId={agentId}
+      agentName={agentLabel || chat?.agent}
+      model={chat?.model}
+      reasoningEffort={chat?.reasoningEffort}
+      compact={!expanded}
+      disabled={busy}
+      onPress={onOpenRuntime}
+    />
+  )
+
+  const trailingButtons = (
+    <View style={[styles.row, { gap: 0, flexShrink: 0 }]}>
+      {!expanded && modelChip}
+      {stage >= 2 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            recording ? t('取消听写', 'Cancel dictation') : t('本机听写', 'On-device dictation')
+          }
+          onPress={speak}
+          style={({ pressed }) => [
+            styles.centered,
+            {
+              width: 38,
+              height: 40,
+              borderRadius: 20,
+              backgroundColor: pressed ? c.hover : 'transparent',
+            },
+          ]}
+        >
+          {recording ? (
+            <Square size={15} strokeWidth={2.2} color={c.danger} fill={c.danger} />
+          ) : (
+            <Mic size={18.5} strokeWidth={1.85} color={c.secondary} />
+          )}
+        </Pressable>
+      )}
+      {running && hasContent && !!onStop && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止当前运行', 'Stop current run')}
+          disabled={!canStop || !!stopping}
+          onPress={() => {
+            feedback('select')
+            onStop()
+          }}
+          style={({ pressed }) => [
+            styles.centered,
+            {
+              width: 36,
+              height: 40,
+              borderRadius: 18,
+              backgroundColor: pressed ? c.dangerSoft : 'transparent',
+              opacity: !canStop || stopping ? 0.45 : 1,
+            },
+          ]}
+        >
+          {stopping ? (
+            <ActivityIndicator size="small" color={c.danger} />
+          ) : (
+            <Square size={13.5} strokeWidth={2.2} color={c.danger} fill={c.dangerSoft} />
+          )}
+        </Pressable>
+      )}
+      <Animated.View style={{ transform: [{ scale: slotPop }] }}>
+        <RoundActionButton
+          role={presentation.role}
+          enabled={presentation.enabled}
+          busy={presentation.role === 'stop' ? !!stopping : busy}
+          label={
+            presentation.role === 'stop'
+              ? stopping
+                ? t('正在请求停止', 'Stopping')
+                : t('停止本轮', 'Stop turn')
+              : presentation.role === 'queue'
+                ? t('排队发送（长按可立即打断发送）', 'Queue after turn (long-press to interrupt & send)')
+                : queued && eligible
+                  ? t('加入离线待发队列', 'Queue offline message')
+                  : t('发送', 'Send')
+          }
+          hint={
+            presentation.canInterruptAndSend
+              ? t('长按选择立即打断并发送', 'Long-press to interrupt current turn and send now')
+              : undefined
+          }
+          onPress={() => send()}
+          onLongPress={
+            presentation.canInterruptAndSend
+              ? () => {
+                  feedback('confirm')
+                  Keyboard.dismiss()
+                  show('sendMode')
+                }
+              : undefined
+          }
+        />
+      </Animated.View>
+    </View>
+  )
+
   const extraPad = useReadingExtraPad()
   return (
     <View
       style={{
-        paddingHorizontal: 16 + extraPad,
+        paddingHorizontal: 12 + extraPad,
         paddingBottom: bottomPadding,
-        paddingTop: tight ? 2 : 10,
+        paddingTop: tight ? 2 : 6,
         gap: 6,
-        backgroundImage: easedBackdropGradient(c.bg, 62),
+        backgroundImage: easedBackdropGradient(c.bg, 56),
       }}
     >
       {!!error && (
-        <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 6 }}>
+        <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 8 }}>
           {error}
         </Txt>
       )}
       {!plain && (
-        <Txt kind="meta" accessibilityLiveRegion="polite" style={{ paddingHorizontal: 6 }}>
+        <Txt kind="meta" accessibilityLiveRegion="polite" style={{ paddingHorizontal: 8 }}>
           {t(
             '可能含敏感内容，仅临时保留草稿，需在线发送。',
             'Possibly sensitive. Draft kept in memory only. Send while online.',
           )}
         </Txt>
       )}
-      {offline && plain && !hasConflict && (
-        <Txt kind="meta" style={{ paddingHorizontal: 6 }}>
+      {showOfflineNotice && plain && (
+        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
           {queued && eligible
             ? t(
-                '离线 · 发送后 1 分钟内重连，核对话题后续发',
-                'Offline · Queue for 1 min. Resumes only if the conversation is unchanged.',
+                '当前离线 · 发送后将在重连时自动发出',
+                'Offline · Will send automatically when reconnected',
               )
-            : t('未发送，恢复连接后可发送', 'Not sent. Reconnect to send.')}
+            : t('当前离线 · 草稿已保存在本机', 'Offline · Draft saved on device')}
         </Txt>
       )}
       {!offline && !h.writable && (
-        <Txt kind="meta" style={{ paddingHorizontal: 6 }}>
+        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
           {t('当前授权只读，可保留草稿。', 'Read-only connection. You can keep a draft.')}
         </Txt>
       )}
-      {!busy && hasConflict && (
-        <Button
-          icon={History}
-          variant="plain"
-          label={t('核对上一条操作', 'Check previous delivery')}
-          onPress={() => {
-            Keyboard.dismiss()
-            open({ name: 'receipts' })
-          }}
-        />
-      )}
       {!!chat?.archived && (
-        <Txt kind="meta" style={{ paddingHorizontal: 6 }}>
+        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
           {t('此对话已归档。', 'This conversation is archived.')}
         </Txt>
       )}
       {recording && (
-        <Txt kind="meta" style={{ paddingHorizontal: 6, color: c.danger }}>
-          {t('本机听写中，点方块取消', 'Dictating on device. Tap stop to cancel.')}
+        <Txt kind="meta" style={{ paddingHorizontal: 8, color: c.danger }}>
+          {t('本机听写中，点红色方块结束', 'Dictating on device. Tap stop to finish.')}
         </Txt>
       )}
-      {(loading || (busy && uploads.length > 0)) && (
-        <Txt kind="meta" style={{ paddingHorizontal: 6 }}>
+      {(loading || (uploadingTotal > 0 && uploaded < uploadingTotal)) && (
+        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
           {loading
-            ? t('正在准备附件', 'Preparing attachments')
-            : uploaded < uploads.length
-              ? t(
-                  '上传附件 ' + (uploaded + 1) + ' / ' + uploads.length,
-                  'Uploading ' + (uploaded + 1) + ' of ' + uploads.length,
-                )
-              : t('附件已上传，等待消息回执', 'Attachments uploaded. Waiting for message receipt.')}
+            ? t('正在准备附件…', 'Preparing attachments…')
+            : t(
+                '正在上传附件 ' + (uploaded + 1) + ' / ' + uploadingTotal,
+                'Uploading ' + (uploaded + 1) + ' of ' + uploadingTotal,
+              )}
         </Txt>
       )}
       {canUndo && undo && (
-        <View style={[styles.row, { paddingStart: 6 }]}>
+        <View style={[styles.row, { paddingStart: 8 }]}>
           <Txt kind="meta" numberOfLines={1} accessibilityLiveRegion="polite" style={{ flex: 1 }}>
             {t('已移除 ', 'Removed ') + undo.name}
           </Txt>
@@ -1050,15 +1644,15 @@ export function Composer({
             style={({ pressed }) => [
               styles.row,
               {
-                minHeight: touch - 4,
-                paddingHorizontal: 10,
-                borderRadius: 12,
+                minHeight: 40,
+                paddingHorizontal: 12,
+                borderRadius: 14,
                 borderCurve: 'continuous',
                 backgroundColor: pressed ? c.surface : undefined,
               },
             ]}
           >
-            <History size={15} strokeWidth={1.75} color={c.muted} />
+            <History size={14} strokeWidth={1.75} color={c.muted} />
             <Txt numberOfLines={1} kind="meta" style={{ flex: 1 }}>
               {completion}
             </Txt>
@@ -1068,26 +1662,70 @@ export function Composer({
           </Pressable>
         </Animated.View>
       )}
+
+      {/* T3 Code Mobile ComposerSurface: floating pill at rest (minHeight 48, r24),
+          expanding smoothly into a full-width two-row card (r22) without sideways text jumps. */}
       <View
-        onLayout={(e) => measureFrame(e.nativeEvent.layout.y)}
         style={{
-          borderWidth: border,
+          borderWidth: 1,
           borderColor: focused ? c.accent : c.border,
-          borderRadius: layout.stacked || uploads.length || skill ? 22 : touch / 2 + border + framePadding,
+          borderRadius: expanded ? 22 : 24,
           borderCurve: 'continuous',
           backgroundColor: c.card,
           boxShadow: focused
             ? `0 0 0 3px ${c.soft}, 0 8px 24px -14px ${c.shadowStrong}`
-            : `0 1px 2px ${c.shadow}, 0 8px 22px -14px ${c.shadowStrong}`,
-          padding: framePadding,
+            : `0 1px 3px ${c.shadow}, 0 8px 22px -14px ${c.shadowStrong}`,
+          overflow: 'hidden',
         }}
       >
+        {!!quotedPassage && (
+          <View
+            style={[
+              styles.row,
+              {
+                marginHorizontal: 10,
+                marginTop: 9,
+                paddingLeft: 10,
+                paddingRight: 4,
+                paddingVertical: 6,
+                gap: 7,
+                borderRadius: 12,
+                borderCurve: 'continuous',
+                backgroundColor: c.surface,
+                borderLeftWidth: 2.5,
+                borderLeftColor: c.accent,
+              },
+            ]}
+          >
+            <MessageSquareQuote size={14} strokeWidth={1.85} color={c.accent} />
+            <Txt
+              kind="meta"
+              numberOfLines={2}
+              style={{ flex: 1, fontSize: 12.5, lineHeight: 17, color: c.secondary }}
+            >
+              {quotedPassage.replace(/\s+/g, ' ')}
+            </Txt>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('移除引用', 'Remove quote')}
+              onPress={() => {
+                feedback('select')
+                setQuotedPassage('')
+              }}
+              style={[styles.centered, { width: 28, height: 28, borderRadius: 14 }]}
+            >
+              <X size={14} strokeWidth={1.9} color={c.muted} />
+            </Pressable>
+          </View>
+        )}
+
         {(!!uploads.length || !!skill) && (
           <ScrollView
             horizontal
             directionalLockEnabled
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ gap: 8, paddingHorizontal: 8, paddingTop: 6, paddingBottom: 2 }}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingHorizontal: 10, paddingTop: 9, paddingBottom: 2 }}
           >
             {skill && (
               <Button
@@ -1105,18 +1743,19 @@ export function Composer({
                   styles.row,
                   {
                     backgroundColor: c.surface,
-                    borderRadius: 12,
+                    borderRadius: 11,
                     borderCurve: 'continuous',
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
                     paddingLeft: 8,
+                    paddingRight: 2,
                   },
                 ]}
               >
                 <AttachmentPreview file={f} index={i} show={show} />
                 <IconButton
                   icon={X}
-                  size={16}
+                  size={15}
                   label={t('移除', 'Remove') + ' ' + f.name}
                   disabled={editingFiles || busy}
                   onPress={() => remove(i)}
@@ -1125,165 +1764,175 @@ export function Composer({
             ))}
           </ScrollView>
         )}
+
         <View
-          onLayout={(e) => measureEditor(e.nativeEvent.layout.y)}
-          style={{ paddingBottom: layout.toolbar }}
+          style={{
+            flexDirection: 'row',
+            alignItems: expanded ? 'flex-start' : 'center',
+            minHeight: 46,
+            paddingHorizontal: expanded ? 0 : 4,
+            paddingVertical: expanded ? 0 : 2,
+          }}
         >
-          {layout.measure && (
-            <Text
-              pointerEvents="none"
-              accessible={false}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              numberOfLines={2}
+          {!expanded && attachBtn}
+          <View
+            onLayout={(e) => {
+              const w = e.nativeEvent.layout.width
+              if (w > 0 && Math.abs(w - slotWidth) > 2) setSlotWidth(w)
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+            }}
+          >
+            <TextInput
+              ref={inputRef}
+              nativeID={completion ? 'kivio-completion' : undefined}
+              autoComplete="off"
+              importantForAutofill="no"
+              multiline
+              submitBehavior="newline"
               textBreakStrategy="simple"
-              onTextLayout={({ nativeEvent: { lines } }) => {
-                if (lines.length) wrap(lines.length > 1)
+              textAlignVertical={expanded ? 'top' : 'center'}
+              accessibilityLabel={t('消息', 'Message')}
+              placeholder={
+                approvalActive
+                  ? compact
+                    ? t('补充方向…', 'Steer…')
+                    : t('发消息补充新方向…', 'Reply with new direction…')
+                  : running
+                    ? compact
+                      ? t('追问或排队…', 'Follow up…')
+                      : t('继续输入以排队待发（长按发送键可立即打断）…', 'Type to queue next turn…')
+                    : waiting
+                      ? compact
+                        ? t('草稿…', 'Draft…')
+                        : t('写下草稿，支持 / 与 @…', 'Draft a message (/ or @)…')
+                      : compact
+                        ? t('消息…', 'Message…')
+                        : t('输入消息，支持 / 与 @…', 'Message (/ or @)…')
+              }
+              placeholderTextColor={c.muted}
+              cursorColor={c.accent}
+              selectionColor={c.accent}
+              underlineColorAndroid="transparent"
+              keyboardAppearance={dark ? 'dark' : 'light'}
+              selection={forcedSelection}
+              onFocus={() => focus(true)}
+              onBlur={() => {
+                focus(false)
+                forceSelection(undefined)
+                void flush()
+              }}
+              onSelectionChange={({ nativeEvent: { selection } }) => {
+                if (forcedSelection) {
+                  if (selection.start === forcedSelection.start && selection.end === forcedSelection.end) {
+                    forceSelection(undefined)
+                  } else {
+                    return
+                  }
+                }
+                moveCaret(selection.start === selection.end ? selection.end : -1)
+              }}
+              onContentSizeChange={({ nativeEvent: { contentSize } }) => {
+                setExpansion((prev) =>
+                  nextComposerExpansion(
+                    prev,
+                    {
+                      height: Math.max(0, contentSize.height - (expanded ? 14 : 18)),
+                      viewWidth: slotWidth,
+                    },
+                    text,
+                    {
+                      lineHeight: scaledLineHeight,
+                      minMeasurableWidth: Math.round(MIN_MEASURABLE_SLOT_WIDTH * fontScale),
+                      forceExpanded: hasRichStrip,
+                    },
+                  ),
+                )
+              }}
+              onKeyPress={(event) => {
+                if (completion && event.nativeEvent.key === 'Tab') {
+                  event.preventDefault()
+                  accept()
+                }
+              }}
+              value={text}
+              onChangeText={(v) => {
+                if (completion && v === text + '\t') return accept()
+                forceSelection(undefined)
+                if (caret === undefined || caret === text.length) moveCaret(v.length)
+                void edit(v)
+                if (error) fail('')
               }}
               style={[
                 styles.body,
-                { position: 'absolute', opacity: 0, start: layout.probeStart, end: layout.probeEnd },
+                {
+                  fontSize: COMPOSER_FONT_SIZE,
+                  lineHeight: COMPOSER_LINE_HEIGHT,
+                  minHeight: expanded ? Math.max(42, scaledLineHeight + 16) : collapsedEditorHeight,
+                  maxHeight: expanded ? maxEditorHeight : collapsedEditorHeight + 4,
+                  paddingHorizontal: expanded ? 14 : 6,
+                  paddingTop: expanded ? 10 : 9,
+                  paddingBottom: expanded ? 4 : 9,
+                  color: c.text,
+                },
               ]}
-            >
-              {text}
-            </Text>
-          )}
-          {stage >= 2 && (
-            <View style={{ position: 'absolute', start: 0, bottom: 0 }}>
-              <IconButton
-                icon={Plus}
-                size={21}
-                color={c.secondary}
-                label={t('附件和技能', 'Attachments and skills')}
-                disabled={busy || editingFiles}
-                onPress={() => {
-                  Keyboard.dismiss()
-                  show('add')
-                }}
-              />
-            </View>
-          )}
-          <TextInput
-            ref={inputRef}
-            nativeID={completion ? 'kivio-completion' : undefined}
-            autoComplete="off"
-            importantForAutofill="no"
-            multiline
-            submitBehavior="newline"
-            textBreakStrategy="simple"
-            textAlignVertical="center"
-            accessibilityLabel={t('消息', 'Message')}
-            placeholder={
-              approvalActive
-                ? compact
-                  ? t('补充方向…', 'Steer…')
-                  : t('发消息补充新方向…', 'Reply with new direction…')
-                : waiting || chat?.runId
-                  ? compact
-                    ? t('草稿…', 'Draft…')
-                    : t('写下草稿，支持 / 与 @…', 'Draft a message (/ or @)…')
-                  : compact
-                    ? t('消息…', 'Type…')
-                    : t('输入消息，支持 / 与 @…', 'Message (/ or @)…')
-            }
-            placeholderTextColor={c.muted}
-            cursorColor={c.accent}
-            selectionColor={c.accent}
-            underlineColorAndroid="transparent"
-            keyboardAppearance={dark ? 'dark' : 'light'}
-            selection={forcedSelection}
-            onFocus={() => focus(true)}
-            onBlur={() => {
-              focus(false)
-              forceSelection(undefined)
-            }}
-            onSelectionChange={({ nativeEvent: { selection } }) => {
-              if (forcedSelection) {
-                if (selection.start === forcedSelection.start && selection.end === forcedSelection.end) {
-                  forceSelection(undefined)
-                } else {
-                  return
-                }
-              }
-              moveCaret(selection.start === selection.end ? selection.end : -1)
-            }}
-            onKeyPress={(event) => {
-              if (completion && event.nativeEvent.key === 'Tab') {
-                event.preventDefault()
-                accept()
-              }
-            }}
-            value={text}
-            onChangeText={(v) => {
-              if (completion && v === text + '\t') return accept()
-              forceSelection(undefined)
-              if (caret === undefined || caret === text.length) moveCaret(v.length)
-              edit(v)
-              if (error) fail('')
-            }}
+            />
+          </View>
+          {!expanded && trailingButtons}
+        </View>
+
+        {expanded && (
+          <View
             style={[
-              styles.body,
+              styles.row,
               {
-                minHeight: layout.minHeight,
-                maxHeight: layout.maxHeight,
-                marginStart: layout.start,
-                marginEnd: layout.end,
-                paddingHorizontal: 0,
-                paddingVertical: editorPadding,
-                color: c.text,
+                minHeight: 42,
+                paddingHorizontal: 6,
+                paddingBottom: 4,
+                gap: 4,
               },
             ]}
-          />
-          <View style={{ position: 'absolute', bottom: 0, end: 0, flexDirection: 'row' }}>
-            {stage >= 2 && (
-              <IconButton
-                label={recording ? t('取消听写', 'Cancel dictation') : t('本机听写', 'On-device dictation')}
-                icon={recording ? Square : Mic}
-                size={19}
-                color={recording ? c.danger : c.secondary}
-                onPress={speak}
-              />
-            )}
-            <Animated.View style={{ transform: [{ scale: slotPop }] }}>
-              {showStopInSlot ? (
-                <IconButton
-                  icon={Square}
-                  size={14}
-                  label={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
-                  fill={c.dangerSoft}
-                  color={c.danger}
-                  disabled={!canStop || !!stopping}
-                  busy={!!stopping}
-                  onPress={() => {
-                    feedback('select')
-                    onStop?.()
-                  }}
-                />
-              ) : (
-                <IconButton
-                  icon={ArrowUp}
-                  size={18}
-                  label={queued && eligible ? t('加入待发队列', 'Queue message') : t('发送', 'Send')}
-                  fill={blocked ? c.hover : c.prominent}
-                  color={blocked ? c.muted : c.onProminent}
-                  disabled={blocked}
-                  busy={busy}
-                  onPress={send}
-                />
-              )}
-            </Animated.View>
+          >
+            {attachBtn}
+            {modelChip}
+            <View style={{ flex: 1 }} />
+            {trailingButtons}
           </View>
-        </View>
+        )}
       </View>
+
       {menu !== undefined && (
         <Sheet
           title={
             file?.name ||
-            (menu === 'skills' ? t('选择技能', 'Choose skill') : t('添加到消息', 'Add to message'))
+            (menu === 'skills'
+              ? t('选择技能', 'Choose skill')
+              : menu === 'sendMode'
+                ? t('选择发送方式', 'Choose how to send')
+                : t('添加到消息', 'Add to message'))
           }
           close={() => show(undefined)}
         >
-          {menu === 'add' ? (
+          {menu === 'sendMode' ? (
+            <>
+              <Row
+                icon={ListPlus}
+                title={t('排队待发（默认）', 'Queue after current turn')}
+                subtitle={t('本轮回复完成后自动按序发出', 'Automatically sends right after the active turn finishes')}
+                onPress={() => submitFollowUp('queue')}
+              />
+              {presentation.canInterruptAndSend && (
+                <Row
+                  icon={Zap}
+                  title={t('立即打断并发送', 'Interrupt and send now')}
+                  subtitle={t('停止当前正在执行的回复，并立刻发出此消息', 'Stops what the agent is doing and sends immediately')}
+                  onPress={() => submitFollowUp('interrupt')}
+                />
+              )}
+            </>
+          ) : menu === 'add' ? (
             <>
               {canUpload ? (
                 <>
@@ -1349,4 +1998,4 @@ export function Composer({
       )}
     </View>
   )
-}
+}, sameComposerProps)

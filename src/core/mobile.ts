@@ -248,10 +248,11 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     async reconcile(key, commandId) {
       await session(key).reconcile(commandId)
     },
-    async send(key, cid, text, uploads = [], skillId, onUploaded) {
+    async send(key, cid, text, uploads = [], skillId, onUploaded, clientMessageId) {
       const s = session(key)
       check(text.trim() || uploads.length, 'INVALID')
       id(cid)
+      const userMessageId = clientMessageId ? id(clientMessageId) : 'msg_' + uuid()
       const host = s.state
       if (host.status !== 'online') {
         check(
@@ -262,7 +263,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
             isPlain(text),
           'OFFLINE',
         )
-        return s.exclusive('send:' + cid, () => s.queue(cid, text))
+        return s.exclusive('send:' + cid, () => s.queue(cid, text, userMessageId))
       }
       return s.exclusive('send:' + cid, async () => {
         check(host.writable, 'DENIED')
@@ -294,7 +295,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           conversationId: cid,
           content: text,
           attachments,
-          userMessageId: 'msg_' + uuid(),
+          userMessageId,
           activeSkillId: skillId,
         }
         try {

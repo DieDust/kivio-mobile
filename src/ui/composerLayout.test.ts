@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { composerLayout } from './composerLayout'
+import { composerLayout, nextComposerExpansion, type ComposerExpansionState } from './composerLayout'
 
 const phone = {
   text: '请检查这个改动',
@@ -83,4 +83,44 @@ test('send-only builds retain a growing editor without allocating absent tools',
   assert.equal(result.end, phone.touch)
   assert.ok(result.start < phone.touch)
   assert.ok(result.maxHeight > result.minHeight)
+})
+
+test('T3 composer expansion hysteresis prevents toolbar oscillation during mid-sentence edits and IME replacements', () => {
+  let state: ComposerExpansionState = { height: 22, expanded: false, inlineWidth: 0 }
+  const metrics = { lineHeight: 22, minMeasurableWidth: 48 }
+
+  // Short single-line text stays in the compact 1-row pill and records inline slot width
+  state = nextComposerExpansion(state, { height: 22, viewWidth: 196 }, '修复滚动体验', metrics)
+  assert.equal(state.expanded, false)
+  assert.equal(state.inlineWidth, 196)
+
+  // Wrapping past 1.48 lines expands smoothly to the 2-row toolbar
+  state = nextComposerExpansion(
+    state,
+    { height: 44, viewWidth: 196 },
+    '请参考 T3 Code 移动端重构输入框和消息排队体验',
+    metrics,
+  )
+  assert.equal(state.expanded, true)
+
+  // Even after widening to full-width 320pt row where height measures 1 line (22pt),
+  // a >10-char sentence stays stably expanded instead of bouncing back to 1-row mid-typing!
+  state = nextComposerExpansion(
+    state,
+    { height: 22, viewWidth: 320 },
+    '请参考 T3 Code 移动端重构输入框',
+    metrics,
+  )
+  assert.equal(state.expanded, true)
+
+  // Shortening below threshold or clearing after send collapses cleanly back to compact pill
+  state = nextComposerExpansion(state, { height: 22, viewWidth: 320 }, '好的', metrics)
+  assert.equal(state.expanded, false)
+
+  // Quoted passage / attachment strip forces expanded toolbar even before typing
+  state = nextComposerExpansion(state, { height: 22, viewWidth: 196 }, '', {
+    ...metrics,
+    forceExpanded: true,
+  })
+  assert.equal(state.expanded, true)
 })

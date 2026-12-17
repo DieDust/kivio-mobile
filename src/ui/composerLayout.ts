@@ -43,3 +43,41 @@ export function composerLayout({ text, wrapped, tools, touch, lineHeight, viewpo
     maxHeight: multiline ? Math.max(minHeight, Math.ceil(lines * lineHeight) + 2 * editorPadding) : minHeight,
   }
 }
+
+export type ComposerExpansionState = {
+  height: number
+  expanded: boolean
+  inlineWidth: number
+}
+
+// T3 Code mobile composerTextSize hysteresis: switches from compact single-line pill to
+// two-row card (full-width editor above toolbar) when text wraps or contains hard breaks,
+// and holds expanded state until the draft clearly fits back inside the inline slot so
+// mid-sentence edits and CJK IME candidate replacements never bounce the toolbar up and down.
+export function nextComposerExpansion(
+  prev: ComposerExpansionState,
+  measured: { height: number; viewWidth: number },
+  draft: string,
+  metrics: { lineHeight: number; minMeasurableWidth: number; forceExpanded?: boolean },
+): ComposerExpansionState {
+  const hardBreak = /[\r\n\u2028\u2029]/.test(draft)
+  if (!draft && !metrics.forceExpanded) {
+    if (!prev.expanded && prev.height === metrics.lineHeight) return prev
+    return { height: metrics.lineHeight, expanded: false, inlineWidth: prev.inlineWidth }
+  }
+  const measurable = measured.viewWidth >= metrics.minMeasurableWidth
+  const multiline =
+    Boolean(metrics.forceExpanded) ||
+    hardBreak ||
+    (measurable && measured.height > metrics.lineHeight * 1.48)
+  const height = measurable ? Math.max(metrics.lineHeight, Math.ceil(measured.height)) : prev.height
+  const expanded = prev.expanded
+    ? Boolean(metrics.forceExpanded) ||
+      (draft.length > 0 && (multiline || draft.length > 10))
+    : Boolean(metrics.forceExpanded) || (draft.length > 0 && multiline)
+  const inlineWidth = !prev.expanded && measurable ? measured.viewWidth : prev.inlineWidth
+  if (prev.height === height && prev.expanded === expanded && prev.inlineWidth === inlineWidth) {
+    return prev
+  }
+  return { height, expanded, inlineWidth }
+}

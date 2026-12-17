@@ -97,6 +97,9 @@ import { Usage } from './usage'
 import { Receipts } from './recovery'
 import { Team } from './collaboration'
 import { Conversation } from './conversation'
+import { pruneFollowUpScopes } from './followUpQueue'
+import { pruneLocalOutboxScopes } from './optimisticTimeline'
+import { pruneLocalStabilityCaches, usePrewarmAgentCatalogs } from './useLocalStability'
 import { LaunchSplash } from './chatLoading'
 import { purgeMediaCache } from './richMedia'
 
@@ -140,6 +143,7 @@ function Navigation({ target, launchReady }: Props) {
     directory = useDirectory(),
     { hosts, ready } = directory,
     routes = routesOf(directory)
+  usePrewarmAgentCatalogs(routes)
   const seenHostsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     const active = new Map(routes.map((r) => [r.key, r.status]))
@@ -155,6 +159,14 @@ function Navigation({ target, launchReady }: Props) {
         seenHostsRef.current.add(k)
       }
     }
+    const validHostPairs = new Set(
+      routes
+        .filter((r) => r.status !== 'revoked' && r.status !== 'login' && r.status !== 'mismatch')
+        .map((r) => `${r.key}\u0000${r.environmentId}`),
+    )
+    pruneFollowUpScopes(validHostPairs)
+    pruneLocalOutboxScopes(validHostPairs)
+    pruneLocalStabilityCaches(validHostPairs)
     if (!routes.length) purgeMediaCache()
   }, [routes])
   const device = useDeviceLayout()
@@ -411,6 +423,7 @@ const railOrder: readonly TabName[] = ['Home', 'Workspace', 'Bots', 'Tasks', 'Se
 function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: () => void }) {
   const openCommands = React.useContext(CommandContext)
   const { c, t, feedback, reduceMotion } = useKit()
+  const insets = useSafeAreaInsets()
   const { hosts } = useDirectory()
   const { height, width, fontScale } = useWindowDimensions()
   const { rail, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
@@ -650,7 +663,8 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   return rail ? (
     <View
       style={{
-        width: rail,
+        width: rail + insets.left,
+        paddingLeft: insets.left,
         borderRightWidth: StyleSheet.hairlineWidth,
         borderColor: c.border,
         backgroundColor: c.bg,
@@ -660,7 +674,8 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           flexGrow: 1,
-          paddingVertical: height < 440 ? 8 : 14,
+          paddingTop: Math.max(height < 440 ? 8 : 14, insets.top + 8),
+          paddingBottom: Math.max(height < 440 ? 8 : 14, insets.bottom + 8),
           paddingHorizontal: 8,
           gap: 6,
         }}
@@ -734,10 +749,11 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
         flexDirection: 'row',
         alignItems: 'center',
         gap: width < 340 ? 6 : 10,
-        paddingHorizontal: width < 340 ? 10 : 14,
+        paddingLeft: (width < 340 ? 10 : 14) + insets.left,
+        paddingRight: (width < 340 ? 10 : 14) + insets.right,
         paddingTop: 18,
-        paddingBottom: 8,
-        backgroundImage: easedBackdropGradient(c.bg, 80),
+        paddingBottom: Math.max(8, insets.bottom + 2),
+        backgroundImage: easedBackdropGradient(c.bg, 96),
         opacity: dockEnter,
         transform: [
           {
@@ -928,6 +944,7 @@ function Columns({
   const metrics = useLayoutMetrics()
   const { sidebar, sidebarCollapsed, toggleSidebar } = metrics
   const { c } = useKit()
+  const insets = useSafeAreaInsets()
   const master = useStackFlow(active, true)
   // Always keep the sidebar visible when no detail is open yet so the user is never stranded.
   const showSidebar = !sidebarCollapsed || index === 0
@@ -972,7 +989,7 @@ function Columns({
         </View>
       )}
       <LayoutMetricsContext.Provider value={detailMetrics}>
-        <View style={{ flex: 1 }}>{children}</View>
+        <View style={{ flex: 1, paddingRight: insets.right, backgroundColor: c.bg }}>{children}</View>
       </LayoutMetricsContext.Provider>
     </View>
   )
@@ -1005,9 +1022,10 @@ function ShortcutHint({ keys, label }: { keys: string; label: string }) {
 
 function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>) {
   const tab = React.useContext(TabRootContext)
-  const { canSplit } = useLayoutMetrics()
+  const { canSplit, rail } = useLayoutMetrics()
   const { hosts } = useDirectory()
   const { c, t } = useKit()
+  const insets = useSafeAreaInsets()
   const flow = useStackFlow(navigation, true)
   const focused = useIsFocused()
 
@@ -1065,7 +1083,18 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
                 }
 
     return (
-      <View style={[styles.page, styles.centered, { paddingHorizontal: 32 }]}>
+      <View
+        style={[
+          styles.page,
+          styles.centered,
+          {
+            backgroundColor: c.bg,
+            paddingHorizontal: 32,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <Empty icon={meta.icon} title={meta.title} body={meta.body}>
           {meta.canCompose && (
             <Button
@@ -1094,7 +1123,16 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
     <ListAtRoot.Provider value={focused}>
       <ListPaneWidth.Provider value={null}>
         <FlowContext.Provider value={flow}>
-          <View style={[styles.page, { backgroundColor: c.bg }]}>
+          <View
+            style={[
+              styles.page,
+              {
+                backgroundColor: c.bg,
+                paddingLeft: rail ? 0 : insets.left,
+                paddingRight: rail ? 0 : insets.right,
+              },
+            ]}
+          >
             <TabListContent tab={tab} />
           </View>
         </FlowContext.Provider>
@@ -1104,12 +1142,24 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
 }
 function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Detail'>) {
   const flow = useStackFlow(navigation)
-  const { canSplit } = useLayoutMetrics()
+  const { canSplit, rail } = useLayoutMetrics()
+  const { c, keyboardOpen } = useKit()
+  const insets = useSafeAreaInsets()
   const atDetailRoot = canSplit && navigation.getState().index === 1
   return (
     <DetailAtRoot.Provider value={atDetailRoot}>
       <FlowContext.Provider value={flow}>
-        <View style={styles.page}>
+        <View
+          style={[
+            styles.page,
+            {
+              backgroundColor: c.bg,
+              paddingLeft: rail ? 0 : insets.left,
+              paddingRight: rail ? 0 : insets.right,
+              paddingBottom: keyboardOpen ? 0 : insets.bottom,
+            },
+          ]}
+        >
           <Detail page={route.params} />
         </View>
       </FlowContext.Provider>

@@ -6,7 +6,9 @@ import {
   SHIMMER_CYCLE_MS,
   SHIMMER_SWEEP_MS,
   StreamPacer,
+  cleanToolArgumentsForDisplay,
   deriveTurnActivity,
+  extractConciseToolDetail,
   friendlyToolLabel,
   isToolActive,
   reasoningSummary,
@@ -99,7 +101,7 @@ test('isToolActive and friendlyToolLabel classify known and MCP tools cleanly', 
   assert.equal(friendlyToolLabel('read_file', zh).zhVerb, '正在读取文件')
   assert.equal(friendlyToolLabel('mcp__github__grep_search', en).enVerb, 'Searching code')
   assert.equal(friendlyToolLabel('mcp__upseller__get_manual_order_list', zh).known, false)
-  assert.equal(friendlyToolLabel('mcp__upseller__get_manual_order_list', zh).zhVerb, '正在运行 get manual order list')
+  assert.equal(friendlyToolLabel('mcp__upseller__get_manual_order_list', zh).zhVerb, '正在调用 get manual order list')
 })
 
 test('deriveTurnActivity resolves priority phases and needsHeaderIndicator accurately', () => {
@@ -684,4 +686,38 @@ test('readWindow parses real Host snake_case todo/plan/context/clear/attachment/
   assert.equal(win.chat.messages[0]?.artifacts?.[0]?.name, 'report.md')
   assert.equal(win.chat.messages[0]?.attachments?.[1]?.content, '长文本正文')
   assert.equal(win.chat.compactions?.some((c) => c.id === 'cb-2' && c.afterTokens === 42_000), true)
+})
+
+test('friendlyToolLabel and extractConciseToolDetail strip _meta envelopes and recognize CLI/OS paths', () => {
+  // Reproduces Screenshots 2 & 3 (`Execute command`, `mnt/c/...`, `{"_meta":{"x.ai/tool":{"inpu...`)
+  assert.equal(friendlyToolLabel('Execute command', zh).zhVerb, '正在执行命令')
+  assert.equal(friendlyToolLabel('Execute command', en).enVerb, 'Running command')
+  assert.equal(
+    friendlyToolLabel('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile', zh).zhVerb,
+    '正在执行命令',
+  )
+  assert.equal(friendlyToolLabel('mnt/c/Windows/System32/cmd.exe', zh).zhVerb, '正在执行命令')
+  assert.equal(friendlyToolLabel('cua-driver', zh).zhVerb, '正在操作桌面')
+
+  const grokWrapped = JSON.stringify({
+    _meta: {
+      'x.ai/tool': {
+        input: {
+          command: 'screencapture -x /tmp/desktop.png',
+        },
+      },
+    },
+  })
+  assert.equal(extractConciseToolDetail(grokWrapped, 'Execute command'), 'screencapture -x /tmp/desktop.png')
+  assert.equal(cleanToolArgumentsForDisplay(grokWrapped), 'screencapture -x /tmp/desktop.png')
+
+  // Partial streaming JSON before target field arrives must NEVER leak raw `{"_meta":...` onto the header
+  assert.equal(extractConciseToolDetail('{"_meta":{"x.ai/tool":{"inpu', 'Execute command'), undefined)
+  assert.equal(cleanToolArgumentsForDisplay('{"_meta":{"x.ai/tool":{"inpu'), undefined)
+
+  // Partial streaming JSON once `"command": "..."` starts streaming extracts the live command cleanly
+  assert.equal(
+    extractConciseToolDetail('{"_meta":{"x.ai/tool":{"input":{"command":"ls -la /Users', 'Execute command'),
+    'ls -la /Users',
+  )
 })

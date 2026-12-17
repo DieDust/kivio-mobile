@@ -92,7 +92,55 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
         Number.isFinite(r.updatedAt),
     )
     integer(r.revision)
-    shape(r, 'agent model runId cwd warning botId projectId setId providerId', '', 'archived')
+    shape(
+      r,
+      'agent agentId model reasoningEffort runId cwd warning botId projectId setId providerId',
+      '',
+      'archived runtimeLocked',
+    )
+    if (r.todos !== undefined) {
+      for (const td of rows(r.todos)) {
+        id(td.id)
+        check(typeof td.content === 'string')
+        check(['pending', 'in_progress', 'completed', 'cancelled'].includes(id(td.status)))
+        shape(td, 'description')
+      }
+    }
+    if (r.plan !== undefined) {
+      const pl = object(r.plan)
+      check(['act', 'plan'].includes(id(pl.mode)))
+      check(['empty', 'draft', 'approved'].includes(id(pl.status)))
+      check(Number.isFinite(pl.updatedAt))
+      shape(pl, 'plan title path')
+    }
+    if (r.goal !== undefined) {
+      const gl = object(r.goal)
+      id(gl.id)
+      check(typeof gl.objective === 'string' && typeof gl.status === 'string' && Number.isFinite(gl.updatedAt))
+      shape(gl, 'progressSummary statusReason')
+      for (const cr of rows(gl.criteria)) {
+        id(cr.id)
+        check(typeof cr.text === 'string' && typeof cr.verified === 'boolean')
+        shape(cr, 'evidence')
+      }
+    }
+    if (r.contextUsage !== undefined) {
+      const cu = object(r.contextUsage)
+      check(Number.isFinite(cu.usedTokens))
+      shape(cu, '', 'contextWindowTokens cacheReadTokens')
+    }
+    if (r.compactions !== undefined) {
+      for (const cm of rows(r.compactions)) {
+        id(cm.id)
+        check(
+          Number.isFinite(cm.beforeTokens) &&
+            Number.isFinite(cm.afterTokens) &&
+            Number.isFinite(cm.createdAt),
+        )
+        if (cm.kind !== undefined) check(cm.kind === 'compaction' || cm.kind === 'clear')
+        shape(cm, 'afterMessageId summary')
+      }
+    }
     for (const a of rows(r.subagents)) {
       id(a.id)
       id(a.name)
@@ -108,7 +156,10 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
         id(tool.name)
         id(tool.status)
       }
-      for (const f of rows(m.attachments ?? [])) id(f.name)
+      for (const f of rows(m.attachments ?? [])) {
+        id(f.name)
+        shape(f, 'mimeType')
+      }
     }
   }
 }

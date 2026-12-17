@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
@@ -20,13 +20,19 @@ import { IconButton, Txt, animateLayout, styles, useKit, usePress, useRotation }
 import { RunStatus, join, stamp } from './flow'
 import { useElapsed } from './motionClock'
 import { ShimmerLabel, ThinkingOrb } from './chatLoading'
-import { friendlyToolLabel, isToolActive, reasoningTail } from './streamMotion'
+import {
+  cleanToolArgumentsForDisplay,
+  extractConciseToolDetail,
+  friendlyToolLabel,
+  isToolActive,
+  reasoningTail,
+} from './streamMotion'
 
 type ToolItem = NonNullable<Message['tools']>[number]
 
 function toolGlyph(name: string): LucideIcon {
   const n = name.toLowerCase()
-  if (/(?:bash|shell|exec|terminal|command|run|powershell|pwsh|cmd)/.test(n)) return Terminal
+  if (/(?:bash|shell|exec|terminal|command|run|powershell|pwsh|cmd|\/mnt\/|\/bin\/|\/usr\/)/.test(n)) return Terminal
   if (/(?:edit|write|patch|replace|apply|save|create)/.test(n)) return FileCode
   if (/(?:read|view|open|cat|file|doc)/.test(n)) return FileText
   if (/(?:search|grep|glob|find|list|ls|lookup)/.test(n)) return Search
@@ -35,29 +41,7 @@ function toolGlyph(name: string): LucideIcon {
 }
 
 function conciseToolDetail(tool: ToolItem): string | undefined {
-  const raw = tool.arguments?.trim()
-  if (!raw) return undefined
-  // Extract a clean command / path / query snippet from JSON args if present.
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>
-      const pick =
-        parsed.command ??
-        parsed.cmd ??
-        parsed.path ??
-        parsed.file_path ??
-        parsed.filePath ??
-        parsed.query ??
-        parsed.pattern ??
-        parsed.url
-      if (typeof pick === 'string' && pick.trim()) {
-        return pick.trim().replace(/\s+/g, ' ').slice(0, 96)
-      }
-    } catch {
-      // Fall through to raw preview.
-    }
-  }
-  return raw.replace(/\s+/g, ' ').slice(0, 96)
+  return extractConciseToolDetail(tool.arguments, tool.name)
 }
 
 function isToolFailed(tool: ToolItem): boolean {
@@ -108,9 +92,15 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const active = isToolActive(tool)
   const info = friendlyToolLabel(tool.name, t)
   const Icon = toolGlyph(tool.name)
-  const verb = info.known ? t(info.zhVerb, info.enVerb) : tool.name
+  const verb = info.known ? t(info.zhVerb, info.enVerb) : info.noun
   const detail = conciseToolDetail(tool)
-  const hasPayload = Boolean(tool.arguments || tool.output || tool.error)
+  const hasRawArgs = Boolean(tool.arguments?.trim())
+  const hasPayload = Boolean(hasRawArgs || tool.output || tool.error)
+  // Lazily parse & format full arguments only when the user actually expands this tool row.
+  const cleanedArgs = useMemo(
+    () => (open && hasRawArgs ? cleanToolArgumentsForDisplay(tool.arguments) : undefined),
+    [open, hasRawArgs, tool.arguments],
+  )
 
   const toggle = () => {
     if (!hasPayload) return
@@ -205,9 +195,9 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
             </Txt>
             <RunStatus value={tool.status} />
           </View>
-          {!!tool.arguments && (
+          {!!cleanedArgs && (
             <Txt kind="mono" selectable style={{ fontSize: 12, lineHeight: 17.5, color: c.secondary }}>
-              {tool.arguments}
+              {cleanedArgs}
             </Txt>
           )}
           {!!tool.output && (

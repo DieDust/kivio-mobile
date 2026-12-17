@@ -2,6 +2,7 @@ import { routesOf, sameDevice } from '../core/devices'
 import { retryAfterSeconds } from '../core/decode'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Alert,
   Animated,
@@ -1177,6 +1178,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const { open, back, selection } = useFlow()
   const { t, c, settings, change, reduceMotion } = useKit()
   const { rail } = useLayoutMetrics()
+  const insets = useSafeAreaInsets()
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null)
   useTabReselect(asTab ? 'Settings' : '', () => {
     if (asTab) scroll.current?.scrollTo({ y: 0, animated: !reduceMotion })
@@ -1205,7 +1207,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
         ref={scroll}
         contentContainerStyle={[
           layout.settings,
-          { paddingBottom: !asTab ? 36 : rail ? 24 : 96 },
+          { paddingBottom: !asTab ? 36 : (rail ? 24 : 96) + insets.bottom },
         ]}
       >
         <Section title={t('账号', 'Account')} />

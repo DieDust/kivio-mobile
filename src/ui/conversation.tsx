@@ -1,5 +1,17 @@
 import { routesOf } from '../core/devices'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { errorCode } from '../core/decode'
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   AccessibilityInfo,
   Alert,
@@ -7,6 +19,7 @@ import {
   FlatList,
   Keyboard,
   Platform,
+  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -17,8 +30,11 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
 import {
   ArrowDown,
+  ArrowUp,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Cpu,
   Ellipsis,
@@ -29,11 +45,17 @@ import {
   FolderGit2,
   Globe,
   Info,
+  ListPlus,
   MessageCircle,
   MessageSquareQuote,
+  Pencil,
   RefreshCw,
+  RotateCcw,
+  ScanText,
   Square,
   Terminal,
+  X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react-native'
 import { BotGlyph as BotIcon } from './glyphs'
@@ -42,7 +64,6 @@ import {
   type Artifact,
   type Bot,
   type CompactionMarker,
-  type Delivery,
   type Host,
   type HtmlRenderRef,
   type Message,
@@ -93,7 +114,6 @@ import {
   type Page,
 } from './flow'
 import { relevantQuestions } from './routes'
-import { followThreshold } from './timeline'
 import { useTimeline } from './timelineView'
 import { botTurn } from './botTurn'
 import { Reply, ReplyFileHandlerContext, ReplyImageContext } from './reply'
@@ -103,11 +123,34 @@ import { CompactionDivider, ContextUsageCard, RuntimePickerSheet, WorkProgressSt
 import type { FileLink } from './markdown'
 import { Question } from './interaction'
 import { formKey, messageGap, requestKey, requestSelection } from './conversationLayout'
-import { Receipt, ReceiptActions } from './recovery'
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
-import { draftText } from './draft'
-import { conversationTickets } from './composition'
+import { draftText, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
+import { composeState } from './composition'
+import {
+  beginLocalSend,
+  createClientMessageId,
+  endLocalSend,
+  extractDeliveryIssues,
+  getLocalOutbox,
+  localOutboxScope,
+  projectOptimisticTimeline,
+  settleLocalSend,
+  subscribeLocalOutbox,
+  type MessageDeliveryIssue,
+} from './optimisticTimeline'
+import {
+  enqueueFollowUp,
+  extractQuotablePassages,
+  followUpScope,
+  getQueuedFollowUps,
+  moveQueuedFollowUp,
+  removeQueuedFollowUp,
+  requeueFrontFollowUp,
+  subscribeFollowUpQueue,
+  type ActiveTurnSendMode,
+  type QueuedFollowUp,
+} from './followUpQueue'
 import { BotFace, resolveBotColor } from './home'
 import {
   StreamPacer,
@@ -128,8 +171,109 @@ import {
   useMotionActive,
 } from './chatLoading'
 import { TurnWorkLog } from './turnWorkLog'
+import { isTransientSyncError } from './localStability'
+import { useOptimisticChatRuntime } from './useLocalStability'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
+
+function useDelayedFlag(active: boolean, delayMs: number): boolean {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (!active) {
+      setShown(false)
+      return
+    }
+    const timer = setTimeout(() => setShown(true), delayMs)
+    return () => clearTimeout(timer)
+  }, [active, delayMs])
+  return active && shown
+}
+
+function InlineDeliveryIssue({
+  hostKey,
+  writable,
+  issue,
+}: {
+  hostKey: string
+  writable: boolean
+  issue: MessageDeliveryIssue
+}) {
+  const { c, t, feedback } = useKit()
+  const { busy, run } = useAction()
+  const restoreToComposer = () =>
+    run(async () => {
+      await mobile.cancel(hostKey, issue.delivery.id, true)
+      const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === hostKey)
+      if (latestHost) {
+        const cid = issue.delivery.conversationId
+        replaceLiveDraft(latestHost, cid, latestHost.drafts[cid] || '', true)
+      }
+    })
+  if (issue.kind === 'queued') {
+    return (
+      <View style={[styles.row, { alignSelf: 'flex-end', gap: 8, paddingTop: 4, minHeight: 24 }]}>
+        <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted }}>
+          {t('等待连接后自动发送', 'Will send when connected')}
+        </Txt>
+        {writable && (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPress={() => {
+              feedback('select')
+              restoreToComposer()
+            }}
+            style={({ pressed }) => ({ opacity: busy ? 0.45 : pressed ? 0.65 : 1 })}
+          >
+            <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.accent }}>
+              {t('撤回', 'Undo')}
+            </Txt>
+          </Pressable>
+        )}
+      </View>
+    )
+  }
+  return (
+    <View style={[styles.row, { alignSelf: 'flex-end', flexWrap: 'wrap', gap: 10, paddingTop: 4, minHeight: 24 }]}>
+      <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '500', color: c.danger }}>
+        {t('未送达', 'Not delivered')}
+      </Txt>
+      {writable && (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPress={() => {
+              feedback('select')
+              restoreToComposer()
+            }}
+            style={({ pressed }) => ({ opacity: busy ? 0.45 : pressed ? 0.65 : 1 })}
+          >
+            <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.accent }}>
+              {t('移回输入框', 'Edit in input')}
+            </Txt>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPress={() => {
+              feedback('select')
+              run(() => mobile.cancel(hostKey, issue.delivery.id, false))
+            }}
+            style={({ pressed }) => ({ opacity: busy ? 0.45 : pressed ? 0.65 : 1 })}
+          >
+            <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted }}>
+              {t('移除', 'Dismiss')}
+            </Txt>
+          </Pressable>
+        </>
+      )}
+    </View>
+  )
+}
 
 // T3 Turn-Fold style compact expandable pill row with elastic press & smooth chevron rotation.
 function TurnFold({
@@ -290,13 +434,65 @@ function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
 
 const bubble = {
   alignSelf: 'flex-end',
-  maxWidth: '86%',
-  borderRadius: 18,
-  borderBottomEndRadius: 6,
+  maxWidth: '85%',
+  borderRadius: 20,
   borderCurve: 'continuous',
-  paddingHorizontal: 15,
+  paddingHorizontal: 14,
   paddingVertical: 10,
 } as const
+
+const LiveTurnActivityContext = createContext<TurnActivity | undefined>(undefined)
+
+function StreamingTurnIndicators({
+  since,
+  botInk,
+  waitingForFirstToken,
+  waitingAfterTools,
+  hasReasoning,
+}: {
+  since: number
+  botInk?: string
+  waitingForFirstToken: boolean
+  waitingAfterTools: boolean
+  hasReasoning: boolean
+}) {
+  const { c, t } = useKit()
+  const liveActivity = useContext(LiveTurnActivityContext)
+  const specialPhase =
+    liveActivity &&
+    (liveActivity.phase === 'retry' ||
+      liveActivity.phase === 'compacting' ||
+      liveActivity.phase === 'connecting')
+  const showFirstTokenWait = waitingForFirstToken && (!hasReasoning || !!specialPhase)
+  if (!showFirstTokenWait && !waitingAfterTools) return null
+  const waitColor =
+    liveActivity?.phase === 'retry'
+      ? c.warning
+      : liveActivity?.phase === 'compacting' || liveActivity?.phase === 'connecting'
+        ? c.indigo
+        : (botInk ?? c.accent)
+  if (showFirstTokenWait) {
+    return (
+      <LiveTurnIndicator
+        label={specialPhase ? liveActivity!.label : t('正在思考', 'Thinking')}
+        detail={specialPhase ? liveActivity?.detail : undefined}
+        since={since}
+        retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
+        color={waitColor}
+      />
+    )
+  }
+  return (
+    <LiveTurnIndicator
+      label={specialPhase ? liveActivity!.label : t('正在整理回复', 'Composing reply')}
+      detail={specialPhase ? liveActivity?.detail : undefined}
+      since={since}
+      retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
+      color={waitColor}
+      compact
+    />
+  )
+}
 
 /**
  * Smoothly paces live streaming assistant deltas using StreamPacer while
@@ -398,38 +594,42 @@ const MessageRow = memo(function MessageRow({
   hostId,
   id,
   online,
+  writable,
   bot,
   botInk,
   isBot,
-  receipt,
+  deliveryIssue,
   compaction,
   showProgress,
-  liveActivity,
   gap,
   animateEntry,
   onOpenFile,
   onOpenMemoryAttachment,
   onSendPrompt,
   onQuote,
+  onSelectText,
+  onOpenActions,
 }: {
   m: Message
   highlight: boolean
   hostId: string
   id: string
   online: boolean
+  writable: boolean
   bot?: Bot
   botInk?: string
   isBot: boolean
-  receipt?: Delivery
+  deliveryIssue?: MessageDeliveryIssue
   compaction?: CompactionMarker
   showProgress: boolean
-  liveActivity?: TurnActivity
   gap: number
   animateEntry: boolean
   onOpenFile: (link: FileLink) => void
   onOpenMemoryAttachment?: (att: { name: string; content: string }) => void
   onSendPrompt?: (prompt: string) => void
   onQuote?: (content: string) => void
+  onSelectText?: (message: Message) => void
+  onOpenActions?: (message: Message) => void
 }) {
   const { c, t, feedback } = useKit()
   const { detailWidth } = useLayoutMetrics()
@@ -512,104 +712,67 @@ const MessageRow = memo(function MessageRow({
               {m.content}
             </Txt>
           )}
-          {receipt && <Receipt d={receipt} />}
+          {deliveryIssue && (
+            <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+          )}
         </View>
       </StreamEntryMotion>
     )
 
   const totalTools = m.tools?.length ?? 0
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
-  const specialPhase =
-    liveActivity &&
-    (liveActivity.phase === 'retry' ||
-      liveActivity.phase === 'compacting' ||
-      liveActivity.phase === 'connecting')
-  const waitingForFirstToken =
-    !user && !!m.streaming && !pacedContent && totalTools === 0 && (!hasReasoning || !!specialPhase)
+  const waitingForFirstToken = !user && !!m.streaming && !pacedContent && totalTools === 0
   const waitingAfterTools =
     !user && !!m.streaming && !pacedContent && totalTools > 0 && activeTools.length === 0
-  const waitColor =
-    liveActivity?.phase === 'retry'
-      ? c.warning
-      : liveActivity?.phase === 'compacting' || liveActivity?.phase === 'connecting'
-        ? c.indigo
-        : (botInk ?? c.accent)
-  const waitLabel = specialPhase ? liveActivity!.label : t('正在思考', 'Thinking')
 
-  return (
-    <StreamEntryMotion animate={animateEntry} fromUser={user}>
-      <View
-        style={{
-          paddingHorizontal: 20,
-          paddingTop: gap,
-          backgroundColor: highlight ? c.soft : undefined,
-        }}
-      >
-        {/* Naked Momo colleague marker on Bot assistant replies */}
-        {!user && bot && gap >= 16 && (
-          <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
-            <BotFace bot={bot} size={22} />
-            <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
-              {bot.name}
-            </Txt>
-          </View>
-        )}
-        <View
-          style={[
-            { gap: 8 },
-            user && bubble,
-            user && detailWidth > 620 && { maxWidth: 540 },
-            user && {
-              backgroundColor: highlight ? c.bg : c.bubble,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-            },
-          ]}
-        >
-          {(hasReasoning || totalTools > 0) && (
-            <TurnWorkLog
-              reasoning={user ? undefined : m.reasoning}
-              tools={m.tools}
-              streaming={!!m.streaming}
-              hasReplyBody={Boolean(pacedContent)}
-              createdAt={m.createdAt}
-              color={botInk ?? c.accent}
-              expanded={expanded}
-              onToggle={toggleTools}
-            />
-          )}
-          {waitingForFirstToken && (
-            <LiveTurnIndicator
-              label={waitLabel}
-              detail={specialPhase ? liveActivity?.detail : undefined}
-              since={m.createdAt}
-              retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
-              color={waitColor}
-            />
-          )}
-          {waitingAfterTools && (
-            <LiveTurnIndicator
-              label={specialPhase ? liveActivity!.label : t('正在整理回复', 'Composing reply')}
-              detail={specialPhase ? liveActivity?.detail : undefined}
-              since={m.createdAt}
-              retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
-              color={waitColor}
-              compact
-            />
-          )}
-          {!!pacedContent &&
-            (user ? (
-              <UserMessageBody
-                content={m.content}
-                onOpenFiles={
-                  stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
-                }
-              />
-            ) : (
-              <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
-                <Reply body={pacedContent} streaming={!!m.streaming} />
-              </FirstTokenHandoff>
-            ))}
+  const bubbleBody = (
+    <View
+      style={[
+        { gap: 8 },
+        user && bubble,
+        user && detailWidth > 620 && { maxWidth: 540 },
+        user && {
+          backgroundColor: highlight ? c.softDeep : c.bubble,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.softLine,
+        },
+      ]}
+    >
+      {(hasReasoning || totalTools > 0) && (
+        <TurnWorkLog
+          reasoning={user ? undefined : m.reasoning}
+          tools={m.tools}
+          streaming={!!m.streaming}
+          hasReplyBody={Boolean(pacedContent)}
+          createdAt={m.createdAt}
+          color={botInk ?? c.accent}
+          expanded={expanded}
+          onToggle={toggleTools}
+        />
+      )}
+      {!user && !!m.streaming && (
+        <StreamingTurnIndicators
+          since={m.createdAt}
+          botInk={botInk}
+          waitingForFirstToken={waitingForFirstToken}
+          waitingAfterTools={waitingAfterTools}
+          hasReasoning={hasReasoning}
+        />
+      )}
+      {!!pacedContent &&
+        (user ? (
+          <UserMessageBody
+            content={m.content}
+            selectable={!onOpenActions}
+            onOpenFiles={
+              stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
+            }
+          />
+        ) : (
+          <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
+            <Reply body={pacedContent} streaming={!!m.streaming} />
+          </FirstTokenHandoff>
+        ))}
           {!user &&
             htmlRenders.map((hr) => (
               <InlineHtmlRenderCard
@@ -724,32 +887,105 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </View>
-        {receipt && (
-          <View style={{ paddingTop: 4 }}>
-            <Receipt d={receipt} />
+  )
+
+  return (
+    <StreamEntryMotion animate={animateEntry} fromUser={user}>
+      <View
+        style={{
+          paddingHorizontal: 16,
+          paddingLeft: user ? 52 : 16,
+          paddingTop: gap,
+          backgroundColor: highlight ? c.soft : undefined,
+        }}
+      >
+        {/* Naked Momo colleague marker on Bot assistant replies */}
+        {!user && bot && gap >= 16 && (
+          <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
+            <BotFace bot={bot} size={22} />
+            <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+              {bot.name}
+            </Txt>
+          </View>
+        )}
+        {user && onOpenActions ? (
+          <Pressable
+            delayLongPress={340}
+            onLongPress={() => {
+              feedback('confirm')
+              onOpenActions(m)
+            }}
+            style={({ pressed }) => ({
+              alignSelf: 'flex-end',
+              maxWidth: '100%',
+              opacity: pressed ? 0.9 : 1,
+            })}
+          >
+            {bubbleBody}
+          </Pressable>
+        ) : (
+          bubbleBody
+        )}
+        {user && deliveryIssue && (
+          <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+        )}
+        {user && !deliveryIssue && !!m.content && (
+          <View style={[styles.row, { alignSelf: 'flex-end', gap: 2, paddingTop: 2, minHeight: 24 }]}>
+            <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, marginRight: 2 }}>
+              {stamp(m.createdAt)}
+            </Txt>
+            <CopyFeedbackButton text={m.content} label={t('复制消息', 'Copy message')} />
           </View>
         )}
         {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
-          <View style={[styles.row, { gap: 4, paddingTop: 4, minHeight: 28 }]}>
+          <View style={[styles.row, { gap: 2, paddingTop: 4, minHeight: 28 }]}>
             {m.streaming ? (
               <RunStatus value="Working" since={m.createdAt} />
             ) : (
-              <Txt kind="meta" style={{ fontSize: 12, marginRight: 2 }}>
-                {stamp(m.createdAt)}
-              </Txt>
-            )}
-            {!m.streaming && !!m.content && (
-              <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
-            )}
-            {!m.streaming && !!m.content && !!onQuote && (
-              <IconButton
-                icon={MessageSquareQuote}
-                size={14}
-                compact
-                color={c.muted}
-                label={t('引用到输入框', 'Quote to input')}
-                onPress={() => onQuote(m.content)}
-              />
+              <>
+                {!!m.content && (
+                  <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
+                )}
+                {!!m.content && !!onQuote && (
+                  <IconButton
+                    icon={MessageSquareQuote}
+                    size={14}
+                    compact
+                    color={c.muted}
+                    label={t('引用追问', 'Quote to input')}
+                    onPress={() => onQuote(m.content)}
+                  />
+                )}
+                {!!m.content && !!onSelectText && (
+                  <IconButton
+                    icon={ScanText}
+                    size={14}
+                    compact
+                    color={c.muted}
+                    label={t('自由选词与分段引用', 'Select text or quote passage')}
+                    onPress={() => {
+                      feedback('select')
+                      onSelectText(m)
+                    }}
+                  />
+                )}
+                {!!m.content && !!onOpenActions && (
+                  <IconButton
+                    icon={Ellipsis}
+                    size={14}
+                    compact
+                    color={c.muted}
+                    label={t('更多消息操作', 'More message actions')}
+                    onPress={() => {
+                      feedback('select')
+                      onOpenActions(m)
+                    }}
+                  />
+                )}
+                <Txt kind="meta" style={{ fontSize: 12, color: c.muted, marginLeft: 4 }}>
+                  {stamp(m.createdAt)}
+                </Txt>
+              </>
             )}
           </View>
         )}
@@ -761,18 +997,20 @@ const MessageRow = memo(function MessageRow({
 
 function UserMessageBody({
   content,
+  selectable = true,
   onOpenFiles,
 }: {
   content: string
+  selectable?: boolean
   onOpenFiles?: () => void
 }) {
   const { c, feedback } = useKit()
   const segments = useMemo(() => segmentUserMessageTokens(content), [content])
   if (segments.length === 1 && segments[0]?.kind === 'text') {
-    return <Txt selectable>{content}</Txt>
+    return <Txt selectable={selectable}>{content}</Txt>
   }
   return (
-    <Txt selectable>
+    <Txt selectable={selectable}>
       {segments.map((seg, idx) => {
         if (seg.kind === 'text') return seg.text
         if (seg.kind === 'mention') {
@@ -819,36 +1057,6 @@ function UserMessageBody({
   )
 }
 
-const Ticket = memo(function Ticket({
-  hostKey,
-  writable,
-  d,
-  mirrored,
-}: {
-  hostKey: string
-  writable: boolean
-  d: Delivery
-  mirrored: boolean
-}) {
-  const { c } = useKit()
-  const { detailWidth } = useLayoutMetrics()
-  return (
-    <StreamEntryMotion animate={!mirrored} fromUser>
-      <View style={{ marginHorizontal: 20, paddingTop: 18, gap: 4 }}>
-        {!mirrored && !!d.text && (
-          <View style={[bubble, detailWidth > 620 && { maxWidth: 540 }, { backgroundColor: c.bubble }]}>
-            <Txt selectable>{d.text}</Txt>
-          </View>
-        )}
-        <Receipt d={d} />
-        <View style={[styles.wrap, { justifyContent: 'flex-end' }]}>
-          <ReceiptActions hostKey={hostKey} writable={writable} d={d} />
-        </View>
-      </View>
-    </StreamEntryMotion>
-  )
-})
-
 function useTurnControls(
   h: Host,
   id: string,
@@ -865,7 +1073,7 @@ function useTurnControls(
   },
   details: () => void,
 ) {
-  const { t, c, notice, reduceMotion } = useKit()
+  const { t, c, notice, feedback, reduceMotion } = useKit()
   const { busy, run } = useAction()
   const [stopped, mark] = useState<string>()
   const stopping = busy || stopped === runId
@@ -875,18 +1083,28 @@ function useTurnControls(
   const canStop = Boolean(runId && h.canStop && h.writable && h.status === 'online' && !stopping)
   const triggerStop = useCallback(() => {
     if (!runId || !canStop) return
-    run(async () => {
-      const warning = await mobile.stopRun(h.key, id, runId)
-      mark(runId)
-      if (warning)
-        notice(
-          t(
-            '已停止，请在电脑上核对停止标记和目标状态。',
-            'Stopped. Check the stop marker and goal on your computer.',
-          ),
-        )
-    })
-  }, [runId, canStop, run, h.key, id, notice, t])
+    feedback('select')
+    mark(runId)
+    void run(
+      async () => {
+        const warning = await mobile.stopRun(h.key, id, runId)
+        if (warning)
+          notice(
+            t(
+              '已停止，请在电脑上核对停止标记和目标状态。',
+              'Stopped. Check the stop marker and goal on your computer.',
+            ),
+          )
+      },
+      (msg) => {
+        const latestChat = routesOf(mobile.snapshot()).find((x) => x.key === h.key)?.chats[id]
+        // If the turn finished naturally while stop was in flight, stay silent instead of erroring.
+        if (!latestChat?.runId || latestChat.runId !== runId) return
+        mark(undefined)
+        notice(msg)
+      },
+    )
+  }, [runId, canStop, feedback, run, h.key, id, notice, t])
   const stopPress = usePress(triggerStop)
   const activity = useMemo(
     () =>
@@ -1148,6 +1366,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [previewFile, setPreviewFile] = useState<FileLink | null>(null)
   const [memoryAttachment, setMemoryAttachment] = useState<{ name: string; content: string } | null>(null)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const [queueSheetOpen, setQueueSheetOpen] = useState(false)
+  const [actionMessage, setActionMessage] = useState<Message | null>(null)
+  const [selectMessage, setSelectMessage] = useState<Message | null>(null)
+  const [interruptingQueue, setInterruptingQueue] = useState(false)
   const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
   useFocusEffect(
     useCallback(() => {
@@ -1163,7 +1385,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     }, []),
   )
   const id = page.conversationId
-  const chat = h.chats[id]
+  const rawChat = h.chats[id]
+  const chat = useOptimisticChatRuntime(h, id, rawChat)
+  const composerHost = useMemo(
+    () => (chat && chat !== rawChat ? { ...h, chats: { ...h.chats, [id]: chat } } : h),
+    [h, id, chat, rawChat],
+  )
   const thread = useMemo(() => h.threads.find((x) => x.id === id), [h.threads, id])
   const botId = chat?.botId || thread?.botId
   const bot = useMemo(() => (botId ? h.bots.find((b) => b.id === botId) : undefined), [h.bots, botId])
@@ -1178,10 +1405,34 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [menu, show] = useState(false)
   const readSeq = useRef(0)
   const contentHeightRef = useRef(0)
-  const ticketedIdsRef = useRef(new Set<string>())
   const older = useAction()
   const scope = useMemo(() => JSON.stringify([h.key, h.environmentId, id]), [h.key, h.environmentId, id])
-  const messages = useMemo(() => chat?.messages.slice().reverse() || [], [chat?.messages])
+  const outboxKey = useMemo(() => localOutboxScope(h.key, h.environmentId, id), [h.key, h.environmentId, id])
+  const localSends = useSyncExternalStore(
+    subscribeLocalOutbox,
+    useCallback(() => getLocalOutbox(outboxKey), [outboxKey]),
+  )
+  // Memoize delivery issues ONLY on `[h.deliveries, id]` so 30fps `chat?.messages` token deltas
+  // never recreate `renderItem` (`item`) or re-render settled `<MessageRow>` cells.
+  const deliveryIssuesByMessageId = useMemo(
+    () => extractDeliveryIssues(h.deliveries, id),
+    [h.deliveries, id],
+  )
+  const chatLoaded = Boolean(chat)
+  const hasMore = Boolean(chat?.hasMore)
+  const timelineProjection = useMemo(
+    () =>
+      projectOptimisticTimeline({
+        serverMessages: chat?.messages,
+        deliveries: h.deliveries,
+        localSends,
+        conversationId: id,
+        chatLoaded,
+        hasMore,
+      }),
+    [chat?.messages, h.deliveries, localSends, id, chatLoaded, hasMore],
+  )
+  const messages = timelineProjection.invertedMessages
   const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Map<string, number> }>({
     scope,
     seeded: false,
@@ -1194,7 +1445,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   useEffect(() => {
     setOlderError('')
     contentHeightRef.current = 0
-    ticketedIdsRef.current.clear()
+    setInterruptingQueue(false)
+    setQueueSheetOpen(false)
+    setActionMessage(null)
+    setSelectMessage(null)
   }, [scope])
   // Seed initial loaded or cached messages so cold-open never plays entry motion,
   // while newly sent user turns and newly arrived live replies animate once only
@@ -1329,19 +1583,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     },
     openMenu,
   )
-  const visible = useMemo(
-    () => conversationTickets(h, id),
-    [h.key, h.deliveries, id, chat?.id, chat?.messages],
-  )
-  const accepted = useMemo(() => {
-    const d = visible.find(({ delivery }) => delivery.state === 'accepted' && !delivery.error)?.delivery
-    return d?.messageId && messages.find((m) => m.role === 'user')?.id === d.messageId ? d : undefined
-  }, [visible, messages])
-  // Track optimistic Ticket messageIds so when a Ticket transitions into a
-  // committed MessageRow it doesn't replay a second entrance pop.
-  for (const { delivery: d, mirrored } of visible) {
-    if (d.messageId && !mirrored) ticketedIdsRef.current.add(d.messageId)
-  }
   const read = useCallback(async () => {
     const seq = ++readSeq.current
     fail('')
@@ -1362,7 +1603,15 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )
       if (n && !n.read && current?.writable) void mobile.markRead(h.key, n.id).catch(() => {})
     } catch (e) {
-      if (seq === readSeq.current) fail(problem(e, t))
+      if (seq !== readSeq.current) return
+      const hasCachedChat = Boolean(
+        routesOf(mobile.snapshot()).find((x) => x.key === h.key)?.chats[id],
+      )
+      // When local chat history is already rendered, do not push a jarring retry bar onto the
+      // top of the screen for transient reconnect/handoff blips (`Session` auto-resumes focus).
+      if (!hasCachedChat || !isTransientSyncError(e)) {
+        fail(problem(e, t))
+      }
     } finally {
       if (seq === readSeq.current) load(false)
     }
@@ -1382,11 +1631,19 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const title = bot?.name || chat?.title || thread?.title || t('对话', 'Conversation')
   const owner = bot ? chat?.title : thread && source(h, thread)
   const agent = chat?.agent || thread?.agent
-  const stale = freshness(h, t)
+  const showSyncBar = useDelayedFlag(loading && !!chat, 900)
+  const showOfflineMeta = useDelayedFlag(h.status === 'offline' || h.status === 'connecting', 2000)
+  const needsHostAction =
+    h.status === 'login' || h.status === 'approval' || h.status === 'mismatch' || h.status === 'upgrade'
+  const stale =
+    h.status === 'online'
+      ? undefined
+      : needsHostAction || showOfflineMeta
+        ? freshness(h, t)
+        : undefined
   const narrowHeading = width < 360 || fontScale > 1.25
-  const sub = narrowHeading
-    ? join(h.label, stale)
-    : join(owner !== title && owner, h.label, stale || (agent !== 'Kivio Agent' && agent))
+  const workspaceLabel = owner && owner !== title ? owner : h.label
+  const sub = join(workspaceLabel, stale)
   const tools = (initial: 'files' | 'diff' | 'terminal' | 'output' | 'preview') => {
     show(false)
     flow.open({ name: 'tools', hostId: h.key, id, initial })
@@ -1419,74 +1676,243 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const runIdRef = useRef(chat?.runId)
   runIdRef.current = chat?.runId
 
+  // Active-turn follow-up queue (T3 Code Mobile pattern): messages sent while a turn runs
+  // wait in an ordered per-thread queue and dispatch automatically once the turn settles.
+  const queueKey = useMemo(() => followUpScope(h.key, h.environmentId, id), [h.key, h.environmentId, id])
+  const queuedItems = useSyncExternalStore(
+    subscribeFollowUpQueue,
+    useCallback(() => getQueuedFollowUps(queueKey), [queueKey]),
+  )
+  const drainingQueueRef = useRef(false)
+
   const handleSendPrompt = useCallback(
     (prompt: string) => {
       const clean = prompt.trim()
       if (!clean) return
       const currentHost = hostRef.current
-      if (currentHost.status === 'online' && currentHost.writable && !archivedRef.current && !runIdRef.current) {
+      if (currentHost.status === 'online' && currentHost.writable && !archivedRef.current) {
+        const hasInFlight = currentHost.deliveries.some(
+          (d) =>
+            d.conversationId === id &&
+            d.command === 'chat_send_message' &&
+            (d.state === 'sending' || d.state === 'unknown'),
+        )
+        if (runIdRef.current || hasInFlight) {
+          feedback('confirm')
+          enqueueFollowUp(queueKey, { text: clean, uploads: [] })
+          return
+        }
+        const msgId = createClientMessageId()
+        const targetOutbox = localOutboxScope(currentHost.key, currentHost.environmentId, id)
+        const afterMessageId = currentHost.chats[id]?.messages.at(-1)?.id
+        beginLocalSend(targetOutbox, {
+          messageId: msgId,
+          text: clean,
+          uploads: [],
+          createdAt: Date.now(),
+          afterMessageId,
+        })
         feedback('confirm')
         timelineRef.current.jumpLatest(!reduceMotion)
-        void mobile.send(currentHost.key, id, clean).catch((e) => notice(problem(e, t)))
+        let discardImmediate = false
+        void mobile
+          .send(currentHost.key, id, clean, [], undefined, undefined, msgId)
+          .catch((err) => {
+            const code = errorCode(err) || (err instanceof Error ? err.message : '')
+            if (code === 'UNKNOWN') return
+            const snap = routesOf(mobile.snapshot()).find((x) => x.key === currentHost.key)
+            const recorded =
+              snap?.deliveries.some((d) => d.messageId === msgId) ||
+              snap?.chats[id]?.messages.some((m) => m.id === msgId)
+            if (!recorded) discardImmediate = true
+            notice(problem(err, t))
+          })
+          .finally(() => {
+            if (discardImmediate) endLocalSend(targetOutbox, msgId)
+            else settleLocalSend(targetOutbox, msgId)
+          })
         return
       }
       feedback('select')
       const current = draftText(currentHost, id)
       const next = current.trim() ? `${current.trimEnd()}\n\n${clean}` : clean
-      void mobile.draft(currentHost.key, id, next).catch(() => {})
+      replaceLiveDraft(currentHost, id, next, true)
       notice(t('已填入输入框', 'Added to input'))
     },
-    [h.key, id, feedback, reduceMotion, notice, t],
+    [id, queueKey, feedback, reduceMotion, notice, t],
   )
+
   const handleQuote = useCallback(
     (content: string) => {
       const cleaned = content.replace(/\r\n?/g, '\n').trim()
       if (!cleaned) return
       const rawLines = cleaned.split('\n')
-      let excerpt = rawLines.slice(0, 5).join('\n')
-      if (excerpt.length > 260) excerpt = excerpt.slice(0, 257).trimEnd() + '…'
-      else if (rawLines.length > 5) excerpt += '\n…'
-      const quoted = excerpt
-        .split('\n')
-        .map((line) => `> ${line}`)
-        .join('\n')
-      const currentHost = hostRef.current
-      const current = draftText(currentHost, id)
-      const next = current.trim() ? `${current.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`
+      let excerpt = rawLines.slice(0, 6).join('\n')
+      if (excerpt.length > 320) excerpt = excerpt.slice(0, 317).trimEnd() + '…'
+      else if (rawLines.length > 6) excerpt += '\n…'
       feedback('select')
-      void mobile.draft(currentHost.key, id, next).catch(() => {})
-      notice(t('已引用到输入框', 'Quoted to input'))
+      quoteIntoLiveDraft(hostRef.current, id, excerpt)
     },
-    [h.key, id, feedback, notice, t],
+    [id, feedback],
   )
 
+  useEffect(() => {
+    if (!chat?.runId && interruptingQueue) setInterruptingQueue(false)
+  }, [chat?.runId, interruptingQueue])
+
+  useEffect(() => {
+    if (!queuedItems.length && queueSheetOpen) setQueueSheetOpen(false)
+  }, [queuedItems.length, queueSheetOpen])
+
+  const interruptForQueue = useCallback(() => {
+    if (!chat?.runId || !turn.canStop || turn.stopping) return
+    feedback('confirm')
+    setInterruptingQueue(true)
+    turn.triggerStop?.()
+  }, [chat?.runId, turn, feedback])
+
+  const handleQueueFollowUp = useCallback(
+    (
+      queued: { text: string; uploads: Host['uploads'][string]; skillId?: string; skillName?: string },
+      mode: ActiveTurnSendMode,
+    ) => {
+      enqueueFollowUp(queueKey, queued)
+      if (mode === 'interrupt' && runIdRef.current && turn.canStop && !turn.stopping) {
+        setInterruptingQueue(true)
+        turn.triggerStop?.()
+      }
+    },
+    [queueKey, turn],
+  )
+
+  const editQueuedItem = useCallback(
+    (itemId: string) => {
+      const removed = removeQueuedFollowUp(queueKey, itemId)
+      if (!removed) return
+      feedback('select')
+      const currentHost = hostRef.current
+      const existingText = draftText(currentHost, id)
+      const restored = existingText.trim()
+        ? `${removed.text.trimEnd()}\n\n${existingText.trimStart()}`
+        : removed.text
+      replaceLiveDraft(currentHost, id, restored, true)
+      if (removed.uploads.length && !(currentHost.uploads[id]?.length)) {
+        void mobile.draftUploads(currentHost.key, id, removed.uploads, currentHost.uploads[id] ?? null).catch(() => {})
+      }
+      setQueueSheetOpen(false)
+    },
+    [queueKey, id, feedback],
+  )
+
+  useEffect(() => {
+    const head = queuedItems[0]
+    if (!head || drainingQueueRef.current) return
+    if (chat?.runId || chat?.archived || pending.length > 0) return
+    if (h.status !== 'online' || !h.writable) return
+    const unsettled = h.deliveries.find(
+      (d) => d.conversationId === id && d.command === 'chat_send_message' && d.state === 'unknown',
+    )
+    if (unsettled) {
+      void mobile.reconcile(h.key, unsettled.id).catch(() => {})
+      return
+    }
+    if (!composeState(h, id, stage, head.skillId, head.text).eligible) return
+
+    const popped = removeQueuedFollowUp(queueKey, head.id)
+    if (!popped) return
+    drainingQueueRef.current = true
+    const msgId = createClientMessageId()
+    const afterMessageId = chat?.messages.at(-1)?.id
+    beginLocalSend(outboxKey, {
+      messageId: msgId,
+      text: popped.text,
+      uploads: popped.uploads,
+      createdAt: Date.now(),
+      afterMessageId,
+    })
+    timelineRef.current.jumpLatest(!reduceMotion)
+    let discardImmediate = false
+    void mobile
+      .send(h.key, id, popped.text, popped.uploads, popped.skillId, undefined, msgId)
+      .then(() => {
+        feedback('confirm')
+      })
+      .catch((err) => {
+        const code = errorCode(err) || (err instanceof Error ? err.message : '')
+        if (code === 'UNKNOWN') return
+        const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+        const recorded =
+          latestHost?.deliveries.some((d) => d.messageId === msgId) ||
+          latestHost?.chats[id]?.messages.some((m) => m.id === msgId)
+        if (!recorded) {
+          discardImmediate = true
+          requeueFrontFollowUp(queueKey, popped)
+          notice(problem(err, t))
+        }
+      })
+      .finally(() => {
+        if (discardImmediate) endLocalSend(outboxKey, msgId)
+        else settleLocalSend(outboxKey, msgId)
+        drainingQueueRef.current = false
+      })
+  }, [
+    queuedItems,
+    queueKey,
+    outboxKey,
+    chat?.runId,
+    chat?.archived,
+    pending.length,
+    h,
+    id,
+    reduceMotion,
+    feedback,
+    notice,
+    t,
+  ])
+
+  const gapByIdRef = useRef(new Map<string, number>())
+  useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < messages.length; i++) {
+      const cur = messages[i]!
+      map.set(cur.id, messageGap(cur.role, messages[i + 1]?.role))
+    }
+    gapByIdRef.current = map
+  }, [messages])
+
+  const canSwitchRuntime =
+    !botId && !chat?.archived && h.status === 'online' && h.writable && Boolean(mobile.setRuntime)
+  const openRuntimePicker = useCallback(() => {
+    Keyboard.dismiss()
+    setRuntimeOpen(true)
+  }, [])
+
   const item = useCallback(
-    ({ item: m, index }: { item: Message; index: number }) => {
+    ({ item: m }: { item: Message }) => {
       const enteredAt = knownIdsRef.current.live.get(m.id)
-      const animateEntry =
-        enteredAt != null &&
-        Date.now() - enteredAt < 1200 &&
-        !(m.role === 'user' && ticketedIdsRef.current.has(m.id))
+      const animateEntry = enteredAt != null && Date.now() - enteredAt < 1200
       return (
         <MessageRow
           m={m}
-          gap={messageGap(m.role, messages[index + 1]?.role)}
+          gap={gapByIdRef.current.get(m.id) ?? 12}
           id={id}
           online={h.status === 'online'}
+          writable={h.writable}
           bot={bot}
           botInk={tint?.ink}
           isBot={!!botId}
           hostId={h.key}
           highlight={highlight && anchor === m.id}
-          receipt={m.role === 'user' && m.id === accepted?.messageId ? accepted : undefined}
+          deliveryIssue={m.role === 'user' ? deliveryIssuesByMessageId.get(m.id) : undefined}
           compaction={compactionByMessageId.get(m.id)}
           showProgress={!!m.streaming && !chat?.runId}
-          liveActivity={m.streaming ? turn.activity : undefined}
           animateEntry={animateEntry}
           onOpenFile={setPreviewFile}
           onOpenMemoryAttachment={setMemoryAttachment}
           onSendPrompt={handleSendPrompt}
           onQuote={!chat?.archived ? handleQuote : undefined}
+          onSelectText={setSelectMessage}
+          onOpenActions={setActionMessage}
         />
       )
     },
@@ -1494,32 +1920,20 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       id,
       h.key,
       h.status,
+      h.writable,
       anchor,
       highlight,
       bot,
       tint?.ink,
       botId,
-      accepted,
+      deliveryIssuesByMessageId,
       compactionByMessageId,
       chat?.runId,
       chat?.archived,
-      turn.activity,
-      messages,
       handleSendPrompt,
       handleQuote,
     ],
   )
-  // Avoid stacking a duplicate floating status pill right below an already-visible
-  // in-stream Thinking / ActiveTool / Retry / Compacting indicator at the bottom.
-  const inlineIndicatorVisible =
-    !mark &&
-    !hasDraftContent &&
-    h.canStop &&
-    (turn.activity.phase === 'thinking' ||
-      turn.activity.phase === 'tool' ||
-      turn.activity.phase === 'retry' ||
-      turn.activity.phase === 'compacting' ||
-      turn.activity.phase === 'connecting')
 
   const headerLeading = bot ? (
     <View
@@ -1541,14 +1955,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   ) : owner && owner !== title ? (
     <ProjectBadge name={owner} size={26} />
   ) : undefined
-  const statusDot =
-    h.status === 'online'
-      ? c.success
-      : h.status === 'connecting' || h.status === 'approval'
-        ? c.sky
-        : h.status === 'offline'
-          ? c.muted
-          : c.danger
+  const statusDot = !stale
+    ? undefined
+    : h.status === 'connecting' || h.status === 'approval'
+      ? c.sky
+      : h.status === 'offline'
+        ? c.muted
+        : c.danger
 
   return (
     <>
@@ -1561,10 +1974,14 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         onBack={flow.back}
         onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : openMenu}
         right={
-          <HeaderActionPill>
-            <HostAction host={h} compact />
-            <IconButton icon={Ellipsis} size={18} compact color={c.text} label={t('更多', 'More')} onPress={openMenu} />
-          </HeaderActionPill>
+          needsHostAction ? (
+            <HeaderActionPill>
+              <HostAction host={h} compact />
+              <IconButton icon={Ellipsis} size={18} compact color={c.text} label={t('更多', 'More')} onPress={openMenu} />
+            </HeaderActionPill>
+          ) : (
+            <IconButton icon={Ellipsis} size={18} color={c.text} label={t('更多', 'More')} onPress={openMenu} />
+          )
         }
       />
       {!!error && (
@@ -1574,7 +1991,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )}
       <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
         <View style={{ flex: 1 }}>
-          <TopSyncBar visible={loading && !!chat} />
+          <TopSyncBar visible={showSyncBar} />
           {missedPill.mounted && (
             <Animated.View
               pointerEvents={missed ? 'box-none' : 'none'}
@@ -1641,27 +2058,24 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               </Pressable>
             </Animated.View>
           )}
-          <ReplyFileHandlerContext.Provider value={setPreviewFile}>
-            <ReplyImageContext.Provider value={replyImageCtx}>
-              <FlatList
-              ref={ref}
-            inverted
-            style={{ flex: 1, opacity: timeline.settling ? 0 : 1 }}
-            contentContainerStyle={{
-              flexGrow: 1,
-              justifyContent: 'flex-end',
-              paddingVertical: 10,
-              paddingHorizontal: extraPad,
-            }}
-            data={messages}
-            keyExtractor={(m) => m.id}
-            renderItem={item}
-            CellRendererComponent={timeline.Cell}
-            maintainVisibleContentPosition={
-              reduceMotion
-                ? { minIndexForVisible: 0 }
-                : { minIndexForVisible: 0, autoscrollToTopThreshold: followThreshold }
-            }
+          <LiveTurnActivityContext.Provider value={turn.activity}>
+            <ReplyFileHandlerContext.Provider value={setPreviewFile}>
+              <ReplyImageContext.Provider value={replyImageCtx}>
+                <FlatList
+                  ref={ref}
+                  inverted
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{
+                    flexGrow: 1,
+                    justifyContent: 'flex-end',
+                    paddingVertical: 10,
+                    paddingHorizontal: extraPad,
+                  }}
+                  data={messages}
+                  keyExtractor={(m) => m.id}
+                  renderItem={item}
+                  CellRendererComponent={timeline.Cell}
+                  maintainVisibleContentPosition={mark ? { minIndexForVisible: 0 } : undefined}
             directionalLockEnabled
             onLayout={(event) => {
               timeline.viewport.current = event.nativeEvent.layout.height
@@ -1733,22 +2147,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }
             ListHeaderComponent={
               <>
-                {loading && !chat && <ChatSkeleton />}
-                {!loading && !chat && h.status === 'offline' && !pending.length && (
+                {loading && !chat && !messages.length && <ChatSkeleton />}
+                {!loading && !chat && h.status === 'offline' && !pending.length && !messages.length && (
                   <Empty
                     icon={MessageCircle}
                     title={t('本机暂无对话记录', 'No local history')}
                     body={t('可以先写草稿，重新连接后继续。', 'You can draft a message while offline.')}
                   />
                 )}
-                {chat && !messages.length && !loading && !pending.length && !chat.runId && !visible.length && (
+                {chat && !messages.length && !loading && !pending.length && !chat.runId && (
                   <Empty icon={MessageCircle} title={t('开始对话', 'Start a conversation')} />
-                )}
-                {visible.map(
-                  ({ delivery: d, mirrored }) =>
-                    d !== accepted && (
-                      <Ticket key={d.id} hostKey={h.key} writable={h.writable} d={d} mirrored={mirrored} />
-                    ),
                 )}
                 {chat?.subagents.map((x) => (
                   <Delegation key={JSON.stringify([x.id, x.currentTaskId])} host={h} id={id} agent={x} />
@@ -1784,8 +2192,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               </>
             }
             />
-            </ReplyImageContext.Provider>
-          </ReplyFileHandlerContext.Provider>
+              </ReplyImageContext.Provider>
+            </ReplyFileHandlerContext.Provider>
+          </LiveTurnActivityContext.Provider>
           {jumpFab.mounted && (
             <Animated.View
               pointerEvents={jumpFabVisible ? 'box-none' : 'none'}
@@ -1866,7 +2275,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                     paddingHorizontal: 13,
                     borderRadius: 17,
                     borderCurve: 'continuous',
-                    gap: 5,
+                    gap: 6,
                     backgroundColor: pressed ? c.hover : c.card,
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
@@ -1874,10 +2283,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                   },
                 ]}
               >
-                <ArrowDown size={14} strokeWidth={2.1} color={c.text} />
-                <Txt kind="meta" style={{ color: c.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {jumpLabel}
+                {!!chat?.runId && <ThinkingOrb size={12.5} color={c.accent} />}
+                <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontSize: 12.5, fontWeight: '600', flexShrink: 1 }}>
+                  {chat?.runId && turn.activity.label
+                    ? join(turn.activity.label, added > 0 ? t(added + ' 条新消息', added + ' new') : t('回到最新', 'Latest'))
+                    : jumpLabel}
                 </Txt>
+                <ArrowDown size={13.5} strokeWidth={2.1} color={c.text} />
               </Pressable>
             </Animated.View>
           )}
@@ -1921,12 +2333,28 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           {!relevant.length && (
             <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} />
           )}
-          {!relevant.length && !inlineIndicatorVisible && turn.bar}
+          {queuedItems.length > 0 && (
+            <QueuedFollowUpBar
+              items={queuedItems}
+              running={Boolean(chat?.runId)}
+              waitingOnPrompt={pending.length > 0}
+              interrupting={interruptingQueue || Boolean(turn.stopping)}
+              canInterrupt={Boolean(chat?.runId && turn.canStop && !turn.stopping)}
+              onInterrupt={interruptForQueue}
+              onEditFirst={() => {
+                if (queuedItems[0]) editQueuedItem(queuedItems[0].id)
+              }}
+              onOpenQueue={() => {
+                Keyboard.dismiss()
+                setQueueSheetOpen(true)
+              }}
+            />
+          )}
         </View>
         <View style={answeringInput ? { display: 'none' } : undefined}>
           <ComposerPopoverContext.Provider value={setComposerPopover}>
             <Composer
-              host={h}
+              host={composerHost}
               id={id}
               viewport={answeringInput ? viewport : Math.max(0, viewport - controlHeight)}
               recording={recording}
@@ -1935,7 +2363,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               canStop={turn.canStop}
               stopping={!!turn.stopping}
               approvalActive={approvalActive}
+              agentLabel={agent}
               onOpenInfo={openMenu}
+              onOpenRuntime={canSwitchRuntime ? openRuntimePicker : undefined}
+              onQueueFollowUp={handleQueueFollowUp}
               onSent={() => timeline.jumpLatest(!reduceMotion)}
             />
           </ComposerPopoverContext.Provider>
@@ -2088,7 +2519,492 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           }
         />
       )}
+      {queueSheetOpen && (
+        <FollowUpQueueSheet
+          queueKey={queueKey}
+          items={queuedItems}
+          running={Boolean(chat?.runId)}
+          waitingOnPrompt={pending.length > 0}
+          canInterrupt={Boolean(chat?.runId && turn.canStop && !turn.stopping)}
+          interrupting={interruptingQueue || Boolean(turn.stopping)}
+          onInterrupt={() => {
+            interruptForQueue()
+            setQueueSheetOpen(false)
+          }}
+          onEdit={editQueuedItem}
+          onClose={() => setQueueSheetOpen(false)}
+        />
+      )}
+      {actionMessage && (
+        <MessageActionsSheet
+          message={actionMessage}
+          archived={Boolean(chat?.archived)}
+          onCopy={(text) => {
+            Clipboard.setStringAsync(text)
+              .then(() => {
+                feedback('confirm')
+                notice(t('已复制全文', 'Copied full message'))
+              })
+              .catch(() => notice(t('复制失败', 'Could not copy')))
+            setActionMessage(null)
+          }}
+          onSelectText={() => {
+            const target = actionMessage
+            setActionMessage(null)
+            setTimeout(() => setSelectMessage(target), 60)
+          }}
+          onQuote={() => {
+            const text = actionMessage.content
+            setActionMessage(null)
+            handleQuote(text)
+          }}
+          onReuseInComposer={
+            actionMessage.role === 'user' && !chat?.archived && !!actionMessage.content.trim()
+              ? () => {
+                  const text = actionMessage.content
+                  setActionMessage(null)
+                  feedback('select')
+                  replaceLiveDraft(h, id, text, true)
+                }
+              : undefined
+          }
+          onClose={() => setActionMessage(null)}
+        />
+      )}
+      {selectMessage && (
+        <MessageSelectQuoteSheet
+          message={selectMessage}
+          archived={Boolean(chat?.archived)}
+          onCopy={(text) => {
+            Clipboard.setStringAsync(text)
+              .then(() => {
+                feedback('confirm')
+                notice(t('已复制内容', 'Copied selection'))
+              })
+              .catch(() => notice(t('复制失败', 'Could not copy')))
+          }}
+          onQuote={(passage) => {
+            setSelectMessage(null)
+            feedback('select')
+            quoteIntoLiveDraft(h, id, passage)
+          }}
+          onClose={() => setSelectMessage(null)}
+        />
+      )}
     </>
+  )
+}
+
+function QueuedFollowUpBar({
+  items,
+  running,
+  waitingOnPrompt,
+  interrupting,
+  canInterrupt,
+  onInterrupt,
+  onEditFirst,
+  onOpenQueue,
+}: {
+  items: readonly QueuedFollowUp[]
+  running: boolean
+  waitingOnPrompt: boolean
+  interrupting: boolean
+  canInterrupt: boolean
+  onInterrupt: () => void
+  onEditFirst: () => void
+  onOpenQueue: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const pillSpring = useScalePress(reduceMotion, 0.98)
+  const first = items[0]
+  if (!first) return null
+  const preview =
+    first.text.replace(/\s+/g, ' ').trim() ||
+    (first.uploads.length ? t(`${first.uploads.length} 个附件`, `${first.uploads.length} attachments`) : '')
+  const countBadge =
+    items.length > 1
+      ? t(`${items.length} 条待发`, `${items.length} queued`)
+      : t('待发', 'Queued')
+  const subtitle = interrupting
+    ? t('正在停止本轮并准备发送…', 'Stopping turn to send now…')
+    : waitingOnPrompt
+      ? t('处理上方确认后继续发送', 'Waiting for prompt above')
+      : running
+        ? preview
+        : t('正在发送…', 'Sending…')
+
+  return (
+    <View style={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: 2 }}>
+      <Animated.View style={{ transform: [{ scale: pillSpring.scale }] }}>
+        <View
+          style={[
+            styles.row,
+            {
+              minHeight: 40,
+              paddingLeft: 12,
+              paddingRight: 6,
+              paddingVertical: 5,
+              gap: 8,
+              borderRadius: 16,
+              borderCurve: 'continuous',
+              backgroundColor: c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('管理待发队列', 'Manage queued messages')}
+            onPressIn={pillSpring.onPressIn}
+            onPressOut={pillSpring.onPressOut}
+            onPress={() => {
+              feedback('select')
+              onOpenQueue()
+            }}
+            style={[styles.row, { flex: 1, minWidth: 0, gap: 7 }]}
+          >
+            <ListPlus size={14} strokeWidth={2} color={c.accent} />
+            <Txt kind="meta" style={{ fontSize: 12, fontWeight: '700', color: c.accent, flexShrink: 0 }}>
+              {countBadge}
+            </Txt>
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: c.secondary }}
+            >
+              {subtitle}
+            </Txt>
+          </Pressable>
+          {canInterrupt && !interrupting && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('立即打断并发送', 'Interrupt and send now')}
+              onPress={onInterrupt}
+              style={({ pressed }) => [
+                styles.row,
+                {
+                  height: 28,
+                  paddingHorizontal: 10,
+                  gap: 4,
+                  borderRadius: 14,
+                  borderCurve: 'continuous',
+                  backgroundColor: pressed ? c.text : c.prominent,
+                },
+              ]}
+            >
+              <ArrowUp size={12} strokeWidth={2.4} color={c.onProminent} />
+              <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.onProminent }}>
+                {t('立即发', 'Send now')}
+              </Txt>
+            </Pressable>
+          )}
+          {items.length === 1 && !interrupting && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('撤回并编辑', 'Edit queued message')}
+              onPress={onEditFirst}
+              style={({ pressed }) => [
+                styles.centered,
+                {
+                  width: 30,
+                  height: 30,
+                  borderRadius: 15,
+                  backgroundColor: pressed ? c.hover : 'transparent',
+                },
+              ]}
+            >
+              <Pencil size={13.5} strokeWidth={1.9} color={c.muted} />
+            </Pressable>
+          )}
+        </View>
+      </Animated.View>
+    </View>
+  )
+}
+
+function FollowUpQueueSheet({
+  queueKey,
+  items,
+  running,
+  waitingOnPrompt,
+  canInterrupt,
+  interrupting,
+  onInterrupt,
+  onEdit,
+  onClose,
+}: {
+  queueKey: string
+  items: readonly QueuedFollowUp[]
+  running: boolean
+  waitingOnPrompt: boolean
+  canInterrupt: boolean
+  interrupting: boolean
+  onInterrupt: () => void
+  onEdit: (id: string) => void
+  onClose: () => void
+}) {
+  const { c, t, feedback } = useKit()
+  return (
+    <Sheet title={t('待发队列', 'Queued messages')} close={onClose}>
+      <View style={[styles.pad, { gap: 10 }]}>
+        <Txt kind="meta" style={{ color: c.muted }}>
+          {waitingOnPrompt
+            ? t('当前有待处理的确认或提问，完成后将按顺序自动发送。', 'Waiting on the prompt above; messages will send in order once resolved.')
+            : running
+              ? t('当前回复完成后将按顺序自动发出，也可以立即打断并发送。', 'Messages send automatically in order after this turn, or interrupt to send now.')
+              : t('正在准备发送队列中的消息…', 'Preparing to dispatch queued messages…')}
+        </Txt>
+        {canInterrupt && !interrupting && items.length > 0 && (
+          <Button
+            variant="primary"
+            icon={Zap}
+            label={t('立即停止当前回复并发送首条', 'Stop active turn & send first now')}
+            onPress={onInterrupt}
+          />
+        )}
+        {items.map((entry, index) => {
+          const preview =
+            entry.text.trim() ||
+            (entry.uploads.length ? t(`${entry.uploads.length} 个附件`, `${entry.uploads.length} attachments`) : '')
+          return (
+            <SurfaceCard key={entry.id} style={{ padding: 12, gap: 10 }}>
+              <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                <Txt kind="meta" style={{ fontWeight: '600', color: c.accent }}>
+                  {t(`第 ${index + 1} 条`, `Queued #${index + 1}`)}
+                </Txt>
+                <View style={[styles.row, { gap: 2 }]}>
+                  {items.length > 1 && index > 0 && (
+                    <IconButton
+                      icon={ChevronUp}
+                      size={15}
+                      compact
+                      color={c.muted}
+                      label={t('上移', 'Move up')}
+                      onPress={() => {
+                        feedback('select')
+                        moveQueuedFollowUp(queueKey, entry.id, 'up')
+                      }}
+                    />
+                  )}
+                  {items.length > 1 && index < items.length - 1 && (
+                    <IconButton
+                      icon={ChevronDown}
+                      size={15}
+                      compact
+                      color={c.muted}
+                      label={t('下移', 'Move down')}
+                      onPress={() => {
+                        feedback('select')
+                        moveQueuedFollowUp(queueKey, entry.id, 'down')
+                      }}
+                    />
+                  )}
+                  <IconButton
+                    icon={Pencil}
+                    size={14}
+                    compact
+                    color={c.secondary}
+                    label={t('撤回并编辑', 'Edit in composer')}
+                    onPress={() => onEdit(entry.id)}
+                  />
+                  <IconButton
+                    icon={X}
+                    size={15}
+                    compact
+                    color={c.danger}
+                    label={t('移除', 'Remove')}
+                    onPress={() => {
+                      feedback('select')
+                      removeQueuedFollowUp(queueKey, entry.id)
+                    }}
+                  />
+                </View>
+              </View>
+              <Txt numberOfLines={4} style={{ fontSize: 14.5, lineHeight: 20 }}>
+                {preview}
+              </Txt>
+            </SurfaceCard>
+          )
+        })}
+      </View>
+    </Sheet>
+  )
+}
+
+function MessageActionsSheet({
+  message,
+  archived,
+  onCopy,
+  onSelectText,
+  onQuote,
+  onReuseInComposer,
+  onClose,
+}: {
+  message: Message
+  archived: boolean
+  onCopy: (text: string) => void
+  onSelectText: () => void
+  onQuote: () => void
+  onReuseInComposer?: () => void
+  onClose: () => void
+}) {
+  const { t } = useKit()
+  const hasText = Boolean(message.content.trim())
+  return (
+    <Sheet
+      title={message.role === 'user' ? t('你的消息', 'Your message') : t('回复操作', 'Reply actions')}
+      close={onClose}
+    >
+      {hasText && (
+        <Row
+          icon={Copy}
+          title={t('复制全文', 'Copy full message')}
+          onPress={() => onCopy(message.content)}
+        />
+      )}
+      {hasText && (
+        <Row
+          icon={ScanText}
+          title={t('自由选词与分段复制', 'Select text or pick passage')}
+          subtitle={t('支持跨段落原生拖选文字，或按段落/代码块一键引用', 'Drag handles to select any phrase, or tap a passage')}
+          onPress={onSelectText}
+        />
+      )}
+      {hasText && !archived && (
+        <Row
+          icon={MessageSquareQuote}
+          title={t('引用追问', 'Quote into composer')}
+          onPress={onQuote}
+        />
+      )}
+      {onReuseInComposer && (
+        <Row
+          icon={RotateCcw}
+          title={t('重新填入输入框', 'Put back into composer')}
+          onPress={onReuseInComposer}
+        />
+      )}
+    </Sheet>
+  )
+}
+
+function MessageSelectQuoteSheet({
+  message,
+  archived,
+  onCopy,
+  onQuote,
+  onClose,
+}: {
+  message: Message
+  archived: boolean
+  onCopy: (text: string) => void
+  onQuote: (passage: string) => void
+  onClose: () => void
+}) {
+  const { c, dark, t } = useKit()
+  const [range, setRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 })
+  const passages = useMemo(() => extractQuotablePassages(message.content), [message.content])
+  const selectedSlice =
+    range.end > range.start ? message.content.slice(range.start, range.end).trim() : ''
+  const activeText = selectedSlice || message.content
+
+  return (
+    <Sheet title={t('自由选词与引用', 'Select & quote')} tall close={onClose}>
+      <View style={[styles.pad, { gap: 12 }]}>
+        <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
+          <Txt kind="meta" style={{ color: selectedSlice ? c.accent : c.muted, fontWeight: selectedSlice ? '600' : '400' }}>
+            {selectedSlice
+              ? t(`已选中 ${selectedSlice.length} 字`, `${selectedSlice.length} chars selected`)
+              : t('长按下方文本可自由拖选词句', 'Long-press below to drag-select any text')}
+          </Txt>
+          <View style={[styles.row, { gap: 8 }]}>
+            <Button
+              variant="secondary"
+              icon={Copy}
+              label={selectedSlice ? t('复制所选', 'Copy selected') : t('复制全文', 'Copy all')}
+              onPress={() => onCopy(activeText)}
+            />
+            {!archived && (
+              <Button
+                variant="primary"
+                icon={MessageSquareQuote}
+                label={selectedSlice ? t('引用所选', 'Quote selected') : t('引用全文', 'Quote all')}
+                onPress={() => onQuote(activeText)}
+              />
+            )}
+          </View>
+        </View>
+
+        <SurfaceCard style={{ padding: 12 }}>
+          <TextInput
+            editable={false}
+            multiline
+            scrollEnabled={false}
+            selectTextOnFocus={false}
+            contextMenuHidden={false}
+            cursorColor={c.accent}
+            selectionColor={c.accent}
+            keyboardAppearance={dark ? 'dark' : 'light'}
+            value={message.content}
+            onSelectionChange={({ nativeEvent: { selection } }) => {
+              const start = Math.min(selection.start, selection.end)
+              const end = Math.max(selection.start, selection.end)
+              setRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
+            }}
+            style={[
+              styles.body,
+              {
+                color: c.text,
+                fontSize: 15,
+                lineHeight: 22,
+                padding: 0,
+              },
+            ]}
+          />
+        </SurfaceCard>
+
+        {passages.length > 1 && (
+          <View style={{ gap: 8, paddingTop: 4 }}>
+            <Txt kind="meta" style={{ fontWeight: '600', color: c.muted }}>
+              {t('按段落或代码块快捷操作', 'Quick passages & code blocks')}
+            </Txt>
+            {passages.map((p, idx) => (
+              <SurfaceCard key={p.id} style={{ padding: 11, gap: 8 }}>
+                <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                  <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, fontWeight: '600' }}>
+                    {p.kind === 'code'
+                      ? (p.label ? `${t('代码', 'Code')} · ${p.label}` : t('代码块', 'Code block'))
+                      : t(`段落 ${idx + 1}`, `Passage ${idx + 1}`)}
+                  </Txt>
+                  <View style={[styles.row, { gap: 4 }]}>
+                    <Button
+                      variant="plain"
+                      label={t('复制', 'Copy')}
+                      onPress={() => onCopy(p.text)}
+                    />
+                    {!archived && (
+                      <Button
+                        variant="secondary"
+                        label={t('引用', 'Quote')}
+                        onPress={() => onQuote(p.text)}
+                      />
+                    )}
+                  </View>
+                </View>
+                <Txt
+                  kind={p.kind === 'code' ? 'mono' : 'body'}
+                  numberOfLines={4}
+                  style={{ fontSize: p.kind === 'code' ? 12.5 : 14, lineHeight: p.kind === 'code' ? 18 : 20, color: c.secondary }}
+                >
+                  {p.text}
+                </Txt>
+              </SurfaceCard>
+            ))}
+          </View>
+        )}
+      </View>
+    </Sheet>
   )
 }
 

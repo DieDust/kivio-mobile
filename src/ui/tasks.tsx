@@ -65,6 +65,7 @@ import { formatRunStatus, formatTrigger, needsAuth, runExcerpt, runOutcome, runT
 import { needsDeviceName } from './catalog'
 import { dailyTime, matchesTerms, searchTerms } from './filters'
 import { DirectoryList } from './directoryList'
+import { useStabilizedConnections } from './useLocalStability'
 
 export const trigger = (task: Task, zh: boolean) => formatTrigger(task.trigger, zh)
 
@@ -120,6 +121,7 @@ function ScheduleState({ enabled }: { enabled: boolean }) {
 
 export function Tasks({ history = false }: { history?: boolean }) {
   const { hosts } = useDirectory()
+  const conn = useStabilizedConnections(hosts)
   const { c, t, settings, change, zh, reduceMotion } = useKit()
   const { open, back, selection, tab } = useFlow()
   const refresh = useRefresh()
@@ -192,7 +194,7 @@ export function Tasks({ history = false }: { history?: boolean }) {
           </View>
         }
       />
-      <TopSyncBar inline visible={hosts.some((h) => h.status === 'connecting')} />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       {q !== null && (
         <SearchBar autoFocus placeholder={t('搜索任务、电脑或时间', 'Find a task, computer or time')} value={q} onChange={set} />
       )}
@@ -299,7 +301,7 @@ export function Tasks({ history = false }: { history?: boolean }) {
             <Row
               title={x.name}
               titleLines={2}
-              context={freshness(h, t) || undefined}
+              context={conn.quietFreshness(h, t) || undefined}
               selected={
                 (selection?.name === 'task' &&
                   selection.hostId === h.key &&

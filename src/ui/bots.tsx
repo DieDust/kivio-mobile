@@ -43,6 +43,7 @@ import { botTurn } from './botTurn'
 import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
 import { observeEscape } from '../system'
 import { HtmlCardWebView } from './richMedia'
+import { useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
 import { TopSyncBar } from './chatLoading'
 import { BotGlyph } from './glyphs'
 import { pluralEn } from './motion'
@@ -293,7 +294,9 @@ const BotRosterChip = memo(function BotRosterChip({
 })
 
 export function Bots() {
-  const { hosts } = useDirectory()
+  const { hosts: rawHosts } = useDirectory()
+  const hosts = useOptimisticHosts(rawHosts)
+  const conn = useStabilizedConnections(hosts)
   const { c, dark, t, feedback } = useKit()
   const { busy, show } = useOpenBot()
   const { open, selection, tab } = useFlow()
@@ -386,7 +389,7 @@ export function Bots() {
       />
       <TopSyncBar
         inline
-        visible={(selectedHost ? [selectedHost] : hosts).some((h) => h.status === 'connecting')}
+        visible={scopedHosts.some((h) => conn.displayFor(h).showSyncBar)}
       />
       {value !== null && (
         <SearchBar
@@ -504,7 +507,7 @@ export function Bots() {
           const b = e.bot!
           const duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name))
           const showHost = (duplicate || multi) && h.label
-          const stale = freshness(h, t)
+          const stale = conn.quietFreshness(h, t)
           const working = !!e.runningThread && !e.items
           const message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent || t('点击开始对话', 'Tap to chat')
           const selected =

@@ -26,9 +26,11 @@ import {
 } from './kit'
 import { join, stamp, useAction, useFlow, useStateView } from './flow'
 
+// Only surface the Home delivery banner when a command genuinely paused or was rejected
+// and needs user intervention — never during normal `sending` or background `unknown` reconciliation.
 const openCount = () =>
   routesOf(mobile.snapshot()).reduce(
-    (sum, h) => sum + h.deliveries.filter((d) => d.state !== 'accepted').length,
+    (sum, h) => sum + h.deliveries.filter((d) => d.state === 'paused' || d.state === 'rejected').length,
     0,
   )
 

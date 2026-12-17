@@ -128,40 +128,71 @@ export function isToolActive(tool: MessageTool): boolean {
 function cleanRawToolName(rawName: string): string {
   const trimmed = rawName.trim()
   if (!trimmed) return 'tool'
-  // Strip common MCP prefixes like mcp__server__action or server:action
-  const stripped = trimmed.replace(/^mcp__[^_]+__/i, '').replace(/^[^/:]+[/:]/, '')
-  const normalized = (stripped || trimmed).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+  // If rawName is a shell command line or filesystem path (e.g. `/mnt/c/.../powershell.exe -Command ...`),
+  // extract only the executable basename instead of leaking truncated path prefixes like `mnt/c/...`.
+  const firstToken = trimmed.split(/\s+/)[0] || trimmed
+  const pathLeaf = firstToken.includes('/') || firstToken.includes('\\')
+    ? firstToken.split(/[\\/]/).filter(Boolean).pop() || firstToken
+    : trimmed
+  const stripped = pathLeaf
+    .replace(/^mcp__[^_]+__/i, '')
+    .replace(/^[a-z0-9_.-]+:/i, '')
+    .replace(/\.(?:exe|cmd|bat|ps1|sh)$/i, '')
+  const normalized = (stripped || pathLeaf).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
   const chars = Array.from(normalized)
-  return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
+  return chars.length > 22 ? chars.slice(0, 21).join('') + '…' : chars.join('')
 }
 
 /**
- * Maps raw agent/MCP tool names to concise bilingual action labels.
+ * Maps raw agent/MCP/CLI tool names (including paths and natural-language titles) to concise bilingual labels.
  */
 export function friendlyToolLabel(
   rawName: string,
   t: Translate,
 ): { zhVerb: string; enVerb: string; noun: string; known: boolean } {
-  const lower = rawName.trim().toLowerCase()
-  const leaf = lower.replace(/^mcp__[^_]+__/, '').replace(/^[^/:]+[/:]/, '')
+  const trimmed = rawName.trim()
+  const lower = trimmed.toLowerCase()
+  const leaf = lower
+    .replace(/^mcp__[^_]+__/, '')
+    .replace(/^[a-z0-9_.-]+:/, '')
+    .trim()
 
-  if (/^(read_file|view_file|read|cat|open_file|get_file|view_file_outline|view_code_item)$/.test(leaf)) {
+  if (
+    /^(read_file|read_many_files|view_file|read|cat|open_file|get_file|view_file_outline|view_code_item|read_attachment|view_image)$/.test(
+      leaf,
+    ) ||
+    /^read\s+file\b/.test(leaf)
+  ) {
     return { zhVerb: '正在读取文件', enVerb: 'Reading file', noun: t('读取文件', 'Read file'), known: true }
   }
   if (
-    /^(edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|patch_file|apply_patch|edit|write|create_file|str_replace)$/.test(
+    /^(edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|multi_edit|str_replace_editor|patch_file|apply_patch|edit|write|create_file|str_replace)$/.test(
       leaf,
-    )
+    ) ||
+    /^(?:edit|write|patch|update)\s+file\b/.test(leaf)
   ) {
     return { zhVerb: '正在编辑文件', enVerb: 'Editing file', noun: t('编辑文件', 'Edit file'), known: true }
   }
-  if (/^(run_command|bash|shell|exec|execute|terminal|run_shell|command_status)$/.test(leaf)) {
+  // Recognize shell commands, executable paths (`/mnt/c/...`, `/bin/zsh`, `powershell`), and CLI exec verbs
+  if (
+    /^(run_command|run_terminal_cmd|bash|zsh|sh|shell|shell_command|exec|exec_command|execute|execute_command|terminal|run_shell|write_stdin|command_status|powershell|pwsh|cmd)$/.test(
+      leaf,
+    ) ||
+    /^(?:execute|run)\s+(?:command|shell|script|bash)\b/.test(leaf) ||
+    /^(?:\/|[a-z]:\\|mnt\/|usr\/|bin\/)/i.test(trimmed) ||
+    /\b(?:powershell|pwsh|cmd\.exe|bash|zsh)\b/i.test(leaf)
+  ) {
     return { zhVerb: '正在执行命令', enVerb: 'Running command', noun: t('执行命令', 'Run command'), known: true }
   }
-  if (/^(grep_search|grep|rg|ripgrep|find_by_name|glob|search_files|search_code|code_search)$/.test(leaf)) {
+  if (
+    /^(grep_search|grep|grep_files|rg|ripgrep|find_by_name|find_files|file_search|glob|search_files|search_code|code_search)$/.test(
+      leaf,
+    ) ||
+    /^search\s+(?:files|code)\b/.test(leaf)
+  ) {
     return { zhVerb: '正在搜索代码', enVerb: 'Searching code', noun: t('搜索代码', 'Search code'), known: true }
   }
-  if (/^(list_dir|list_files|ls|tree|dir)$/.test(leaf)) {
+  if (/^(list_dir|list_directory|list_files|ls|tree|dir)$/.test(leaf)) {
     return { zhVerb: '正在查看目录', enVerb: 'Listing files', noun: t('查看目录', 'List files'), known: true }
   }
   if (/^(search_web|web_search|read_url_content|web_fetch|fetch_url|tavily_search|tavily_extract)$/.test(leaf)) {
@@ -173,17 +204,171 @@ export function friendlyToolLabel(
   if (/^(invoke_subagent|subagent|delegate|task|spawn_agent)$/.test(leaf)) {
     return { zhVerb: '正在委派子任务', enVerb: 'Delegating task', noun: t('委派任务', 'Delegate'), known: true }
   }
-  if (/browser|navigate|screenshot|click|playwright/.test(leaf)) {
+  if (/screencapture|screenshot|computer|desktop|cua[_-]?driver/.test(leaf)) {
+    return { zhVerb: '正在操作桌面', enVerb: 'Using desktop', noun: t('桌面操作', 'Desktop'), known: true }
+  }
+  if (/browser|navigate|click|playwright/.test(leaf)) {
     return { zhVerb: '正在操作浏览器', enVerb: 'Using browser', noun: t('操作浏览器', 'Browser'), known: true }
   }
 
   const clean = cleanRawToolName(rawName)
   return {
-    zhVerb: `正在运行 ${clean}`,
-    enVerb: `Running ${clean}`,
+    zhVerb: `正在调用 ${clean}`,
+    enVerb: `Calling ${clean}`,
     noun: clean,
     known: false,
   }
+}
+
+const SUMMARY_ARG_KEYS = [
+  'command',
+  'cmd',
+  'CommandLine',
+  'script',
+  'path',
+  'file_path',
+  'filePath',
+  'TargetFile',
+  'target_file',
+  'query',
+  'pattern',
+  'url',
+  'uri',
+  'toolSummary',
+  'description',
+  'action',
+] as const
+
+const ENVELOPE_WRAPPER_KEYS = ['input', 'arguments', 'args', 'params', 'parameters'] as const
+const META_NOISE_KEYS = new Set(['_meta', 'meta', 'metadata', 'protocolVersion', 'requestId', 'callId'])
+
+function isRecordObj(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+function findSummaryField(obj: Record<string, unknown>, depth = 0): string | undefined {
+  if (depth > 4) return undefined
+  for (const key of SUMMARY_ARG_KEYS) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim().replace(/\s+/g, ' ').slice(0, 96)
+    }
+  }
+  for (const wrapper of ENVELOPE_WRAPPER_KEYS) {
+    const inner = obj[wrapper]
+    if (isRecordObj(inner)) {
+      const hit = findSummaryField(inner, depth + 1)
+      if (hit) return hit
+    }
+  }
+  // Providers like xAI Grok wrap actual tool input inside `_meta["x.ai/tool"].input`.
+  const meta = obj._meta
+  if (isRecordObj(meta)) {
+    for (const v of Object.values(meta)) {
+      if (isRecordObj(v)) {
+        const hit = findSummaryField(v, depth + 1)
+        if (hit) return hit
+      }
+    }
+  }
+  return undefined
+}
+
+function stripMetaNoise(value: unknown, depth = 0): unknown {
+  if (depth > 6 || !isRecordObj(value)) return value
+  const cleaned: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (META_NOISE_KEYS.has(k)) continue
+    cleaned[k] = stripMetaNoise(v, depth + 1)
+  }
+  // If the object ONLY had `_meta` (e.g. `{"_meta":{"x.ai/tool":{"input":{...}}}}`),
+  // lift the inner `input` payload so expanded details show real arguments instead of `_meta`.
+  if (Object.keys(cleaned).length === 0 && isRecordObj(value._meta)) {
+    for (const v of Object.values(value._meta)) {
+      if (isRecordObj(v) && isRecordObj(v.input)) {
+        return stripMetaNoise(v.input, depth + 1)
+      }
+    }
+  }
+  return cleaned
+}
+
+const PARTIAL_SUMMARY_FIELD_RE =
+  /"(?:command|cmd|CommandLine|script|path|file_path|filePath|TargetFile|target_file|query|pattern|url|uri|toolSummary|description|action)"\s*:\s*"((?:\\.|[^"\\])*)/
+
+function extractPartialTargetField(prefix: string): string | undefined {
+  const partialMatch = PARTIAL_SUMMARY_FIELD_RE.exec(prefix)
+  if (!partialMatch?.[1]) return undefined
+  const unescaped = partialMatch[1]
+    .replace(/\\n/g, ' ')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim()
+  return unescaped ? unescaped.replace(/\s+/g, ' ').slice(0, 96) : undefined
+}
+
+/**
+ * Extracts a clean 1-line target summary (command, file path, search query, URL) for collapsed
+ * work-log rows. Never leaks raw `{...}` JSON syntax or `_meta` envelopes (even on partial streams),
+ * and avoids full-payload `JSON.parse` on huge (>16KB) file-write arguments during 30fps streaming.
+ */
+export function extractConciseToolDetail(rawArgs?: string, toolName?: string): string | undefined {
+  const raw = rawArgs?.trim()
+  if (!raw) {
+    // If toolName itself is a full shell command line, surface the tail arguments cleanly.
+    const nameTrimmed = toolName?.trim() || ''
+    if (/^(?:\/|[a-z]:\\|mnt\/)/i.test(nameTrimmed) && /\s/.test(nameTrimmed)) {
+      return nameTrimmed.replace(/\s+/g, ' ').slice(0, 96)
+    }
+    return undefined
+  }
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    if (raw.startsWith('{')) {
+      if (raw.length > 16_384) {
+        return extractPartialTargetField(raw.slice(0, 2048))
+      }
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (isRecordObj(parsed)) {
+          return findSummaryField(parsed)
+        }
+      } catch {
+        // Partial streaming JSON: scan only the leading 2KB prefix and NEVER fall back to raw `{"_meta":...`.
+        return extractPartialTargetField(raw.slice(0, 2048))
+      }
+    }
+    return undefined
+  }
+  return raw.replace(/\s+/g, ' ').slice(0, 96)
+}
+
+/**
+ * Formats tool arguments for expanded inspection, stripping provider `_meta` envelopes.
+ */
+export function cleanToolArgumentsForDisplay(rawArgs?: string): string | undefined {
+  const raw = rawArgs?.trim()
+  if (!raw) return undefined
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (isRecordObj(parsed)) {
+        const stripped = stripMetaNoise(parsed)
+        if (isRecordObj(stripped)) {
+          const entries = Object.entries(stripped)
+          if (entries.length === 0) return undefined
+          if (entries.length === 1 && typeof entries[0]![1] === 'string') {
+            return entries[0]![1]
+          }
+          return JSON.stringify(stripped, null, 2)
+        }
+      }
+    } catch {
+      if (raw.startsWith('{"_meta"')) {
+        return extractConciseToolDetail(raw)
+      }
+    }
+  }
+  return raw
 }
 
 export type TurnPhase =

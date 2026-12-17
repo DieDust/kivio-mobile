@@ -27,10 +27,13 @@ import {
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
 import { Button, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit, useRotation, useScalePress } from './kit'
-import { Loading, join, useAction, useLoad } from './flow'
+import { Loading, join, problem } from './flow'
+import { clearOptimisticRuntime, setOptimisticRuntime } from './localStability'
+import { localOutboxScope } from './optimisticTimeline'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
 import { formatTokenCount, goalStatusInfo } from './richMediaUtils'
+import { useAgentCatalog } from './useLocalStability'
 export { formatTokenCount } from './richMediaUtils'
 
 export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usage: ContextUsage }) {
@@ -509,9 +512,7 @@ export function RuntimePickerSheet({
   close: () => void
 }) {
   const { c, t, feedback, notice } = useKit()
-  const { busy, run } = useAction()
-  const [error, fail] = useState('')
-  const list = useLoad(() => mobile.agents(h.key, projectId), [h.key, projectId], h.status === 'online')
+  const list = useAgentCatalog(h, projectId)
   const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(currentAgentId)
   const [selectedModel, setSelectedModel] = useState<Agent['models'][number] | undefined>(undefined)
   const [reasoning, setReasoning] = useState<string>(currentReasoning || '')
@@ -543,18 +544,28 @@ export function RuntimePickerSheet({
 
   const apply = () => {
     if (running || !resolvedAgent || resolvedAgent.unavailable || !mobile.setRuntime) return
-    run(async () => {
-      fail('')
-      await mobile.setRuntime!(h.key, conversationId, {
+    const nextReasoning = isExternal && reasoning ? reasoning : undefined
+    const runtimeScope = localOutboxScope(h.key, h.environmentId, conversationId)
+    setOptimisticRuntime(runtimeScope, {
+      agentId: resolvedAgent.id,
+      agentName: resolvedAgent.name,
+      model: effectiveModel?.id,
+      reasoningEffort: nextReasoning,
+      appliedAt: Date.now(),
+    })
+    feedback('confirm')
+    close()
+    void mobile
+      .setRuntime(h.key, conversationId, {
         agentId: resolvedAgent.id,
         model: effectiveModel?.id,
         providerId: effectiveModel?.providerId,
-        reasoning: isExternal && reasoning ? reasoning : undefined,
+        reasoning: nextReasoning,
       })
-      feedback('confirm')
-      notice(t('已切换代理与模型', 'Switched agent & model'))
-      close()
-    }, fail)
+      .catch((err) => {
+        clearOptimisticRuntime(runtimeScope)
+        notice(problem(err, t))
+      })
   }
 
   return (
@@ -580,7 +591,7 @@ export function RuntimePickerSheet({
         <AgentSelectorRow
           agents={list.data}
           selectedId={resolvedAgent?.id}
-          disabledAll={busy || running}
+          disabledAll={running}
           lockedOther={runtimeLocked}
           onSelect={(a) => {
             setSelectedAgentId(a.id)
@@ -611,7 +622,7 @@ export function RuntimePickerSheet({
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
-                  disabled={busy}
+                  disabled={running}
                   onPress={() => {
                     feedback('select')
                     setReasoning(lvl.id)
@@ -664,15 +675,9 @@ export function RuntimePickerSheet({
           onSelect={(m) => setSelectedModel(m)}
         />
       )}
-      {!!error && (
-        <Txt kind="meta" style={{ color: c.danger, paddingHorizontal: 20, paddingTop: 8 }}>
-          {error}
-        </Txt>
-      )}
       <View style={styles.pad}>
         <Button
           label={t('应用设置', 'Apply changes')}
-          busy={busy}
           disabled={running || !resolvedAgent || !!resolvedAgent.unavailable || list.busy}
           onPress={apply}
         />

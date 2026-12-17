@@ -16,6 +16,7 @@ import {
   Square,
 } from 'lucide-react-native'
 import { routesOf } from '../core/devices'
+import { errorCode } from '../core/decode'
 import { mobile, type Agent, type Group, type Host, type Thread } from '../core'
 import { stage } from '../stage'
 import { cancelDictation, dictation, observeShortcut } from '../system'
@@ -56,6 +57,7 @@ import {
   freshness,
   join,
   machine,
+  problem,
   source,
   stamp,
   useAction,
@@ -64,6 +66,13 @@ import {
   useLoad,
 } from './flow'
 import { useDraft } from './draft'
+import {
+  beginLocalSend,
+  createClientMessageId,
+  endLocalSend,
+  localOutboxScope,
+  settleLocalSend,
+} from './optimisticTimeline'
 import { getComposeMemory, saveComposeRun, saveComposeTarget, subscribeComposeMemory } from './composeMemory'
 import {
   composeScopeKey,
@@ -79,6 +88,7 @@ import { needsAuth } from './feed'
 import { matchesTerms, searchTerms, type WorkspaceFilter } from './filters'
 import { statusNames, WorkspaceFilters, type Facets } from './workspaceFilter'
 import { BotFace, resolveEntryBot, useRefresh } from './home'
+import { useAgentCatalog, useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
 
 export function ThreadRow({
   host: h,
@@ -87,6 +97,7 @@ export function ThreadRow({
   indent = false,
   duplicate = false,
   query = '',
+  staleText,
 }: {
   host: Host
   thread: Thread
@@ -94,6 +105,7 @@ export function ThreadRow({
   indent?: boolean
   duplicate?: boolean
   query?: string
+  staleText?: string
 }) {
   const { open, selection } = useFlow()
   const { t, c } = useKit()
@@ -102,17 +114,18 @@ export function ThreadRow({
   const preview = threadPreview(x, pending, query)
   const owner = (!indent || !!query) && source(h, x)
   const showDevice = (duplicate || multi) && h.label
+  const resolvedStale = staleText !== undefined ? staleText : freshness(h, t)
   const label = join(
     x.pinned && t('已置顶', 'Pinned'),
     owner && owner !== title && owner,
     !duplicate && (!owner || x.agent !== 'Kivio Agent') && x.agent !== owner && x.agent,
     showDevice,
-    freshness(h, t),
+    resolvedStale,
   )
   const working = x.status === 'running' && !pending
   const isApproval = pending && (pending.kind === 'approval' || pending.kind === 'consent')
   const attention = pending && (pending.kind === 'input' ? t('需要你', 'Needs you') : t('待批准', 'Approve'))
-  const last = h.status !== 'online' && (attention || working) && t('上次', 'Last')
+  const last = Boolean(resolvedStale) && h.status !== 'online' && (attention || working) && t('上次', 'Last')
   const status = attention || (working && t('工作中', 'Working'))
   const bot = x.botId ? resolveEntryBot(h, { thread: x }) : undefined
   const fadedLead = !working && !attention && !x.unread
@@ -182,7 +195,9 @@ export function ThreadRow({
 }
 
 export function Workspace({ choose = false, filter }: { choose?: boolean; filter?: WorkspaceFilter }) {
-  const { hosts } = useDirectory()
+  const { hosts: rawHosts } = useDirectory()
+  const hosts = useOptimisticHosts(rawHosts)
+  const conn = useStabilizedConnections(hosts)
   const { t, c, feedback, reduceMotion } = useKit()
   const { back, open, replace, tab } = useFlow()
   const refresh = useRefresh()
@@ -258,6 +273,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
           indent={!!index}
           duplicate={item.duplicate}
           query={query}
+          staleText={conn.quietFreshness(h, t)}
         />
       )
     if (!g) return null
@@ -285,11 +301,11 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         title={g.name}
         titleLines={2}
         leading={<ProjectBadge name={g.name} size={24} round={!!set} icon={set ? Layers : undefined} />}
-        subtitle={join((item.duplicate || multi) && h.label, freshness(h, t))}
+        subtitle={join((item.duplicate || multi) && h.label, conn.quietFreshness(h, t))}
         accessibilityLabel={join(
           g.name,
           h.label,
-          freshness(h, t),
+          conn.quietFreshness(h, t),
           !choose && (isOpen ? t('收起', 'Collapse') : t('展开', 'Expand')),
         )}
         onPress={choose ? add : toggle}
@@ -348,7 +364,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
           </View>
         }
       />
-      <TopSyncBar inline visible={hosts.some((h) => h.status === 'connecting')} />
+      <TopSyncBar inline visible={conn.anySyncBar} />
       {searching && (
         <SearchBar
           autoFocus={!fromLink}
@@ -502,7 +518,7 @@ export function NewConversation({
   const [picker, show] = useState<'run' | 'project'>()
   const { run, busy } = useAction()
   const [error, fail] = useState('')
-  const list = useLoad(() => mobile.agents(h.key, projectId), [h.key, projectId], h.status === 'online')
+  const list = useAgentCatalog(h, projectId)
 
   // Remember the active project/set so tapping the Compose FAB returns here in one tap.
   useEffect(() => {
@@ -543,7 +559,7 @@ export function NewConversation({
   const agent = userAgent ? list.data?.find((a) => a.id === userAgent) : resolvedDefault.agent
   const model = userAgent || choice ? conversationModel(agent, choice) : resolvedDefault.model
   const staleModel = !!choice && !model
-  const { text, edit } = useDraft(h, id)
+  const { text, edit, flush } = useDraft(h, id)
 
   const latest = h.deliveries
     .slice()
@@ -563,7 +579,8 @@ export function NewConversation({
     run(async () => {
       if (!recovered) return
       const conversationId = recovered.conversationId
-      if (!(await moveFirstMessage(mobile, h, id, conversationId, text)))
+      const currentText = await flush()
+      if (!(await moveFirstMessage(mobile, h, id, conversationId, currentText)))
         notice(t('草稿有变化，请核对原对话。', 'Drafts changed. Review the original conversation.'))
       flow.replace({ name: 'chat', hostId: h.key, conversationId })
     })
@@ -616,6 +633,7 @@ export function NewConversation({
         modelId: model?.id,
         providerId: model?.providerId,
       })
+      const currentText = await flush()
       const conversationId = await mobile.create(h.key, {
         projectId,
         setId,
@@ -623,9 +641,9 @@ export function NewConversation({
         model: model?.id,
         providerId: model?.providerId,
       })
-      const moved = await moveFirstMessage(mobile, h, id, conversationId, text)
-      if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
+      const moved = await moveFirstMessage(mobile, h, id, conversationId, currentText)
       if (!moved) {
+        if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
         notice(
           t(
             '对话已创建。草稿有变化，请核对后手动发送。',
@@ -634,16 +652,36 @@ export function NewConversation({
         )
         return
       }
-      try {
-        await mobile.send(h.key, conversationId, text)
-      } catch {
-        notice(
-          t(
-            '已创建对话，请在原对话核对发送状态。',
-            'Conversation created. Check delivery in that conversation.',
-          ),
-        )
-      }
+      const msgId = createClientMessageId()
+      const outboxKey = localOutboxScope(h.key, h.environmentId, conversationId)
+      beginLocalSend(outboxKey, {
+        messageId: msgId,
+        text: currentText,
+        uploads: [],
+        createdAt: Date.now(),
+      })
+      void mobile.draft(h.key, conversationId, '').catch(() => {})
+      if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
+      let discardImmediate = false
+      void mobile
+        .send(h.key, conversationId, currentText, [], undefined, undefined, msgId)
+        .catch((err) => {
+          const code = errorCode(err) || (err instanceof Error ? err.message : '')
+          if (code === 'UNKNOWN') return
+          const snap = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+          const recorded =
+            snap?.deliveries.some((d) => d.messageId === msgId) ||
+            snap?.chats[conversationId]?.messages.some((m) => m.id === msgId)
+          if (!recorded) {
+            discardImmediate = true
+            void mobile.draft(h.key, conversationId, currentText).catch(() => {})
+            notice(problem(err, t))
+          }
+        })
+        .finally(() => {
+          if (discardImmediate) endLocalSend(outboxKey, msgId)
+          else settleLocalSend(outboxKey, msgId)
+        })
     }, fail)
   }
 

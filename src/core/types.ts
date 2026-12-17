@@ -433,6 +433,7 @@ export interface Mobile {
     uploads?: Upload[],
     skillId?: string,
     onUploaded?: (count: number) => void,
+    clientMessageId?: string,
   ): Promise<void>
   agents(key: string, projectId?: string): Promise<Agent[]>
   create(key: string, input: Create): Promise<string>
