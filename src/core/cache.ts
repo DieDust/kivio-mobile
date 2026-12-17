@@ -145,7 +145,7 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
       id(a.id)
       id(a.name)
       id(a.status)
-      shape(a, 'activity threadId currentTaskId runtime model', '', 'waitingForInput cancellable')
+      shape(a, 'activity threadId currentTaskId parentMessageId runtime model', 'createdAt', 'waitingForInput cancellable')
     }
     for (const m of items(r.messages)) {
       check(typeof m.content === 'string' && Number.isFinite(m.createdAt))

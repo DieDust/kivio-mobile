@@ -79,31 +79,48 @@ export function FilePreviewSheet({
   )
   const readableFile = readableWorkspaceFile || fallbackAttachment
 
+  const tryReadAttachment = async (): Promise<Page | undefined> => {
+    if (!mobile.readAttachment || link.isDir || link.path.startsWith('memory://')) return undefined
+    const isLocalPath = link.path.includes('/') || link.path.includes('\\')
+    const res = await mobile.readAttachment(host.key, {
+      conversationId: isLocalPath ? undefined : conversationId,
+      path: link.path,
+    })
+    if (!isTextDataUrl(res.data, link.displayName)) {
+      return { text: '', next: 0, size: 0, binary: true, version: undefined } satisfies Page
+    }
+    const decoded = decodeDataUrlText(res.data)
+    if (decoded === undefined) return undefined
+    return { text: decoded, next: decoded.length, size: decoded.length, binary: false, version: undefined } satisfies Page
+  }
+
   const doc = useLoad(
     async () => {
       if (readableWorkspaceFile && root && relPath) {
-        const raw = await mobile.development(
-          host.key,
-          canPage ? 'dock_fs_page' : 'dock_fs_read',
-          canPage
-            ? { workdir: root, path: relPath, offset: 0, conversationId }
-            : { workdir: root, path: relPath, conversationId },
-        )
-        return filePage(raw, canPage, 0)
-      }
-      if (fallbackAttachment && mobile.readAttachment) {
         try {
-          const isLocalPath = link.path.includes('/') || link.path.includes('\\')
-          const res = await mobile.readAttachment(host.key, {
-            conversationId: isLocalPath ? undefined : conversationId,
-            path: link.path,
-          })
-          if (!isTextDataUrl(res.data, link.displayName)) {
-            return { text: '', next: 0, size: 0, binary: true, version: undefined } satisfies Page
+          const raw = await mobile.development(
+            host.key,
+            canPage ? 'dock_fs_page' : 'dock_fs_read',
+            canPage
+              ? { workdir: root, path: relPath, offset: 0, conversationId }
+              : { workdir: root, path: relPath, conversationId },
+          )
+          return filePage(raw, canPage, 0)
+        } catch (workspaceErr) {
+          // Bot homes live under `app_data_dir` (`com.zmair.kivio/bots/<slug>`), which `dock_fs_*`
+          // blocks with 403 DENIED; fall back to `chat_read_attachment` for permitted bot/chat assets.
+          try {
+            const viaAttachment = await tryReadAttachment()
+            if (viaAttachment) return viaAttachment
+          } catch {
+            // Preserve the workspace error when fallback also rejects.
           }
-          const decoded = decodeDataUrlText(res.data)
-          if (decoded === undefined) return undefined
-          return { text: decoded, next: decoded.length, size: decoded.length, binary: false, version: undefined } satisfies Page
+          throw workspaceErr
+        }
+      }
+      if (fallbackAttachment) {
+        try {
+          return await tryReadAttachment()
         } catch {
           return undefined
         }

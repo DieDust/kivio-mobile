@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Message, Pending } from '../core/types'
-import { applyEvent, readWindow, recover } from '../core/chat'
+import { readCache } from '../core/cache'
+import { applyEvent, delegationRows, readWindow, recover } from '../core/chat'
 import {
   SHIMMER_CYCLE_MS,
   SHIMMER_SWEEP_MS,
@@ -720,4 +721,96 @@ test('friendlyToolLabel and extractConciseToolDetail strip _meta envelopes and r
     extractConciseToolDetail('{"_meta":{"x.ai/tool":{"input":{"command":"ls -la /Users', 'Execute command'),
     'ls -la /Users',
   )
+})
+
+test('builtin thinking_level, delegationRows parentMessageId, and goal criterion ID fallback round-trip through readCache', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 1,
+      history_source: 'main',
+      conversation: {
+        id: 'conv_builtin',
+        title: '内置对话',
+        revision: 4,
+        updated_at: 1_700_000_000,
+        agent_runtime: { kind: 'builtin' },
+        model: 'claude-sonnet-4-5',
+        thinking_level: 'medium',
+        goal_state: {
+          id: 'goal_1',
+          objective: '完成验证',
+          status: 'active',
+          updated_at: 1_700_000_000,
+          criteria: [{ text: '无 id 的验收项也能安全落盘', verified: true }],
+        },
+        agent_plan_state: {
+          mode: 'plan',
+          status: 'approved',
+          plan: '# Plan',
+          document: { title: '方案', path: 'docs/plan.md' },
+          updated_at: 1_700_000_000,
+        },
+        messages: [
+          {
+            id: 'msg_550e8400-e29b-41d4-a716-446655440000',
+            role: 'assistant',
+            content: '已完成',
+            timestamp: 1_700_000_000,
+          },
+        ],
+      },
+    },
+    'conv_builtin',
+  )
+
+  assert.equal(win.chat.agentId, 'builtin')
+  assert.equal(win.chat.reasoningEffort, 'medium')
+  assert.equal(win.chat.goal?.criteria[0]?.id, 'criterion_0')
+
+  const subs = delegationRows(
+    {
+      children: [
+        {
+          taskId: 'task_1',
+          currentTaskId: 'task_1',
+          threadId: 'conv_child',
+          parentMessageId: 'msg_550e8400-e29b-41d4-a716-446655440000',
+          title: '子任务',
+          status: 'completed',
+          createdAt: 1_700_000_000,
+        },
+      ],
+    },
+    'conv_builtin',
+  )
+  assert.equal(subs[0]?.parentMessageId, 'msg_550e8400-e29b-41d4-a716-446655440000')
+  assert.equal(subs[0]?.createdAt, 1_700_000_000_000)
+
+  const cached = readCache(
+    JSON.parse(
+      JSON.stringify({
+        schema: 1,
+        key: 'host1',
+        environmentId: 'env1',
+        lastSync: 1_700_000_000_000,
+        unread: 0,
+        shell: { sequence: 1, projects: [], sets: [], bots: [], threads: [] },
+        tasks: [],
+        notices: [],
+        pending: [],
+        chats: {
+          conv_builtin: {
+            ...win.chat,
+            subagents: subs,
+          },
+        },
+      }),
+    ),
+    'host1',
+    'env1',
+  )
+  assert.equal(cached.chats.conv_builtin?.subagents[0]?.parentMessageId, 'msg_550e8400-e29b-41d4-a716-446655440000')
+  assert.equal(cached.chats.conv_builtin?.reasoningEffort, 'medium')
 })

@@ -1,17 +1,19 @@
 import { useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
+  Animated,
   FlatList,
+  Keyboard,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   CalendarClock,
   ChevronDown,
-  ChevronUp,
   Clock,
   History,
   MessageCircle,
@@ -32,18 +34,18 @@ import {
   FilterPill,
   Header,
   ListPaneWidth,
+  RevealMotion,
   Row,
-  SearchBar,
   SearchToggle,
   Section,
   Segments,
   SurfaceCard,
   Txt,
-  animateLayout,
   styles,
   touch,
   useKit,
   useReadingExtraPad,
+  useRotation,
   useTabReselect,
   type Translate,
 } from './kit'
@@ -129,8 +131,8 @@ export function Tasks({ history = false }: { history?: boolean }) {
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 350
   const [q, set] = useState<string | null>(null)
   useTabReselect(history ? '' : 'Tasks', () => {
-    if (!history && q === '') {
-      animateLayout(reduceMotion)
+    if (!history && q !== null) {
+      Keyboard.dismiss()
       set(null)
     }
   })
@@ -180,6 +182,11 @@ export function Tasks({ history = false }: { history?: boolean }) {
       <Header
         title={history ? t('最近运行', 'Recent runs') : t('任务', 'Tasks')}
         onBack={history ? back : undefined}
+        search={{
+          value: q,
+          onChange: set,
+          placeholder: t('搜索任务、电脑或时间', 'Find a task, computer or time'),
+        }}
         right={
           <View style={[styles.row, { gap: 6 }]}>
             {!history && (
@@ -195,9 +202,6 @@ export function Tasks({ history = false }: { history?: boolean }) {
         }
       />
       <TopSyncBar inline visible={conn.anySyncBar} />
-      {q !== null && (
-        <SearchBar autoFocus placeholder={t('搜索任务、电脑或时间', 'Find a task, computer or time')} value={q} onChange={set} />
-      )}
       {!history && (
         <Segments
           items={[t('定时任务', 'Schedules'), t('自动化', 'Automations')]}
@@ -493,6 +497,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
 
   const hasMetaCard =
     (x.enabled && !!x.nextRunAt) || !!x.lastRunAt || !!x.status || !!x.error
+  const insets = useSafeAreaInsets()
 
   return (
     <>
@@ -505,7 +510,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
       <FlatList
         data={list.data || []}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad }}
+        contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingHorizontal: extraPad }}
         keyExtractor={(it) => it.id}
         refreshControl={
           <RefreshControl
@@ -635,7 +640,6 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                             label={editing ? t('取消修改', 'Cancel edit') : t('修改时间', 'Edit time')}
                             onPress={() => {
                               feedback('select')
-                              animateLayout(reduceMotion)
                               setTime(clockText(x.daily!))
                               blur(false)
                               edit(editing ? undefined : x.daily)
@@ -653,7 +657,8 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                     />
                   )}
                   {editing && x.daily && (
-                    <SurfaceCard style={{ padding: 14, gap: 12 }}>
+                    <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+                      <SurfaceCard style={{ padding: 14, gap: 12 }}>
                       <Field
                         label={t('电脑时间（24 小时制）', 'Computer time (24-hour)')}
                         value={time}
@@ -695,7 +700,8 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                           if (nextTime && !changed && !unchanged) action(nextTime)
                         }}
                       />
-                    </SurfaceCard>
+                      </SurfaceCard>
+                    </RevealMotion>
                   )}
                 </>
               )}
@@ -748,6 +754,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
   const { t, c, zh, feedback, reduceMotion } = useKit()
   const focused = useIsFocused()
   const [expanded, expand] = useState(false)
+  const detailsChevron = useRotation(expanded, reduceMotion, '0deg', '180deg')
   const state = useLoad(
     () => mobile.runDetail(h.key, x, runId),
     [h.key, x.kind, x.id, runId, x.status, x.lastRunAt, x.lastRunStatus],
@@ -844,23 +851,44 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
             )}
 
             <SurfaceCard style={{ padding: 14, gap: 12 }}>
-              <Button
-                variant="secondary"
-                icon={expanded ? ChevronUp : ChevronDown}
-                expanded={expanded}
-                label={join(
-                  t('执行详情', 'Run details'),
-                  steps.length &&
-                    t(steps.length + ' 个步骤', steps.length === 1 ? '1 step' : steps.length + ' steps'),
-                )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
                 onPress={() => {
                   feedback('select')
-                  animateLayout(reduceMotion)
                   expand(!expanded)
                 }}
-              />
+                style={({ pressed }) => [
+                  styles.row,
+                  styles.centered,
+                  {
+                    minHeight: touch,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    gap: 8,
+                    borderRadius: 999,
+                    borderCurve: 'continuous',
+                    backgroundColor: pressed ? c.hover : c.surface,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                    transform: pressed && !reduceMotion ? [{ scale: 0.97 }] : undefined,
+                  },
+                ]}
+              >
+                <Animated.View style={detailsChevron}>
+                  <ChevronDown size={16} strokeWidth={1.85} color={c.text} />
+                </Animated.View>
+                <Txt kind="label" style={{ color: c.text, fontWeight: '500' }}>
+                  {join(
+                    t('执行详情', 'Run details'),
+                    steps.length &&
+                      t(steps.length + ' 个步骤', steps.length === 1 ? '1 step' : steps.length + ' steps'),
+                  )}
+                </Txt>
+              </Pressable>
               {expanded && (
-                <>
+                <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+                  <View style={{ gap: 12 }}>
                   {!!triggerLabel && (
                     <View style={{ gap: 2 }}>
                       <Txt kind="meta">{t('触发方式', 'Trigger')}</Txt>
@@ -908,7 +936,10 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                         <View
                           style={{
                             backgroundColor: c.surface,
-                            borderRadius: 8,
+                            borderRadius: 10,
+                            borderCurve: 'continuous',
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: c.border,
                             padding: 10,
                           }}
                         >
@@ -924,7 +955,8 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                       )}
                     </View>
                   ))}
-                </>
+                  </View>
+                </RevealMotion>
               )}
             </SurfaceCard>
           </>

@@ -119,7 +119,14 @@ export function PushControls() {
           onPress={() => toggle((value) => !value)}
           style={({ pressed }) => [
             styles.row,
-            { minHeight: touch, backgroundColor: pressed ? c.hover : undefined },
+            {
+              minHeight: touch,
+              paddingHorizontal: 10,
+              marginHorizontal: -10,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: pressed ? c.hover : 'transparent',
+            },
           ]}
         >
           <Txt style={{ flex: 1 }}>

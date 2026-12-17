@@ -17,8 +17,6 @@ import {
   BackHandler,
   ActivityIndicator,
   Keyboard,
-  KeyboardAvoidingView,
-  LayoutAnimation,
   Modal,
   Platform,
   Animated,
@@ -41,6 +39,7 @@ import {
 } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { KeyboardBottomSpacer, enterKeyboardModalScope, useKeyboardOpen } from './keyboardView'
 import { useLocales } from 'expo-localization'
 import {
   ChevronDown,
@@ -60,6 +59,7 @@ import {
   EASE_SHEET,
   FocusColor,
   FocusablePressable as Pressable,
+  RevealMotion,
   animateLayout,
   usePresence,
   useRotation,
@@ -75,7 +75,7 @@ import { transport } from '../../modules/kivio-transport'
 import { botTint, easedBackdropGradient, light, night, projectTint } from './palette'
 import { rowLayout, type DirectoryKind } from './rowLayout'
 export { botTint, easedBackdropGradient, light, night, projectMonogram, projectTint } from './palette'
-export { EASE_IN_OUT, EASE_OUT, EASE_SHEET, animateLayout, usePresence, useRotation, useScalePress }
+export { EASE_IN_OUT, EASE_OUT, EASE_SHEET, RevealMotion, animateLayout, usePresence, useRotation, useScalePress }
 
 // Active dock tab re-tap bus: tapping an already-focused tab scrolls its root list to top.
 const tabReselectListeners = new Map<string, Set<() => void>>()
@@ -121,7 +121,6 @@ type Kit = {
   zh: boolean
   reduceMotion: boolean
   preferencesReady: boolean
-  keyboardOpen: boolean
   feedback: typeof haptic
   settings: Preferences
   change: (patch: Partial<Preferences>) => void
@@ -173,32 +172,6 @@ export function KitProvider({ children }: { children: ReactNode }) {
   const [message, notice] = useState('')
   const [preferencesReady, loaded] = useState(false)
   const [reduceMotion, reduce] = useState(true)
-  const reduceMotionRef = useRef(reduceMotion)
-  reduceMotionRef.current = reduceMotion
-  const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
-  useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
-    const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
-    const down = Keyboard.addListener(hideEvent, (event) => {
-      if (Platform.OS === 'ios' && !reduceMotionRef.current && event?.duration && event.duration > 10) {
-        LayoutAnimation.configureNext({
-          duration: event.duration,
-          update: {
-            duration: event.duration,
-            type:
-              (event.easing && LayoutAnimation.Types[event.easing as keyof typeof LayoutAnimation.Types]) ||
-              LayoutAnimation.Types.keyboard,
-          },
-        })
-      }
-      setKeyboardOpen(false)
-    })
-    return () => {
-      up.remove()
-      down.remove()
-    }
-  }, [])
   useEffect(() => {
     let changed = false
     AccessibilityInfo.isReduceMotionEnabled()
@@ -263,10 +236,9 @@ export function KitProvider({ children }: { children: ReactNode }) {
       notice,
       reduceMotion,
       preferencesReady,
-      keyboardOpen,
       feedback,
     }),
-    [c, t, dark, zh, settings, change, reduceMotion, preferencesReady, keyboardOpen, feedback],
+    [c, t, dark, zh, settings, change, reduceMotion, preferencesReady, feedback],
   )
   return (
     <FocusReturn.Provider value={source}>
@@ -274,12 +246,12 @@ export function KitProvider({ children }: { children: ReactNode }) {
         <FocusColor.Provider value={c.accent}>
           <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
           {/* True edge-to-edge root: NavigationContainer and RNSScreenStack occupy the full physical
-              screen (0..W, 0..H) so native iOS swipe-back dimming/shadows and bottom dock gradients
-              extend seamlessly behind the Dynamic Island and Home Indicator without blank bars. */}
-          <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior="padding">
+              screen (0..W, 0..H) without an outer KeyboardAvoidingView resizing UITabBarController /
+              UINavigationController. Active screens track the keyboard directly via KeyboardBottomSpacer. */}
+          <View style={{ flex: 1, backgroundColor: c.bg }}>
             <View style={{ flex: 1, backgroundColor: c.bg }}>{children}</View>
             <Toast message={message} dismiss={() => notice('')} />
-          </KeyboardAvoidingView>
+          </View>
         </FocusColor.Provider>
       </Context.Provider>
     </FocusReturn.Provider>
@@ -732,7 +704,52 @@ export function Button({
     </Animated.View>
   )
 }
-export function IconButton({
+function CompactIconButton({
+  icon: Icon,
+  label,
+  onPress,
+  disabled,
+  busy,
+  color,
+  size = 20,
+}: Action & { icon: LucideIcon; color?: string; size?: number }) {
+  const { c, reduceMotion } = useKit()
+  const press = usePress(onPress)
+  const progress = useDelayed(!!busy)
+  const hit = 32
+  const inner = 30
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled || busy, busy }}
+      hitSlop={Platform.OS === 'android' ? 8 : 6}
+      android_ripple={disabled || busy ? undefined : androidRipple(c.hover, true, Math.round(hit / 2))}
+      disabled={disabled || busy}
+      {...press}
+      style={({ pressed }) => [
+        styles.centered,
+        {
+          width: hit,
+          height: hit,
+          borderRadius: hit / 2,
+          backgroundColor: pressed ? c.hover : 'transparent',
+          transform: pressed && !reduceMotion ? [{ scale: 0.94 }] : undefined,
+        },
+      ]}
+    >
+      {progress ? (
+        <ActivityIndicator color={c.accent} />
+      ) : (
+        <View style={[styles.centered, { width: inner, height: inner, borderRadius: inner / 2 }]}>
+          <Icon color={disabled ? c.muted : color || c.text} strokeWidth={1.75} size={size} />
+        </View>
+      )}
+    </Pressable>
+  )
+}
+
+function AnimatedIconButton({
   icon: Icon,
   label,
   onPress,
@@ -793,6 +810,15 @@ export function IconButton({
       )}
     </Pressable>
   )
+}
+
+export function IconButton(
+  props: Action & { icon: LucideIcon; color?: string; fill?: string; size?: number; compact?: boolean },
+) {
+  if (props.compact && !props.fill) {
+    return <CompactIconButton {...props} />
+  }
+  return <AnimatedIconButton {...props} />
 }
 
 // Split-view root detail panes suppress redundant Back chevrons next to the persistent sidebar.
@@ -860,6 +886,228 @@ export function HeaderActionPill({ children }: { children: ReactNode }) {
 // Choreography rule ("One entrance per container"): children inside a Sheet skip redundant nested entrances.
 export const InsideSheet = createContext(false)
 
+export type HeaderSearchConfig = {
+  value: string | null
+  onChange: (value: string | null) => void
+  placeholder: string
+  autoFocus?: boolean
+  onSubmit?: () => void
+}
+
+function SearchClearBadge({
+  visible,
+  label,
+  onClear,
+}: {
+  visible: boolean
+  label: string
+  onClear: () => void
+}) {
+  const { c, feedback } = useKit()
+  if (!visible) return null
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={10}
+      onPress={() => {
+        feedback('select')
+        onClear()
+      }}
+      style={({ pressed }) => [
+        styles.centered,
+        {
+          width: 19,
+          height: 19,
+          borderRadius: 9.5,
+          backgroundColor: pressed ? c.secondary : c.muted,
+          opacity: pressed ? 0.9 : 0.72,
+          marginHorizontal: 6,
+        },
+      ]}
+    >
+      <X size={11.5} strokeWidth={2.4} color={c.bg} />
+    </Pressable>
+  )
+}
+
+function InlineHeaderSearch({
+  value,
+  onChange,
+  placeholder,
+  autoFocus = true,
+  onSubmit,
+  topInset,
+  detail,
+}: {
+  value: string
+  onChange: (value: string | null) => void
+  placeholder: string
+  autoFocus?: boolean
+  onSubmit?: () => void
+  topInset: number
+  detail: boolean
+}) {
+  const { c, dark, t, feedback, reduceMotion } = useKit()
+  const atRoot = useContext(ListAtRoot)
+  const [focused, setFocused] = useState(false)
+  const inputRef = useRef<ElementRef<typeof TextInput>>(null)
+  const [enter] = useState(() => new Animated.Value(reduceMotion ? 1 : 0))
+
+  useEffect(() => {
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 160,
+      easing: EASE_OUT,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [reduceMotion, enter])
+
+  const close = useCallback(() => {
+    feedback('select')
+    Keyboard.dismiss()
+    onChange(null)
+  }, [feedback, onChange])
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!atRoot) return
+      const back = BackHandler.addEventListener('hardwareBackPress', () => {
+        close()
+        return true
+      })
+      return () => back.remove()
+    }, [atRoot, close]),
+  )
+
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingLeft: 16,
+        paddingRight: 12,
+        minHeight: topInset + (detail ? 54 : 58),
+        paddingTop: topInset + 6,
+        paddingBottom: 6,
+        backgroundColor: c.bg,
+        borderBottomWidth: detail ? StyleSheet.hairlineWidth : 0,
+        borderColor: c.border,
+      }}
+    >
+      <Animated.View
+        style={{
+          flex: 1,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+          opacity: enter,
+          transform: [
+            {
+              translateX: enter.interpolate({
+                inputRange: [0, 1],
+                outputRange: [10, 0],
+              }),
+            },
+          ],
+        }}
+      >
+        <View
+          style={[
+            styles.row,
+            {
+              flex: 1,
+              height: 38,
+              paddingLeft: 11,
+              paddingRight: 3,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: focused ? c.card : c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: focused ? c.softLine : c.border,
+            },
+          ]}
+        >
+          <Search color={focused ? c.accent : c.muted} size={16} strokeWidth={1.85} />
+          <TextInput
+            ref={inputRef}
+            autoFocus={autoFocus}
+            value={value}
+            onChangeText={onChange}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onSubmitEditing={() => {
+              if (onSubmit) onSubmit()
+              else Keyboard.dismiss()
+            }}
+            cursorColor={c.accent}
+            selectionColor={c.accent}
+            underlineColorAndroid="transparent"
+            accessibilityLabel={placeholder}
+            placeholder={placeholder}
+            placeholderTextColor={c.muted}
+            autoCorrect={false}
+            autoCapitalize="none"
+            clearButtonMode="never"
+            keyboardAppearance={dark ? 'dark' : 'light'}
+            returnKeyType="search"
+            style={[
+              styles.body,
+              {
+                color: c.text,
+                flex: 1,
+                fontSize: 15,
+                lineHeight: 20,
+                height: 36,
+                paddingVertical: 0,
+              },
+            ]}
+          />
+          <SearchClearBadge
+            visible={!!value}
+            label={t('清空搜索', 'Clear search')}
+            onClear={() => {
+              onChange('')
+              inputRef.current?.focus()
+            }}
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('取消搜索', 'Cancel search')}
+          hitSlop={6}
+          onPress={close}
+          style={({ pressed }) => [
+            styles.centered,
+            {
+              minHeight: 38,
+              paddingHorizontal: 6,
+              opacity: pressed ? 0.55 : 1,
+            },
+          ]}
+        >
+          <Txt
+            kind="label"
+            style={{
+              fontSize: 15,
+              lineHeight: 20,
+              fontWeight: '500',
+              color: c.accent,
+            }}
+          >
+            {t('取消', 'Cancel')}
+          </Txt>
+        </Pressable>
+      </Animated.View>
+    </View>
+  )
+}
+
 export function Header({
   title,
   subtitle,
@@ -871,6 +1119,7 @@ export function Header({
   leading,
   onTitle,
   compact,
+  search,
 }: {
   title: string
   subtitle?: string
@@ -882,6 +1131,7 @@ export function Header({
   leading?: ReactNode
   onTitle?: () => void
   compact?: boolean
+  search?: HeaderSearchConfig
 }) {
   const { t, c, dark, reduceMotion } = useKit()
   const { fontScale } = useWindowDimensions()
@@ -896,6 +1146,19 @@ export function Header({
   const backSpring = useScalePress(reduceMotion, 0.95)
   const sidebarSpring = useScalePress(reduceMotion, 0.95)
   const detail = !!onBack || compact
+  if (search && search.value !== null) {
+    return (
+      <InlineHeaderSearch
+        value={search.value}
+        onChange={search.onChange}
+        placeholder={search.placeholder}
+        autoFocus={search.autoFocus}
+        onSubmit={search.onSubmit}
+        topInset={topInset}
+        detail={!!detail}
+      />
+    )
+  }
   const pillSurface = {
     width: 36,
     height: 36,
@@ -1066,7 +1329,6 @@ export function Section({
     onToggle
       ? () => {
           feedback('select')
-          animateLayout(reduceMotion)
           onToggle()
         }
       : undefined,
@@ -1095,7 +1357,10 @@ export function Section({
         <Txt
           kind="meta"
           style={{
+            fontSize: 12.5,
+            lineHeight: 18,
             fontWeight: '500',
+            fontVariant: ['tabular-nums'],
             color: highlight ? c.warning : c.muted,
             opacity: highlight ? 0.95 : 0.78,
           }}
@@ -1161,7 +1426,7 @@ export const ListPaneWidth = createContext<number | null>(null)
 export const ListAtRoot = createContext(true)
 export const SheetPresence = createContext<(delta: 1 | -1) => void>(() => {})
 
-export function Row({
+export const Row = memo(function Row({
   title,
   titleLines = 1,
   context,
@@ -1177,6 +1442,7 @@ export function Row({
   onIntent,
   right,
   leading,
+  leadingWidth,
   secondary,
   disabled,
   selected,
@@ -1202,6 +1468,8 @@ export function Row({
   onIntent?: () => void
   right?: ReactNode
   leading?: ReactNode
+  /** Pixel width of `leading` so the hairline divider aligns cleanly with the title column. */
+  leadingWidth?: number
   secondary?: ReactNode
   disabled?: boolean
   selected?: boolean
@@ -1217,8 +1485,15 @@ export function Row({
   const press = usePress(onPress, onIntent)
   const pane = useContext(ListPaneWidth) ?? width
   const padH = inset ? 20 : 14
-  const dividerStart = leading ? padH + 50 : Icon ? padH + 30 : padH
-  const available = pane - (secondary ? touch + 6 : padH) - dividerStart
+  const outerInset = inset ? 8 : 4
+  const innerPadH = padH - outerInset
+  const rowRadius = inset ? 14 : 12
+  const dividerStart = leading
+    ? padH + (leadingWidth ?? 24) + 10
+    : Icon
+      ? padH + 19 + 10
+      : padH
+  const available = pane - (secondary ? touch + 8 : padH) - dividerStart
   const { stacked, actionFirst, bounded, unlimited, compactPreview } = rowLayout(
     directory,
     available,
@@ -1243,52 +1518,47 @@ export function Row({
     </View>
   )
   return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingEnd: secondary ? 6 : 0,
-        backgroundColor: selected ? c.soft : undefined,
-      }}
-    >
-      {selected && (
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            start: 0,
-            top: 10,
-            bottom: 10,
-            width: 3,
-            borderTopEndRadius: 3,
-            borderBottomEndRadius: 3,
-            backgroundColor: c.accent,
-          }}
-        />
-      )}
-      <Pressable
-        accessible
-        accessibilityLabel={accessibilityLabel}
-        accessibilityRole={onPress ? 'button' : undefined}
-        accessibilityState={{ disabled, selected }}
-        android_ripple={disabled || !onPress ? undefined : androidRipple(c.hover)}
-        disabled={disabled || !onPress}
-        {...press}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            flex: 1,
-            gap: 10,
-            minHeight: detail ? 62 : touch,
-            paddingStart: padH,
-            paddingEnd: secondary ? 0 : padH,
-            paddingVertical: directory ? 11 : detail ? 12 : 10,
-            alignItems: topAlign ? 'flex-start' : 'center',
-            backgroundColor:
-              pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
-          },
-        ]}
+    <View style={{ position: 'relative' }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          marginHorizontal: outerInset,
+          marginVertical: 1,
+          paddingEnd: secondary ? 2 : 0,
+          borderRadius: rowRadius,
+          borderCurve: 'continuous',
+          backgroundColor: selected ? c.soft : undefined,
+          borderWidth: selected ? StyleSheet.hairlineWidth : 0,
+          borderColor: selected ? c.softLine : 'transparent',
+          overflow: 'hidden',
+        }}
       >
+        <Pressable
+          accessible
+          accessibilityLabel={accessibilityLabel}
+          accessibilityRole={onPress ? 'button' : undefined}
+          accessibilityState={{ disabled, selected }}
+          android_ripple={disabled || !onPress ? undefined : androidRipple(c.hover)}
+          disabled={disabled || !onPress}
+          {...press}
+          style={({ pressed }) => [
+            styles.row,
+            {
+              flex: 1,
+              gap: 10,
+              minHeight: detail ? 60 : touch,
+              paddingStart: innerPadH,
+              paddingEnd: secondary ? 0 : innerPadH,
+              paddingVertical: directory ? 10 : detail ? 11 : 9,
+              alignItems: topAlign ? 'flex-start' : 'center',
+              borderRadius: rowRadius,
+              borderCurve: 'continuous',
+              backgroundColor:
+                pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
+            },
+          ]}
+        >
         {leading ? (
           <View style={topAlign ? { marginTop: 1 } : undefined}>{leading}</View>
         ) : (
@@ -1303,7 +1573,7 @@ export function Row({
         )}
         <View style={{ flex: 1, gap: 3 }}>
           {actionFirst && right}
-          <View style={[styles.row, { alignItems: 'flex-start' }]}>
+          <View style={[styles.row, { alignItems: topAlign ? 'flex-start' : 'center' }]}>
             <Txt
               numberOfLines={unlimited ? undefined : titleLines}
               style={{
@@ -1317,7 +1587,14 @@ export function Row({
               {title}
             </Txt>
             {!stacked && !!right && (
-              <View style={{ maxWidth: directory ? '42%' : '36%', alignItems: 'flex-end', paddingTop: 2 }}>
+              <View
+                style={{
+                  maxWidth: directory ? '42%' : '36%',
+                  alignItems: 'flex-end',
+                  justifyContent: 'center',
+                  paddingTop: topAlign ? 3 : 0,
+                }}
+              >
                 {right}
               </View>
             )}
@@ -1342,9 +1619,10 @@ export function Row({
             style={[forward, { opacity: 0.48 }, topAlign && { marginTop: 3 }]}
           />
         )}
-      </Pressable>
-      {secondary}
-      {!hideBorder && (
+        </Pressable>
+        {secondary}
+      </View>
+      {!hideBorder && !selected && (
         <View
           pointerEvents="none"
           style={{
@@ -1359,7 +1637,7 @@ export function Row({
       )}
     </View>
   )
-}
+})
 export function Field({ label, style, ...props }: TextInputProps & { label?: string }) {
   const { c, dark } = useKit()
   const [focused, focus] = useState(false)
@@ -1428,6 +1706,7 @@ export function SearchToggle({
   const toggle = useCallback(
     (next: string | null) => {
       feedback('select')
+      if (next === null) Keyboard.dismiss()
       change(next)
     },
     [feedback, change],
@@ -1471,8 +1750,9 @@ export function SearchBar({
   const { c, dark, t, reduceMotion } = useKit()
   const inSheet = useContext(InsideSheet)
   const [focused, focus] = useState(false)
+  const inputRef = useRef<ElementRef<typeof TextInput>>(null)
   const skipEnter = reduceMotion || inSheet
-  const enter = useRef(new Animated.Value(skipEnter ? 1 : 0)).current
+  const [enter] = useState(() => new Animated.Value(skipEnter ? 1 : 0))
   useEffect(() => {
     if (skipEnter) {
       enter.setValue(1)
@@ -1518,8 +1798,9 @@ export function SearchBar({
     >
       <Search color={focused ? c.accent : c.muted} size={17} strokeWidth={1.75} />
       <TextInput
+        ref={inputRef}
         autoFocus={autoFocus}
-        onSubmitEditing={onSubmit}
+        onSubmitEditing={onSubmit ?? (() => Keyboard.dismiss())}
         onKeyPress={onKeyPress}
         onFocus={() => focus(true)}
         onBlur={() => focus(false)}
@@ -1531,17 +1812,21 @@ export function SearchBar({
         value={value}
         autoCorrect={false}
         autoCapitalize="none"
+        clearButtonMode="never"
         onChangeText={onChange}
         placeholderTextColor={c.muted}
         keyboardAppearance={dark ? 'dark' : 'light'}
         returnKeyType="search"
         style={[styles.body, { color: c.text, flex: 1, height: touch - 2, paddingVertical: 0 }]}
       />
-      <View style={[styles.centered, { width: 34, height: 34 }]}>
-        {!!value && (
-          <IconButton compact size={16} icon={X} label={t('清空搜索', 'Clear search')} onPress={() => onChange('')} />
-        )}
-      </View>
+      <SearchClearBadge
+        visible={!!value}
+        label={t('清空搜索', 'Clear search')}
+        onClear={() => {
+          onChange('')
+          inputRef.current?.focus()
+        }}
+      />
     </Animated.View>
   )
 }
@@ -1685,9 +1970,11 @@ export function Segments({
               minWidth: touch,
               maxWidth: '100%',
               minHeight: touch - 2,
-              paddingHorizontal: 6,
+              paddingHorizontal: 10,
               paddingVertical: 9,
-              opacity: pressed ? 0.6 : 1,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              backgroundColor: pressed ? c.hover : undefined,
             },
           ]}
         >
@@ -1823,36 +2110,15 @@ export function Sheet({
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
   const fixedHeight = switcher || tall
-  const sheetReduceRef = useRef(reduceMotion)
-  sheetReduceRef.current = reduceMotion
-  const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
-  useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
-    const up = Keyboard.addListener(showEvent, () => setKeyboardOpen(true))
-    const down = Keyboard.addListener(hideEvent, (event) => {
-      if (Platform.OS === 'ios' && !sheetReduceRef.current && event?.duration && event.duration > 10) {
-        LayoutAnimation.configureNext({
-          duration: event.duration,
-          update: {
-            duration: event.duration,
-            type:
-              (event.easing && LayoutAnimation.Types[event.easing as keyof typeof LayoutAnimation.Types]) ||
-              LayoutAnimation.Types.keyboard,
-          },
-        })
-      }
-      setKeyboardOpen(false)
-    })
-    return () => {
-      up.remove()
-      down.remove()
-    }
-  }, [])
+  const keyboardOpen = useKeyboardOpen()
   useLayoutEffect(() => {
-    if (switcher) return
+    const leaveKeyboardModal = enterKeyboardModalScope()
+    if (switcher) return leaveKeyboardModal
     presence(1)
-    return () => presence(-1)
+    return () => {
+      leaveKeyboardModal()
+      presence(-1)
+    }
   }, [presence, switcher])
   const drag = useSheetDrag(close, reduceMotion, () => feedback('select'), asDialog, {
     instant,
@@ -1899,8 +2165,7 @@ export function Sheet({
         if (!toolbar && heading.current) AccessibilityInfo.sendAccessibilityEvent(heading.current, 'focus')
       }}
     >
-      <KeyboardAvoidingView
-        behavior="padding"
+      <View
         style={{
           flex: 1,
           justifyContent: asDialog ? (switcher ? 'flex-start' : 'center') : 'flex-end',
@@ -2046,7 +2311,8 @@ export function Sheet({
             </InsideSheet.Provider>
           </SafeAreaView>
         </Animated.View>
-      </KeyboardAvoidingView>
+        <KeyboardBottomSpacer baseInset={0} inModal reduceMotion={reduceMotion} />
+      </View>
     </Modal>
   )
 }

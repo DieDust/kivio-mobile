@@ -12,14 +12,13 @@ import {
   StyleSheet,
   View,
 } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Circle } from 'react-native-svg'
 import {
   ArrowLeftRight,
   BookOpen,
   CalendarClock,
   Check,
-  ChevronDown,
   ChevronRight,
   CloudOff,
   Info,
@@ -56,20 +55,20 @@ import {
   FilterPill,
   Header,
   IconButton,
+  RevealMotion,
   Row,
-  SearchBar,
   SearchToggle,
   Section,
   Sheet,
   SurfaceCard,
   Txt,
-  animateLayout,
   botTint,
   styles,
   touch,
   useKit,
   usePress,
   useReadingExtraPad,
+  useRotation,
   useScalePress,
   useTabReselect,
   type Translate,
@@ -373,6 +372,11 @@ export function Bots() {
     <>
       <Header
         title="Bots"
+        search={{
+          value,
+          onChange: set,
+          placeholder: t('搜索 Bot、回复或电脑', 'Find a Bot, reply or computer'),
+        }}
         right={
           <View style={[styles.row, { gap: 6 }]}>
             {!!hosts.length && (
@@ -391,14 +395,6 @@ export function Bots() {
         inline
         visible={scopedHosts.some((h) => conn.displayFor(h).showSyncBar)}
       />
-      {value !== null && (
-        <SearchBar
-          autoFocus
-          placeholder={t('搜索 Bot、回复或电脑', 'Find a Bot, reply or computer')}
-          value={value}
-          onChange={set}
-        />
-      )}
       <DirectoryList
         reselectTab="Bots"
         filter={JSON.stringify([hostFilter, query])}
@@ -721,57 +717,54 @@ function BotMessageRow({
   const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), statusNote)
 
   return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: selected ? c.surface : undefined,
-      }}
-    >
-      {selected && (
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            start: 0,
-            top: 10,
-            bottom: 10,
-            width: 3,
-            borderTopEndRadius: 3,
-            borderBottomEndRadius: 3,
-            backgroundColor: c.prominent,
-          }}
-        />
-      )}
-      <Pressable
-        {...press}
-        disabled={disabled}
-        onLongPress={onProfile}
-        accessibilityRole="button"
-        accessibilityState={{ selected, disabled }}
-        accessibilityLabel={join(
-          items ? t(`待处理 ${items}`, `${items} need you`) : undefined,
-          b.name,
-          suffix,
-          working && t('工作中', 'Working'),
-          message,
-          b.updatedAt ? stamp(b.updatedAt, true) : undefined,
-          unread && t('未读', 'Unread'),
-        )}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            flex: 1,
-            gap: 12,
-            paddingStart: 20,
-            paddingEnd: 8,
-            paddingVertical: 12,
-            minHeight: 66,
-            alignItems: 'center',
-            backgroundColor: pressed ? c.surface : undefined,
-          },
-        ]}
+    <View style={{ position: 'relative' }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          marginHorizontal: 8,
+          marginVertical: 1,
+          paddingEnd: 2,
+          borderRadius: 16,
+          borderCurve: 'continuous',
+          backgroundColor: selected ? c.soft : undefined,
+          borderWidth: selected ? StyleSheet.hairlineWidth : 0,
+          borderColor: selected ? c.softLine : 'transparent',
+          overflow: 'hidden',
+        }}
       >
+        <Pressable
+          {...press}
+          disabled={disabled}
+          onLongPress={onProfile}
+          accessibilityRole="button"
+          accessibilityState={{ selected, disabled }}
+          accessibilityLabel={join(
+            items ? t(`待处理 ${items}`, `${items} need you`) : undefined,
+            b.name,
+            suffix,
+            working && t('工作中', 'Working'),
+            message,
+            b.updatedAt ? stamp(b.updatedAt, true) : undefined,
+            unread && t('未读', 'Unread'),
+          )}
+          style={({ pressed }) => [
+            styles.row,
+            {
+              flex: 1,
+              gap: 12,
+              paddingStart: 12,
+              paddingEnd: 6,
+              paddingVertical: 11,
+              minHeight: 64,
+              alignItems: 'center',
+              borderRadius: 16,
+              borderCurve: 'continuous',
+              backgroundColor:
+                pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
+            },
+          ]}
+        >
         <View style={[styles.centered, { width: 40, height: 40, opacity: b.paused ? 0.48 : 1 }]}>
           <BotFace bot={b} size={38} />
           {(items > 0 || working) && (
@@ -862,25 +855,28 @@ function BotMessageRow({
             ) : null}
           </View>
         </View>
-      </Pressable>
-      <IconButton
-        icon={Info}
-        size={17}
-        color={c.muted}
-        label={join(b.name, t('Bot 资料', 'Bot profile'))}
-        onPress={onProfile}
-      />
-      <View
-        pointerEvents="none"
-        style={{
-          position: 'absolute',
-          height: StyleSheet.hairlineWidth,
-          backgroundColor: c.border,
-          start: 72,
-          end: 20,
-          bottom: 0,
-        }}
-      />
+        </Pressable>
+        <IconButton
+          icon={Info}
+          size={17}
+          color={c.muted}
+          label={join(b.name, t('Bot 资料', 'Bot profile'))}
+          onPress={onProfile}
+        />
+      </View>
+      {!selected && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            height: StyleSheet.hairlineWidth,
+            backgroundColor: c.border,
+            start: 72,
+            end: 20,
+            bottom: 0,
+          }}
+        />
+      )}
     </View>
   )
 }
@@ -909,6 +905,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
   )
   const [activePage, setActivePage] = useState<BotPage | null>(null)
   const [showPeers, peers] = useState(false)
+  const peersChevron = useRotation(showPeers, reduceMotion, '0deg', '90deg')
   const [manage, setManage] = useState<'memory' | 'connectors'>()
   const allowed = !!bot && keepMemoryOpen(h)
   useEffect(() => {
@@ -935,6 +932,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
         (x.conversationId === bot.homeConversationId || threads.some((y) => y.id === x.conversationId))),
   )
   const extraPad = useReadingExtraPad()
+  const insets = useSafeAreaInsets()
   return (
     <>
       <Header
@@ -945,7 +943,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       />
       <FlatList
         data={threads}
-        contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad }}
+        contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingHorizontal: extraPad }}
         keyExtractor={(x) => x.id}
         renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} />}
         refreshControl={
@@ -1121,20 +1119,17 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                   icon={ArrowLeftRight}
                   title={t('协作与回传', 'Collaboration and replies')}
                   right={
-                    showPeers ? (
-                      <ChevronDown size={17} strokeWidth={1.75} color={c.muted} />
-                    ) : (
+                    <Animated.View style={peersChevron}>
                       <ChevronRight size={17} strokeWidth={1.75} color={c.muted} />
-                    )
+                    </Animated.View>
                   }
                   onPress={() => {
                     feedback('select')
-                    animateLayout(reduceMotion)
                     peers(!showPeers)
                   }}
                 />
                 {showPeers && (
-                  <>
+                  <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
                     <Loading state={jobs} />
                     {!jobs.busy && !jobs.failure && !jobs.data?.length && (
                       <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
@@ -1146,7 +1141,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                     {jobs.data?.map((job) => (
                       <Exchange key={job.id} host={h} job={job} />
                     ))}
-                  </>
+                  </RevealMotion>
                 )}
               </>
             )}
@@ -1618,15 +1613,16 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
             {q.options.length > 0 && (
               <View
                 style={{
-                  borderRadius: 12,
+                  borderRadius: 14,
                   borderCurve: 'continuous',
                   backgroundColor: c.surface,
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: c.border,
-                  overflow: 'hidden',
+                  padding: 4,
+                  gap: 2,
                 }}
               >
-                {q.options.map((option, index) => {
+                {q.options.map((option) => {
                   const checked = chosen.includes(option)
                   const recommended = q.recommended === option
                   return (
@@ -1646,13 +1642,15 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
                       style={({ pressed }) => [
                         styles.row,
                         {
-                          minHeight: touch,
-                          paddingHorizontal: 14,
-                          paddingVertical: 10,
+                          minHeight: touch - 2,
+                          paddingHorizontal: 10,
+                          paddingVertical: 9,
                           gap: 10,
-                          borderTopWidth: index ? StyleSheet.hairlineWidth : 0,
-                          borderColor: c.border,
-                          backgroundColor: checked ? c.soft : pressed ? c.hover : undefined,
+                          borderRadius: 10,
+                          borderCurve: 'continuous',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: checked ? c.softLine : 'transparent',
+                          backgroundColor: checked ? (pressed ? c.softDeep : c.soft) : pressed ? c.hover : 'transparent',
                         },
                       ]}
                     >

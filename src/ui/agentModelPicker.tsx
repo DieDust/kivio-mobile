@@ -352,7 +352,7 @@ export function ModelGroupList<T extends ModelLike>({
                 </View>
               </View>
             )}
-            <SurfaceCard style={{ marginHorizontal: 16, borderRadius: 15 }}>
+            <SurfaceCard style={{ marginHorizontal: 16, borderRadius: 18, padding: 4, gap: 2 }}>
               {group.models.map((m, idx) => {
                 const active = isSelected(m)
                 const brand = detectModelBrand(m.id, m.name)
@@ -372,16 +372,20 @@ export function ModelGroupList<T extends ModelLike>({
                       style={({ pressed }) => [
                         styles.row,
                         {
-                          paddingHorizontal: 13,
-                          paddingVertical: 11,
+                          paddingHorizontal: 10,
+                          paddingVertical: 10,
                           gap: 11,
+                          borderRadius: 14,
+                          borderCurve: 'continuous',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: active ? c.softLine : 'transparent',
                           backgroundColor: active
                             ? pressed
                               ? c.softDeep
                               : c.soft
                             : pressed
                               ? c.hover
-                              : undefined,
+                              : 'transparent',
                         },
                       ]}
                     >
@@ -475,12 +479,13 @@ export function ModelGroupList<T extends ModelLike>({
                         )}
                       </View>
                     </Pressable>
-                    {!isLast && (
+                    {!isLast && !active && !isSelected(group.models[idx + 1]!) && (
                       <View
                         style={{
                           height: StyleSheet.hairlineWidth,
                           backgroundColor: c.border,
-                          marginLeft: 56,
+                          marginLeft: 53,
+                          marginRight: 10,
                         }}
                       />
                     )}

@@ -80,7 +80,6 @@ import {
   SurfaceCard,
   Toggle,
   Txt,
-  animateLayout,
   styles,
   touch,
   useKit,
@@ -213,12 +212,11 @@ export function Pair() {
     (next: PairStep, message = '') => {
       stepId.current++
       Keyboard.dismiss()
-      animateLayout(reduceMotion)
       fail(message)
       checkAddress(false)
       show(next)
     },
-    [reduceMotion],
+    [],
   )
   const back = useCallback(() => {
     const previous = previousPairStep(step)
@@ -226,10 +224,10 @@ export function Pair() {
     else flow.back()
   }, [step, flow, move])
   useFormBack(step.kind !== 'choose', back)
-  const stepEnter = useRef(new Animated.Value(1)).current
+  const [stepEnter] = useState(() => new Animated.Value(1))
   const firstStep = useRef(true)
-  const scanPulse = useRef(new Animated.Value(1)).current
-  const scanSweep = useRef(new Animated.Value(0)).current
+  const [scanPulse] = useState(() => new Animated.Value(1))
+  const [scanSweep] = useState(() => new Animated.Value(0))
   const scanActive = useMotionActive(step.kind === 'scan')
   const [cutoutHeight, setCutoutHeight] = useState(220)
   useEffect(() => {
@@ -1207,7 +1205,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
         ref={scroll}
         contentContainerStyle={[
           layout.settings,
-          { paddingBottom: !asTab ? 36 : (rail ? 24 : 96) + insets.bottom },
+          { paddingBottom: !asTab ? 36 + insets.bottom : (rail ? 24 : 96) + insets.bottom },
         ]}
       >
         <Section title={t('账号', 'Account')} />
@@ -1593,7 +1591,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
     <>
       <Header title={t('电脑详情', 'Computer details')} onBack={back} />
       <TopSyncBar inline visible={h.status === 'connecting'} />
-      <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16, paddingBottom: 36 }]}>
+      <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16, paddingBottom: 56 }]}>
         <View style={layout.group}>
           <SurfaceCard style={{ padding: 16, gap: 12 }}>
             <View style={[styles.row, { gap: 12 }]}>
@@ -1707,7 +1705,6 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                   onPress={() =>
                     run(async () => {
                       feedback('confirm')
-                      animateLayout(reduceMotion)
                       mobile.selectRoute(h.key)
                     })
                   }
@@ -1859,7 +1856,7 @@ export function Notifications() {
   return (
     <>
       <Header title={t('通知与活动', 'Notifications and activity')} onBack={back} />
-      <ScrollView contentContainerStyle={[layout.settings, { paddingBottom: 36 }]}>
+      <ScrollView contentContainerStyle={[layout.settings, { paddingBottom: 56 }]}>
         <Section title={activity} />
         <View style={layout.group}>
           {state ? (
@@ -2039,7 +2036,6 @@ export function NetworkProxy() {
   const handleModeChange = (index: number) => {
     const mode = PROXY_MODES[index] ?? 'system'
     if (mode === draft.mode) return
-    animateLayout(reduceMotion)
     feedback('select')
     setDraft((prev) => ({ ...prev, mode }))
   }
@@ -2098,7 +2094,7 @@ export function NetworkProxy() {
     <>
       <Header title={t('网络代理', 'Network proxy')} onBack={back} />
       <ScrollView
-        contentContainerStyle={[layout.settings, { paddingBottom: 36 }]}
+        contentContainerStyle={[layout.settings, { paddingBottom: 56 }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
       >

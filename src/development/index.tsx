@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   AppState,
   BackHandler,
@@ -91,6 +92,7 @@ function formatBytes(bytes: number) {
 export default function Development(props: Props) {
   const { hostId, conversationId, initial = 'files', onBack } = props
   const { c, t, notice } = useKit()
+  const insets = useSafeAreaInsets()
   const host = useHost(hostId)
   const online = host?.status === 'online'
   const historical = initial === 'diff' && !!props.diffId
@@ -143,7 +145,7 @@ export default function Development(props: Props) {
       {initial === 'output' ? (
         <FlatList
           data={tools}
-          contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
+          contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
           keyExtractor={(r, i) => r.id + i}
           ListEmptyComponent={
             <Empty
@@ -343,9 +345,10 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
         accessibilityLabel={t('根目录', 'Workspace root')}
         onPress={() => onSelect('')}
         style={({ pressed }) => ({
-          paddingHorizontal: 8,
-          paddingVertical: 3,
-          borderRadius: 6,
+          paddingHorizontal: 9,
+          paddingVertical: 4,
+          borderRadius: 9,
+          borderCurve: 'continuous',
           backgroundColor: !segments.length ? c.surface : pressed ? c.hover : undefined,
         })}
       >
@@ -364,9 +367,10 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
               disabled={isLast}
               onPress={() => onSelect(target)}
               style={({ pressed }) => ({
-                paddingHorizontal: 7,
-                paddingVertical: 3,
-                borderRadius: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 9,
+                borderCurve: 'continuous',
                 backgroundColor: isLast ? c.surface : pressed ? c.hover : undefined,
               })}
             >
@@ -435,6 +439,7 @@ function Files({
   const [query, type] = useState('')
   const [search, find] = useState('')
   const { t, c } = useKit()
+  const insets = useSafeAreaInsets()
   const { detailWidth } = useLayoutMetrics()
   const split = detailWidth >= 700
   const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
@@ -517,7 +522,7 @@ function Files({
             refreshing={listing.busy}
             onRefresh={online ? listing.reload : undefined}
             keyExtractor={entryKey}
-            contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
+            contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
             initialNumToRender={14}
             maxToRenderPerBatch={8}
             updateCellsBatchingPeriod={24}
@@ -697,6 +702,7 @@ function Document({
 
 function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const { t, c } = useKit()
+  const insets = useSafeAreaInsets()
   const { detailWidth } = useLayoutMetrics()
   const split = detailWidth >= 700
   const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
@@ -802,7 +808,7 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const fileList = (
     <FlatList
       data={state.data.files}
-      contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
+      contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
       keyExtractor={(x, i) => i + x.path}
       ListEmptyComponent={
         <Empty icon={FolderOpen} title={t('没有可显示的改动', 'No changes to display')} />
@@ -1162,7 +1168,7 @@ function Preview({ dock, online }: Panel) {
             <Image
               source={{ uri: image.uri }}
               resizeMode="contain"
-              style={{ width: '100%', aspectRatio: image.ratio, borderRadius: 8 }}
+              style={{ width: '100%', aspectRatio: image.ratio, borderRadius: 10, borderCurve: 'continuous' }}
             />
           </Pressable>
         </SurfaceCard>

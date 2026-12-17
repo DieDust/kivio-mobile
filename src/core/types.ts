@@ -142,6 +142,8 @@ export interface Subagent {
   activity?: string
   threadId?: string
   currentTaskId?: string
+  parentMessageId?: string
+  createdAt?: number
   runtime?: string
   model?: string
   waitingForInput?: boolean

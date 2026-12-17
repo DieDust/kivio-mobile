@@ -80,12 +80,12 @@ import {
   HeaderActionPill,
   IconButton,
   ProjectBadge,
+  RevealMotion,
   Row,
   Section,
   Sheet,
   SurfaceCard,
   Txt,
-  animateLayout,
   botTint,
   styles,
   touch,
@@ -125,7 +125,9 @@ import { Question } from './interaction'
 import { formKey, messageGap, requestKey, requestSelection } from './conversationLayout'
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
-import { draftText, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
+import { draftText, flushLiveDraft, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
+import { shouldUpdateViewportState } from './keyboardMath'
+import { useKeyboardOpen } from './keyboardView'
 import { composeState } from './composition'
 import {
   beginLocalSend,
@@ -134,6 +136,7 @@ import {
   extractDeliveryIssues,
   getLocalOutbox,
   localOutboxScope,
+  partitionTimelineSubagents,
   projectOptimisticTimeline,
   settleLocalSend,
   subscribeLocalOutbox,
@@ -202,6 +205,8 @@ function InlineDeliveryIssue({
   const { busy, run } = useAction()
   const restoreToComposer = () =>
     run(async () => {
+      const preHost = routesOf(mobile.snapshot()).find((x) => x.key === hostKey)
+      if (preHost) await flushLiveDraft(preHost, issue.delivery.conversationId)
       await mobile.cancel(hostKey, issue.delivery.id, true)
       const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === hostKey)
       if (latestHost) {
@@ -294,7 +299,6 @@ function TurnFold({
   const springPress = useScalePress(reduceMotion, 0.968)
   const press = usePress(() => {
     feedback('select')
-    animateLayout(reduceMotion)
     toggle()
   })
   return (
@@ -588,10 +592,61 @@ function usePacedText(content: string, streaming: boolean): string {
   return streaming && active ? shown : content
 }
 
+const StreamingPacedReply = memo(function StreamingPacedReply({
+  content,
+  streaming,
+}: {
+  content: string
+  streaming: boolean
+}) {
+  const paced = usePacedText(content, streaming)
+  return <Reply body={paced} streaming={streaming} />
+})
+
+/**
+ * Isolates 30ms streaming character pacing inside a memoized leaf so live token
+ * pacing only re-renders `<Reply>` instead of the entire `MessageRow`, while
+ * historical non-streaming rows skip pacing hooks and effects completely.
+ */
+const PacedReply = memo(function PacedReply({
+  content,
+  streaming,
+}: {
+  content: string
+  streaming: boolean
+}) {
+  const everStreamedRef = useRef(streaming)
+  if (streaming) everStreamedRef.current = true
+  if (!everStreamedRef.current) {
+    return <Reply body={content} streaming={false} />
+  }
+  return <StreamingPacedReply content={content} streaming={streaming} />
+})
+
+const TurnElapsedText = memo(function TurnElapsedText({
+  since,
+  active,
+}: {
+  since?: number
+  active: boolean
+}) {
+  const { c } = useKit()
+  const elapsed = useElapsed(since, active)
+  if (!active || !elapsed) return null
+  return (
+    <Txt kind="meta" style={{ color: c.muted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
+      {elapsed}
+    </Txt>
+  )
+})
+
+const messageKeyExtractor = (m: Message) => m.id
+
 const MessageRow = memo(function MessageRow({
   m,
   highlight,
   hostId,
+  hostLabel,
   id,
   online,
   writable,
@@ -599,6 +654,7 @@ const MessageRow = memo(function MessageRow({
   botInk,
   isBot,
   deliveryIssue,
+  delegations,
   compaction,
   showProgress,
   gap,
@@ -613,6 +669,7 @@ const MessageRow = memo(function MessageRow({
   m: Message
   highlight: boolean
   hostId: string
+  hostLabel: string
   id: string
   online: boolean
   writable: boolean
@@ -620,6 +677,7 @@ const MessageRow = memo(function MessageRow({
   botInk?: string
   isBot: boolean
   deliveryIssue?: MessageDeliveryIssue
+  delegations?: readonly Subagent[]
   compaction?: CompactionMarker
   showProgress: boolean
   gap: number
@@ -631,7 +689,7 @@ const MessageRow = memo(function MessageRow({
   onSelectText?: (message: Message) => void
   onOpenActions?: (message: Message) => void
 }) {
-  const { c, t, feedback } = useKit()
+  const { c, t, feedback, reduceMotion } = useKit()
   const { detailWidth } = useLayoutMetrics()
   const { open } = useFlow()
   const [expanded, expand] = useState(false)
@@ -667,7 +725,6 @@ const MessageRow = memo(function MessageRow({
     return out
   }, [m.artifacts, m.tools])
   const user = m.role === 'user'
-  const pacedContent = usePacedText(m.content, !user && !!m.streaming)
   const event = useMemo(
     () => (user && (isBot || m.content.includes('<external_message')) ? botTurn(m.content, t) : undefined),
     [m.content, isBot, user, t],
@@ -694,9 +751,13 @@ const MessageRow = memo(function MessageRow({
       <StreamEntryMotion animate={animateEntry} fromUser>
         <View
           style={{
-            paddingHorizontal: 20,
+            marginHorizontal: highlight ? 8 : 0,
+            paddingHorizontal: highlight ? 12 : 20,
             paddingTop: gap,
+            paddingBottom: highlight ? 8 : 0,
             gap: 6,
+            borderRadius: highlight ? 16 : 0,
+            borderCurve: 'continuous',
             backgroundColor: highlight ? c.soft : undefined,
           }}
         >
@@ -708,9 +769,11 @@ const MessageRow = memo(function MessageRow({
           />
           {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
           {expanded && (
-            <Txt kind="meta" selectable>
-              {m.content}
-            </Txt>
+            <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+              <Txt kind="meta" selectable>
+                {m.content}
+              </Txt>
+            </RevealMotion>
           )}
           {deliveryIssue && (
             <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
@@ -721,9 +784,10 @@ const MessageRow = memo(function MessageRow({
 
   const totalTools = m.tools?.length ?? 0
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
-  const waitingForFirstToken = !user && !!m.streaming && !pacedContent && totalTools === 0
+  const hasDelegations = Boolean(!user && delegations?.length)
+  const waitingForFirstToken = !user && !!m.streaming && !m.content && totalTools === 0 && !hasDelegations
   const waitingAfterTools =
-    !user && !!m.streaming && !pacedContent && totalTools > 0 && activeTools.length === 0
+    !user && !!m.streaming && !m.content && (totalTools > 0 || hasDelegations) && activeTools.length === 0 && !delegations?.some((d) => d.cancellable)
 
   const bubbleBody = (
     <View
@@ -743,12 +807,27 @@ const MessageRow = memo(function MessageRow({
           reasoning={user ? undefined : m.reasoning}
           tools={m.tools}
           streaming={!!m.streaming}
-          hasReplyBody={Boolean(pacedContent)}
+          hasReplyBody={Boolean(m.content)}
           createdAt={m.createdAt}
           color={botInk ?? c.accent}
           expanded={expanded}
           onToggle={toggleTools}
         />
+      )}
+      {hasDelegations && delegations && (
+        <View style={{ gap: 8 }}>
+          {delegations.map((x) => (
+            <Delegation
+              key={JSON.stringify([x.id, x.currentTaskId])}
+              hostKey={hostId}
+              hostLabel={hostLabel}
+              writable={writable}
+              id={id}
+              agent={x}
+              inline
+            />
+          ))}
+        </View>
       )}
       {!user && !!m.streaming && (
         <StreamingTurnIndicators
@@ -759,7 +838,7 @@ const MessageRow = memo(function MessageRow({
           hasReasoning={hasReasoning}
         />
       )}
-      {!!pacedContent &&
+      {!!m.content &&
         (user ? (
           <UserMessageBody
             content={m.content}
@@ -770,7 +849,7 @@ const MessageRow = memo(function MessageRow({
           />
         ) : (
           <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
-            <Reply body={pacedContent} streaming={!!m.streaming} />
+            <PacedReply content={m.content} streaming={!!m.streaming} />
           </FirstTokenHandoff>
         ))}
           {!user &&
@@ -893,9 +972,13 @@ const MessageRow = memo(function MessageRow({
     <StreamEntryMotion animate={animateEntry} fromUser={user}>
       <View
         style={{
-          paddingHorizontal: 16,
-          paddingLeft: user ? 52 : 16,
+          marginHorizontal: highlight ? 8 : 0,
+          paddingHorizontal: highlight ? 8 : 16,
+          paddingLeft: user ? (highlight ? 44 : 52) : highlight ? 8 : 16,
           paddingTop: gap,
+          paddingBottom: highlight ? 8 : 0,
+          borderRadius: highlight ? 16 : 0,
+          borderCurve: 'continuous',
           backgroundColor: highlight ? c.soft : undefined,
         }}
       >
@@ -995,7 +1078,7 @@ const MessageRow = memo(function MessageRow({
   )
 })
 
-function UserMessageBody({
+const UserMessageBody = memo(function UserMessageBody({
   content,
   selectable = true,
   onOpenFiles,
@@ -1055,7 +1138,7 @@ function UserMessageBody({
       })}
     </Txt>
   )
-}
+})
 
 function useTurnControls(
   h: Host,
@@ -1133,7 +1216,6 @@ function useTurnControls(
   )
   const isWaiting = activity.phase === 'approval' || activity.phase === 'question'
   const isLive = Boolean(runId) && !isWaiting && activity.phase !== 'idle'
-  const elapsed = useElapsed(since, isLive)
 
   if (!runId) return { activity }
 
@@ -1248,11 +1330,7 @@ function useTurnControls(
               {activity.label}
             </Txt>
           )}
-          {isLive && !!elapsed && (
-            <Txt kind="meta" style={{ color: c.muted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
-              {elapsed}
-            </Txt>
-          )}
+          <TurnElapsedText since={since} active={isLive} />
           <ChevronRight size={13} strokeWidth={1.85} color={c.muted} />
           {h.status === 'online' && !h.canStop && (
             <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -1267,7 +1345,21 @@ function useTurnControls(
   }
 }
 
-function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: Subagent }) {
+function Delegation({
+  hostKey,
+  hostLabel,
+  writable,
+  id,
+  agent: x,
+  inline = false,
+}: {
+  hostKey: string
+  hostLabel: string
+  writable: boolean
+  id: string
+  agent: Subagent
+  inline?: boolean
+}) {
   const { open } = useFlow()
   const { t } = useKit()
   const { busy, run } = useAction()
@@ -1276,7 +1368,7 @@ function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: 
     if (!task) return
     Alert.alert(
       t('取消这次委派？', 'Cancel delegation?'),
-      join(h.label, x.name) +
+      join(hostLabel, x.name) +
         '\n' +
         t(
           '将取消这次委派和它的子任务。其他电脑上的协作仍可能继续。',
@@ -1287,26 +1379,26 @@ function Delegation({ host: h, id, agent: x }: { host: Host; id: string; agent: 
         {
           text: t('取消委派', 'Cancel delegation'),
           style: 'destructive',
-          onPress: () => run(() => mobile.cancelDelegation(h.key, id, task)),
+          onPress: () => run(() => mobile.cancelDelegation(hostKey, id, task)),
         },
       ],
     )
   }
   return (
-    <SurfaceCard style={{ marginHorizontal: 20, marginTop: 8 }}>
+    <SurfaceCard style={inline ? { marginTop: 2 } : { marginHorizontal: 16, marginTop: 8 }}>
       <Row
         inset={false}
-        hideBorder={!(stage >= 2 && h.writable && x.cancellable && !!task)}
+        hideBorder={!(stage >= 2 && writable && x.cancellable && !!task)}
         title={x.name}
         subtitle={join(x.waitingForInput && t('需要回答', 'Needs you'), x.activity, x.runtime, x.model)}
         onPress={
           x.threadId && x.threadId !== id
-            ? () => open({ name: 'chat', hostId: h.key, conversationId: x.threadId! })
+            ? () => open({ name: 'chat', hostId: hostKey, conversationId: x.threadId! })
             : undefined
         }
         right={<RunStatus value={x.status} />}
       />
-      {stage >= 2 && h.writable && x.cancellable && !!task && (
+      {stage >= 2 && writable && x.cancellable && !!task && (
         <View style={{ alignItems: 'flex-end', padding: 10 }}>
           <Button
             variant="danger"
@@ -1370,20 +1462,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [actionMessage, setActionMessage] = useState<Message | null>(null)
   const [selectMessage, setSelectMessage] = useState<Message | null>(null)
   const [interruptingQueue, setInterruptingQueue] = useState(false)
-  const [keyboard, setKeyboard] = useState(Keyboard.isVisible())
-  useFocusEffect(
-    useCallback(() => {
-      setKeyboard(Keyboard.isVisible())
-      const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
-      const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
-      const shown = Keyboard.addListener(showEvent, () => setKeyboard(true))
-      const hidden = Keyboard.addListener(hideEvent, () => setKeyboard(false))
-      return () => {
-        shown.remove()
-        hidden.remove()
-      }
-    }, []),
-  )
   const id = page.conversationId
   const rawChat = h.chats[id]
   const chat = useOptimisticChatRuntime(h, id, rawChat)
@@ -1433,6 +1511,15 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [chat?.messages, h.deliveries, localSends, id, chatLoaded, hasMore],
   )
   const messages = timelineProjection.invertedMessages
+  const subagentPlacement = useMemo(
+    () =>
+      partitionTimelineSubagents({
+        subagents: chat?.subagents,
+        invertedMessages: messages,
+        activeRunId: chat?.runId,
+      }),
+    [chat?.subagents, messages, chat?.runId],
+  )
   const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Map<string, number> }>({
     scope,
     seeded: false,
@@ -1503,6 +1590,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     loading,
   )
   const { ref, mark, missed, highlight, exists, resumeId } = timeline
+  const keyboard = useKeyboardOpen(Boolean(mark) || relevant.length > 0)
   const added = mark ? messages.findIndex((m) => m.id === mark.id) : 0
   const grew = mark && added === 0 && messages[0]?.content.length > mark.size
   const jumpLabel = join(
@@ -1531,7 +1619,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       return
     }
     feedback('select')
-    animateLayout(reduceMotion)
     Keyboard.dismiss()
     remember(key)
     activate((current) => (key === current ? undefined : key))
@@ -1902,8 +1989,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           botInk={tint?.ink}
           isBot={!!botId}
           hostId={h.key}
+          hostLabel={h.label}
           highlight={highlight && anchor === m.id}
           deliveryIssue={m.role === 'user' ? deliveryIssuesByMessageId.get(m.id) : undefined}
+          delegations={subagentPlacement.byMessageId.get(m.id)}
           compaction={compactionByMessageId.get(m.id)}
           showProgress={!!m.streaming && !chat?.runId}
           animateEntry={animateEntry}
@@ -1919,6 +2008,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [
       id,
       h.key,
+      h.label,
       h.status,
       h.writable,
       anchor,
@@ -1927,6 +2017,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       tint?.ink,
       botId,
       deliveryIssuesByMessageId,
+      subagentPlacement.byMessageId,
       compactionByMessageId,
       chat?.runId,
       chat?.archived,
@@ -1962,6 +2053,15 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       : h.status === 'offline'
         ? c.muted
         : c.danger
+  const listContentContainerStyle = useMemo(
+    () => ({
+      flexGrow: 1,
+      justifyContent: 'flex-end' as const,
+      paddingVertical: 10,
+      paddingHorizontal: extraPad,
+    }),
+    [extraPad],
+  )
 
   return (
     <>
@@ -1989,7 +2089,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
         </View>
       )}
-      <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
+      <View
+        style={{ flex: 1 }}
+        onLayout={(e) => {
+          const next = shouldUpdateViewportState(viewport, e.nativeEvent.layout.height, relevant.length > 0)
+          if (next !== null) resize(next)
+        }}
+      >
         <View style={{ flex: 1 }}>
           <TopSyncBar visible={showSyncBar} />
           {missedPill.mounted && (
@@ -2065,14 +2171,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                   ref={ref}
                   inverted
                   style={{ flex: 1 }}
-                  contentContainerStyle={{
-                    flexGrow: 1,
-                    justifyContent: 'flex-end',
-                    paddingVertical: 10,
-                    paddingHorizontal: extraPad,
-                  }}
+                  contentContainerStyle={listContentContainerStyle}
                   data={messages}
-                  keyExtractor={(m) => m.id}
+                  keyExtractor={messageKeyExtractor}
                   renderItem={item}
                   CellRendererComponent={timeline.Cell}
                   maintainVisibleContentPosition={mark ? { minIndexForVisible: 0 } : undefined}
@@ -2158,8 +2259,15 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                 {chat && !messages.length && !loading && !pending.length && !chat.runId && (
                   <Empty icon={MessageCircle} title={t('开始对话', 'Start a conversation')} />
                 )}
-                {chat?.subagents.map((x) => (
-                  <Delegation key={JSON.stringify([x.id, x.currentTaskId])} host={h} id={id} agent={x} />
+                {subagentPlacement.headerSubagents.map((x) => (
+                  <Delegation
+                    key={JSON.stringify([x.id, x.currentTaskId])}
+                    hostKey={h.key}
+                    hostLabel={h.label}
+                    writable={h.writable}
+                    id={id}
+                    agent={x}
+                  />
                 ))}
                 {turn.activity.needsHeaderIndicator && (
                   <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>

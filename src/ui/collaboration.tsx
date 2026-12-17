@@ -350,6 +350,7 @@ function Dispatch({
             <Row
               key={JSON.stringify(member)}
               title={peerBot.name}
+              leadingWidth={36}
               leading={<BotFace bot={peerBot} size={36} />}
               subtitle={join(host.label, deviceStatus(host, t))}
               selected={checked}

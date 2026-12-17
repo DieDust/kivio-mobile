@@ -13,6 +13,7 @@ export function draftText(host: Host, id: string) {
 type DraftLoader = {
   replace: (next: string, focus?: boolean) => void
   appendQuote: (passage: string) => void
+  flush?: () => Promise<string>
 }
 
 const activeDraftLoaders = new Map<string, DraftLoader>()
@@ -25,6 +26,14 @@ export function registerDraftLoader(scope: string, loader: DraftLoader) {
   activeDraftLoaders.set(scope, loader)
   return () => {
     if (activeDraftLoaders.get(scope) === loader) activeDraftLoaders.delete(scope)
+  }
+}
+
+export async function flushLiveDraft(host: Host, conversationId: string): Promise<void> {
+  const scope = composerScopeKey(host.key, host.environmentId, conversationId)
+  const loader = activeDraftLoaders.get(scope)
+  if (loader?.flush) {
+    await loader.flush().catch(() => {})
   }
 }
 

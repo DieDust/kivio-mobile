@@ -19,7 +19,10 @@ const HEADING_STYLES = {
   3: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' as const },
 }
 
-function RichSpan({
+const INLINE_MD_RE =
+  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
+
+const RichSpan = memo(function RichSpan({
   text,
   headingLevel,
   quote,
@@ -51,9 +54,7 @@ function RichSpan({
       .then(() => notice(t('已复制路径 · ', 'Copied path · ') + fl.displayName))
       .catch(() => notice(t('复制失败', 'Could not copy')))
   }
-  const parts = text.split(
-    /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi,
-  )
+  const parts = useMemo(() => text.split(INLINE_MD_RE), [text])
   const headingStyle = headingLevel
     ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
     : undefined
@@ -207,7 +208,7 @@ function RichSpan({
     )}
     </>
   )
-}
+})
 
 type TextSegment =
   | { kind: 'paragraph'; text: string }
@@ -366,7 +367,7 @@ function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
   )
 }
 
-function RichBlock({ text, quote }: { text: string; quote?: boolean }) {
+const RichBlock = memo(function RichBlock({ text, quote }: { text: string; quote?: boolean }) {
   const { c } = useKit()
   const segments = useMemo(() => splitListSegments(text), [text])
   if (segments.length === 1 && segments[0]!.kind === 'paragraph') {
@@ -416,9 +417,9 @@ function RichBlock({ text, quote }: { text: string; quote?: boolean }) {
       )}
     </View>
   )
-}
+})
 
-function Table({ rows }: { rows: string[][] }) {
+const Table = memo(function Table({ rows }: { rows: string[][] }) {
   const { c } = useKit()
   const { fontScale } = useWindowDimensions()
   const [width, measure] = useState(0)
@@ -429,7 +430,10 @@ function Table({ rows }: { rows: string[][] }) {
       horizontal
       nestedScrollEnabled
       directionalLockEnabled
-      onLayout={({ nativeEvent }) => measure(nativeEvent.layout.width)}
+      onLayout={({ nativeEvent }) => {
+        const w = nativeEvent.layout.width
+        measure((prev) => (Math.abs(prev - w) >= 1 ? w : prev))
+      }}
       snapToInterval={snap ? column : undefined}
       decelerationRate={snap ? 'fast' : 'normal'}
     >
@@ -471,7 +475,7 @@ function Table({ rows }: { rows: string[][] }) {
       </View>
     </ScrollView>
   )
-}
+})
 
 const Part = memo(function Part({ block, active = false }: { block: Block; active?: boolean }) {
   const { c, dark, t, feedback, notice } = useKit()

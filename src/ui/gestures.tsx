@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Animated,
   Easing,
@@ -42,7 +42,10 @@ export const EASE_SHEET = Easing.bezier(CURVE_SHEET[0], CURVE_SHEET[1], CURVE_SH
 const spring = { damping: 30, stiffness: 320, mass: 0.85, useNativeDriver: true, isInteraction: false }
 
 export function animateLayout(reduce: boolean) {
-  if (reduce) return
+  // React Native 0.88 Fabric's global LayoutAnimation.configureNext collides with
+  // virtualized FlatList/ScrollView cell frames and drops FPS with overlapping ghost rows.
+  // Use native-driver transitions (useRotation / RevealMotion) instead on Fabric.
+  if (reduce || (globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager) return
   LayoutAnimation.configureNext({
     duration: 180,
     create: {
@@ -59,9 +62,73 @@ export function animateLayout(reduce: boolean) {
   })
 }
 
+function RevealMotionAnimated({
+  offset = -4,
+  duration = 140,
+  children,
+}: {
+  offset?: number
+  duration?: number
+  children: ReactNode
+}) {
+  const [progress] = useState(() => new Animated.Value(0))
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: 1,
+      duration,
+      easing: EASE_OUT,
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [duration, progress])
+  return (
+    <Animated.View
+      style={{
+        opacity: progress,
+        transform: [
+          {
+            translateY: progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [offset, 0],
+            }),
+          },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
+  )
+}
+
+/**
+ * 120fps native-driver micro-reveal for newly expanded rows or detail panels.
+ * Allocates zero Animated.Value nodes when `animate` is false (e.g. during normal list scroll).
+ */
+export function RevealMotion({
+  animate = true,
+  reduce = false,
+  offset = -4,
+  duration = 140,
+  children,
+}: {
+  animate?: boolean
+  reduce?: boolean
+  offset?: number
+  duration?: number
+  children: ReactNode
+}) {
+  const [shouldAnimate] = useState(() => animate && !reduce)
+  if (!shouldAnimate) return <>{children}</>
+  return (
+    <RevealMotionAnimated offset={offset} duration={duration}>
+      {children}
+    </RevealMotionAnimated>
+  )
+}
+
 // Crisp 120fps native-driver press feedback (110ms EASE_OUT press-in, 150ms EASE_OUT release, zero rubber overshoot).
 export function useScalePress(reduce: boolean, pressedScale = 0.97, disabled = false) {
-  const scale = useRef(new Animated.Value(1)).current
+  const [scale] = useState(() => new Animated.Value(1))
   const clampedScale = Math.max(0.94, Math.min(0.99, pressedScale))
   const pressIn = useCallback(() => {
     if (reduce || disabled) return
@@ -97,7 +164,7 @@ export function useScalePress(reduce: boolean, pressedScale = 0.97, disabled = f
 
 // Interruptible native-driver chevron rotation without overshoot wobble.
 export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg', openDeg = '0deg') {
-  const progress = useRef(new Animated.Value(open ? 1 : 0)).current
+  const [progress] = useState(() => new Animated.Value(open ? 1 : 0))
   useEffect(() => {
     if (reduce) {
       progress.setValue(open ? 1 : 0)
@@ -137,7 +204,7 @@ export function usePresence(
   const exitDuration = options?.exitDuration ?? 150
   const [mounted, setMounted] = useState(visible)
   const mountedRef = useRef(visible)
-  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current
+  const [progress] = useState(() => new Animated.Value(visible ? 1 : 0))
   useEffect(() => {
     if (visible) {
       const wasMounted = mountedRef.current

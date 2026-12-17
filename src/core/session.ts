@@ -243,6 +243,7 @@ export class Session {
                     status: plan.status,
                     updatedAt: plan.updatedAt,
                     ...(plan.title ? { title: plan.title.slice(0, 240) } : {}),
+                    ...(plan.path ? { path: plan.path.slice(0, 512) } : {}),
                     ...(plan.plan ? { plan: plan.plan.slice(0, 16384) } : {}),
                   },
                 }
@@ -1403,7 +1404,10 @@ export class Session {
       baseline: baseline(chat),
       args: {
         conversationId: cid,
-        userMessageId: clientMessageId ? id(clientMessageId) : 'msg_' + this.uuid(),
+        userMessageId:
+          clientMessageId && /^msg_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id(clientMessageId))
+            ? id(clientMessageId)
+            : 'msg_' + this.uuid(),
         content: text,
         attachments: [],
       },

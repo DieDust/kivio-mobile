@@ -1,4 +1,4 @@
-import type { Delivery, Message, Upload } from '../core/types'
+import type { Delivery, Message, Subagent, Upload } from '../core/types'
 
 export type LocalOptimisticSend = {
   messageId: string
@@ -28,10 +28,48 @@ export function localOutboxScope(hostKey: string, environmentId: string, convers
   return JSON.stringify([hostKey, environmentId, conversationId])
 }
 
-let msgCounter = 0
+export const CLIENT_MESSAGE_ID_RE =
+  /^msg_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+let customUuidGenerator: (() => string) | undefined
+
+export function configureClientMessageUuid(generator: () => string) {
+  customUuidGenerator = generator
+}
+
+function fallbackUuidV4(): string {
+  const bytes = new Uint8Array(16)
+  const gCrypto = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } }).crypto
+  if (typeof gCrypto?.getRandomValues === 'function') {
+    gCrypto.getRandomValues(bytes)
+  } else {
+    let now = Date.now()
+    for (let i = 0; i < 16; i++) {
+      bytes[i] = (now + Math.floor(Math.random() * 256)) & 0xff
+      now = Math.floor(now / 2)
+    }
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/**
+ * Generates an RFC-4122 UUID `msg_<uuid>` matching Desktop Kivio's strict
+ * `receipts.rs` / `send.rs` `s.strip_prefix("msg_").and_then(Uuid::parse_str)` check.
+ */
 export function createClientMessageId(): string {
-  const rand = Math.random().toString(36).slice(2, 10)
-  return `msg_${Date.now().toString(36)}_${(++msgCounter).toString(36)}_${rand}`
+  if (customUuidGenerator) {
+    const candidate = `msg_${customUuidGenerator().toLowerCase()}`
+    if (CLIENT_MESSAGE_ID_RE.test(candidate)) return candidate
+  }
+  const gCrypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (typeof gCrypto?.randomUUID === 'function') {
+    const candidate = `msg_${gCrypto.randomUUID().toLowerCase()}`
+    if (CLIENT_MESSAGE_ID_RE.test(candidate)) return candidate
+  }
+  return `msg_${fallbackUuidV4()}`
 }
 
 const EMPTY_OUTBOX: readonly LocalOptimisticSend[] = Object.freeze([])
@@ -320,5 +358,127 @@ export function projectOptimisticTimeline({
     invertedMessages: chronological.reverse(),
     issuesByMessageId,
     optimisticIds,
+  }
+}
+
+const EMPTY_SUBAGENTS_MAP: ReadonlyMap<string, readonly Subagent[]> = new Map()
+const EMPTY_SUBAGENTS: readonly Subagent[] = Object.freeze([])
+
+function isLiveSubagent(agent: Subagent, activeRunId?: string): boolean {
+  if (agent.cancellable || agent.waitingForInput) return true
+  if (['queued', 'running', 'steering', 'waiting_for_children'].includes(agent.status)) return true
+  if (!agent.currentTaskId && Boolean(activeRunId)) return true
+  return false
+}
+
+function findOwningAssistantByToolOrTime(
+  agent: Subagent,
+  chronological: readonly Message[],
+): string | undefined {
+  // 1. Match tool call output/arguments referencing `taskId` or `threadId` (mirrors Desktop `delegation.ts`)
+  const needleIds = [agent.id, agent.currentTaskId, agent.threadId].filter((v): v is string => Boolean(v))
+  if (needleIds.length > 0) {
+    for (let i = chronological.length - 1; i >= 0; i--) {
+      const m = chronological[i]!
+      if (m.role !== 'assistant' || !m.tools?.length) continue
+      const hit = m.tools.some((tool) => {
+        const hay = `${tool.output ?? ''}\n${tool.arguments ?? ''}`
+        return needleIds.some((id) => hay.includes(id))
+      })
+      if (hit) return m.id
+    }
+  }
+
+  // 2. If `createdAt` is known, bind to the latest assistant turn before any subsequent user turn
+  if (agent.createdAt !== undefined) {
+    let candidate: string | undefined
+    for (const m of chronological) {
+      if (m.role === 'user' && m.createdAt > agent.createdAt + 1000 && candidate) {
+        return candidate
+      }
+      if (m.role === 'assistant') {
+        candidate = m.id
+      }
+    }
+    if (candidate) return candidate
+    return undefined
+  }
+
+  // 3. Pre-upgrade cached settled subagent without `parentMessageId` or `createdAt`:
+  //    attach to the latest assistant message rather than floating in `ListHeaderComponent` below newer user sends.
+  for (let i = chronological.length - 1; i >= 0; i--) {
+    if (chronological[i]!.role === 'assistant') return chronological[i]!.id
+  }
+  return undefined
+}
+
+/**
+ * Anchors delegated subagent cards (`chat.subagents`) to their owning assistant message in chronological order
+ * instead of dumping settled historical delegations into the inverted FlatList's `ListHeaderComponent`
+ * (which renders at the visual bottom, below newly sent user messages).
+ */
+export function partitionTimelineSubagents({
+  subagents = [],
+  invertedMessages = [],
+  activeRunId,
+}: {
+  subagents?: readonly Subagent[]
+  invertedMessages?: readonly Message[]
+  activeRunId?: string
+}): {
+  byMessageId: ReadonlyMap<string, readonly Subagent[]>
+  headerSubagents: readonly Subagent[]
+} {
+  if (!subagents.length) {
+    return { byMessageId: EMPTY_SUBAGENTS_MAP, headerSubagents: EMPTY_SUBAGENTS }
+  }
+
+  const presentIds = new Set(invertedMessages.map((m) => m.id))
+  const chronological = invertedMessages.slice().reverse()
+  const streamingAssistantId = invertedMessages.find((m) => m.role === 'assistant' && m.streaming)?.id
+  let byMsg: Map<string, Subagent[]> | undefined
+  let header: Subagent[] | undefined
+
+  const attach = (msgId: string, agent: Subagent) => {
+    byMsg ??= new Map()
+    const list = byMsg.get(msgId)
+    if (list) list.push(agent)
+    else byMsg.set(msgId, [agent])
+  }
+
+  for (const agent of subagents) {
+    const live = isLiveSubagent(agent, activeRunId)
+    if (agent.parentMessageId) {
+      if (presentIds.has(agent.parentMessageId)) {
+        attach(agent.parentMessageId, agent)
+      } else if (live) {
+        header ??= []
+        header.push(agent)
+      }
+      // Settled historical delegations whose `parentMessageId` is on an older unloaded page stay hidden
+      // until that older history page is loaded, never floating below newer messages.
+      continue
+    }
+
+    if (!agent.currentTaskId && streamingAssistantId) {
+      attach(streamingAssistantId, agent)
+      continue
+    }
+
+    if (live) {
+      header ??= []
+      header.push(agent)
+      continue
+    }
+
+    const fallbackMsgId = findOwningAssistantByToolOrTime(agent, chronological)
+    if (fallbackMsgId) {
+      attach(fallbackMsgId, agent)
+    }
+  }
+
+  return {
+    byMessageId: byMsg ?? EMPTY_SUBAGENTS_MAP,
+    headerSubagents: header ?? EMPTY_SUBAGENTS,
   }
 }

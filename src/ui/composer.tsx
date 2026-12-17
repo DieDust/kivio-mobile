@@ -582,8 +582,9 @@ export const Composer = memo(function Composer({
         setQuotedPassage(passage)
         setTimeout(() => inputRef.current?.focus(), 40)
       },
+      flush,
     })
-  }, [h.key, h.environmentId, id, edit])
+  }, [h.key, h.environmentId, id, edit, flush])
 
   const rawToken =
     focused && active && h.writable && !recording && menu === undefined
@@ -1265,13 +1266,13 @@ export const Composer = memo(function Composer({
           snap.slashItems.length > 0 ? (
             <ScrollView
               style={{ maxHeight: popoverMaxH }}
+              contentContainerStyle={{ padding: 4, gap: 1 }}
               keyboardShouldPersistTaps="always"
               showsVerticalScrollIndicator={false}
               directionalLockEnabled
               overScrollMode="never"
             >
-              {snap.slashItems.map((item, idx) => {
-                const isLast = idx === snap.slashItems.length - 1
+              {snap.slashItems.map((item) => {
                 return (
                   <Pressable
                     key={item.id}
@@ -1282,11 +1283,11 @@ export const Composer = memo(function Composer({
                       styles.row,
                       {
                         gap: 9,
-                        paddingHorizontal: 14,
-                        paddingVertical: 9.5,
-                        borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
-                        borderColor: c.border,
-                        backgroundColor: pressed ? c.hover : undefined,
+                        paddingHorizontal: 10,
+                        paddingVertical: 9,
+                        borderRadius: 11,
+                        borderCurve: 'continuous',
+                        backgroundColor: pressed ? c.hover : 'transparent',
                       },
                     ]}
                   >
@@ -1342,13 +1343,13 @@ export const Composer = memo(function Composer({
         ) : snap.mentionItems.length > 0 ? (
           <ScrollView
             style={{ maxHeight: popoverMaxH }}
+            contentContainerStyle={{ padding: 4, gap: 1 }}
             keyboardShouldPersistTaps="always"
             showsVerticalScrollIndicator={false}
             directionalLockEnabled
             overScrollMode="never"
           >
-            {snap.mentionItems.map((item, idx) => {
-              const isLast = idx === snap.mentionItems.length - 1
+            {snap.mentionItems.map((item) => {
               return (
                 <Pressable
                   key={item.id}
@@ -1359,11 +1360,11 @@ export const Composer = memo(function Composer({
                     styles.row,
                     {
                       gap: 9,
-                      paddingHorizontal: 14,
-                      paddingVertical: 9.5,
-                      borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
-                      borderColor: c.border,
-                      backgroundColor: pressed ? c.hover : undefined,
+                      paddingHorizontal: 10,
+                      paddingVertical: 9,
+                      borderRadius: 11,
+                      borderCurve: 'continuous',
+                      backgroundColor: pressed ? c.hover : 'transparent',
                     },
                   ]}
                 >

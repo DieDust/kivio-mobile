@@ -1,11 +1,10 @@
-import React, { memo, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { Animated, Image, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import React, { memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Animated, Image, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   CircleAlert,
   CircleCheck,
   CirclePause,
@@ -38,14 +37,13 @@ import {
   ListPaneWidth,
   Logo,
   ProjectBadge,
+  RevealMotion,
   Row,
-  SearchBar,
   SearchToggle,
   Section,
   Sheet,
   SurfaceCard,
   Txt,
-  animateLayout,
   styles,
   touch,
   useKit,
@@ -53,6 +51,7 @@ import {
   usePresence,
   usePress,
   useReadingExtraPad,
+  useRotation,
   useScalePress,
   useTabReselect,
   type Translate,
@@ -198,11 +197,13 @@ const ResultPreview = memo(function ResultPreview({
   multi,
   compact,
   staleText,
+  allHosts,
 }: {
   group: ResultGroup
   multi: boolean
   compact: boolean
   staleText?: string
+  allHosts?: Entry['host'][]
 }) {
   const [expanded, expand] = useState(false)
   const { t, feedback, reduceMotion } = useKit()
@@ -217,6 +218,7 @@ const ResultPreview = memo(function ResultPreview({
         multi={multi}
         compact={compact}
         staleText={staleText}
+        allHosts={allHosts}
         group={
           earlier.length
             ? {
@@ -225,17 +227,15 @@ const ResultPreview = memo(function ResultPreview({
                 expanded,
                 toggle: () => {
                   feedback('select')
-                  animateLayout(reduceMotion)
                   expand(!expanded)
                 },
               }
             : undefined
         }
       />
-      {expanded &&
-        earlier
-          .slice(0, 4)
-          .map((entry) => (
+      {expanded && (
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          {earlier.slice(0, 4).map((entry) => (
             <TriageRow
               key={entry.key}
               entry={entry}
@@ -243,17 +243,20 @@ const ResultPreview = memo(function ResultPreview({
               multi={multi}
               compact={compact}
               staleText={staleText}
+              allHosts={allHosts}
               fullTime
             />
           ))}
-      {expanded && earlier.length > 4 && (
-        <View style={{ paddingHorizontal: 20, paddingVertical: 4 }}>
-          <Button
-            variant="plain"
-            label={t('查看全部运行结果', 'View all results')}
-            onPress={() => open({ name: 'feed', section: 'results' })}
-          />
-        </View>
+          {earlier.length > 4 && (
+            <View style={{ paddingHorizontal: 20, paddingVertical: 4 }}>
+              <Button
+                variant="plain"
+                label={t('查看全部运行结果', 'View all results')}
+                onPress={() => open({ name: 'feed', section: 'results' })}
+              />
+            </View>
+          )}
+        </RevealMotion>
       )}
     </>
   )
@@ -266,6 +269,7 @@ const TriageRow = memo(function TriageRow({
   compact = false,
   fullTime = false,
   staleText,
+  allHosts,
   group,
 }: {
   entry: Entry
@@ -274,14 +278,15 @@ const TriageRow = memo(function TriageRow({
   compact?: boolean
   fullTime?: boolean
   staleText?: string
+  allHosts?: Entry['host'][]
   group?: { count: number; unread: number; expanded: boolean; toggle: () => void }
 }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const { open, selection, isVisible } = useFlow()
   const { run } = useAction()
   const { host: h, thread: x, bot: b, request: p, notice: n, items } = entry
-  const { hosts } = useDirectory()
   const owner = x && source(h, x)
+  const groupChevron = useRotation(Boolean(group?.expanded), reduceMotion, '0deg', '180deg')
   const result = n && n.kind !== 'question' && n.kind !== 'approval' && resultHeading(n, x?.title)
   const title = (result && result.title) || b?.name || x?.title || owner || n?.title || h.label
   const event =
@@ -314,7 +319,8 @@ const TriageRow = memo(function TriageRow({
           : x?.agent
   const duplicate =
     multi &&
-    needsDeviceName(h, hosts, (other) =>
+    !!allHosts &&
+    needsDeviceName(h, allHosts, (other) =>
       b
         ? other.bots.some((bot) => bot.name === title)
         : other.threads.some((thread) => thread.title.trim() === title.trim()) ||
@@ -404,11 +410,11 @@ const TriageRow = memo(function TriageRow({
   const fallbackBotId = x?.botId || (cid ? h.chats[cid]?.botId : undefined)
   const fadedBadge = settled && !failed && !unread
   const badge = (
-    <View style={[styles.centered, { width: 22, height: 22 }]}>
+    <View style={[styles.centered, { width: 24, height: 24 }]}>
       {entry.device ? (
         <ProjectBadge
           name={h.label}
-          size={20}
+          size={22}
           round
           icon={CloudOff}
           tintColor={c.danger}
@@ -423,7 +429,7 @@ const TriageRow = memo(function TriageRow({
           <Avatar id={fallbackBotId} size={24} />
         </View>
       ) : (
-        <ProjectBadge name={owner || title} size={20} faded={fadedBadge} />
+        <ProjectBadge name={owner || title} size={22} faded={fadedBadge} />
       )}
     </View>
   )
@@ -462,138 +468,136 @@ const TriageRow = memo(function TriageRow({
   const metaLine = join(summary, stale)
 
   return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: selected ? c.surface : undefined,
-      }}
-    >
-      {selected && (
+    <View style={{ position: 'relative' }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          marginHorizontal: 8,
+          marginVertical: 1,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          backgroundColor: selected ? c.soft : undefined,
+          borderWidth: selected ? StyleSheet.hairlineWidth : 0,
+          borderColor: selected ? c.softLine : 'transparent',
+          overflow: 'hidden',
+        }}
+      >
+        <Pressable
+          {...tap}
+          android_ripple={Platform.OS === 'android' ? { color: c.hover } : undefined}
+          accessibilityRole="button"
+          accessibilityState={{ selected }}
+          accessibilityLabel={join(
+            headline,
+            metaLine,
+            isWorking ? t('工作中', 'Working') : isNeedsYou ? t('需要你', 'Needs you') : stamp(entry.time, true),
+            unread && t('未读', 'Unread'),
+          )}
+          style={({ pressed }) => ({
+            flex: 1,
+            paddingStart: 12,
+            paddingEnd: group ? 4 : 12,
+            paddingVertical: isSlimSettled ? 9.5 : 10.5,
+            minHeight: isSlimSettled ? 42 : 54,
+            justifyContent: 'center',
+            gap: 3,
+            borderRadius: 14,
+            borderCurve: 'continuous',
+            backgroundColor:
+              pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
+          })}
+        >
+          <View style={[styles.row, { gap: 10, alignItems: 'center' }]}>
+            {badge}
+            <Txt
+              numberOfLines={settled ? 1 : 2}
+              style={{
+                flex: 1,
+                fontSize: settled && !failed ? 14 : 14.5,
+                lineHeight: 20,
+                fontWeight: unread || isNeedsYou || selected ? '600' : settled && !failed ? '400' : '500',
+                color: selected ? c.text : settled && !failed && !unread ? c.secondary : c.text,
+              }}
+            >
+              {headline}
+            </Txt>
+            <View style={{ flexShrink: 0, paddingStart: 6 }}>{statusNode}</View>
+          </View>
+          {!isSlimSettled && !!metaLine && (
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              style={{ paddingStart: 34, color: c.muted }}
+            >
+              {metaLine}
+            </Txt>
+          )}
+        </Pressable>
+        {group && (
+          <Pressable
+            {...toggle}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: group.expanded }}
+            accessibilityLabel={
+              group.expanded
+                ? t('收起较早的结果', 'Collapse earlier results')
+                : t('展开较早的结果', 'Show earlier results')
+            }
+            style={({ pressed }) => [
+              styles.centered,
+              {
+                width: 36,
+                height: 36,
+                marginEnd: 2,
+                borderRadius: 18,
+                backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
+              },
+            ]}
+          >
+            <Animated.View style={groupChevron}>
+              <ChevronDown size={16} strokeWidth={1.85} color={c.muted} />
+            </Animated.View>
+          </Pressable>
+        )}
+      </View>
+      {!selected && (
         <View
           pointerEvents="none"
           style={{
             position: 'absolute',
-            start: 0,
-            top: 9,
-            bottom: 9,
-            width: 3,
-            borderTopEndRadius: 3,
-            borderBottomEndRadius: 3,
-            backgroundColor: c.prominent,
+            height: StyleSheet.hairlineWidth,
+            backgroundColor: c.border,
+            start: 54,
+            end: 20,
+            bottom: 0,
           }}
         />
       )}
-      <Pressable
-        {...tap}
-        android_ripple={Platform.OS === 'android' ? { color: c.hover } : undefined}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
-        accessibilityLabel={join(
-          headline,
-          metaLine,
-          isWorking ? t('工作中', 'Working') : isNeedsYou ? t('需要你', 'Needs you') : stamp(entry.time, true),
-          unread && t('未读', 'Unread'),
-        )}
-        style={({ pressed }) => ({
-          flex: 1,
-          paddingStart: 20,
-          paddingEnd: group ? 4 : 20,
-          paddingVertical: isSlimSettled ? 10 : 11,
-          minHeight: isSlimSettled ? 44 : 56,
-          justifyContent: 'center',
-          gap: 3,
-          backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
-        })}
-      >
-        <View style={[styles.row, { gap: 8, alignItems: 'center' }]}>
-          {badge}
-          <Txt
-            numberOfLines={settled ? 1 : 2}
-            style={{
-              flex: 1,
-              fontSize: settled && !failed ? 14 : 14.5,
-              lineHeight: 20,
-              fontWeight: unread || isNeedsYou ? '600' : settled && !failed ? '400' : '500',
-              color: settled && !failed && !unread ? c.secondary : c.text,
-            }}
-          >
-            {headline}
-          </Txt>
-          <View style={{ flexShrink: 0, paddingStart: 6 }}>{statusNode}</View>
-        </View>
-        {!isSlimSettled && !!metaLine && (
-          <Txt
-            kind="meta"
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            style={{ paddingStart: 30, color: c.muted }}
-          >
-            {metaLine}
-          </Txt>
-        )}
-      </Pressable>
-      {group && (
-        <Pressable
-          {...toggle}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: group.expanded }}
-          accessibilityLabel={
-            group.expanded
-              ? t('收起较早的结果', 'Collapse earlier results')
-              : t('展开较早的结果', 'Show earlier results')
-          }
-          style={({ pressed }) => [
-            styles.centered,
-            {
-              width: touch - 4,
-              height: touch - 4,
-              marginEnd: 8,
-              borderRadius: (touch - 4) / 2,
-              backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
-            },
-          ]}
-        >
-          {group.expanded ? (
-            <ChevronUp size={17} strokeWidth={1.75} color={c.muted} />
-          ) : (
-            <ChevronDown size={17} strokeWidth={1.75} color={c.muted} />
-          )}
-        </Pressable>
-      )}
-      <View
-        pointerEvents="none"
-        style={{
-          position: 'absolute',
-          height: StyleSheet.hairlineWidth,
-          backgroundColor: c.border,
-          start: 50,
-          end: 20,
-          bottom: 0,
-        }}
-      />
     </View>
   )
 })
 
-function FeedRow({
+const FeedRow = memo(function FeedRow({
   entry,
   multi,
   compact = false,
   fullTime = false,
   staleText,
+  allHosts,
 }: {
   entry: Entry
   multi: boolean
   compact?: boolean
   fullTime?: boolean
   staleText?: string
+  allHosts?: Entry['host'][]
 }) {
   const { c, t } = useKit()
   const { open, selection, isVisible } = useFlow()
   const { run } = useAction()
   const { host: h, thread: x, bot: b, request: p, notice: n, items } = entry
-  const { hosts } = useDirectory()
   const owner = x && source(h, x)
   const result = n && n.kind !== 'question' && n.kind !== 'approval' && resultHeading(n, x?.title)
   const title = (result && result.title) || b?.name || x?.title || owner || n?.title || h.label
@@ -643,7 +647,8 @@ function FeedRow({
           : c.indigo
   const duplicate =
     multi &&
-    needsDeviceName(h, hosts, (other) =>
+    !!allHosts &&
+    needsDeviceName(h, allHosts, (other) =>
       b
         ? other.bots.some((bot) => bot.name === title)
         : other.threads.some((thread) => thread.title.trim() === title.trim()),
@@ -721,13 +726,16 @@ function FeedRow({
         unread && t('未读', 'Unread'),
         stale,
       )}
+      leadingWidth={resolvedBot || fallbackBotId ? 36 : 24}
       leading={
         resolvedBot ? (
           <BotFace bot={resolvedBot} size={36} />
         ) : fallbackBotId ? (
           <Avatar id={fallbackBotId} size={36} />
         ) : !icon ? (
-          <ProjectBadge name={owner || title} size={22} />
+          <View style={[styles.centered, { width: 24, height: 24 }]}>
+            <ProjectBadge name={owner || title} size={22} />
+          </View>
         ) : undefined
       }
       icon={resolvedBot || fallbackBotId ? undefined : icon}
@@ -745,7 +753,7 @@ function FeedRow({
       onPress={visit}
     />
   )
-}
+})
 
 const headings = (t: Translate) => ({
   pending: t('需要你', 'Needs you'),
@@ -790,15 +798,12 @@ export function FeedList({ section }: { section: SectionName }) {
         title={headings(t)[section]}
         onBack={back}
         right={<SearchToggle value={search} change={set} />}
+        search={{
+          value: search,
+          onChange: set,
+          placeholder: t('搜索标题、提问或电脑', 'Search titles, questions or computers'),
+        }}
       />
-      {search !== null && (
-        <SearchBar
-          autoFocus
-          value={search}
-          onChange={set}
-          placeholder={t('搜索标题、提问或电脑', 'Search titles, questions or computers')}
-        />
-      )}
       <DirectoryList
         filter={query}
         refreshControl={refresh}
@@ -809,6 +814,7 @@ export function FeedList({ section }: { section: SectionName }) {
           <FeedRow
             entry={item}
             multi={hosts.length > 1}
+            allHosts={hosts.length > 1 ? hosts : undefined}
             compact={compact}
             fullTime={section === 'results'}
             staleText={item.device ? '' : conn.quietFreshness(item.host, t)}
@@ -847,8 +853,10 @@ export function Home() {
   const [search, setSearch] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<{ pending?: boolean; running?: boolean; results?: boolean }>({})
   useTabReselect('Home', () => {
-    hold(undefined)
-    if (search === '') {
+    scrolledOrderRef.current = undefined
+    hold((prev) => (prev ? undefined : prev))
+    if (search !== null) {
+      Keyboard.dismiss()
       setSearch(null)
     }
     list.current?.scrollTo({ y: 0, animated: !reduceMotion })
@@ -868,22 +876,90 @@ export function Home() {
     [optimisticHosts, selectedHost],
   )
 
-  const live = directoryFeed(scopedHosts)
+  const live = useMemo(() => directoryFeed(scopedHosts), [scopedHosts])
+  const liveRef = useRef(live)
+  liveRef.current = live
+  const scrolledOrderRef = useRef<PreviewOrder | undefined>(undefined)
   const [held, hold] = useState<PreviewOrder>()
+  useEffect(() => {
+    if (held || !scrolledOrderRef.current) return
+    if (arrangePreview(live, scrolledOrderRef.current).changed) {
+      hold(scrolledOrderRef.current)
+    }
+  }, [live, held])
   const { data, changed } = useMemo(() => arrangePreview(live, held), [live, held])
   const results = useMemo(() => recentResults(data, 8), [data])
   const multi = state.hosts.length > 1
+  const multiHosts = multi ? optimisticHosts : undefined
 
-  // Include recent settled project/set threads that don't already have an active run or notice row.
+  const terms = useMemo(() => searchTerms(query), [query])
+  const matchEntry = (e: Entry) =>
+    !terms.length ||
+    matchesTerms(
+      terms,
+      e.host.label,
+      e.thread?.title,
+      e.thread?.preview,
+      e.thread?.agent,
+      e.thread && source(e.host, e.thread),
+      e.request?.title,
+      e.request?.questions?.[0]?.prompt,
+      e.notice?.title,
+      e.bot?.name,
+      e.bot?.agent,
+    )
+
+  // When actively searching, search across ALL results, ALL threads (including Bots & older history),
+  // and Bot colleagues instead of only the truncated 8+12 home triage window.
+  const allSearchResults = useMemo(
+    () => (terms.length ? recentResults(data, 200) : results),
+    [data, results, terms.length],
+  )
   const settledThreads = useMemo(() => {
     const seen = new Set<string>()
     for (const e of data.pending) if (e.thread) seen.add(`${e.host.key}:${e.thread.id}`)
     for (const e of data.running) if (e.thread) seen.add(`${e.host.key}:${e.thread.id}`)
-    for (const g of results) {
+    for (const g of allSearchResults) {
       const cid = g.latest.notice?.conversationId || g.latest.thread?.id
       if (cid) seen.add(`${g.latest.host.key}:${cid}`)
     }
     const items: Entry[] = []
+    if (terms.length) {
+      const seenBots = new Set<string>()
+      for (const h of scopedHosts) {
+        if (needsAuth(h)) continue
+        for (const x of h.threads) {
+          if (x.status === 'running') continue
+          const key = `${h.key}:${x.id}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const resolvedBot = x.botId ? h.bots.find((b) => b.id === x.botId) : undefined
+          if (resolvedBot) seenBots.add(`${h.key}:${resolvedBot.id}`)
+          items.push({
+            key: resourceKey(h, 'thread', x.id),
+            host: h,
+            thread: x,
+            bot: resolvedBot,
+            time: x.updatedAt,
+            unread: x.unread,
+          })
+        }
+        for (const b of h.bots) {
+          const bKey = `${h.key}:${b.id}`
+          if (seenBots.has(bKey)) continue
+          if (b.homeConversationId && seen.has(`${h.key}:${b.homeConversationId}`)) continue
+          seenBots.add(bKey)
+          items.push({
+            key: resourceKey(h, 'bot', b.id),
+            host: h,
+            bot: b,
+            time: b.updatedAt || 0,
+            unread: false,
+          })
+        }
+      }
+      return items.sort((a, b) => b.time - a.time)
+    }
     for (const h of scopedHosts) {
       if (needsAuth(h)) continue
       for (const x of h.threads) {
@@ -901,30 +977,16 @@ export function Home() {
       }
     }
     return items.sort((a, b) => b.time - a.time).slice(0, 12)
-  }, [data.pending, data.running, results, scopedHosts])
-
-  const terms = useMemo(() => searchTerms(query), [query])
-  const matchEntry = (e: Entry) =>
-    !terms.length ||
-    matchesTerms(
-      terms,
-      e.host.label,
-      e.thread?.title,
-      e.thread && source(e.host, e.thread),
-      e.request?.title,
-      e.request?.questions?.[0]?.prompt,
-      e.notice?.title,
-      e.bot?.name,
-    )
+  }, [data.pending, data.running, allSearchResults, scopedHosts, terms.length])
 
   const pendingEntries = useMemo(() => data.pending.filter(matchEntry), [data.pending, terms])
   const runningEntries = useMemo(() => data.running.filter(matchEntry), [data.running, terms])
   const filteredResults = useMemo(
-    () => results.filter((g) => matchEntry(g.latest)),
-    [results, terms],
+    () => allSearchResults.filter((g) => matchEntry(g.latest)),
+    [allSearchResults, terms],
   )
   const filteredSettledThreads = useMemo(
-    () => settledThreads.filter(matchEntry),
+    () => (terms.length ? settledThreads.filter(matchEntry).slice(0, 50) : settledThreads),
     [settledThreads, terms],
   )
 
@@ -938,12 +1000,21 @@ export function Home() {
   const bannerHosts = scopedHosts.filter((h) => conn.displayFor(h).showOfflineBanner)
   const showDirectoryError =
     Boolean(state.error) && (!isTransientSyncError(state.error) || bannerHosts.length > 0)
-  const changedVisible = !setup && changed
+  const changedVisible = !setup && !query && changed
   const changedPill = usePresence(changedVisible, reduceMotion)
   const changedSpring = useScalePress(reduceMotion, 0.97)
 
+  const justExpandedSectionRef = useRef<Partial<Record<'pending' | 'running' | 'results', number>>>({})
   const toggleSection = (key: 'pending' | 'running' | 'results') =>
-    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
+    setCollapsed((prev) => {
+      const nextCollapsed = !prev[key]
+      if (!nextCollapsed) justExpandedSectionRef.current[key] = Date.now()
+      return { ...prev, [key]: nextCollapsed }
+    })
+  const isSectionJustExpanded = (key: 'pending' | 'running' | 'results') => {
+    const at = justExpandedSectionRef.current[key]
+    return at !== undefined && Date.now() - at < 350
+  }
 
   const hostLabel = selectedHost
     ? selectedHost.label
@@ -961,6 +1032,15 @@ export function Home() {
               <Logo size={28} />
             </View>
           ) : undefined
+        }
+        search={
+          setup
+            ? undefined
+            : {
+                value: search,
+                onChange: setSearch,
+                placeholder: t('搜索对话、Bot、项目或消息', 'Search chats, Bots, projects or messages'),
+              }
         }
         right={
           setup ? (
@@ -993,14 +1073,6 @@ export function Home() {
         }
       />
       <TopSyncBar inline visible={!setup && conn.anySyncBar} />
-      {!setup && search !== null && (
-        <SearchBar
-          autoFocus
-          value={search}
-          onChange={setSearch}
-          placeholder={t('搜索对话、项目、提问或电脑', 'Search chats, projects, questions or Macs')}
-        />
-      )}
       <View style={{ flex: 1 }}>
         {changedPill.mounted && (
           <Animated.View
@@ -1040,6 +1112,7 @@ export function Home() {
               onPressOut={changedSpring.onPressOut}
               onPress={() => {
                 feedback('select')
+                scrolledOrderRef.current = undefined
                 hold(undefined)
                 list.current?.scrollTo({ y: 0, animated: !reduceMotion })
               }}
@@ -1070,18 +1143,24 @@ export function Home() {
         contentContainerStyle={{ paddingBottom: (rail ? 24 : 96) + insets.bottom, flexGrow: 1 }}
         refreshControl={refresh}
         directionalLockEnabled
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         scrollEventThrottle={80}
         onScroll={(e) => {
           const y = e.nativeEvent.contentOffset.y
-          if (!held && y > 64) hold(previewOrder(live))
-          else if (held && y < 16) hold(undefined)
+          if (!scrolledOrderRef.current && y > 64) {
+            scrolledOrderRef.current = previewOrder(liveRef.current)
+          } else if (scrolledOrderRef.current && y < 16) {
+            scrolledOrderRef.current = undefined
+            hold((prev) => (prev ? undefined : prev))
+          }
         }}
       >
         {setup ? (
           <Welcome />
         ) : (
           <>
-            {showDirectoryError && (
+            {!query && showDirectoryError && (
               <SurfaceCard style={{ marginHorizontal: 20, marginTop: 6, marginBottom: 4 }}>
                 <Row
                   inset={false}
@@ -1094,7 +1173,7 @@ export function Home() {
                 />
               </SurfaceCard>
             )}
-            {bannerHosts.length > 0 && (
+            {!query && bannerHosts.length > 0 && (
               <SurfaceCard style={{ marginHorizontal: 20, marginTop: 6, marginBottom: 4 }}>
                 {bannerHosts.map((h, i) => {
                   const upgrade = h.status === 'upgrade'
@@ -1143,7 +1222,7 @@ export function Home() {
                 })}
               </SurfaceCard>
             )}
-            <Outstanding />
+            {!query && <Outstanding />}
 
             {pendingEntries.length > 0 && (
               <>
@@ -1151,8 +1230,8 @@ export function Home() {
                   title={headings(t).pending}
                   count={pendingCount}
                   highlight
-                  collapsed={!!collapsed.pending}
-                  onToggle={() => toggleSection('pending')}
+                  collapsed={!query && !!collapsed.pending}
+                  onToggle={query ? undefined : () => toggleSection('pending')}
                   action={
                     !query && pendingEntries.length > 5
                       ? {
@@ -1163,18 +1242,20 @@ export function Home() {
                       : undefined
                   }
                 />
-                {!collapsed.pending &&
-                  pendingEntries
-                    .slice(0, query ? 20 : 5)
-                    .map((e) => (
+                {(!collapsed.pending || !!query) && (
+                  <RevealMotion animate={!query && isSectionJustExpanded('pending')} reduce={reduceMotion} offset={-4} duration={135}>
+                    {pendingEntries.slice(0, query ? 30 : 5).map((e) => (
                       <TriageRow
                         key={e.key}
                         entry={e}
                         multi={multi}
+                        allHosts={multiHosts}
                         compact={compact}
                         staleText={e.device ? '' : conn.quietFreshness(e.host, t)}
                       />
                     ))}
+                  </RevealMotion>
+                )}
               </>
             )}
 
@@ -1183,8 +1264,8 @@ export function Home() {
                 <Section
                   title={headings(t).running}
                   count={runningEntries.length}
-                  collapsed={!!collapsed.running}
-                  onToggle={() => toggleSection('running')}
+                  collapsed={!query && !!collapsed.running}
+                  onToggle={query ? undefined : () => toggleSection('running')}
                   action={
                     !query && runningEntries.length > 6
                       ? {
@@ -1195,41 +1276,48 @@ export function Home() {
                       : undefined
                   }
                 />
-                {!collapsed.running &&
-                  runningEntries
-                    .slice(0, query ? 20 : 6)
-                    .map((e) => (
+                {(!collapsed.running || !!query) && (
+                  <RevealMotion animate={!query && isSectionJustExpanded('running')} reduce={reduceMotion} offset={-4} duration={135}>
+                    {runningEntries.slice(0, query ? 30 : 6).map((e) => (
                       <TriageRow
                         key={e.key}
                         entry={e}
                         multi={multi}
+                        allHosts={multiHosts}
                         compact={compact}
                         staleText={e.device ? '' : conn.quietFreshness(e.host, t)}
                       />
                     ))}
+                  </RevealMotion>
+                )}
               </>
             )}
 
             {settledTotal > 0 && (
               <>
                 <Section
-                  title={headings(t).results}
+                  title={query ? t('匹配对话', 'Matching chats') : headings(t).results}
                   count={settledTotal}
-                  collapsed={!!collapsed.results}
-                  onToggle={() => toggleSection('results')}
-                  action={{
-                    label: t('按项目浏览', 'By project'),
-                    compactIcon: Folder,
-                    onPress: () => flow.tab('Workspace'),
-                  }}
+                  collapsed={!query && !!collapsed.results}
+                  onToggle={query ? undefined : () => toggleSection('results')}
+                  action={
+                    query
+                      ? undefined
+                      : {
+                          label: t('按项目浏览', 'By project'),
+                          compactIcon: Folder,
+                          onPress: () => flow.tab('Workspace'),
+                        }
+                  }
                 />
-                {!collapsed.results && (
-                  <>
+                {(!collapsed.results || !!query) && (
+                  <RevealMotion animate={!query && isSectionJustExpanded('results')} reduce={reduceMotion} offset={-4} duration={135}>
                     {filteredResults.map((group) => (
                       <ResultPreview
                         key={group.latest.key}
                         group={group}
                         multi={multi}
+                        allHosts={multiHosts}
                         compact={compact}
                         staleText={conn.quietFreshness(group.latest.host, t)}
                       />
@@ -1240,11 +1328,12 @@ export function Home() {
                         entry={e}
                         settled
                         multi={multi}
+                        allHosts={multiHosts}
                         compact={compact}
                         staleText={conn.quietFreshness(e.host, t)}
                       />
                     ))}
-                  </>
+                  </RevealMotion>
                 )}
               </>
             )}

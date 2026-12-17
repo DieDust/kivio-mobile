@@ -16,7 +16,7 @@ import {
 } from 'lucide-react-native'
 import type { Message } from '../core'
 import { FocusablePressable as Pressable } from './gestures'
-import { IconButton, Txt, animateLayout, styles, useKit, usePress, useRotation } from './kit'
+import { IconButton, RevealMotion, Txt, styles, useKit, usePress, useRotation } from './kit'
 import { RunStatus, join, stamp } from './flow'
 import { useElapsed } from './motionClock'
 import { ShimmerLabel, ThinkingOrb } from './chatLoading'
@@ -105,7 +105,6 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const toggle = () => {
     if (!hasPayload) return
     feedback('select')
-    animateLayout(reduceMotion)
     setOpen((v) => !v)
   }
 
@@ -123,10 +122,11 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
           gap: 7,
           minHeight: 28,
           paddingVertical: 3,
-          paddingHorizontal: 4,
-          marginHorizontal: -4,
-          borderRadius: 6,
-          backgroundColor: pressed ? c.surface : 'transparent',
+          paddingHorizontal: 6,
+          marginHorizontal: -6,
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          backgroundColor: pressed ? c.hover : 'transparent',
         })}
       >
         <View style={[styles.centered, { width: 18, height: 18 }]}>
@@ -174,21 +174,22 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
       </Pressable>
 
       {open && hasPayload && (
-        <View
-          style={{
-            marginLeft: 22,
-            marginTop: 4,
-            marginBottom: 8,
-            backgroundColor: c.surface,
-            borderRadius: 10,
-            borderCurve: 'continuous',
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: failed ? c.dangerSoft : c.border,
-            paddingHorizontal: 11,
-            paddingVertical: 9,
-            gap: 7,
-          }}
-        >
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          <View
+            style={{
+              marginLeft: 22,
+              marginTop: 4,
+              marginBottom: 8,
+              backgroundColor: c.surface,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: failed ? c.dangerSoft : c.border,
+              paddingHorizontal: 11,
+              paddingVertical: 9,
+              gap: 7,
+            }}
+          >
           <View style={[styles.wrap, { justifyContent: 'space-between', gap: 6 }]}>
             <Txt kind="mono" selectable style={{ fontSize: 12, fontWeight: '600', color: c.text, flexShrink: 1 }}>
               {tool.name}
@@ -230,7 +231,8 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
               {tool.error}
             </Txt>
           )}
-        </View>
+          </View>
+        </RevealMotion>
       )}
     </View>
   )
@@ -283,9 +285,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   const pressFold = usePress(
     useCallback(() => {
       feedback('select')
-      animateLayout(reduceMotion)
       onToggle()
-    }, [feedback, reduceMotion, onToggle]),
+    }, [feedback, onToggle]),
   )
 
   if (!hasReasoning && totalTools === 0) return null
@@ -332,10 +333,11 @@ export const TurnWorkLog = memo(function TurnWorkLog({
           gap: 6,
           minHeight: 30,
           paddingVertical: 3,
-          paddingHorizontal: 4,
-          marginHorizontal: -4,
-          borderRadius: 6,
-          backgroundColor: pressed ? c.surface : 'transparent',
+          paddingHorizontal: 6,
+          marginHorizontal: -6,
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          backgroundColor: pressed ? c.hover : 'transparent',
         })}
       >
         {isLiveThinking ? (
@@ -436,7 +438,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
 
       {/* Expanded T3-style borderless WorkLogRows */}
       {expanded && (
-        <View style={{ paddingTop: 4, paddingBottom: 4, gap: 2 }}>
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          <View style={{ paddingTop: 4, paddingBottom: 4, gap: 2 }}>
           {hasReasoning && (
             totalTools === 0 ? (
               <View
@@ -462,7 +465,6 @@ export const TurnWorkLog = memo(function TurnWorkLog({
                   hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
                   onPress={() => {
                     feedback('select')
-                    animateLayout(reduceMotion)
                     setReasoningOpen((v) => !v)
                   }}
                   style={({ pressed }) => ({
@@ -471,10 +473,11 @@ export const TurnWorkLog = memo(function TurnWorkLog({
                     gap: 7,
                     minHeight: 28,
                     paddingVertical: 3,
-                    paddingHorizontal: 4,
-                    marginHorizontal: -4,
-                    borderRadius: 6,
-                    backgroundColor: pressed ? c.surface : 'transparent',
+                    paddingHorizontal: 6,
+                    marginHorizontal: -6,
+                    borderRadius: 10,
+                    borderCurve: 'continuous',
+                    backgroundColor: pressed ? c.hover : 'transparent',
                   })}
                 >
                   <View style={[styles.centered, { width: 18, height: 18 }]}>
@@ -499,22 +502,24 @@ export const TurnWorkLog = memo(function TurnWorkLog({
                   </Animated.View>
                 </Pressable>
                 {reasoningOpen && (
-                  <View
-                    style={{
-                      marginLeft: 22,
-                      marginTop: 4,
-                      marginBottom: 6,
-                      paddingLeft: 10,
-                      borderLeftWidth: 1.5,
-                      borderColor: c.border,
-                    }}
-                  >
-                    <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
-                      <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
-                        {trimmedReasoning}
-                      </Txt>
-                    </ScrollView>
-                  </View>
+                  <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+                    <View
+                      style={{
+                        marginLeft: 22,
+                        marginTop: 4,
+                        marginBottom: 6,
+                        paddingLeft: 10,
+                        borderLeftWidth: 1.5,
+                        borderColor: c.border,
+                      }}
+                    >
+                      <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
+                        <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
+                          {trimmedReasoning}
+                        </Txt>
+                      </ScrollView>
+                    </View>
+                  </RevealMotion>
                 )}
               </View>
             )
@@ -523,7 +528,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
           {toolList.map((tool) => (
             <WorkLogToolRow key={tool.id} tool={tool} createdAt={createdAt} />
           ))}
-        </View>
+          </View>
+        </RevealMotion>
       )}
     </View>
   )

@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { Delivery, Message } from '../core/types'
+import type { Delivery, Message, Subagent } from '../core/types'
 import {
+  CLIENT_MESSAGE_ID_RE,
   beginLocalSend,
   clearLocalOutbox,
+  configureClientMessageUuid,
   createClientMessageId,
   endLocalSend,
   extractDeliveryIssues,
   getLocalOutbox,
   hasActiveLocalSend,
   localOutboxScope,
+  partitionTimelineSubagents,
   projectOptimisticTimeline,
   pruneLocalOutboxScopes,
   settleLocalSend,
@@ -276,7 +279,8 @@ test('local outbox lifecycle supports settling grace, active check, and host-rev
   })
   try {
     const id1 = createClientMessageId()
-    assert.match(id1, /^msg_/)
+    assert.match(id1, CLIENT_MESSAGE_ID_RE)
+    assert.match(id1, /^msg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     beginLocalSend(scopeA, { messageId: id1, text: 'hello', uploads: [], createdAt: 100 })
     assert.equal(getLocalOutbox(scopeA).length, 1)
     assert.equal(hasActiveLocalSend(getLocalOutbox(scopeA)), true)
@@ -298,4 +302,75 @@ test('local outbox lifecycle supports settling grace, active check, and host-rev
     clearLocalOutbox(scopeA)
     clearLocalOutbox(scopeB)
   }
+})
+
+test('createClientMessageId falls back to valid RFC-4122 UUID when custom generator returns non-UUID', () => {
+  try {
+    configureClientMessageUuid(() => 'not_a_uuid')
+    const generated = createClientMessageId()
+    assert.match(generated, CLIENT_MESSAGE_ID_RE)
+  } finally {
+    configureClientMessageUuid(undefined as unknown as () => string)
+  }
+})
+
+test('partitionTimelineSubagents anchors historical completed delegations to owning assistant turn above newer user messages', () => {
+  const invertedMessages: Message[] = [
+    msg({ id: 'msg_123', role: 'user', content: '123', createdAt: 5_000 }),
+    msg({ id: 'a_dec12', role: 'assistant', content: '需要我现在整理提交并推送到远端吗？', createdAt: 1_000 }),
+    msg({ id: 'u_dec12', role: 'user', content: '提交并推送代码', createdAt: 900 }),
+  ]
+
+  const completedDelegation: Subagent = {
+    id: 'task_fix_p0',
+    currentTaskId: 'task_fix_p0',
+    threadId: 'conv_child_1',
+    parentMessageId: 'a_dec12',
+    createdAt: 950,
+    name: '修复 v4.0.7 审查发现的全部 P0–P3 问题',
+    status: 'completed',
+    cancellable: false,
+  }
+
+  const cachedLegacySettled: Subagent = {
+    id: 'task_cached_legacy',
+    currentTaskId: 'task_cached_legacy',
+    threadId: 'conv_child_0',
+    name: '旧缓存已完成子任务',
+    status: 'completed',
+    cancellable: false,
+  }
+
+  const result = partitionTimelineSubagents({
+    subagents: [completedDelegation, cachedLegacySettled],
+    invertedMessages,
+    activeRunId: undefined,
+  })
+
+  // ZERO settled delegations in `headerSubagents` (so nothing ever renders visually below `123`!)
+  assert.equal(result.headerSubagents.length, 0)
+  assert.deepEqual(
+    result.byMessageId.get('a_dec12')?.map((s) => s.id),
+    ['task_fix_p0', 'task_cached_legacy'],
+  )
+
+  // While a brand-new delegated subagent is actively running before its parent message arrives, it stays visible in header
+  const livePending: Subagent = {
+    id: 'task_live',
+    currentTaskId: 'task_live',
+    threadId: 'conv_child_live',
+    parentMessageId: 'a_not_synced_yet',
+    name: '正在运行的新委派任务',
+    status: 'running',
+    cancellable: true,
+  }
+  const withLive = partitionTimelineSubagents({
+    subagents: [completedDelegation, livePending],
+    invertedMessages,
+    activeRunId: 'run_live',
+  })
+  assert.deepEqual(
+    withLive.headerSubagents.map((s) => s.id),
+    ['task_live'],
+  )
 })

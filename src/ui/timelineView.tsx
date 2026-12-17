@@ -180,7 +180,7 @@ export function useTimeline(
     viewport,
     moving,
     mark,
-    Cell,
+    Cell: target ? Cell : undefined,
     scroll,
     drag,
     failed,

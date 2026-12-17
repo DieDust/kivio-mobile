@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useIsFocused } from '@react-navigation/native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Alert, AppState, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { WebView } from 'react-native-webview'
 import * as Clipboard from 'expo-clipboard'
 import { FocusablePressable as Pressable } from '../ui/gestures'
 import { Button, Txt, styles, touch, useKit } from '../ui/kit'
+import { useKeyboardOpen } from '../ui/keyboardView'
 import { useAction } from '../ui/flow'
 import type { Dock } from './index'
 import { liveControls, type Control } from './controls'
@@ -30,6 +32,8 @@ type Output = { data: string; cursor: number; truncated: boolean; code?: number 
 
 export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
   const { t, c, feedback, notice, reduceMotion } = useKit()
+  const keyboardOpen = useKeyboardOpen()
+  const insets = useSafeAreaInsets()
   const [stops, updateStops] = useState<number[]>([])
   const { busy, run } = useAction()
   const web = useRef<WebView<object>>(null)
@@ -325,6 +329,7 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
             backgroundColor: '#1b1c20',
             borderTopWidth: StyleSheet.hairlineWidth,
             borderColor: '#2e3038',
+            paddingBottom: !keyboardOpen && insets.bottom > 0 ? Math.max(4, insets.bottom - 6) : 0,
           }}
         >
           <ScrollView

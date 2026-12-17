@@ -70,12 +70,18 @@ function parseHtmlRender(raw: unknown, status: string): HtmlRenderRef | undefine
   return { attachmentId, title, height }
 }
 
+function safeTokenId(raw: unknown): string | undefined {
+  const s = str(raw)?.trim()
+  if (!s || Object.hasOwn(Object.prototype, s)) return undefined
+  return s
+}
+
 function parseTodos(raw: unknown): TodoItem[] | undefined {
   if (!record(raw) || !Array.isArray(raw.items)) return undefined
   const list: TodoItem[] = []
   for (const item of raw.items) {
     if (!record(item)) continue
-    const itemId = str(item.id)
+    const itemId = safeTokenId(item.id)
     const content = str(item.content)?.trim()
     const st = str(item.status)
     if (!itemId || !content) continue
@@ -108,16 +114,16 @@ function parsePlan(raw: unknown): PlanState | undefined {
 
 function parseGoal(raw: unknown): GoalState | undefined {
   if (!record(raw)) return undefined
-  const goalId = str(raw.id)
+  const goalId = safeTokenId(raw.id)
   const objective = str(raw.objective)?.trim()
-  const status = str(raw.status)
+  const status = str(raw.status)?.trim()
   if (!goalId || !objective || !status) return undefined
   const criteria = Array.isArray(raw.criteria)
     ? raw.criteria
         .filter((c): c is Row => record(c))
-        .map((c) => ({
-          id: str(c.id) ?? '',
-          text: str(c.text) ?? '',
+        .map((c, idx) => ({
+          id: safeTokenId(c.id) ?? `criterion_${idx}`,
+          text: str(c.text)?.trim() ?? '',
           verified: c.verified === true,
           evidence: str(c.evidence),
         }))
@@ -131,7 +137,7 @@ function parseGoal(raw: unknown): GoalState | undefined {
     criteria,
     progressSummary: str(raw.progressSummary ?? raw.progress_summary),
     statusReason: str(raw.statusReason ?? raw.status_reason),
-    updatedAt: typeof rawUpdated === 'number' ? time(rawUpdated) : Date.now(),
+    updatedAt: typeof rawUpdated === 'number' && Number.isFinite(rawUpdated) ? time(rawUpdated) : Date.now(),
   }
 }
 
@@ -146,9 +152,9 @@ function parseContextUsage(raw: unknown): ContextUsage | undefined {
   const used = typeof rawUsed === 'number' ? rawUsed : undefined
   if (used === undefined || !Number.isFinite(used) || used < 0) return undefined
   const rawWindow = raw.contextWindowTokens ?? raw.context_window_tokens
-  const windowTokens = typeof rawWindow === 'number' && rawWindow > 0 ? rawWindow : undefined
+  const windowTokens = typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0 ? rawWindow : undefined
   const rawCache = raw.cacheReadTokens ?? raw.cache_read_tokens
-  const cacheRead = typeof rawCache === 'number' && rawCache > 0 ? rawCache : undefined
+  const cacheRead = typeof rawCache === 'number' && Number.isFinite(rawCache) && rawCache > 0 ? rawCache : undefined
   if (used === 0 && !windowTokens) return undefined
   return {
     usedTokens: Math.round(used),
@@ -159,7 +165,7 @@ function parseContextUsage(raw: unknown): ContextUsage | undefined {
 
 function parseCompactionMarker(raw: unknown): CompactionMarker | undefined {
   if (!record(raw)) return undefined
-  const markerId = str(raw.id)
+  const markerId = safeTokenId(raw.id)
   if (!markerId) return undefined
   const before = raw.tokenEstimateBefore ?? raw.token_estimate_before
   const after = raw.tokenEstimateAfter ?? raw.token_estimate_after
@@ -173,16 +179,16 @@ function parseCompactionMarker(raw: unknown): CompactionMarker | undefined {
         raw.sourceUntilMessageId ??
         raw.source_until_message_id,
     ),
-    beforeTokens: typeof before === 'number' ? Math.round(before) : 0,
-    afterTokens: typeof after === 'number' ? Math.round(after) : 0,
+    beforeTokens: typeof before === 'number' && Number.isFinite(before) ? Math.round(before) : 0,
+    afterTokens: typeof after === 'number' && Number.isFinite(after) ? Math.round(after) : 0,
     summary: str(raw.summaryContent ?? raw.summary_content)?.slice(0, 600),
-    createdAt: typeof created === 'number' ? time(created) : Date.now(),
+    createdAt: typeof created === 'number' && Number.isFinite(created) ? time(created) : Date.now(),
   }
 }
 
 function parseClearMarker(raw: unknown): CompactionMarker | undefined {
   if (!record(raw)) return undefined
-  const markerId = str(raw.id)
+  const markerId = safeTokenId(raw.id)
   if (!markerId) return undefined
   const created = raw.createdAt ?? raw.created_at
   return {
@@ -191,7 +197,7 @@ function parseClearMarker(raw: unknown): CompactionMarker | undefined {
     afterMessageId: str(raw.sourceUntilMessageId ?? raw.source_until_message_id),
     beforeTokens: 0,
     afterTokens: 0,
-    createdAt: typeof created === 'number' ? time(created) : Date.now(),
+    createdAt: typeof created === 'number' && Number.isFinite(created) ? time(created) : Date.now(),
   }
 }
 
@@ -291,7 +297,10 @@ export function readWindow(raw: unknown, conversationId: string): Window {
     runtime.kind === 'external'
       ? str(runtime.externalAgentId ?? runtime.external_agent_id)
       : str(runtime.kind)
-  const reasoningEffort = str(runtime.externalReasoning ?? runtime.external_reasoning)
+  const reasoningEffort =
+    runtime.kind === 'external'
+      ? str(runtime.externalReasoning ?? runtime.external_reasoning)
+      : str(c.thinking_level ?? c.thinkingLevel)
   const runtimeLocked = c.runtime_locked === true || c.runtimeLocked === true
   return {
     runs: new Map(),
@@ -764,10 +773,16 @@ export function delegationRows(value: unknown, parent: string): Subagent[] {
       const threadId = id(r.threadId)
       check(threadId !== parent)
       const status = id(r.status)
+      const parentMessageId = str(r.parentMessageId)
+      const rawCreatedAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > 0
+        ? (r.createdAt < 1e12 ? r.createdAt * 1000 : r.createdAt)
+        : undefined
       return {
         id: id(r.taskId),
         currentTaskId: id(r.currentTaskId),
         threadId,
+        ...(parentMessageId ? { parentMessageId } : {}),
+        ...(rawCreatedAt !== undefined ? { createdAt: rawCreatedAt } : {}),
         name: str(r.title) ?? threadId,
         runtime: str(r.runtime),
         model: str(r.model),

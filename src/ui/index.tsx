@@ -22,6 +22,8 @@ import {
   type NavigatorScreenParams,
 } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { replaceLiveDraft } from './draft'
+import { KeyboardBottomSpacer, useKeyboardOpen } from './keyboardView'
 import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs'
 import {
   createNativeStackNavigator,
@@ -233,8 +235,12 @@ function Navigation({ target, launchReady }: Props) {
     const page = current?.name === 'Detail' ? (current.params as Page) : undefined
     savePlace(rememberPlace(state.routes[state.index].name as TabName, page, routesOf(mobile.snapshot())))
   }, [navigation, settings.resume])
-  const authorization = JSON.stringify(
-    routes.map((h) => [h.key, h.environmentId, ['login', 'approval', 'revoked'].includes(h.status)]),
+  const authorization = useMemo(
+    () =>
+      JSON.stringify(
+        routes.map((h) => [h.key, h.environmentId, ['login', 'approval', 'revoked'].includes(h.status)]),
+      ),
+    [routes],
   )
   useEffect(() => {
     if (!preferencesReady) return
@@ -353,6 +359,20 @@ function Navigation({ target, launchReady }: Props) {
     }),
     [base, c],
   )
+  const hostsRef = useRef(hosts)
+  hostsRef.current = hosts
+  const handleCompose = useCallback(
+    () => openPage(resolveComposePage(hostsRef.current, getComposeMemory())),
+    [openPage],
+  )
+  const renderTabBar = useCallback(
+    (props: BottomTabBarProps) => <Bar {...props} onCompose={handleCompose} />,
+    [handleCompose],
+  )
+  const tabScreenOptions = useMemo(
+    () => ({ headerShown: false, tabBarPosition: (rail ? 'left' : 'bottom') as 'left' | 'bottom' }),
+    [rail],
+  )
   if (!ready || !place || !preferencesReady || !launchReady) return <LaunchSplash />
   return (
     <LayoutMetricsContext.Provider value={layoutMetrics}>
@@ -386,13 +406,8 @@ function Navigation({ target, launchReady }: Props) {
                 <Tabs.Navigator
                   initialRouteName={settings.resume && hosts.length && !target ? place.tab : 'Home'}
                   backBehavior="history"
-                  tabBar={(props) => (
-                    <Bar
-                      {...props}
-                      onCompose={() => openPage(resolveComposePage(hosts, getComposeMemory()))}
-                    />
-                  )}
-                  screenOptions={{ headerShown: false, tabBarPosition: rail ? 'left' : 'bottom' }}
+                  tabBar={renderTabBar}
+                  screenOptions={tabScreenOptions}
                 >
                   {names.map((name) => (
                     <Tabs.Screen key={name} name={name} component={TabStack} />
@@ -428,23 +443,13 @@ function Bar({ state, navigation, onCompose }: BottomTabBarProps & { onCompose: 
   const { height, width, fontScale } = useWindowDimensions()
   const { rail, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
   const count = countPending(hosts)
-  const [keyboard, show] = useState(Keyboard.isVisible())
-  useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
-    const up = Keyboard.addListener(showEvent, () => show(true))
-    const down = Keyboard.addListener(hideEvent, () => show(false))
-    return () => {
-      up.remove()
-      down.remove()
-    }
-  }, [])
 
   const activeRoute = state.routes[state.index]
   const activeName = activeRoute?.name as TabName | undefined
   const current = activeRoute?.state
   // On phones, hide the floating root dock + compose FAB whenever any Detail page is pushed.
   const inDetail = (current?.index ?? 0) > 0 || !!current?.routes.some((r) => r.name === 'Detail')
+  const keyboard = useKeyboardOpen(!inDetail || Boolean(rail))
   const isSetup = setupOnly(hosts)
 
   const order = rail ? railOrder : dockOrder
@@ -888,21 +893,28 @@ function TabListContent({ tab }: { tab: TabName }) {
 function TabStack({ route }: { route: { name: TabName } }) {
   const { c, dark, reduceMotion } = useKit()
   const { canSplit } = useLayoutMetrics()
+  const stackScreenOptions = useMemo(
+    () => ({
+      headerShown: false,
+      contentStyle: { backgroundColor: c.bg },
+      animation: (reduceMotion || canSplit ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default') as
+        | 'none'
+        | 'slide_from_right'
+        | 'default',
+      gestureEnabled: true,
+      fullScreenGestureEnabled: Platform.OS === 'ios',
+      // In iOS Release builds react-native-screens owns statusBarStyle per screen;
+      // bind it explicitly to Kivio's active theme so icons never turn invisible.
+      ...(Platform.OS === 'ios'
+        ? { statusBarStyle: (dark ? 'light' : 'dark') as 'light' | 'dark', statusBarAnimation: 'fade' as const }
+        : {}),
+    }),
+    [c.bg, dark, reduceMotion, canSplit],
+  )
   return (
     <TabRootContext.Provider value={route.name}>
       <Stack.Navigator
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: c.bg },
-          animation: reduceMotion || canSplit ? 'none' : Platform.OS === 'android' ? 'slide_from_right' : 'default',
-          gestureEnabled: true,
-          fullScreenGestureEnabled: Platform.OS === 'ios',
-          // In iOS Release builds react-native-screens owns statusBarStyle per screen;
-          // bind it explicitly to Kivio's active theme so icons never turn invisible.
-          ...(Platform.OS === 'ios'
-            ? { statusBarStyle: dark ? 'light' : 'dark', statusBarAnimation: 'fade' as const }
-            : {}),
-        }}
+        screenOptions={stackScreenOptions}
         layout={
           canSplit
             ? ({ state, descriptors, children }) => (
@@ -1024,7 +1036,7 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
   const tab = React.useContext(TabRootContext)
   const { canSplit, rail } = useLayoutMetrics()
   const { hosts } = useDirectory()
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
   const flow = useStackFlow(navigation, true)
   const focused = useIsFocused()
@@ -1134,6 +1146,7 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
             ]}
           >
             <TabListContent tab={tab} />
+            <KeyboardBottomSpacer baseInset={0} backgroundColor={c.bg} active={focused} reduceMotion={reduceMotion} />
           </View>
         </FlowContext.Provider>
       </ListPaneWidth.Provider>
@@ -1143,9 +1156,12 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
 function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Detail'>) {
   const flow = useStackFlow(navigation)
   const { canSplit, rail } = useLayoutMetrics()
-  const { c, keyboardOpen } = useKit()
+  const { c, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
+  const focused = useIsFocused()
   const atDetailRoot = canSplit && navigation.getState().index === 1
+  const hasDockedComposer = route.params.name === 'chat' || route.params.name === 'new'
+  const dockBaseInset = hasDockedComposer && insets.bottom > 0 ? Math.max(4, insets.bottom - 10) : 0
   return (
     <DetailAtRoot.Provider value={atDetailRoot}>
       <FlowContext.Provider value={flow}>
@@ -1156,11 +1172,16 @@ function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Deta
               backgroundColor: c.bg,
               paddingLeft: rail ? 0 : insets.left,
               paddingRight: rail ? 0 : insets.right,
-              paddingBottom: keyboardOpen ? 0 : insets.bottom,
             },
           ]}
         >
           <Detail page={route.params} />
+          <KeyboardBottomSpacer
+            baseInset={dockBaseInset}
+            backgroundColor={c.bg}
+            active={focused}
+            reduceMotion={reduceMotion}
+          />
         </View>
       </FlowContext.Provider>
     </DetailAtRoot.Provider>
@@ -1230,10 +1251,13 @@ function Detail({ page: p }: { page: Page }) {
           onQuote={(text: string) => {
             if (quoting.current || !flow.isVisible()) return
             quoting.current = true
-            const draft = routesOf(mobile.snapshot()).find((x) => x.key === h.key)?.drafts[p.id] || ''
+            const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+            const draft = latestHost?.drafts[p.id] || ''
+            const nextDraft = [draft, text].filter(Boolean).join('\n')
             mobile
-              .draft(h.key, p.id, [draft, text].filter(Boolean).join('\n'))
+              .draft(h.key, p.id, nextDraft)
               .then(() => {
+                if (latestHost) replaceLiveDraft(latestHost, p.id, nextDraft, false)
                 if (flow.isVisible()) flow.back()
               })
               .catch(() => {

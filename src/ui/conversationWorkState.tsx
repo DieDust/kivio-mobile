@@ -26,7 +26,7 @@ import {
 } from '../core'
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit, useRotation, useScalePress } from './kit'
+import { Button, RevealMotion, Sheet, SurfaceCard, Txt, styles, useKit, useRotation, useScalePress } from './kit'
 import { Loading, join, problem } from './flow'
 import { clearOptimisticRuntime, setOptimisticRuntime } from './localStability'
 import { localOutboxScope } from './optimisticTimeline'
@@ -114,7 +114,6 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
             onPress={() => {
               if (!expandable) return
               feedback('select')
-              animateLayout(reduceMotion)
               setOpen((v) => !v)
             }}
             style={({ pressed }) => [
@@ -149,11 +148,13 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
       </View>
       {open && !!marker.summary && (
-        <SurfaceCard style={{ padding: 12, borderRadius: 12 }}>
-          <Txt kind="meta" selectable style={{ color: c.secondary, lineHeight: 19 }}>
-            {marker.summary}
-          </Txt>
-        </SurfaceCard>
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          <SurfaceCard style={{ padding: 12, borderRadius: 12 }}>
+            <Txt kind="meta" selectable style={{ color: c.secondary, lineHeight: 19 }}>
+              {marker.summary}
+            </Txt>
+          </SurfaceCard>
+        </RevealMotion>
       )}
     </View>
   )

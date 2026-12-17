@@ -6,9 +6,9 @@ import { FocusablePressable as Pressable } from './gestures'
 import {
   EASE_OUT,
   Logo,
+  RevealMotion,
   SurfaceCard,
   Txt,
-  animateLayout,
   styles,
   useDelayed,
   useKit,
@@ -587,14 +587,12 @@ export function ThinkingPill({
     const prev = wasActiveRef.current
     wasActiveRef.current = active
     if (prev && !active) {
-      animateLayout(reduceMotion)
       if (!userToggledRef.current) setExpanded(false)
     }
-  }, [active, reduceMotion])
+  }, [active])
 
   const press = usePress(() => {
     feedback('select')
-    animateLayout(reduceMotion)
     userToggledRef.current = true
     setExpanded((v) => !v)
   })
@@ -678,45 +676,34 @@ export function ThinkingPill({
         </Pressable>
       </Animated.View>
       {expanded && (
-        <View
-          style={{
-            backgroundColor: c.surface,
-            borderRadius: 12,
-            borderCurve: 'continuous',
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: c.border,
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-          }}
-        >
-          <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }}>
-            <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
-              {reasoning}
-            </Txt>
-          </ScrollView>
-        </View>
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          <View
+            style={{
+              backgroundColor: c.surface,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+            }}
+          >
+            <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }}>
+              <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
+                {reasoning}
+              </Txt>
+            </ScrollView>
+          </View>
+        </RevealMotion>
       )}
     </View>
   )
 }
 
-/**
- * Gentle 140ms Thinking -> First-Token hand-off reveal (inspired by dsh-Go _handOff).
- * Keeps root wrapper stable once mounted so streaming never remounts Reply.
- */
-export function FirstTokenHandoff({
-  animate,
-  children,
-}: {
-  animate: boolean
-  children: ReactNode
-}) {
-  const { reduceMotion } = useKit()
-  const [shouldAnimate] = useState(() => animate && !reduceMotion)
-  const progress = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current
+function FirstTokenHandoffAnimated({ children }: { children: ReactNode }) {
+  const [progress] = useState(() => new Animated.Value(0))
 
   useEffect(() => {
-    if (!shouldAnimate) return
     Animated.timing(progress, {
       toValue: 1,
       duration: 140,
@@ -724,9 +711,7 @@ export function FirstTokenHandoff({
       useNativeDriver: true,
       isInteraction: false,
     }).start()
-  }, [shouldAnimate, progress])
-
-  if (!shouldAnimate) return <>{children}</>
+  }, [progress])
 
   return (
     <Animated.View
@@ -745,6 +730,24 @@ export function FirstTokenHandoff({
       {children}
     </Animated.View>
   )
+}
+
+/**
+ * Gentle 140ms Thinking -> First-Token hand-off reveal (inspired by dsh-Go _handOff).
+ * Keeps root wrapper stable once mounted so streaming never remounts Reply.
+ * Allocates zero Animated.Value nodes for the 99% historical (`animate=false`) case.
+ */
+export function FirstTokenHandoff({
+  animate,
+  children,
+}: {
+  animate: boolean
+  children: ReactNode
+}) {
+  const { reduceMotion } = useKit()
+  const [shouldAnimate] = useState(() => animate && !reduceMotion)
+  if (!shouldAnimate) return <>{children}</>
+  return <FirstTokenHandoffAnimated>{children}</FirstTokenHandoffAnimated>
 }
 
 /**
@@ -770,7 +773,6 @@ export function ActiveToolCard({
   const springPress = useScalePress(reduceMotion, 0.975)
   const press = usePress(() => {
     feedback('select')
-    animateLayout(reduceMotion)
     toggle()
   })
 
@@ -889,26 +891,16 @@ export function StreamingCursor() {
   )
 }
 
-/**
- * Lightweight entry motion ONLY for live messages arriving during the session.
- * Locks its wrapper choice on initial mount so changing `animate` after the TTL
- * never unmounts/remounts an active streaming MessageRow subtree.
- */
-export function StreamEntryMotion({
-  animate,
+function StreamEntryAnimated({
   fromUser,
   children,
 }: {
-  animate: boolean
   fromUser: boolean
   children: ReactNode
 }) {
-  const { reduceMotion } = useKit()
-  const [shouldAnimate] = useState(() => animate && !reduceMotion)
-  const progress = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current
+  const [progress] = useState(() => new Animated.Value(0))
 
   useEffect(() => {
-    if (!shouldAnimate) return
     Animated.timing(progress, {
       toValue: 1,
       duration: fromUser ? 180 : 200,
@@ -916,9 +908,7 @@ export function StreamEntryMotion({
       useNativeDriver: true,
       isInteraction: false,
     }).start()
-  }, [shouldAnimate, fromUser, progress])
-
-  if (!shouldAnimate) return <>{children}</>
+  }, [fromUser, progress])
 
   return (
     <Animated.View
@@ -937,6 +927,27 @@ export function StreamEntryMotion({
       {children}
     </Animated.View>
   )
+}
+
+/**
+ * Lightweight entry motion ONLY for live messages arriving during the session.
+ * Locks its wrapper choice on initial mount so changing `animate` after the TTL
+ * never unmounts/remounts an active streaming MessageRow subtree, and allocates
+ * zero Animated.Value nodes for historical messages during FlatList scrolling.
+ */
+export function StreamEntryMotion({
+  animate,
+  fromUser,
+  children,
+}: {
+  animate: boolean
+  fromUser: boolean
+  children: ReactNode
+}) {
+  const { reduceMotion } = useKit()
+  const [shouldAnimate] = useState(() => animate && !reduceMotion)
+  if (!shouldAnimate) return <>{children}</>
+  return <StreamEntryAnimated fromUser={fromUser}>{children}</StreamEntryAnimated>
 }
 
 export type LoadingVariant = 'rows' | 'code' | 'cards' | 'inline'

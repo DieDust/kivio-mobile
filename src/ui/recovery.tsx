@@ -1,9 +1,11 @@
 import { routesOf } from '../core/devices'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Alert, Animated, Easing, FlatList, I18nManager, StyleSheet, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { CheckCheck, ChevronRight, CircleAlert, Clock3, Info } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Delivery, type Host } from '../core'
+import { flushLiveDraft, replaceLiveDraft } from './draft'
 import { useMotionActive } from './chatLoading'
 import { pluralEn } from './motion'
 import {
@@ -327,7 +329,17 @@ export function ReceiptActions({
               : t('移回草稿', 'Return to draft')
           }
           busy={busy}
-          onPress={() => run(() => mobile.cancel(hostKey, d.id, true))}
+          onPress={() =>
+            run(async () => {
+              const preHost = routesOf(mobile.snapshot()).find((x) => x.key === hostKey)
+              if (preHost) await flushLiveDraft(preHost, d.conversationId)
+              await mobile.cancel(hostKey, d.id, true)
+              const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === hostKey)
+              if (latestHost) {
+                replaceLiveDraft(latestHost, d.conversationId, latestHost.drafts[d.conversationId] || '', false)
+              }
+            })
+          }
         />
       )}
       {(d.state !== 'queued' || !d.text) && (
@@ -383,6 +395,7 @@ export function Receipts() {
   const hosts = routesOf(useStateView())
   const { t } = useKit()
   const { back } = useFlow()
+  const insets = useSafeAreaInsets()
   const extraPad = useReadingExtraPad()
   const data = useMemo(
     () =>
@@ -395,7 +408,7 @@ export function Receipts() {
       <FlatList
         data={data}
         contentContainerStyle={{
-          paddingBottom: 28,
+          paddingBottom: 28 + insets.bottom,
           paddingHorizontal: extraPad,
           flexGrow: 1,
           justifyContent: data.length ? undefined : 'center',

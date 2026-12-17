@@ -107,10 +107,10 @@ export function useAgentCatalog(host: Host, projectId?: string) {
     ),
   )
 
-  const [fetching, setFetching] = useState(false)
+  const online = host.status === 'online'
+  const [fetching, setFetching] = useState(() => online && !cached)
   const [failure, setFailure] = useState('')
   const [seq, reload] = useReducer((n: number) => n + 1, 0)
-  const online = host.status === 'online'
 
   useEffect(() => {
     if (!online) {

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ChartNoAxesColumn, RefreshCw } from 'lucide-react-native'
 import { useIsFocused } from '@react-navigation/native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { mobile, type Host } from '../core'
 import { Empty, Header, IconButton, Row, Segments, SurfaceCard, Txt, styles, useKit, useReadingExtraPad } from './kit'
 import { Loading, deviceStatus, freshness, join, machine, stamp, useDirectory, useFlow, useLoad } from './flow'
@@ -13,6 +14,7 @@ export function Usage() {
   const { t } = useKit()
   const { back } = useFlow()
   const [index, select] = useState(0)
+  const insets = useSafeAreaInsets()
   const extraPad = useReadingExtraPad()
   return (
     <>
@@ -24,7 +26,7 @@ export function Usage() {
           onChange={select}
         />
       </View>
-      <ScrollView contentContainerStyle={{ paddingBottom: 28, paddingHorizontal: extraPad, flexGrow: 1 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingHorizontal: extraPad, flexGrow: 1 }}>
         {hosts.length > 0 && (
           <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 2 }}>
             {t(

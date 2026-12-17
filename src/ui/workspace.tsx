@@ -1,4 +1,4 @@
-import { useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Animated, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View, useWindowDimensions } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import {
@@ -34,6 +34,7 @@ import {
   IconButton,
   ListPaneWidth,
   ProjectBadge,
+  RevealMotion,
   Row,
   SearchBar,
   SearchToggle,
@@ -42,12 +43,13 @@ import {
   Sheet,
   SurfaceCard,
   Txt,
-  animateLayout,
   easedBackdropGradient,
   styles,
   touch,
   useKit,
+  usePress,
   useReadingExtraPad,
+  useRotation,
   useScalePress,
 } from './kit'
 import {
@@ -65,7 +67,8 @@ import {
   useFlow,
   useLoad,
 } from './flow'
-import { useDraft } from './draft'
+import { replaceLiveDraft, useDraft } from './draft'
+import { shouldUpdateViewportState } from './keyboardMath'
 import {
   beginLocalSend,
   createClientMessageId,
@@ -90,7 +93,7 @@ import { statusNames, WorkspaceFilters, type Facets } from './workspaceFilter'
 import { BotFace, resolveEntryBot, useRefresh } from './home'
 import { useAgentCatalog, useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
 
-export function ThreadRow({
+export const ThreadRow = memo(function ThreadRow({
   host: h,
   thread: x,
   multi,
@@ -98,6 +101,7 @@ export function ThreadRow({
   duplicate = false,
   query = '',
   staleText,
+  reveal = false,
 }: {
   host: Host
   thread: Thread
@@ -106,9 +110,10 @@ export function ThreadRow({
   duplicate?: boolean
   query?: string
   staleText?: string
+  reveal?: boolean
 }) {
   const { open, selection } = useFlow()
-  const { t, c } = useKit()
+  const { t, c, reduceMotion } = useKit()
   const title = x.title || t('新对话', 'New conversation')
   const pending = pendingByConversation(h.pending).get(x.id)
   const preview = threadPreview(x, pending, query)
@@ -129,14 +134,29 @@ export function ThreadRow({
   const status = attention || (working && t('工作中', 'Working'))
   const bot = x.botId ? resolveEntryBot(h, { thread: x }) : undefined
   const fadedLead = !working && !attention && !x.unread
-  return (
-    <View style={{ paddingStart: indent ? 28 : 0 }}>
+  const rowContent = (
+    <View style={{ paddingStart: indent ? 34 : 0 }}>
+      {indent && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            start: 31.5,
+            top: 0,
+            bottom: 0,
+            width: 1.5,
+            backgroundColor: c.border,
+            opacity: 0.72,
+          }}
+        />
+      )}
       <Row
         title={title}
         directory={status ? 'attention' : 'recent'}
         titleLines={2}
         preview={preview}
         previewLines={pending || query ? 2 : 1}
+        leadingWidth={24}
         leading={
           !indent ? (
             bot ? (
@@ -148,11 +168,9 @@ export function ThreadRow({
                 <Avatar id={x.botId} size={24} />
               </View>
             ) : (
-              <ProjectBadge
-                name={owner || title}
-                size={22}
-                faded={fadedLead}
-              />
+              <View style={[styles.centered, { width: 24, height: 24 }]}>
+                <ProjectBadge name={owner || title} size={22} faded={fadedLead} />
+              </View>
             )
           ) : undefined
         }
@@ -192,7 +210,130 @@ export function ThreadRow({
       />
     </View>
   )
-}
+  return reveal ? (
+    <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+      {rowContent}
+    </RevealMotion>
+  ) : (
+    rowContent
+  )
+})
+
+const ProjectGroupRow = memo(function ProjectGroupRow({
+  host: h,
+  group: g,
+  set,
+  choose,
+  isOpen,
+  subtitle,
+  onToggle,
+  onAdd,
+}: {
+  host: Host
+  group: Group
+  set: boolean
+  choose: boolean
+  isOpen: boolean
+  subtitle: string
+  onToggle: () => void
+  onAdd: () => void
+}) {
+  const { c, t, reduceMotion } = useKit()
+  const press = usePress(choose ? onAdd : onToggle)
+  const chevronStyle = useRotation(isOpen, reduceMotion, '0deg', '90deg')
+  return (
+    <View style={{ position: 'relative' }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          marginHorizontal: 8,
+          marginVertical: 1,
+          paddingEnd: choose ? 0 : 4,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          overflow: 'hidden',
+        }}
+      >
+        <Pressable
+          accessible
+          accessibilityRole="button"
+          accessibilityState={choose ? undefined : { expanded: isOpen }}
+          accessibilityLabel={join(
+            g.name,
+            h.label,
+            subtitle,
+            !choose && (isOpen ? t('收起', 'Collapse') : t('展开', 'Expand')),
+          )}
+          {...press}
+          style={({ pressed }) => [
+            styles.row,
+            {
+              flex: 1,
+              gap: 10,
+              minHeight: subtitle ? 56 : 50,
+              paddingStart: 12,
+              paddingEnd: choose ? 12 : 6,
+              paddingVertical: 10,
+              alignItems: 'center',
+              borderRadius: 14,
+              borderCurve: 'continuous',
+              backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
+            },
+          ]}
+        >
+          <ProjectBadge name={g.name} size={24} round={set} icon={set ? Layers : undefined} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Txt
+              numberOfLines={2}
+              style={{
+                fontSize: 15,
+                lineHeight: 21,
+                fontWeight: '500',
+                color: c.text,
+              }}
+            >
+              {g.name}
+            </Txt>
+            {!!subtitle && (
+              <Txt kind="meta" numberOfLines={1} ellipsizeMode="middle" style={{ color: c.muted }}>
+                {subtitle}
+              </Txt>
+            )}
+          </View>
+          {choose ? (
+            <ChevronRight size={15} strokeWidth={1.75} color={c.muted} style={{ opacity: 0.48 }} />
+          ) : (
+            <Animated.View style={[styles.centered, { width: 22, height: 22 }, chevronStyle]}>
+              <ChevronRight color={c.muted} strokeWidth={1.85} size={15.5} />
+            </Animated.View>
+          )}
+        </Pressable>
+        {!choose && (
+          <IconButton
+            compact
+            label={t('新建对话', 'New conversation') + ' · ' + g.name}
+            icon={Plus}
+            size={17}
+            color={c.secondary}
+            onPress={onAdd}
+          />
+        )}
+      </View>
+      <View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          height: StyleSheet.hairlineWidth,
+          backgroundColor: c.border,
+          start: 54,
+          end: 20,
+          bottom: 0,
+        }}
+      />
+    </View>
+  )
+})
 
 export function Workspace({ choose = false, filter }: { choose?: boolean; filter?: WorkspaceFilter }) {
   const { hosts: rawHosts } = useDirectory()
@@ -229,6 +370,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
   )
   const [expanded, expand] = useState(new Set<string>())
   const [collapsed, collapse] = useState(new Set<string>())
+  const justExpandedRef = useRef<{ groupKey: string; at: number } | null>(null)
   useEffect(() => {
     if (!filter) return
     pick(false)
@@ -264,7 +406,19 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
 
   function render({ item }: { item: WorkRow }) {
     const { h, group: g, set, thread, key } = item
-    if (thread)
+    if (thread) {
+      const parentGroupKey = set
+        ? thread.setId
+          ? `${h.key}:set:${thread.setId}`
+          : undefined
+        : thread.projectId
+          ? `${h.key}:project:${thread.projectId}`
+          : undefined
+      const reveal =
+        !!index &&
+        !!justExpandedRef.current &&
+        justExpandedRef.current.groupKey === parentGroupKey &&
+        Date.now() - justExpandedRef.current.at < 350
       return choose ? null : (
         <ThreadRow
           host={h}
@@ -274,13 +428,19 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
           duplicate={item.duplicate}
           query={query}
           staleText={conn.quietFreshness(h, t)}
+          reveal={reveal}
         />
       )
+    }
     if (!g) return null
     const isOpen = !choose && (filtered ? !collapsed.has(key) : expanded.has(key))
-    function toggle() {
+    const toggle = () => {
       feedback('select')
-      animateLayout(reduceMotion)
+      if (!isOpen) {
+        justExpandedRef.current = { groupKey: `${h.key}:${set ? 'set' : 'project'}:${g.id}`, at: Date.now() }
+      } else {
+        justExpandedRef.current = null
+      }
       const change = filtered ? collapse : expand
       change((old) => {
         const next = new Set(old)
@@ -289,46 +449,23 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         return next
       })
     }
-    function add() {
+    const add = () => {
       ;(choose ? replace : open)({
         name: 'new',
         hostId: h.key,
-        ...(set ? { setId: g!.id } : { projectId: g!.id }),
+        ...(set ? { setId: g.id } : { projectId: g.id }),
       })
     }
     return (
-      <Row
-        title={g.name}
-        titleLines={2}
-        leading={<ProjectBadge name={g.name} size={24} round={!!set} icon={set ? Layers : undefined} />}
+      <ProjectGroupRow
+        host={h}
+        group={g}
+        set={!!set}
+        choose={choose}
+        isOpen={isOpen}
         subtitle={join((item.duplicate || multi) && h.label, conn.quietFreshness(h, t))}
-        accessibilityLabel={join(
-          g.name,
-          h.label,
-          conn.quietFreshness(h, t),
-          !choose && (isOpen ? t('收起', 'Collapse') : t('展开', 'Expand')),
-        )}
-        onPress={choose ? add : toggle}
-        chevron={choose}
-        right={
-          !choose ? (
-            isOpen ? (
-              <ChevronDown color={c.muted} strokeWidth={1.75} size={16} />
-            ) : (
-              <ChevronRight color={c.muted} strokeWidth={1.75} size={16} />
-            )
-          ) : undefined
-        }
-        secondary={
-          !choose ? (
-            <IconButton
-              label={t('新建对话', 'New conversation') + ' · ' + g.name}
-              icon={Plus}
-              color={c.secondary}
-              onPress={add}
-            />
-          ) : undefined
-        }
+        onToggle={toggle}
+        onAdd={add}
       />
     )
   }
@@ -339,6 +476,20 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         title={choose ? t('选择项目或集', 'Choose project or set') : t('项目', 'Projects')}
         subtitle={choose ? undefined : summary || undefined}
         onBack={choose ? back : undefined}
+        search={{
+          value: search,
+          onChange: changeSearch,
+          autoFocus: !fromLink,
+          placeholder: !index
+            ? t('搜索对话或消息', 'Find a chat or message')
+            : index === 1
+              ? choose
+                ? t('搜索项目', 'Find a project')
+                : t('搜索项目或对话', 'Find a project or chat')
+              : choose
+                ? t('搜索集', 'Find a set')
+                : t('搜索集或对话', 'Find a set or chat'),
+        }}
         right={
           <View style={[styles.row, { gap: 6 }]}>
             {!choose && !compact && (
@@ -365,24 +516,6 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         }
       />
       <TopSyncBar inline visible={conn.anySyncBar} />
-      {searching && (
-        <SearchBar
-          autoFocus={!fromLink}
-          placeholder={
-            !index
-              ? t('搜索对话或消息', 'Find a chat or message')
-              : index === 1
-                ? choose
-                  ? t('搜索项目', 'Find a project')
-                  : t('搜索项目或对话', 'Find a project or chat')
-                : choose
-                  ? t('搜索集', 'Find a set')
-                  : t('搜索集或对话', 'Find a set or chat')
-          }
-          value={search}
-          onChange={changeSearch}
-        />
-      )}
       <Segments
         items={[...(!choose ? [t('最近', 'Recent')] : []), t('项目', 'Projects'), t('集', 'Sets')]}
         index={index - Number(choose)}
@@ -674,7 +807,7 @@ export function NewConversation({
             snap?.chats[conversationId]?.messages.some((m) => m.id === msgId)
           if (!recorded) {
             discardImmediate = true
-            void mobile.draft(h.key, conversationId, currentText).catch(() => {})
+            replaceLiveDraft(snap ?? h, conversationId, currentText, false)
             notice(problem(err, t))
           }
         })
@@ -717,7 +850,13 @@ export function NewConversation({
         onBack={flow.back}
         right={<HostAction host={h} />}
       />
-      <View style={{ flex: 1 }} onLayout={(e) => setViewport(e.nativeEvent.layout.height)}>
+      <View
+        style={{ flex: 1 }}
+        onLayout={(e) => {
+          const next = shouldUpdateViewportState(viewport, e.nativeEvent.layout.height, false)
+          if (next !== null) setViewport(next)
+        }}
+      >
         <ScrollView
           style={{ flex: 1 }}
           keyboardShouldPersistTaps="handled"
@@ -1015,7 +1154,7 @@ export function NewConversation({
           style={{
             paddingHorizontal: 16 + extraPad,
             paddingTop: 8,
-            paddingBottom: tight ? 4 : 12,
+            paddingBottom: tight ? 4 : 10,
             gap: 6,
             backgroundImage: easedBackdropGradient(c.bg, 62),
           }}

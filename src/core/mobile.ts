@@ -252,7 +252,11 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       const s = session(key)
       check(text.trim() || uploads.length, 'INVALID')
       id(cid)
-      const userMessageId = clientMessageId ? id(clientMessageId) : 'msg_' + uuid()
+      const validClientMsgId =
+        clientMessageId && /^msg_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id(clientMessageId))
+          ? id(clientMessageId)
+          : undefined
+      const userMessageId = validClientMsgId ?? 'msg_' + uuid()
       const host = s.state
       if (host.status !== 'online') {
         check(
@@ -802,13 +806,14 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           args: { conversationId: cid, agentRuntime },
           conversationId: cid,
         })
-        if (!remote && (input.model || input.providerId)) {
+        if (!remote && (input.model || input.providerId || input.reasoning !== undefined)) {
           await s.request(true)(
             'chat_update_conversation',
             {
               conversationId: cid,
               ...(input.model ? { model: input.model } : {}),
               ...(input.providerId ? { providerId: input.providerId } : {}),
+              ...(input.reasoning !== undefined ? { thinkingLevel: input.reasoning } : {}),
             },
             s.uuid(),
           )

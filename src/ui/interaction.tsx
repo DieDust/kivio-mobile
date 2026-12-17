@@ -25,8 +25,8 @@ import {
   DelayedSpinner,
   EASE_OUT,
   Field,
+  RevealMotion,
   Txt,
-  animateLayout,
   styles,
   touch,
   useKit,
@@ -96,8 +96,6 @@ function Choice({
   return (
     <Animated.View
       style={{
-        borderTopWidth: divider ? StyleSheet.hairlineWidth : 0,
-        borderColor: c.border,
         transform: [{ scale: springPress.scale }],
       }}
     >
@@ -116,7 +114,11 @@ function Choice({
           styles.row,
           card.option,
           {
-            backgroundColor: selected ? c.soft : pressed ? c.hover : undefined,
+            borderRadius: 10,
+            borderCurve: 'continuous',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: selected ? c.softLine : 'transparent',
+            backgroundColor: selected ? (pressed ? c.softDeep : c.soft) : pressed ? c.hover : 'transparent',
           },
         ]}
       >
@@ -458,7 +460,7 @@ export function Question({
         {stop?.(busy)}
       </View>
       {expanded && (
-        <>
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={140}>
           <ScrollView
             ref={scroller}
             style={{ flexGrow: 0, flexShrink: 1 }}
@@ -560,7 +562,6 @@ export function Question({
                       ? custom
                       : q.allowCustom || (!q.options.length && q.valueSchema?.type === 'string'))
                   function chooseOther(next: boolean, selectedOptionIds = q.allowMultiple ? ids : []) {
-                    animateLayout(reduceMotion)
                     if (error) fail('')
                     const selected = new Set(other)
                     if (next) selected.add(q.id)
@@ -605,12 +606,13 @@ export function Question({
                       {!!q.options.length && (
                         <View
                           style={{
-                            borderRadius: 12,
+                            borderRadius: 14,
                             borderCurve: 'continuous',
                             backgroundColor: c.surface,
                             borderWidth: StyleSheet.hairlineWidth,
                             borderColor: c.border,
-                            overflow: 'hidden',
+                            padding: 4,
+                            gap: 2,
                           }}
                         >
                           {q.options.map((o, optIndex) => {
@@ -763,7 +765,7 @@ export function Question({
               )}
             </View>
           )}
-        </>
+        </RevealMotion>
       )}
     </Animated.View>
   )

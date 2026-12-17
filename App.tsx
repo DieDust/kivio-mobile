@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { AppState, Linking, Platform } from 'react-native'
+import { enableFreeze } from 'react-native-screens'
 import { onPushUrl } from './modules/kivio-transport'
+
+enableFreeze(true)
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context'
 import NetInfo from '@react-native-community/netinfo'
 import UI from './src/ui'
