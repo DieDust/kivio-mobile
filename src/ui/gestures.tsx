@@ -25,14 +25,13 @@ const spring = { damping: 25, stiffness: 310, mass: 0.9, useNativeDriver: true, 
 export function animateLayout(reduce: boolean) {
   if (reduce) return
   LayoutAnimation.configureNext({
-    duration: 210,
+    duration: 185,
     create: {
       type: LayoutAnimation.Types.easeInEaseOut,
       property: LayoutAnimation.Properties.opacity,
     },
     update: {
-      type: LayoutAnimation.Types.spring,
-      springDamping: 0.86,
+      type: LayoutAnimation.Types.easeInEaseOut,
     },
     delete: {
       type: LayoutAnimation.Types.easeInEaseOut,

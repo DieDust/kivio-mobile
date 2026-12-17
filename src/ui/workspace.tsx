@@ -20,7 +20,8 @@ import { mobile, type Agent, type Group, type Host, type Thread } from '../core'
 import { stage } from '../stage'
 import { cancelDictation, dictation, observeShortcut } from '../system'
 import { TopSyncBar } from './chatLoading'
-import { BotGlyph } from './glyphs'
+import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
+import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
 import {
   Avatar,
@@ -77,32 +78,6 @@ import { needsAuth } from './feed'
 import { matchesTerms, searchTerms, type WorkspaceFilter } from './filters'
 import { statusNames, WorkspaceFilters, type Facets } from './workspaceFilter'
 import { BotFace, resolveEntryBot, useRefresh } from './home'
-
-const KNOWN_PROVIDERS: Record<string, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google',
-  gemini: 'Gemini',
-  openrouter: 'OpenRouter',
-  deepseek: 'DeepSeek',
-  xai: 'xAI',
-  ollama: 'Ollama',
-  mistral: 'Mistral',
-  groq: 'Groq',
-  azure: 'Azure',
-  bedrock: 'Bedrock',
-  vertex: 'Vertex AI',
-}
-
-function formatProvider(providerId?: string, agentName?: string) {
-  const raw = providerId?.trim()
-  if (!raw) return undefined
-  const key = raw.toLowerCase()
-  if (key === 'default' || key === 'builtin' || key === 'host' || key === 'local') return undefined
-  const label = KNOWN_PROVIDERS[key] || (raw.includes('_') || raw.includes('-') ? raw : raw)
-  if (agentName && agentName.toLowerCase().includes(label.toLowerCase())) return undefined
-  return label
-}
 
 export function ThreadRow({
   host: h,
@@ -1134,12 +1109,10 @@ export function NewConversation({
                 >
                   {loadingAgents ? (
                     <DelayedSpinner size="small" color={c.accent} />
+                  ) : model ? (
+                    <ModelBrandIcon model={model.id} name={model.name} size={15} />
                   ) : (
-                    <BotGlyph
-                      size={14}
-                      strokeWidth={1.85}
-                      color={hasRunIssue ? c.danger : c.secondary}
-                    />
+                    <AgentBrandIcon id={agent?.id} name={agent?.name} size={15} />
                   )}
                   <Txt
                     kind="meta"
@@ -1196,87 +1169,31 @@ export function NewConversation({
       </View>
 
       {picker === 'run' && (
-        <Sheet title={t('代理与模型', 'Agent & model')} close={() => show(undefined)}>
+        <Sheet title={t('代理与模型', 'Agent & model')} close={() => show(undefined)} tall>
           {!!list.data?.length && (
-            <>
-              <Section title={t('代理', 'Agent')} />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{
-                  paddingHorizontal: 20,
-                  paddingTop: 4,
-                  paddingBottom: 10,
-                  gap: 8,
-                }}
-              >
-                {list.data.map((a) => {
-                  const active = a.id === agent?.id
-                  return (
-                    <Pressable
-                      key={a.id}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active, disabled: !!a.unavailable }}
-                      disabled={!!a.unavailable}
-                      onPress={() => {
-                        feedback('select')
-                        select(a.id)
-                        choose(undefined)
-                        saveComposeRun(h.environmentId, projectId, setId, {
-                          agentId: a.id,
-                          modelId: a.models[0]?.id,
-                          providerId: a.models[0]?.providerId,
-                        })
-                      }}
-                      style={({ pressed }) => [
-                        styles.row,
-                        {
-                          minHeight: 38,
-                          paddingHorizontal: 13,
-                          paddingVertical: 7,
-                          gap: 6,
-                          borderRadius: 999,
-                          borderCurve: 'continuous',
-                          backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
-                          borderWidth: 1,
-                          borderColor: active ? c.softLine : c.border,
-                          opacity: a.unavailable ? 0.45 : 1,
-                        },
-                      ]}
-                    >
-                      <BotGlyph
-                        size={14}
-                        strokeWidth={1.85}
-                        color={active ? c.accent : c.secondary}
-                      />
-                      <Txt
-                        kind="label"
-                        style={{
-                          fontSize: 13.5,
-                          color: active ? c.accent : c.text,
-                          fontWeight: active ? '600' : '500',
-                        }}
-                      >
-                        {a.name}
-                      </Txt>
-                      {active && <Check size={14} strokeWidth={2.2} color={c.accent} />}
-                    </Pressable>
-                  )
-                })}
-              </ScrollView>
-            </>
+            <AgentSelectorRow
+              agents={list.data}
+              selectedId={agent?.id}
+              onSelect={(a) => {
+                select(a.id)
+                choose(undefined)
+                saveComposeRun(h.environmentId, projectId, setId, {
+                  agentId: a.id,
+                  modelId: a.models[0]?.id,
+                  providerId: a.models[0]?.providerId,
+                })
+              }}
+            />
           )}
           {!!agent?.unavailable && (
-            <Txt kind="meta" style={{ color: c.danger, paddingHorizontal: 20, paddingBottom: 8 }}>
+            <Txt kind="meta" style={{ color: c.danger, paddingHorizontal: 20, paddingTop: 6 }}>
               {agent.unavailable}
             </Txt>
           )}
-          <Section title={t('模型', 'Model')} />
           {h.full &&
             h.capabilities.mobileCatalog !== true &&
             (agent?.id === 'builtin' || agent?.id === 'chat') && (
-              <Txt kind="meta" style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+              <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 8 }}>
                 {t(
                   '沿用电脑配置，更新电脑端后可选模型。',
                   'Using Host settings. Update the Host to choose a model.',
@@ -1284,16 +1201,18 @@ export function NewConversation({
               </Txt>
             )}
           {staleModel && !agent?.models.length && (
-            <Row
-              title={t('沿用代理配置', 'Use agent configuration')}
-              onPress={() => {
-                choose(undefined)
-                show(undefined)
-              }}
-            />
+            <View style={{ paddingTop: 10 }}>
+              <Row
+                title={t('沿用代理配置', 'Use agent configuration')}
+                onPress={() => {
+                  choose(undefined)
+                  show(undefined)
+                }}
+              />
+            </View>
           )}
           {agent && agent.models.length > 0 ? (
-            <Models
+            <ModelGroupList
               models={agent.models}
               selected={model}
               agentName={agent.name}
@@ -1309,13 +1228,16 @@ export function NewConversation({
               }}
             />
           ) : (
-            <Row
-              title={t('沿用代理默认模型', 'Use agent default model')}
-              chevron={false}
-              selected
-              right={<Check color={c.accent} size={20} />}
-              onPress={() => show(undefined)}
-            />
+            <View style={{ paddingTop: 10 }}>
+              <Section title={t('模型', 'Model')} />
+              <Row
+                title={t('沿用代理默认模型', 'Use agent default model')}
+                chevron={false}
+                selected
+                right={<Check color={c.accent} size={20} />}
+                onPress={() => show(undefined)}
+              />
+            </View>
           )}
         </Sheet>
       )}
@@ -1462,70 +1384,5 @@ function ProjectSwitcherSheet({
         </Empty>
       )}
     </Sheet>
-  )
-}
-
-type Model = Agent['models'][number]
-
-function Models({
-  models,
-  selected,
-  agentName,
-  onSelect,
-}: {
-  models: Model[]
-  selected?: Model
-  agentName?: string
-  onSelect: (m: Model) => void
-}) {
-  const { c, t, feedback } = useKit()
-  const [search, set] = useState('')
-  const [limit, more] = useState(24)
-  const query = useDeferredValue(search)
-  const items = useMemo(() => {
-    const terms = searchTerms(query)
-    return terms.length ? models.filter((m) => matchesTerms(terms, m.name, m.id, m.providerId)) : models
-  }, [query, models])
-  return (
-    <>
-      {(models.length > 8 || !!search) && (
-        <View style={{ paddingTop: 12 }}>
-          <SearchBar
-            placeholder={t('搜索模型或提供商', 'Find a model or provider')}
-            value={search}
-            onChange={(value) => {
-              set(value)
-              more(24)
-            }}
-          />
-        </View>
-      )}
-      {items.slice(0, limit).map((m) => (
-        <Row
-          key={JSON.stringify([m.providerId, m.id])}
-          title={m.name}
-          titleLines={2}
-          chevron={false}
-          subtitle={formatProvider(m.providerId, agentName)}
-          disabled={query !== search}
-          selected={m === selected}
-          right={m === selected && <Check color={c.accent} size={20} />}
-          onPress={() => {
-            if (m !== selected) feedback('select')
-            onSelect(m)
-          }}
-        />
-      ))}
-      {items.length > limit && (
-        <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
-          <Button label={t('更多模型', 'More models')} variant="plain" onPress={() => more(limit + 24)} />
-        </View>
-      )}
-      {!!query && !items.length && (
-        <Empty icon={Search} title={t('没有匹配结果', 'No matches')}>
-          <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
-        </Empty>
-      )}
-    </>
   )
 }

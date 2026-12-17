@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Alert,
   Image,
   Linking,
@@ -502,7 +501,8 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
   const tileSize = Math.min(size, Math.max(112, Math.min(detailWidth, 780) - 84))
   const thumbKey = path ? `${hostId}:thumb:${conversationId}:${path}` : ''
   const [thumb, setThumb] = useState<string | undefined>(() => inlineUri || (thumbKey ? readMediaCache(thumbKey) : undefined))
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<false | 'forbidden' | 'missing' | 'generic'>(false)
+  const [retryCount, setRetryCount] = useState(0)
   const [fullUri, setFullUri] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const mounted = useRef(true)
@@ -514,35 +514,72 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
     }
   }, [])
 
+  const isLocalPath = Boolean(path && (path.includes('/') || path.includes('\\')))
+  const isAbsolute = Boolean(path && /^(?:\/|~[\\/]|[A-Za-z]:[\\/])/.test(path))
+
+  const readImageWithFallback = async (preferThumb: boolean) => {
+    if (!path || !mobile.readAttachment) throw new Error('UNAVAILABLE')
+    const baseArgs = {
+      conversationId: isLocalPath ? undefined : conversationId,
+      path,
+    }
+    const attempts: { conversationId?: string; path: string; thumbnail?: boolean; workspaceRelative?: boolean }[] = preferThumb
+      ? [
+          { ...baseArgs, thumbnail: true },
+          { ...baseArgs, thumbnail: false },
+        ]
+      : [{ ...baseArgs, thumbnail: false }]
+    if (!isAbsolute && isLocalPath) {
+      attempts.push({ conversationId, path, thumbnail: false, workspaceRelative: true })
+    }
+    let lastError: unknown
+    for (const attempt of attempts) {
+      try {
+        return await mobile.readAttachment(hostId, attempt)
+      } catch (err) {
+        lastError = err
+      }
+    }
+    throw lastError ?? new Error('READ_FAILED')
+  }
+
   useEffect(() => {
     if (inlineUri) {
       setThumb(inlineUri)
       setFailed(false)
       return
     }
-    if (!path || !online || !mobile.readAttachment) return
+    if (!path || !online || !mobile.readAttachment) {
+      setThumb(thumbKey ? readMediaCache(thumbKey) : undefined)
+      return
+    }
     const cached = readMediaCache(thumbKey)
     if (cached) {
       setThumb(cached)
       setFailed(false)
       return
     }
-    mobile
-      .readAttachment(hostId, {
-        conversationId,
-        path,
-        thumbnail: true,
-      })
+    let cancelled = false
+    setThumb(undefined)
+    setFailed(false)
+    readImageWithFallback(true)
       .then((res) => {
-        if (!mounted.current) return
+        if (cancelled || !mounted.current) return
         writeMediaCache(thumbKey, res.data)
         setThumb(res.data)
         setFailed(false)
       })
-      .catch(() => {
-        if (mounted.current) setFailed(true)
+      .catch((err) => {
+        if (cancelled || !mounted.current) return
+        const msg = err instanceof Error ? err.message : String(err ?? '')
+        if (/403|forbidden|denied|unauthorized|unknown command/i.test(msg)) setFailed('forbidden')
+        else if (/404|not found|不存在|enoent/i.test(msg)) setFailed('missing')
+        else setFailed('generic')
       })
-  }, [hostId, conversationId, path, inlineUri, online, thumbKey])
+    return () => {
+      cancelled = true
+    }
+  }, [hostId, conversationId, path, inlineUri, online, thumbKey, retryCount])
 
   const openFull = async () => {
     feedback('select')
@@ -550,8 +587,12 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
       setFullUri(inlineUri)
       return
     }
-    if (failed && !thumb && onFallbackPress) {
-      onFallbackPress()
+    if (failed && !thumb) {
+      if (online && path && mobile.readAttachment) {
+        setRetryCount((n) => n + 1)
+      } else if (onFallbackPress) {
+        onFallbackPress()
+      }
       return
     }
     if (!path || !mobile.readAttachment) return
@@ -567,11 +608,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
     }
     setOpening(true)
     try {
-      const res = await mobile.readAttachment(hostId, {
-        conversationId,
-        path,
-        thumbnail: false,
-      })
+      const res = await readImageWithFallback(false)
       writeMediaCache(fullKey, res.data)
       if (mounted.current) setFullUri(res.data)
     } catch {
@@ -582,6 +619,64 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
     } finally {
       if (mounted.current) setOpening(false)
     }
+  }
+
+  if (!thumb && (failed || !online || !path)) {
+    const reason = !online
+      ? t('离线无法加载图片', 'Offline · image unavailable')
+      : failed === 'forbidden'
+        ? t('电脑端限制访问或需升级 Kivio · 点击重试', 'Restricted or host needs update · Tap to retry')
+        : failed === 'missing'
+          ? t('电脑端图片不存在', 'Image not found on computer')
+          : t('无法加载图片 · 点击重试', 'Could not load image · Tap to retry')
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('重试加载图片 ', 'Retry image ') + name}
+        onPress={openFull}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            alignSelf: 'flex-start',
+            maxWidth: '100%',
+            gap: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            borderRadius: 12,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              borderCurve: 'continuous',
+              backgroundColor: c.card,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          <ImageIcon size={17} color={c.muted} strokeWidth={1.7} />
+        </View>
+        <View style={{ flexShrink: 1, gap: 1 }}>
+          <Txt kind="label" numberOfLines={1} style={{ color: c.accent, fontWeight: '500' }}>
+            {name}
+          </Txt>
+          <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5 }}>
+            {reason}
+          </Txt>
+        </View>
+        {online && path && <RefreshCw size={14} strokeWidth={1.85} color={c.muted} />}
+      </Pressable>
+    )
   }
 
   return (
@@ -607,15 +702,8 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
       >
         {thumb ? (
           <Image source={{ uri: thumb }} resizeMode="cover" style={{ width: '100%', height: '100%' }} />
-        ) : !failed && online && path ? (
-          <MediaTileSkeleton compact />
         ) : (
-          <View style={[styles.centered, { padding: 10, gap: 6 }]}>
-            <ImageIcon size={22} color={c.muted} strokeWidth={1.65} />
-            <Txt kind="meta" numberOfLines={2} style={{ textAlign: 'center', fontSize: 11.5 }}>
-              {name}
-            </Txt>
-          </View>
+          <MediaTileSkeleton compact />
         )}
         {opening && (
           <View
@@ -714,33 +802,26 @@ export const ArtifactStrip = memo(function ArtifactStrip({
                 style={({ pressed }) => [
                   styles.row,
                   {
-                    gap: 8,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    borderRadius: 12,
-                    borderCurve: 'continuous',
-                    backgroundColor: pressed ? c.hover : c.surface,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
+                    gap: 6,
+                    paddingVertical: 3,
                     maxWidth: '100%',
+                    opacity: pressed ? 0.6 : 1,
                   },
                 ]}
               >
                 {isMd ? (
-                  <FileText size={16} color={c.accent} strokeWidth={1.75} />
+                  <FileText size={15.5} color={c.accent} strokeWidth={1.85} />
                 ) : (
-                  <FileCode size={16} color={c.accent} strokeWidth={1.75} />
+                  <FileCode size={15.5} color={c.accent} strokeWidth={1.85} />
                 )}
-                <View style={{ flexShrink: 1 }}>
-                  <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontWeight: '500' }}>
-                    {f.name}
+                <Txt kind="label" numberOfLines={1} style={{ color: c.accent, fontWeight: '500', flexShrink: 1 }}>
+                  {f.name}
+                </Txt>
+                {sizeText && (
+                  <Txt kind="meta" style={{ fontSize: 12 }}>
+                    · {sizeText}
                   </Txt>
-                  {sizeText && (
-                    <Txt kind="meta" style={{ fontSize: 11 }}>
-                      {sizeText}
-                    </Txt>
-                  )}
-                </View>
+                )}
               </Pressable>
             )
           })}

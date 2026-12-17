@@ -1,7 +1,7 @@
 import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { Alert, Image, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Check, CheckSquare, Code, Copy, Eye, Square, WrapText } from 'lucide-react-native'
+import { Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
 import { createReader, fileLink, imageLink, tableRows, webLink, type Block, type FileLink, type ImageLink } from './markdown'
@@ -52,7 +52,7 @@ function RichSpan({
       .catch(() => notice(t('复制失败', 'Could not copy')))
   }
   const parts = text.split(
-    /(!\[[^\]\n]{0,240}\]\([^()\s\n]{1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/|file:\/\/|sandbox:|\/[^\s/]|[A-Za-z]:[\\/])[^\s()]{0,2048}\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi,
+    /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi,
   )
   const headingStyle = headingLevel
     ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
@@ -88,9 +88,22 @@ function RichSpan({
                     })
                   }
                 }}
-                style={{ color: c.accent, fontWeight: '500', backgroundColor: c.soft }}
+                style={{ color: c.accent, fontWeight: '500' }}
               >
-                {'\u2009' + (img.alt || t('图片', 'Image')) + '\u2009'}
+                <View
+                  pointerEvents="none"
+                  collapsable={false}
+                  style={{
+                    width: 14,
+                    height: 14,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    transform: [{ translateY: 2 }],
+                  }}
+                >
+                  <ImageIcon size={13.5} strokeWidth={1.9} color={c.accent} />
+                </View>
+                {'\u2009' + (img.alt || t('图片', 'Image'))}
               </Text>
             )
           }
@@ -159,10 +172,26 @@ function RichSpan({
               style={{
                 color: c.accent,
                 fontWeight: '500',
-                backgroundColor: c.soft,
               }}
             >
-              {'\u2009' + fl.displayName + lineSuffix + '\u2009'}
+              <View
+                pointerEvents="none"
+                collapsable={false}
+                style={{
+                  width: 14,
+                  height: 14,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  transform: [{ translateY: 2 }],
+                }}
+              >
+                {fl.isDir ? (
+                  <Folder size={13.5} strokeWidth={1.9} color={c.accent} />
+                ) : (
+                  <FileText size={13.5} strokeWidth={1.9} color={c.accent} />
+                )}
+              </View>
+              {'\u2009' + fl.displayName + lineSuffix}
             </Text>
           )
         }
@@ -190,7 +219,7 @@ function splitListSegments(raw: string): TextSegment[] {
   const hasListOrImg = lines.some(
     (line) =>
       /^[ \t]*(?:[-*]|\d+\.)\s+/.test(line) ||
-      /^[ \t]*!\[[^\]\n]{0,240}\]\([^()\s\n]{1,4096}\)[ \t]*$/.test(line),
+      /^[ \t]*!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)[ \t]*$/.test(line),
   )
   if (!hasListOrImg) {
     return [{ kind: 'paragraph', text: raw }]
@@ -255,7 +284,6 @@ function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
 
   if (image.kind === 'host' && image.path) {
     const baseName = image.alt || image.path.split(/[\\/]/).filter(Boolean).pop() || t('图片', 'Image')
-    const isAbsolute = /^(?:\/|[A-Za-z]:[\\/])/.test(image.path)
     const fallbackFile = onOpenFile
       ? () =>
           onOpenFile({
@@ -266,7 +294,7 @@ function StandaloneMarkdownImage({ image }: { image: ImageLink }) {
             rawTarget: image.src,
           })
       : undefined
-    if (imgCtx && isAbsolute) {
+    if (imgCtx) {
       return (
         <AttachmentImageTile
           hostId={imgCtx.hostId}

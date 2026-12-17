@@ -114,8 +114,8 @@ function Choice({
           card.mark,
           {
             borderRadius: multiple ? 5 : 9,
-            borderWidth: selected ? 0 : 1.5,
-            borderColor: c.strong,
+            borderWidth: 1.5,
+            borderColor: selected ? (disabled ? c.muted : c.prominent) : c.strong,
             backgroundColor: selected ? (disabled ? c.muted : c.prominent) : 'transparent',
           },
         ]}

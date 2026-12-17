@@ -143,10 +143,13 @@ function safeDecode(raw: string): string {
  * - [win.ts](file:///C:/Work/win.ts)
  */
 export function fileLink(span: string): FileLink | undefined {
-  const match = span.match(/^\[([^\]\n]{1,240})\]\(([^()\s\n]{1,2048})\)$/)
+  const match = span.match(/^\[([^\]\n]{1,240})\]\(((?:[^()\n]|\([^()\n]{1,80}\)){1,2048})\)$/)
   if (!match) return
   const rawLabel = match[1]!.trim()
-  const rawTarget = match[2]!.trim()
+  let rawTarget = match[2]!.trim()
+  if (rawTarget.startsWith('<') && rawTarget.endsWith('>') && rawTarget.length > 2) {
+    rawTarget = rawTarget.slice(1, -1).trim()
+  }
   if (!rawLabel || !rawTarget) return
   if (/^(?:https?|mailto|tel|javascript|data):/i.test(rawTarget)) return
 
@@ -175,7 +178,7 @@ export function fileLink(span: string): FileLink | undefined {
     if (/^\/[A-Za-z]:[\\/]/.test(normalized)) normalized = normalized.slice(1)
   } else if (/^sandbox:/i.test(target)) {
     normalized = safeDecode(target.replace(/^sandbox:\/{0,2}/i, '/'))
-  } else if (/^\/[^\s/]/.test(target) || /^[A-Za-z]:[\\/]/.test(target)) {
+  } else if (/^\/[^\s/]/.test(target) || /^~[\\/]/.test(target) || /^[A-Za-z]:[\\/]/.test(target)) {
     normalized = safeDecode(target)
   }
 
@@ -205,10 +208,13 @@ export type ImageLink = {
 }
 
 export function imageLink(span: string): ImageLink | undefined {
-  const match = span.match(/^!\[([^\]\n]{0,240})\]\(([^()\s\n]{1,4096})\)$/)
+  const match = span.match(/^!\[([^\]\n]{0,240})\]\(((?:[^()\n]|\([^()\n]{1,80}\)){1,4096})\)$/)
   if (!match) return
   const alt = match[1]!.trim()
-  const rawSrc = match[2]!.trim()
+  let rawSrc = match[2]!.trim()
+  if (rawSrc.startsWith('<') && rawSrc.endsWith('>') && rawSrc.length > 2) {
+    rawSrc = rawSrc.slice(1, -1).trim()
+  }
   if (!rawSrc) return
   if (/^https:\/\//i.test(rawSrc)) {
     try {
@@ -226,8 +232,13 @@ export function imageLink(span: string): ImageLink | undefined {
   if (asFile && !asFile.isDir) {
     return { alt: alt || asFile.displayName, src: rawSrc, kind: 'host', path: asFile.path }
   }
-  if (/^(?:\.\/)?[^\s:]+?\.(?:png|jpe?g|webp|gif)$/i.test(rawSrc) && !rawSrc.includes('..')) {
-    return { alt: alt || rawSrc.split('/').pop() || 'image', src: rawSrc, kind: 'host', path: rawSrc.replace(/^\.\//, '') }
+  if (/^(?:\.\/)?[^\n:]+?\.(?:png|jpe?g|webp|gif)$/i.test(rawSrc) && !rawSrc.includes('..')) {
+    return {
+      alt: alt || rawSrc.split(/[\\/]/).pop() || 'image',
+      src: rawSrc,
+      kind: 'host',
+      path: safeDecode(rawSrc.replace(/^\.\//, '')),
+    }
   }
   return undefined
 }

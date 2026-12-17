@@ -93,8 +93,9 @@ export function FilePreviewSheet({
       }
       if (fallbackAttachment && mobile.readAttachment) {
         try {
+          const isLocalPath = link.path.includes('/') || link.path.includes('\\')
           const res = await mobile.readAttachment(host.key, {
-            conversationId,
+            conversationId: isLocalPath ? undefined : conversationId,
             path: link.path,
           })
           if (!isTextDataUrl(res.data, link.displayName)) {

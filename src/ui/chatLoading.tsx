@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Animated, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { ChevronRight, Sparkles } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -32,128 +33,83 @@ export function useMotionActive(enabled = true): boolean {
 }
 
 /**
- * Concentric breathing orbital indicator (inspired by dsh-Go ThinkingOrb).
- * Uses 100% native-driver transforms and opacity.
+ * Precision rounded-cap arc spinner using 100% native-driver rotation.
+ * Crisp from 12px inline labels up to 32px connection states.
  */
 export function ThinkingOrb({ size = 18, color }: { size?: number; color?: string }) {
   const { c } = useKit()
   const active = useMotionActive(true)
   const ink = color ?? c.accent
-  const ring = useRef(new Animated.Value(0)).current
-  const core = useRef(new Animated.Value(0)).current
+  const spin = useRef(new Animated.Value(0)).current
 
   useEffect(() => {
     if (!active) {
-      ring.setValue(0)
-      core.setValue(0)
+      spin.setValue(0)
       return
     }
-    const ringLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(ring, {
-          toValue: 1,
-          duration: 1550,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-        Animated.timing(ring, {
-          toValue: 0,
-          duration: 0,
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-        Animated.delay(220),
-      ]),
+    spin.setValue(0)
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 860,
+        easing: Easing.linear,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
     )
-    const coreLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(core, {
-          toValue: 1,
-          duration: 880,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-        Animated.timing(core, {
-          toValue: 0,
-          duration: 880,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-      ]),
-    )
-    ringLoop.start()
-    coreLoop.start()
-    return () => {
-      ringLoop.stop()
-      coreLoop.stop()
-    }
-  }, [active, ring, core])
+    loop.start()
+    return () => loop.stop()
+  }, [active, spin])
 
-  const outerSize = Math.max(10, Math.round(size * 0.88))
-  const coreSize = Math.max(5, Math.round(size * 0.36))
+  const stroke = Math.max(1.5, Math.min(2.4, Number((size * 0.125).toFixed(2))))
+  const radius = (size - stroke) / 2
+  const center = size / 2
+  const circumference = 2 * Math.PI * radius
+  const arc = circumference * 0.3
 
   return (
     <View
       pointerEvents="none"
       style={[styles.centered, { width: size, height: size, flexShrink: 0 }]}
     >
-      {active ? (
-        <Animated.View
-          style={{
-            position: 'absolute',
-            width: outerSize,
-            height: outerSize,
-            borderRadius: outerSize / 2,
-            borderWidth: 1.5,
-            borderColor: ink,
-            opacity: ring.interpolate({
-              inputRange: [0, 0.25, 1],
-              outputRange: [0.08, 0.52, 0],
-            }),
-            transform: [
-              {
-                scale: ring.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0.58, 1.24],
-                }),
-              },
-            ],
-          }}
-        />
-      ) : (
-        <View
-          style={{
-            position: 'absolute',
-            width: outerSize,
-            height: outerSize,
-            borderRadius: outerSize / 2,
-            borderWidth: 1.25,
-            borderColor: ink,
-            opacity: 0.28,
-          }}
-        />
-      )}
       <Animated.View
         style={{
-          width: coreSize,
-          height: coreSize,
-          borderRadius: coreSize / 2,
-          backgroundColor: ink,
-          opacity: active
-            ? core.interpolate({ inputRange: [0, 1], outputRange: [0.68, 1] })
-            : 0.85,
-          transform: [
-            {
-              scale: active
-                ? core.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1.14] })
-                : 1,
-            },
-          ],
+          width: size,
+          height: size,
+          transform: active
+            ? [
+                {
+                  rotate: spin.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['0deg', '360deg'],
+                  }),
+                },
+              ]
+            : undefined,
         }}
-      />
+      >
+        <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} accessible={false}>
+          <Circle
+            cx={center}
+            cy={center}
+            r={radius}
+            stroke={ink}
+            strokeOpacity={0.18}
+            strokeWidth={stroke}
+            fill="none"
+          />
+          <Circle
+            cx={center}
+            cy={center}
+            r={radius}
+            stroke={ink}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={`${arc} ${circumference}`}
+            fill="none"
+          />
+        </Svg>
+      </Animated.View>
     </View>
   )
 }
@@ -255,17 +211,18 @@ export function ShimmerLabel({
 }
 
 /**
- * 2px gliding accent bar overlaid at the top edge of the chat viewport while
- * refreshing a cached chat. Absolute positioning avoids any 2px FlatList jump,
- * and usePresence lets it fade out smoothly when syncing finishes.
+ * Zero-height feathered hairline sweep overlaid along the top edge of a view
+ * while refreshing or reconnecting. Never occupies layout height (even in
+ * `inline` mode) so content below never jumps when syncing starts or finishes.
  */
 export function TopSyncBar({ visible, inline = false }: { visible: boolean; inline?: boolean }) {
   const { c, reduceMotion } = useKit()
   const { width } = useWindowDimensions()
+  const uid = useId()
   const presence = usePresence(visible, reduceMotion)
   const active = useMotionActive(presence.mounted && visible)
   const slide = useRef(new Animated.Value(0)).current
-  const barWidth = Math.max(76, Math.min(132, Math.round(width * 0.28)))
+  const barWidth = Math.max(112, Math.min(180, Math.round(width * 0.38)))
 
   useEffect(() => {
     if (!active) {
@@ -276,7 +233,7 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
       Animated.sequence([
         Animated.timing(slide, {
           toValue: 1,
-          duration: 1250,
+          duration: 1180,
           easing: Easing.inOut(Easing.cubic),
           useNativeDriver: true,
           isInteraction: false,
@@ -287,7 +244,7 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
           useNativeDriver: true,
           isInteraction: false,
         }),
-        Animated.delay(140),
+        Animated.delay(160),
       ]),
     )
     loop.start()
@@ -296,38 +253,24 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
 
   if (!presence.mounted) return null
 
-  return (
+  const bar = (
     <Animated.View
       pointerEvents="none"
-      style={
-        inline
-          ? {
-              height: 2,
-              width: '100%',
-              backgroundColor: c.border,
-              overflow: 'hidden',
-              opacity: presence.progress,
-            }
-          : {
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              zIndex: 12,
-              height: 2,
-              backgroundColor: c.border,
-              overflow: 'hidden',
-              opacity: presence.progress,
-            }
-      }
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 12,
+        height: 2,
+        overflow: 'hidden',
+        opacity: presence.progress,
+      }}
     >
       <Animated.View
         style={{
           height: 2,
           width: barWidth,
-          borderRadius: 1,
-          backgroundColor: c.accent,
-          opacity: 0.85,
           transform: [
             {
               translateX: slide.interpolate({
@@ -337,8 +280,32 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
             },
           ],
         }}
-      />
+      >
+        <Svg width={barWidth} height={2} viewBox={`0 0 ${barWidth} 2`} accessible={false}>
+          <Defs>
+            <LinearGradient id={`sync-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
+              <Stop offset="0%" stopColor={c.accent} stopOpacity="0" />
+              <Stop offset="50%" stopColor={c.accent} stopOpacity="0.9" />
+              <Stop offset="100%" stopColor={c.accent} stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width={barWidth} height={2} fill={`url(#sync-${uid})`} />
+        </Svg>
+      </Animated.View>
     </Animated.View>
+  )
+
+  if (!inline) return bar
+
+  // Zero-height anchor lets callers place <TopSyncBar inline /> between <Header />
+  // and a ScrollView without shifting layout by even 1px.
+  return (
+    <View
+      pointerEvents="none"
+      style={{ height: 0, width: '100%', zIndex: 12, overflow: 'visible' }}
+    >
+      {bar}
+    </View>
   )
 }
 
@@ -374,8 +341,8 @@ function useSkeletonPulse(enabled: boolean): Animated.AnimatedInterpolation<numb
   }, [active, pulse])
 
   return active
-    ? pulse.interpolate({ inputRange: [0, 1], outputRange: [0.46, 0.9] })
-    : 0.68
+    ? pulse.interpolate({ inputRange: [0, 1], outputRange: [0.34, 0.72] })
+    : 0.52
 }
 
 function SkeletonBar({
@@ -403,126 +370,117 @@ function SkeletonBar({
 }
 
 /**
- * Cold-open chat skeleton: 4 staggered realistic message blocks
- * (user bubbles + assistant prose + code block silhouette).
+ * Cold-open chat skeleton: minimal, airy message silhouettes with a 110ms fade-in
+ * so fast local cache hits never flash placeholders.
  */
 export function ChatSkeleton() {
-  const { c } = useKit()
-  const opacity = useSkeletonPulse(true)
+  const { c, reduceMotion } = useKit()
+  const visible = useDelayed(true, 110)
+  const opacity = useSkeletonPulse(visible)
+  const enter = useRef(new Animated.Value(0)).current
   const tone = c.hover
   const softTone = c.surface
+
+  useEffect(() => {
+    if (!visible) {
+      enter.setValue(0)
+      return
+    }
+    if (reduceMotion) {
+      enter.setValue(1)
+      return
+    }
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+      isInteraction: false,
+    }).start()
+  }, [visible, reduceMotion, enter])
 
   return (
     <Animated.View
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={{ paddingHorizontal: 20, paddingVertical: 14, gap: 20, opacity }}
+      style={{ paddingHorizontal: 20, paddingVertical: 16, gap: 22, opacity: enter }}
     >
-      {/* User bubble 1 */}
-      <View
-        style={{
-          alignSelf: 'flex-end',
-          width: '62%',
-          borderRadius: 18,
-          borderBottomEndRadius: 6,
-          borderCurve: 'continuous',
-          backgroundColor: softTone,
-          paddingHorizontal: 15,
-          paddingVertical: 12,
-          gap: 8,
-        }}
-      >
-        <SkeletonBar width="92%" height={13} color={tone} />
-        <SkeletonBar width="54%" height={13} color={tone} />
-      </View>
-
-      {/* Assistant reply 1 with code card silhouette */}
-      <View style={{ gap: 9, paddingRight: 16 }}>
-        <SkeletonBar width="94%" height={13} color={tone} />
-        <SkeletonBar width="86%" height={13} color={tone} />
-        <SkeletonBar width="64%" height={13} color={tone} />
+      <Animated.View style={{ gap: 22, opacity }}>
+        {/* User bubble */}
         <View
           style={{
-            marginTop: 4,
-            borderRadius: 14,
+            alignSelf: 'flex-end',
+            width: '56%',
+            borderRadius: 18,
+            borderBottomEndRadius: 6,
             borderCurve: 'continuous',
             backgroundColor: softTone,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: c.border,
-            padding: 13,
-            gap: 8,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            gap: 7,
           }}
         >
-          <SkeletonBar width="32%" height={10} radius={5} color={tone} />
-          <SkeletonBar width="84%" height={11} radius={5} color={tone} />
-          <SkeletonBar width="70%" height={11} radius={5} color={tone} />
+          <SkeletonBar width="88%" height={11} radius={5.5} color={tone} />
+          <SkeletonBar width="50%" height={11} radius={5.5} color={tone} />
         </View>
-      </View>
 
-      {/* User bubble 2 */}
-      <View
-        style={{
-          alignSelf: 'flex-end',
-          width: '48%',
-          borderRadius: 18,
-          borderBottomEndRadius: 6,
-          borderCurve: 'continuous',
-          backgroundColor: softTone,
-          paddingHorizontal: 15,
-          paddingVertical: 12,
-        }}
-      >
-        <SkeletonBar width="82%" height={13} color={tone} />
-      </View>
+        {/* Assistant prose */}
+        <View style={{ gap: 9, paddingRight: 18 }}>
+          <SkeletonBar width="92%" height={11} radius={5.5} color={tone} />
+          <SkeletonBar width="82%" height={11} radius={5.5} color={softTone} />
+          <SkeletonBar width="60%" height={11} radius={5.5} color={softTone} />
+        </View>
 
-      {/* Assistant reply 2 */}
-      <View style={{ gap: 9, paddingRight: 24 }}>
-        <SkeletonBar width="80%" height={13} color={tone} />
-        <SkeletonBar width="48%" height={13} color={tone} />
-      </View>
+        {/* Second user bubble */}
+        <View
+          style={{
+            alignSelf: 'flex-end',
+            width: '44%',
+            borderRadius: 18,
+            borderBottomEndRadius: 6,
+            borderCurve: 'continuous',
+            backgroundColor: softTone,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+          }}
+        >
+          <SkeletonBar width="78%" height={11} radius={5.5} color={tone} />
+        </View>
+
+        {/* Second assistant prose */}
+        <View style={{ gap: 9, paddingRight: 28 }}>
+          <SkeletonBar width="76%" height={11} radius={5.5} color={tone} />
+          <SkeletonBar width="46%" height={11} radius={5.5} color={softTone} />
+        </View>
+      </Animated.View>
     </Animated.View>
   )
 }
 
 /**
- * Compact top skeleton rendered inside ListFooterComponent while
- * auto-loading older conversation history.
+ * Fixed-height (52px) older-history loader matching the exact slot height of
+ * the "Load older messages" button so scrolling upward causes zero height jump.
  */
 export function OlderHistorySkeleton() {
   const { c, t } = useKit()
-  const opacity = useSkeletonPulse(true)
 
   return (
-    <View style={{ paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, gap: 12 }}>
-      <Animated.View style={{ gap: 12, opacity }} pointerEvents="none">
-        <View
-          style={{
-            alignSelf: 'flex-end',
-            width: '46%',
-            borderRadius: 16,
-            borderBottomEndRadius: 5,
-            borderCurve: 'continuous',
-            backgroundColor: c.surface,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-          }}
-        >
-          <SkeletonBar width="78%" height={12} color={c.hover} />
-        </View>
-        <View style={{ gap: 8, paddingRight: 36 }}>
-          <SkeletonBar width="76%" height={12} color={c.hover} />
-          <SkeletonBar width="44%" height={12} color={c.hover} />
-        </View>
-      </Animated.View>
-      <View style={[styles.row, { justifyContent: 'center', gap: 7, paddingTop: 2 }]}>
-        <ThinkingOrb size={13} color={c.muted} />
-        <ShimmerLabel
-          text={t('正在加载更早消息…', 'Loading older messages…')}
-          fontSize={12.5}
-          lineHeight={17}
-        />
-      </View>
+    <View
+      style={[
+        styles.row,
+        {
+          height: 52,
+          paddingHorizontal: 20,
+          justifyContent: 'center',
+          gap: 8,
+        },
+      ]}
+    >
+      <ThinkingOrb size={14} color={c.muted} />
+      <Txt kind="meta" style={{ fontSize: 12.5, lineHeight: 17, color: c.muted }}>
+        {t('正在加载更早消息…', 'Loading older messages…')}
+      </Txt>
     </View>
   )
 }
@@ -983,9 +941,9 @@ export function StreamEntryMotion({
 export type LoadingVariant = 'rows' | 'code' | 'cards' | 'inline'
 
 /**
- * Context-aware Paper-Warmth skeleton used across lists, code/diff readers,
- * metric cards, and inline lookups. Waits 130ms before appearing so instant
- * local/cached responses never flash decorative placeholders.
+ * Quiet, height-stable section skeleton used across lists, code readers,
+ * metric cards, and inline lookups. Keeps identical geometry before and after
+ * the 130ms fade-in delay so sheets and sections never jump vertically.
  */
 export function SectionSkeleton({
   variant = 'rows',
@@ -1019,8 +977,6 @@ export function SectionSkeleton({
     }).start()
   }, [visible, reduceMotion, enter])
 
-  if (!visible) return <View style={{ minHeight: variant === 'inline' ? 36 : 72 }} />
-
   const statusLabel =
     label ??
     (variant === 'code'
@@ -1034,19 +990,22 @@ export function SectionSkeleton({
     return (
       <Animated.View
         accessibilityRole="progressbar"
+        accessibilityLabel={statusLabel}
         accessibilityLiveRegion="polite"
         style={[
           styles.row,
           {
+            height: 36,
             paddingHorizontal: padX,
-            paddingVertical: 12,
-            gap: 9,
+            gap: 8,
             opacity: enter,
           },
         ]}
       >
-        <ThinkingOrb size={16} color={c.accent} />
-        <ShimmerLabel text={statusLabel} fontSize={13.5} lineHeight={19} />
+        <ThinkingOrb size={14} color={c.muted} />
+        <Txt kind="meta" style={{ fontSize: 13, lineHeight: 18, color: c.muted }}>
+          {statusLabel}
+        </Txt>
       </Animated.View>
     )
   }
@@ -1057,52 +1016,40 @@ export function SectionSkeleton({
   return (
     <Animated.View
       accessibilityRole="progressbar"
+      accessibilityLabel={statusLabel}
       accessibilityLiveRegion="polite"
       style={{
         paddingHorizontal: padX,
-        paddingVertical: 14,
-        gap: 14,
+        paddingVertical: 10,
         opacity: enter,
       }}
     >
-      <View style={[styles.row, { gap: 8 }]}>
-        <ThinkingOrb size={15} color={c.accent} />
-        <ShimmerLabel text={statusLabel} fontSize={13} lineHeight={18} />
-      </View>
-
       {variant === 'code' ? (
         <Animated.View style={{ opacity }} pointerEvents="none">
-          <SurfaceCard style={{ padding: 14, gap: 10, borderRadius: 16 }}>
-            <View style={[styles.row, { justifyContent: 'space-between', paddingBottom: 4 }]}>
-              <SkeletonBar width="36%" height={11} radius={5} color={tone} />
-              <SkeletonBar width={48} height={10} radius={5} color={softTone} />
-            </View>
-            <SkeletonBar width="88%" height={11} radius={5} color={softTone} />
-            <SkeletonBar width="74%" height={11} radius={5} color={softTone} />
-            <SkeletonBar width="92%" height={11} radius={5} color={tone} />
-            <SkeletonBar width="62%" height={11} radius={5} color={softTone} />
-            <SkeletonBar width="80%" height={11} radius={5} color={softTone} />
+          <SurfaceCard style={{ padding: 14, gap: 9, borderRadius: 14 }}>
+            <SkeletonBar width="34%" height={10} radius={5} color={tone} />
+            <SkeletonBar width="86%" height={10} radius={5} color={softTone} />
+            <SkeletonBar width="72%" height={10} radius={5} color={softTone} />
+            <SkeletonBar width="90%" height={10} radius={5} color={tone} />
+            <SkeletonBar width="60%" height={10} radius={5} color={softTone} />
           </SurfaceCard>
         </Animated.View>
       ) : variant === 'cards' ? (
-        <Animated.View style={{ gap: 12, opacity }} pointerEvents="none">
-          {(['72%', '58%'] as const).map((w, idx) => (
-            <SurfaceCard key={idx} style={{ padding: 16, gap: 10, borderRadius: 18 }}>
-              <View style={[styles.row, { justifyContent: 'space-between' }]}>
-                <SkeletonBar width="34%" height={11} radius={5} color={softTone} />
-                <SkeletonBar width={44} height={11} radius={5} color={softTone} />
-              </View>
-              <SkeletonBar width={w} height={18} radius={7} color={tone} />
-              <SkeletonBar width="84%" height={11} radius={5} color={softTone} />
+        <Animated.View style={{ gap: 10, opacity }} pointerEvents="none">
+          {(['68%', '54%'] as const).map((w, idx) => (
+            <SurfaceCard key={idx} style={{ padding: 14, gap: 9, borderRadius: 16 }}>
+              <SkeletonBar width="32%" height={10} radius={5} color={softTone} />
+              <SkeletonBar width={w} height={16} radius={6} color={tone} />
+              <SkeletonBar width="80%" height={10} radius={5} color={softTone} />
             </SurfaceCard>
           ))}
         </Animated.View>
       ) : (
-        <Animated.View style={{ gap: 14, opacity }} pointerEvents="none">
+        <Animated.View style={{ gap: 12, opacity }} pointerEvents="none">
           {([
-            ['66%', '84%'],
-            ['52%', '70%'],
-            ['60%', '46%'],
+            ['62%', '78%'],
+            ['48%', '64%'],
+            ['56%', '42%'],
           ] as const).map(([titleW, subW], idx) => (
             <View
               key={idx}
@@ -1110,24 +1057,23 @@ export function SectionSkeleton({
                 styles.row,
                 {
                   gap: 12,
-                  paddingVertical: 4,
+                  paddingVertical: 3,
                 },
               ]}
             >
               <View
                 style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 10,
+                  width: 30,
+                  height: 30,
+                  borderRadius: 9,
                   borderCurve: 'continuous',
                   backgroundColor: softTone,
                 }}
               />
-              <View style={{ flex: 1, gap: 7 }}>
-                <SkeletonBar width={titleW} height={13} radius={6} color={tone} />
-                <SkeletonBar width={subW} height={11} radius={5} color={softTone} />
+              <View style={{ flex: 1, gap: 6 }}>
+                <SkeletonBar width={titleW} height={11} radius={5.5} color={tone} />
+                <SkeletonBar width={subW} height={9.5} radius={4.75} color={softTone} />
               </View>
-              <SkeletonBar width={36} height={10} radius={5} color={softTone} />
             </View>
           ))}
         </Animated.View>
@@ -1195,7 +1141,7 @@ export function MediaTileSkeleton({
  * takes longer than 160ms, preventing blank white/dark flashes or raw spinners.
  */
 export function LaunchSplash() {
-  const { c, t, reduceMotion } = useKit()
+  const { c, reduceMotion } = useKit()
   const visible = useDelayed(true, 160)
   const active = useMotionActive(visible)
   const enter = useRef(new Animated.Value(0)).current
@@ -1251,7 +1197,8 @@ export function LaunchSplash() {
         style={[
           styles.centered,
           {
-            gap: 16,
+            width: 64,
+            height: 64,
             opacity: enter,
             transform: [
               {
@@ -1264,42 +1211,30 @@ export function LaunchSplash() {
           },
         ]}
       >
-        <View style={[styles.centered, { width: 68, height: 68 }]}>
-          <Animated.View
-            pointerEvents="none"
-            style={{
-              position: 'absolute',
-              width: 64,
-              height: 64,
-              borderRadius: 22,
-              borderCurve: 'continuous',
-              backgroundColor: c.soft,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.softLine,
-              opacity: active
-                ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0.95] })
-                : 0.75,
-              transform: [
-                {
-                  scale: active
-                    ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1.06] })
-                    : 1,
-                },
-              ],
-            }}
-          />
-          <Logo size={34} />
-        </View>
-        <View style={[styles.row, { gap: 7 }]}>
-          <ThinkingOrb size={14} color={c.accent} />
-          <ShimmerLabel
-            text={t('正在准备…', 'Preparing…')}
-            fontSize={13}
-            lineHeight={18}
-            color={c.muted}
-            highlightColor={c.text}
-          />
-        </View>
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            width: 60,
+            height: 60,
+            borderRadius: 20,
+            borderCurve: 'continuous',
+            backgroundColor: c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            opacity: active
+              ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] })
+              : 0.8,
+            transform: [
+              {
+                scale: active
+                  ? breathe.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.04] })
+                  : 1,
+              },
+            ],
+          }}
+        />
+        <Logo size={32} />
       </Animated.View>
     </View>
   )

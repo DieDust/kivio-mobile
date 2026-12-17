@@ -1,5 +1,5 @@
 import React, { memo, useContext, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { Image, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Animated, Image, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import {
   Check,
   ChevronDown,
@@ -25,7 +25,7 @@ import { matchesTerms, searchTerms } from './filters'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Bot, type Host } from '../core'
 import { resourceKey } from '../core/devices'
-import { ShimmerLabel, ThinkingOrb, TopSyncBar } from './chatLoading'
+import { TopSyncBar } from './chatLoading'
 import {
   Avatar,
   Button,
@@ -46,9 +46,9 @@ import {
   animateLayout,
   styles,
   touch,
-  useDelayed,
   useKit,
   useLayoutMetrics,
+  usePresence,
   usePress,
   useReadingExtraPad,
   useTabReselect,
@@ -762,7 +762,7 @@ export function FeedList({ section }: { section: SectionName }) {
 
 export function Home() {
   const state = useDirectory()
-  const { t, c, reduceMotion } = useKit()
+  const { t, c, feedback, reduceMotion } = useKit()
   const flow = useFlow()
   const refresh = useRefresh()
   const { fontScale, width } = useWindowDimensions()
@@ -780,7 +780,6 @@ export function Home() {
   useTabReselect('Home', () => {
     hold(undefined)
     if (search === '') {
-      animateLayout(reduceMotion)
       setSearch(null)
     }
     list.current?.scrollTo({ y: 0, animated: !reduceMotion })
@@ -864,11 +863,10 @@ export function Home() {
   const settledTotal = filteredResults.length + filteredSettledThreads.length
   const unreadInbox = state.hosts.reduce((n, h) => n + h.unread, 0)
   const anyConnecting = scopedHosts.some((h) => h.status === 'connecting')
-  // Grace delay avoids flashing a connection banner during fast (<320ms) foreground handshakes.
-  const showConnectingRows = useDelayed(anyConnecting, 320)
-  const bannerHosts = scopedHosts.filter(
-    (h) => h.status === 'offline' || h.status === 'upgrade' || (h.status === 'connecting' && showConnectingRows),
-  )
+  // Only surface actionable offline / upgrade states as inline banners; transient connecting
+  // is shown via the zero-height TopSyncBar overlay so the feed never shifts vertically.
+  const bannerHosts = scopedHosts.filter((h) => h.status === 'offline' || h.status === 'upgrade')
+  const changedPill = usePresence(!setup && changed, reduceMotion)
 
   const toggleSection = (key: 'pending' | 'running' | 'results') =>
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -929,19 +927,59 @@ export function Home() {
           placeholder={t('搜索对话、项目、提问或电脑', 'Search chats, projects, questions or Macs')}
         />
       )}
-      {!setup && changed && (
-        <View style={{ paddingHorizontal: 20, paddingBottom: 6 }}>
-          <Button
-            variant="secondary"
-            label={t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
-            onPress={() => {
-              hold(undefined)
-              list.current?.scrollTo({ y: 0, animated: false })
+      <View style={{ flex: 1 }}>
+        {changedPill.mounted && (
+          <Animated.View
+            pointerEvents="box-none"
+            style={{
+              position: 'absolute',
+              top: 8,
+              left: 0,
+              right: 0,
+              zIndex: 15,
+              alignItems: 'center',
+              opacity: changedPill.progress,
+              transform: [
+                {
+                  translateY: changedPill.progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-10, 0],
+                  }),
+                },
+              ],
             }}
-          />
-        </View>
-      )}
-      <ScrollView
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
+              onPress={() => {
+                feedback('select')
+                hold(undefined)
+                list.current?.scrollTo({ y: 0, animated: !reduceMotion })
+              }}
+              style={({ pressed }) => [
+                styles.row,
+                {
+                  height: 34,
+                  paddingHorizontal: 14,
+                  gap: 6,
+                  borderRadius: 999,
+                  borderCurve: 'continuous',
+                  backgroundColor: pressed ? c.hover : c.elevated,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                  boxShadow: `0 6px 18px -6px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
+                },
+              ]}
+            >
+              <RefreshCw size={12.5} strokeWidth={2} color={c.accent} />
+              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
+                {t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
+              </Txt>
+            </Pressable>
+          </Animated.View>
+        )}
+        <ScrollView
         ref={list}
         contentContainerStyle={{ paddingBottom: rail ? 24 : 96, flexGrow: 1 }}
         refreshControl={refresh}
@@ -973,53 +1011,19 @@ export function Home() {
             {bannerHosts.length > 0 && (
               <SurfaceCard style={{ marginHorizontal: 20, marginTop: 6, marginBottom: 4 }}>
                 {bannerHosts.map((h, i) => {
-                  const connecting = h.status === 'connecting'
                   const upgrade = h.status === 'upgrade'
                   return (
                     <Row
                       key={h.key}
                       inset={false}
                       hideBorder={i === bannerHosts.length - 1}
-                      leading={
-                        connecting ? (
-                          <View
-                            style={[
-                              styles.centered,
-                              {
-                                width: 32,
-                                height: 32,
-                                borderRadius: 10,
-                                borderCurve: 'continuous',
-                                backgroundColor: c.skySoft,
-                              },
-                            ]}
-                          >
-                            <ThinkingOrb size={16} color={c.sky} />
-                          </View>
-                        ) : undefined
-                      }
-                      icon={connecting ? undefined : upgrade ? CircleAlert : CloudOff}
+                      icon={upgrade ? CircleAlert : CloudOff}
                       iconColor={upgrade ? c.warning : c.muted}
                       title={h.label}
-                      subtitle={
-                        connecting
-                          ? join(
-                              t('正在重新连接…', 'Reconnecting…'),
-                              h.lastSync && t(stamp(h.lastSync) + ' 更新', 'Updated ' + stamp(h.lastSync)),
-                            )
-                          : freshness(h, t) || deviceStatus(h, t)
-                      }
-                      chevron={!connecting && h.status !== 'offline'}
+                      subtitle={freshness(h, t) || deviceStatus(h, t)}
+                      chevron={h.status !== 'offline'}
                       right={
-                        connecting ? (
-                          <ShimmerLabel
-                            text={t('连接中', 'Connecting')}
-                            fontSize={12}
-                            lineHeight={16}
-                            color={c.sky}
-                            highlightColor={c.text}
-                          />
-                        ) : h.status === 'offline' ? (
+                        h.status === 'offline' ? (
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={join(t('重连', 'Reconnect'), h.label)}
@@ -1164,7 +1168,8 @@ export function Home() {
               )}
           </>
         )}
-      </ScrollView>
+        </ScrollView>
+      </View>
 
       {hostSheet && (
         <Sheet title={t('电脑与视图', 'Computers & views')} close={() => setHostSheet(false)}>
@@ -1176,6 +1181,7 @@ export function Home() {
             chevron={false}
             right={!selectedHost && <Check size={18} strokeWidth={1.85} color={c.accent} />}
             onPress={() => {
+              if (selectedHost) feedback('select')
               setHostFilter(null)
               setHostSheet(false)
             }}
@@ -1202,6 +1208,7 @@ export function Home() {
                 </View>
               }
               onPress={() => {
+                if (selectedHost?.key !== h.key) feedback('select')
                 setHostFilter(h.key)
                 setHostSheet(false)
               }}

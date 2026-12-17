@@ -18,12 +18,12 @@ const EXTERNAL_PLATFORMS: Record<string, [string, string]> = {
 }
 
 function parseExternalMessage(raw: string, t: Translate): BotTurn | undefined {
-  const open = raw.indexOf('<external_message')
+  const close = raw.lastIndexOf('</external_message>')
+  if (close < 0) return
+  const open = raw.lastIndexOf('<external_message', close)
   if (open < 0) return
   const gt = raw.indexOf('>', open)
-  if (gt < 0) return
-  const close = raw.indexOf('</external_message>', gt)
-  if (close < 0) return
+  if (gt < 0 || gt > close) return
   const attrs = raw.slice(open, gt)
   const platformKey = attrs.match(/\bplatform=["']([^"']+)["']/i)?.[1]?.trim().toLowerCase()
   const sender = attrs.match(/\bsender=["']([^"']+)["']/i)?.[1]?.trim()

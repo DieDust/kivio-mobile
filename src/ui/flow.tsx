@@ -343,19 +343,20 @@ const deviceIcons = {
 export function machine(host: Host) {
   return deviceIcons[machineClass(host.machine)]
 }
-export function HostAction({ host }: { host: Host }) {
+export function HostAction({ host, compact }: { host: Host; compact?: boolean }) {
   const { hosts } = useDirectory()
-  return hosts.length > 1 ? <Device host={host} /> : null
+  return hosts.length > 1 ? <Device host={host} compact={compact} /> : null
 }
-export function Device({ host }: { host: Host }) {
+export function Device({ host, compact }: { host: Host; compact?: boolean }) {
   const { open } = useFlow(),
     { c, t } = useKit()
   const connecting = host.status === 'connecting' || host.status === 'approval'
   return (
     <IconButton
       label={join(host.label, deviceStatus(host, t), t('查看电脑', 'Computer details'))}
-      color={host.status === 'online' ? c.muted : connecting ? c.sky : c.danger}
-      size={18}
+      color={host.status === 'online' ? c.secondary : connecting ? c.sky : c.danger}
+      size={compact ? 17 : 18}
+      compact={compact}
       icon={machine(host)}
       onPress={() => open({ name: 'device', hostId: host.key })}
     />
@@ -502,8 +503,8 @@ export function ConnectionStatus({
             borderRadius: 999,
             borderCurve: 'continuous',
             backgroundColor: tintBg,
-            borderWidth: host.status === 'offline' ? StyleSheet.hairlineWidth : 0,
-            borderColor: c.border,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: host.status === 'offline' ? c.border : 'transparent',
           },
         ]}
       >

@@ -215,8 +215,9 @@ export function KitProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => notice(''), 4800)
     return () => clearTimeout(timer)
   }, [message])
-  const dark = settings.theme === 'system' ? system === 'dark' : settings.theme === 'dark'
-  useEffect(() => setNavigationAppearance(dark), [dark])
+  const followSystem = settings.theme === 'system'
+  const dark = followSystem ? system === 'dark' : settings.theme === 'dark'
+  useEffect(() => setNavigationAppearance(dark, followSystem), [dark, followSystem])
   const zh = settings.language === 'system' ? languages[0]?.languageCode === 'zh' : settings.language === 'zh'
   useEffect(() => setActivityLanguage(zh), [zh])
   const t: Translate = useCallback((a, b) => (zh ? a : b), [zh])
@@ -625,8 +626,8 @@ export function Button({
             paddingHorizontal: variant === 'plain' ? 12 : 18,
             paddingVertical: 10,
             backgroundColor: pressed && variant === 'plain' ? c.surface : bg,
-            borderWidth: outline || framed ? StyleSheet.hairlineWidth : 0,
-            borderColor: outline ? c.strong : c.border,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: outline ? c.strong : framed ? c.border : 'transparent',
             borderRadius: 999,
             borderCurve: 'continuous',
             opacity: pressed ? 0.88 : 1,
@@ -665,17 +666,21 @@ export function IconButton({
   color,
   fill,
   size = 20,
-}: Action & { icon: LucideIcon; color?: string; fill?: string; size?: number }) {
+  compact = false,
+}: Action & { icon: LucideIcon; color?: string; fill?: string; size?: number; compact?: boolean }) {
   const { c, reduceMotion } = useKit()
   const press = usePress(onPress)
   const springPress = useScalePress(reduceMotion, fill ? 0.9 : 0.93, Boolean(disabled || busy))
   const progress = useDelayed(!!busy)
+  const hit = compact ? 32 : touch
+  const inner = compact ? 30 : fill ? 34 : 36
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: disabled || busy, busy }}
-      android_ripple={disabled || busy ? undefined : androidRipple(c.hover, true, Math.round(touch / 2))}
+      hitSlop={compact ? 6 : undefined}
+      android_ripple={disabled || busy ? undefined : androidRipple(c.hover, true, Math.round(hit / 2))}
       disabled={disabled || busy}
       {...press}
       onPressIn={() => {
@@ -686,9 +691,9 @@ export function IconButton({
       style={({ pressed }) => [
         styles.centered,
         {
-          width: touch,
-          height: touch,
-          borderRadius: touch / 2,
+          width: hit,
+          height: hit,
+          borderRadius: hit / 2,
           backgroundColor: pressed && !fill ? c.hover : 'transparent',
         },
       ]}
@@ -700,9 +705,9 @@ export function IconButton({
           style={[
             styles.centered,
             {
-              width: fill ? 34 : 36,
-              height: fill ? 34 : 36,
-              borderRadius: fill ? 17 : 18,
+              width: inner,
+              height: inner,
+              borderRadius: inner / 2,
               backgroundColor: disabled && fill ? c.hover : fill,
               transform: [{ scale: springPress.scale }],
             },
@@ -755,26 +760,60 @@ export function useReadingExtraPad(maxWidth = READING_MAX_WIDTH, basePad = 20): 
   return detailWidth > target ? Math.floor((detailWidth - target) / 2) : 0
 }
 
+export function HeaderActionPill({ children }: { children: ReactNode }) {
+  const { c, dark } = useKit()
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: 36,
+        borderRadius: 18,
+        borderCurve: 'continuous',
+        paddingHorizontal: 3,
+        backgroundColor: dark ? c.surface : c.card,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: c.border,
+        ...(dark
+          ? {}
+          : {
+              shadowColor: '#000',
+              shadowOpacity: 0.045,
+              shadowRadius: 6,
+              shadowOffset: { width: 0, height: 1 },
+              elevation: 1,
+            }),
+      }}
+    >
+      {children}
+    </View>
+  )
+}
+
 export function Header({
   title,
   subtitle,
+  subtitleDot,
   subtitleEllipsizeMode,
   onBack,
   right,
   left,
+  leading,
   onTitle,
   compact,
 }: {
   title: string
   subtitle?: string
+  subtitleDot?: string
   subtitleEllipsizeMode?: TextProps['ellipsizeMode']
   onBack?: () => void
   right?: ReactNode
   left?: ReactNode
+  leading?: ReactNode
   onTitle?: () => void
   compact?: boolean
 }) {
-  const { t, c } = useKit()
+  const { t, c, dark } = useKit()
   const { fontScale } = useWindowDimensions()
   const splitRoot = useContext(DetailAtRoot)
   const layout = useLayoutMetrics()
@@ -782,58 +821,123 @@ export function Header({
   const showSidebarToggle = !!onBack && splitRoot && layout.canSplit
   const titlePress = usePress(onTitle)
   const detail = !!onBack || compact
+  const pillSurface = {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderCurve: 'continuous' as const,
+    backgroundColor: dark ? c.surface : c.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    ...(dark
+      ? {}
+      : {
+          shadowColor: '#000',
+          shadowOpacity: 0.045,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 1 },
+          elevation: 1,
+        }),
+  }
   const content = (
-    <>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-        <Txt
-          accessibilityRole="header"
-          kind={detail ? 'title' : 'headline'}
-          style={[{ flexShrink: 1 }, detail && { fontSize: 15.5, lineHeight: 21 }]}
-          numberOfLines={fontScale > 1.3 && !subtitle ? 2 : 1}
-        >
-          {title}
-        </Txt>
-        {!!onTitle && <ChevronRight size={15} strokeWidth={1.75} color={c.muted} style={forward} />}
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flexShrink: 1 }}>
+      {leading}
+      <View style={{ flexShrink: 1, gap: 1 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+          <Txt
+            accessibilityRole="header"
+            kind={detail ? 'title' : 'headline'}
+            style={[
+              { flexShrink: 1 },
+              detail && { fontSize: 15.5, lineHeight: 20, fontWeight: '600', letterSpacing: -0.25 },
+            ]}
+            numberOfLines={fontScale > 1.3 && !subtitle ? 2 : 1}
+          >
+            {title}
+          </Txt>
+          {!!onTitle && <ChevronRight size={14} strokeWidth={2} color={c.muted} style={forward} />}
+        </View>
+        {!!subtitle && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            {!!subtitleDot && (
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: subtitleDot,
+                }}
+              />
+            )}
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              ellipsizeMode={subtitleEllipsizeMode}
+              style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', flexShrink: 1 }}
+            >
+              {subtitle}
+            </Txt>
+          </View>
+        )}
       </View>
-      {!!subtitle && (
-        <Txt kind="meta" numberOfLines={1} ellipsizeMode={subtitleEllipsizeMode}>
-          {subtitle}
-        </Txt>
-      )}
-    </>
+    </View>
   )
   return (
     <View
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: showBack || showSidebarToggle ? 4 : 20,
-        paddingRight: 10,
+        gap: detail ? 10 : 6,
+        paddingLeft: showBack || showSidebarToggle ? 12 : 20,
+        paddingRight: detail ? 12 : 10,
         minHeight: detail ? 54 : 58,
-        paddingVertical: 4,
+        paddingVertical: 6,
+        backgroundColor: c.bg,
         borderBottomWidth: detail ? StyleSheet.hairlineWidth : 0,
         borderColor: c.border,
       }}
     >
       {showBack && (
-        <IconButton
-          icon={I18nManager.isRTL ? ChevronRight : ChevronLeft}
-          label={t('返回', 'Back')}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('返回', 'Back')}
+          hitSlop={6}
           onPress={onBack}
-        />
+          style={({ pressed }) => [
+            styles.centered,
+            pillSurface,
+            pressed && { backgroundColor: c.hover, transform: [{ scale: 0.94 }] },
+          ]}
+        >
+          {I18nManager.isRTL ? (
+            <ChevronRight size={19} strokeWidth={2} color={c.text} />
+          ) : (
+            <ChevronLeft size={19} strokeWidth={2} color={c.text} style={{ marginRight: 1 }} />
+          )}
+        </Pressable>
       )}
       {showSidebarToggle && (
-        <IconButton
-          icon={layout.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
-          size={19}
-          color={c.secondary}
-          label={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
             layout.sidebarCollapsed
               ? t('展开侧边栏', 'Show sidebar')
               : t('收起侧边栏', 'Hide sidebar')
           }
+          hitSlop={6}
           onPress={layout.toggleSidebar}
-        />
+          style={({ pressed }) => [
+            styles.centered,
+            pillSurface,
+            pressed && { backgroundColor: c.hover, transform: [{ scale: 0.94 }] },
+          ]}
+        >
+          {layout.sidebarCollapsed ? (
+            <PanelLeftOpen size={17} strokeWidth={1.85} color={c.secondary} />
+          ) : (
+            <PanelLeftClose size={17} strokeWidth={1.85} color={c.secondary} />
+          )}
+        </Pressable>
       )}
       {left}
       {onTitle ? (
@@ -842,7 +946,7 @@ export function Header({
           {...titlePress}
           style={({ pressed }) => ({
             flex: 1,
-            minHeight: touch,
+            minHeight: 40,
             justifyContent: 'center',
             opacity: pressed ? 0.65 : 1,
           })}
@@ -1068,7 +1172,7 @@ export function Row({
         flexDirection: 'row',
         alignItems: 'center',
         paddingEnd: secondary ? 6 : 0,
-        backgroundColor: selected ? c.surface : undefined,
+        backgroundColor: selected ? c.soft : undefined,
       }}
     >
       {selected && (
@@ -1082,7 +1186,7 @@ export function Row({
             width: 3,
             borderTopEndRadius: 3,
             borderBottomEndRadius: 3,
-            backgroundColor: c.prominent,
+            backgroundColor: c.accent,
           }}
         />
       )}
@@ -1104,7 +1208,8 @@ export function Row({
             paddingEnd: secondary ? 0 : padH,
             paddingVertical: directory ? 11 : detail ? 12 : 10,
             alignItems: topAlign ? 'flex-start' : 'center',
-            backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
+            backgroundColor:
+              pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
           },
         ]}
       >
@@ -1114,7 +1219,7 @@ export function Row({
           Icon && (
             <Icon
               size={19}
-              color={iconColor || c.muted}
+              color={iconColor || (selected ? c.accent : c.muted)}
               strokeWidth={1.75}
               style={topAlign ? { marginTop: 2 } : undefined}
             />
@@ -1129,7 +1234,7 @@ export function Row({
                 flex: 1,
                 fontSize: 15,
                 lineHeight: 22,
-                fontWeight: unread || directory === 'attention' ? '600' : '500',
+                fontWeight: selected || unread || directory === 'attention' ? '600' : '500',
                 color: disabled ? c.muted : c.text,
               }}
             >
@@ -1241,16 +1346,15 @@ export function SearchToggle({
   value: string | null
   change: (value: string | null) => void
 }) {
-  const { t, feedback, reduceMotion } = useKit()
+  const { t, feedback } = useKit()
   const atRoot = useContext(ListAtRoot)
   const searching = value !== null
   const toggle = useCallback(
     (next: string | null) => {
       feedback('select')
-      animateLayout(reduceMotion)
       change(next)
     },
-    [feedback, reduceMotion, change],
+    [feedback, change],
   )
   useFocusEffect(
     useCallback(() => {
@@ -1315,7 +1419,8 @@ export function SearchBar({
           marginHorizontal: noMargin ? 0 : 20,
           marginBottom: 8,
           paddingLeft: 14,
-          minHeight: touch - 2,
+          paddingRight: 4,
+          height: touch,
           borderRadius: 14,
           borderCurve: 'continuous',
           backgroundColor: focused ? c.card : c.surface,
@@ -1353,9 +1458,13 @@ export function SearchBar({
         placeholderTextColor={c.muted}
         keyboardAppearance={dark ? 'dark' : 'light'}
         returnKeyType="search"
-        style={[styles.body, { color: c.text, flex: 1, minHeight: touch - 4 }]}
+        style={[styles.body, { color: c.text, flex: 1, height: touch - 2, paddingVertical: 0 }]}
       />
-      {!!value && <IconButton icon={X} label={t('清空搜索', 'Clear search')} onPress={() => onChange('')} />}
+      <View style={[styles.centered, { width: 34, height: 34 }]}>
+        {!!value && (
+          <IconButton compact size={16} icon={X} label={t('清空搜索', 'Clear search')} onPress={() => onChange('')} />
+        )}
+      </View>
     </Animated.View>
   )
 }
@@ -1413,9 +1522,9 @@ export function Segments({
               height: slider.frame.height,
               borderRadius: 11,
               borderCurve: 'continuous',
-              backgroundColor: dark ? c.hover : c.card,
+              backgroundColor: dark ? '#2a2a34' : c.card,
               borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
+              borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : c.border,
               boxShadow: `0 1px 3px ${c.shadow}`,
               transform: [{ translateX: Animated.subtract(slider.track, slider.frame.width / 2) }],
             }}
@@ -1436,13 +1545,18 @@ export function Segments({
             style={({ pressed }) => [
               styles.centered,
               {
+                flex: compact ? undefined : 1,
                 flexGrow: 1,
                 flexBasis: compact ? '100%' : 0,
                 minWidth: touch,
                 minHeight: touch - 8,
                 paddingHorizontal: compact ? 10 : 6,
                 paddingVertical: 7,
-                opacity: pressed ? 0.6 : 1,
+                borderRadius: 11,
+                borderCurve: 'continuous',
+                backgroundColor:
+                  !slider.frame && index === i ? (dark ? '#2a2a34' : c.card) : 'transparent',
+                opacity: pressed ? 0.65 : 1,
               },
             ]}
           >
@@ -1512,21 +1626,24 @@ export function Segments({
           </Txt>
         </Pressable>
       ))}
-      {slider.bottom != null && (
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            ...(I18nManager.isRTL ? { end: 0 } : { start: 0 }),
-            top: slider.bottom - 2.5,
-            width: 24,
-            height: 2.5,
-            borderRadius: 2,
-            backgroundColor: c.prominent,
-            transform: [{ translateX: Animated.subtract(slider.track, 12) }],
-          }}
-        />
-      )}
+      {slider.bottom != null && (() => {
+        const indicatorW = slider.frame ? Math.min(34, Math.max(20, Math.round(slider.frame.width * 0.48))) : 24
+        return (
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              ...(I18nManager.isRTL ? { end: 0 } : { start: 0 }),
+              top: slider.bottom - 2.5,
+              width: indicatorW,
+              height: 2.5,
+              borderRadius: 2,
+              backgroundColor: c.prominent,
+              transform: [{ translateX: Animated.subtract(slider.track, indicatorW / 2) }],
+            }}
+          />
+        )
+      })()}
     </View>
   )
 }
@@ -1593,18 +1710,22 @@ export function Sheet({
   children,
   toolbar,
   restoreFocus,
+  tall = false,
 }: {
   title: string
   close: () => void
   children: ReactNode
   toolbar?: ReactNode
   restoreFocus?: RefObject<boolean>
+  /** Keep a fixed tall height on mobile so searching or switching groups inside the sheet never causes height bounce. */
+  tall?: boolean
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const { width, height } = useWindowDimensions()
   const asDialog = width >= 680 && height >= 560
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
+  const fixedHeight = switcher || tall
   const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible())
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
@@ -1698,7 +1819,15 @@ export function Sheet({
           onAccessibilityEscape={drag.dismiss}
           style={{
             backgroundColor: c.elevated,
-            height: switcher ? (asDialog ? '100%' : '86%') : undefined,
+            height: fixedHeight
+              ? asDialog
+                ? switcher
+                  ? '100%'
+                  : Math.min(640, Math.round(height * 0.8))
+                : switcher
+                  ? '86%'
+                  : '84%'
+              : undefined,
             maxHeight: asDialog
               ? switcher
                 ? Math.min(540, Math.round(height * 0.72))
@@ -1744,7 +1873,7 @@ export function Sheet({
           )}
           <SafeAreaView
             edges={asDialog ? [] : keyboardOpen ? ['left', 'right'] : ['bottom', 'left', 'right']}
-            style={toolbar ? styles.page : { flexShrink: 1 }}
+            style={fixedHeight ? styles.page : { flexShrink: 1 }}
           >
             <View {...drag.handlers}>
               {!asDialog && (

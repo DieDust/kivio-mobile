@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, View } from 'react-native'
+import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
   Check,
@@ -8,7 +8,6 @@ import {
   Circle,
   CircleDot,
   Copy,
-  Cpu,
   Eraser,
   FileText,
   ListTodo,
@@ -25,9 +24,9 @@ import {
   type PlanState,
   type TodoItem,
 } from '../core'
-import { BotGlyph } from './glyphs'
+import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, Row, Section, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit } from './kit'
+import { Button, Sheet, SurfaceCard, Txt, animateLayout, styles, useKit, useRotation } from './kit'
 import { Loading, join, useAction, useLoad } from './flow'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
@@ -83,6 +82,7 @@ export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usag
 export const CompactionDivider = memo(function CompactionDivider({ marker }: { marker: CompactionMarker }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const [open, setOpen] = useState(false)
+  const chevronStyle = useRotation(open, reduceMotion, '0deg', '90deg')
   const isClear = marker.kind === 'clear'
   const label = isClear
     ? t('上下文已清空', 'Context cleared')
@@ -101,6 +101,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
         <Pressable
           disabled={!expandable}
           accessibilityRole={expandable ? 'button' : 'text'}
+          accessibilityState={expandable ? { expanded: open } : undefined}
           accessibilityLabel={label}
           onPress={() => {
             if (!expandable) return
@@ -129,6 +130,11 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
           <Txt kind="meta" style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'] }}>
             {label}
           </Txt>
+          {expandable && (
+            <Animated.View style={chevronStyle}>
+              <ChevronRight size={12} strokeWidth={2} color={c.muted} />
+            </Animated.View>
+          )}
         </Pressable>
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
       </View>
@@ -545,7 +551,7 @@ export function RuntimePickerSheet({
   }
 
   return (
-    <Sheet title={t('切换代理与模型', 'Switch agent & model')} close={close}>
+    <Sheet title={t('切换代理与模型', 'Switch agent & model')} close={close} tall>
       {running && (
         <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 20, paddingTop: 10 }}>
           {t(
@@ -564,71 +570,30 @@ export function RuntimePickerSheet({
       )}
       <Loading state={list} />
       {!!list.data?.length && (
-        <>
-          <Section title={t('代理', 'Agent')} />
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10, gap: 8 }}
-          >
-            {list.data.map((a) => {
-              const active = a.id === resolvedAgent?.id
-              const lockedOut = Boolean(runtimeLocked && !active)
-              const disabled = Boolean(a.unavailable || lockedOut || busy || running)
-              return (
-                <Pressable
-                  key={a.id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active, disabled }}
-                  disabled={disabled}
-                  onPress={() => {
-                    feedback('select')
-                    setSelectedAgentId(a.id)
-                    setSelectedModel(a.models[0])
-                  }}
-                  style={({ pressed }) => [
-                    styles.row,
-                    {
-                      minHeight: 38,
-                      paddingHorizontal: 13,
-                      paddingVertical: 7,
-                      gap: 6,
-                      borderRadius: 999,
-                      borderCurve: 'continuous',
-                      backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
-                      borderWidth: 1,
-                      borderColor: active ? c.softLine : c.border,
-                      opacity: a.unavailable || lockedOut ? 0.45 : 1,
-                    },
-                  ]}
-                >
-                  <BotGlyph size={14} strokeWidth={1.85} color={active ? c.accent : c.secondary} />
-                  <Txt
-                    kind="label"
-                    style={{
-                      fontSize: 13.5,
-                      color: active ? c.accent : c.text,
-                      fontWeight: active ? '600' : '500',
-                    }}
-                  >
-                    {a.name}
-                  </Txt>
-                  {active && <Check size={14} strokeWidth={2.2} color={c.accent} />}
-                </Pressable>
-              )
-            })}
-          </ScrollView>
-        </>
+        <AgentSelectorRow
+          agents={list.data}
+          selectedId={resolvedAgent?.id}
+          disabledAll={busy || running}
+          lockedOther={runtimeLocked}
+          onSelect={(a) => {
+            setSelectedAgentId(a.id)
+            setSelectedModel(a.models[0])
+          }}
+        />
       )}
       {isExternal && (
-        <>
-          <Section title={t('思考强度', 'Reasoning effort')} />
+        <View style={{ paddingTop: 10 }}>
+          <Txt
+            kind="meta"
+            style={{ fontSize: 12.5, fontWeight: '600', color: c.secondary, paddingHorizontal: 20, paddingBottom: 8 }}
+          >
+            {t('思考强度', 'Reasoning effort')}
+          </Txt>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10, gap: 8 }}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 4, gap: 8 }}
           >
             {REASONING_LEVELS.map((lvl) => {
               const active = reasoning === lvl.id
@@ -646,7 +611,7 @@ export function RuntimePickerSheet({
                     styles.row,
                     {
                       minHeight: 34,
-                      paddingHorizontal: 12,
+                      paddingHorizontal: 13,
                       paddingVertical: 6,
                       borderRadius: 999,
                       borderCurve: 'continuous',
@@ -670,30 +635,15 @@ export function RuntimePickerSheet({
               )
             })}
           </ScrollView>
-        </>
+        </View>
       )}
       {resolvedAgent && resolvedAgent.models.length > 0 && (
-        <>
-          <Section title={t('模型', 'Model')} />
-          {resolvedAgent.models.map((m) => {
-            const active = effectiveModel?.id === m.id && effectiveModel?.providerId === m.providerId
-            return (
-              <Row
-                key={`${m.providerId || ''}:${m.id}`}
-                icon={Cpu}
-                iconColor={active ? c.accent : c.secondary}
-                title={m.name}
-                selected={active}
-                chevron={false}
-                right={active && <Check size={17} strokeWidth={2.2} color={c.accent} />}
-                onPress={() => {
-                  feedback('select')
-                  setSelectedModel(m)
-                }}
-              />
-            )
-          })}
-        </>
+        <ModelGroupList
+          models={resolvedAgent.models}
+          selected={effectiveModel}
+          agentName={resolvedAgent.name}
+          onSelect={(m) => setSelectedModel(m)}
+        />
       )}
       {!!error && (
         <Txt kind="meta" style={{ color: c.danger, paddingHorizontal: 20, paddingTop: 8 }}>

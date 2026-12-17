@@ -414,8 +414,8 @@ function MinuteStops({
                 borderRadius: 999,
                 borderCurve: 'continuous',
                 backgroundColor: selected ? c.prominent : c.surface,
-                borderWidth: selected ? 0 : StyleSheet.hairlineWidth,
-                borderColor: c.border,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: selected ? c.prominent : c.border,
                 opacity: disabled ? 0.45 : pressed ? 0.72 : 1,
               },
             ]}

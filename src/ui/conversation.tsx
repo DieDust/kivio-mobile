@@ -7,7 +7,6 @@ import {
   FlatList,
   Keyboard,
   Platform,
-  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -24,17 +23,17 @@ import {
   Cpu,
   Ellipsis,
   FileDiff,
+  FileText,
   Files,
+  Folder,
   FolderGit2,
   Globe,
   Info,
   MessageCircle,
   MessageSquareQuote,
-  Paperclip,
   RefreshCw,
   Square,
   Terminal,
-  Wrench,
   type LucideIcon,
 } from 'lucide-react-native'
 import { BotGlyph as BotIcon } from './glyphs'
@@ -57,7 +56,9 @@ import {
   DelayedSpinner,
   Empty,
   Header,
+  HeaderActionPill,
   IconButton,
+  ProjectBadge,
   Row,
   Section,
   Sheet,
@@ -101,7 +102,7 @@ import { ArtifactStrip, AttachmentImageTile, InlineHtmlRenderCard, isImageName }
 import { CompactionDivider, ContextUsageCard, RuntimePickerSheet, WorkProgressStrip } from './conversationWorkState'
 import type { FileLink } from './markdown'
 import { Question } from './interaction'
-import { formKey, messageGap, requestKey, requestSelection, toolLabel, toolSteps } from './conversationLayout'
+import { formKey, messageGap, requestKey, requestSelection } from './conversationLayout'
 import { Receipt, ReceiptActions } from './recovery'
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
@@ -111,13 +112,11 @@ import { BotFace, resolveBotColor } from './home'
 import {
   StreamPacer,
   deriveTurnActivity,
-  friendlyToolLabel,
   isToolActive,
   shouldLoadOlderHistory,
   type TurnActivity,
 } from './streamMotion'
 import {
-  ActiveToolCard,
   ChatSkeleton,
   FirstTokenHandoff,
   LiveTurnIndicator,
@@ -125,10 +124,10 @@ import {
   ShimmerLabel,
   StreamEntryMotion,
   ThinkingOrb,
-  ThinkingPill,
   TopSyncBar,
   useMotionActive,
 } from './chatLoading'
+import { TurnWorkLog } from './turnWorkLog'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
 
@@ -159,6 +158,7 @@ function TurnFold({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
+        hitSlop={4}
         {...press}
         onPressIn={() => {
           press.onPressIn?.()
@@ -168,27 +168,25 @@ function TurnFold({
         style={({ pressed }) => [
           styles.row,
           {
-            minHeight: 36,
+            minHeight: 28,
             maxWidth: '100%',
-            paddingHorizontal: 11,
-            paddingVertical: 6,
-            borderRadius: 10,
-            borderCurve: 'continuous',
-            backgroundColor: warning ? c.dangerSoft : pressed ? c.hover : c.surface,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: warning ? c.danger : c.border,
+            paddingHorizontal: 4,
+            paddingVertical: 3,
+            marginHorizontal: -4,
+            borderRadius: 6,
+            backgroundColor: pressed ? c.surface : 'transparent',
             gap: 6,
           },
         ]}
       >
-        <Icon size={14} strokeWidth={1.75} color={warning ? c.danger : c.muted} />
+        <Icon size={13.5} strokeWidth={1.75} color={warning ? c.danger : c.muted} />
         <Txt
           kind="meta"
           numberOfLines={1}
           style={{
-            color: warning ? c.danger : c.secondary,
-            fontSize: 13,
-            lineHeight: 18,
+            color: warning ? c.danger : c.muted,
+            fontSize: 13.5,
+            lineHeight: 19,
             fontWeight: '500',
             flexShrink: 1,
           }}
@@ -196,7 +194,7 @@ function TurnFold({
           {title}
         </Txt>
         <Animated.View style={chevronStyle}>
-          <ChevronRight size={14} strokeWidth={1.75} color={c.muted} />
+          <ChevronRight size={13.5} strokeWidth={2} color={c.muted} />
         </Animated.View>
       </Pressable>
     </Animated.View>
@@ -273,7 +271,8 @@ function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
   return (
     <IconButton
       icon={copied ? Check : Copy}
-      size={15}
+      size={14}
+      compact
       color={copied ? c.success : c.muted}
       label={label}
       onPress={() => {
@@ -432,15 +431,13 @@ const MessageRow = memo(function MessageRow({
   onSendPrompt?: (prompt: string) => void
   onQuote?: (content: string) => void
 }) {
-  const { c, t, feedback, reduceMotion } = useKit()
+  const { c, t, feedback } = useKit()
   const { detailWidth } = useLayoutMetrics()
   const { open } = useFlow()
   const [expanded, expand] = useState(false)
   const userToggledRef = useRef(false)
   const wasStreamingRef = useRef(!!m.streaming)
-  const prevActiveToolCountRef = useRef(0)
   const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
-  const steps = useMemo(() => toolSteps(m.tools ?? []), [m.tools])
   const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
   const htmlRenders = useMemo(() => {
     const seen = new Set<string>()
@@ -476,25 +473,16 @@ const MessageRow = memo(function MessageRow({
     [m.content, isBot, user, t],
   )
 
-  // Smoothly animate ActiveToolCard -> TurnFold when active tools finish, and
-  // auto-collapse tool details once a live streaming turn finishes (unless the
-  // user explicitly tapped to inspect them).
-  useEffect(() => {
-    const prevActive = prevActiveToolCountRef.current
-    prevActiveToolCountRef.current = activeTools.length
-    if (prevActive > 0 && activeTools.length === 0) {
-      animateLayout(reduceMotion)
-    }
-  }, [activeTools.length, reduceMotion])
-
+  // Auto-collapse tool details once a live streaming turn finishes (unless the
+  // user explicitly tapped to inspect them). Avoid global LayoutAnimation here
+  // so inverted FlatList cells never jump or overshoot mid-stream.
   useEffect(() => {
     const prev = wasStreamingRef.current
     wasStreamingRef.current = !!m.streaming
     if (prev && !m.streaming && !userToggledRef.current) {
-      animateLayout(reduceMotion)
       expand(false)
     }
-  }, [m.streaming, reduceMotion])
+  }, [m.streaming])
 
   const toggleTools = useCallback(() => {
     userToggledRef.current = true
@@ -529,24 +517,8 @@ const MessageRow = memo(function MessageRow({
       </StreamEntryMotion>
     )
 
-  const latestActiveTool = activeTools.at(-1)
-  const activeToolInfo = latestActiveTool ? friendlyToolLabel(latestActiveTool.name, t) : undefined
-  const activeToolTitle = activeToolInfo
-    ? activeTools.length > 1
-      ? t(
-          `${activeToolInfo.zhVerb} 等 ${activeTools.length} 项`,
-          `${activeToolInfo.enVerb} (+${activeTools.length - 1})`,
-        )
-      : t(activeToolInfo.zhVerb, activeToolInfo.enVerb)
-    : undefined
   const totalTools = m.tools?.length ?? 0
-  const finishedTools = Math.max(0, totalTools - activeTools.length)
-  const activeToolCountText = totalTools > 1 ? `${Math.min(totalTools, finishedTools + 1)}/${totalTools}` : undefined
-  const activeToolDetail = latestActiveTool
-    ? latestActiveTool.arguments?.trim() || (activeToolInfo?.known ? latestActiveTool.name : undefined)
-    : undefined
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
-  const reasoningActive = hasReasoning && !!m.streaming && !pacedContent && activeTools.length === 0
   const specialPhase =
     liveActivity &&
     (liveActivity.phase === 'retry' ||
@@ -587,93 +559,24 @@ const MessageRow = memo(function MessageRow({
             { gap: 8 },
             user && bubble,
             user && detailWidth > 620 && { maxWidth: 540 },
-            user && { backgroundColor: highlight ? c.bg : c.bubble },
+            user && {
+              backgroundColor: highlight ? c.bg : c.bubble,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
           ]}
         >
-          {hasReasoning && (
-            <ThinkingPill
-              reasoning={m.reasoning!}
-              active={reasoningActive}
-              since={m.createdAt}
+          {(hasReasoning || totalTools > 0) && (
+            <TurnWorkLog
+              reasoning={user ? undefined : m.reasoning}
+              tools={m.tools}
+              streaming={!!m.streaming}
+              hasReplyBody={Boolean(pacedContent)}
+              createdAt={m.createdAt}
               color={botInk ?? c.accent}
+              expanded={expanded}
+              onToggle={toggleTools}
             />
-          )}
-          {!!m.tools?.length && (
-            <>
-              {m.streaming && activeToolTitle ? (
-                <ActiveToolCard
-                  label={activeToolTitle}
-                  detail={activeToolDetail}
-                  countText={activeToolCountText}
-                  expanded={expanded}
-                  toggle={toggleTools}
-                />
-              ) : (
-                <TurnFold
-                  icon={Wrench}
-                  warning={steps.failures > 0}
-                  title={toolLabel(m.tools.length, steps, t)}
-                  expanded={expanded}
-                  toggle={toggleTools}
-                />
-              )}
-              {expanded &&
-                m.tools.map((tool, index) => (
-                  <View
-                    key={tool.id}
-                    style={{
-                      backgroundColor: c.surface,
-                      gap: 8,
-                      padding: 12,
-                      borderRadius: 14,
-                      borderCurve: 'continuous',
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: isToolActive(tool) ? c.softLine : c.border,
-                    }}
-                  >
-                    <View style={[styles.wrap, { justifyContent: 'space-between' }]}>
-                      <Txt kind="mono" selectable style={{ flexShrink: 1, fontWeight: '600', color: c.text }}>
-                        {index + 1}. {tool.name}
-                      </Txt>
-                      <RunStatus value={tool.status} />
-                    </View>
-                    {!!tool.arguments && (
-                      <Txt kind="mono" selectable style={{ color: c.secondary }}>
-                        {tool.arguments}
-                      </Txt>
-                    )}
-                    {!!tool.output && (
-                      <>
-                        <View
-                          style={[
-                            styles.row,
-                            {
-                              borderTopColor: c.border,
-                              borderTopWidth: StyleSheet.hairlineWidth,
-                              paddingTop: 4,
-                            },
-                          ]}
-                        >
-                          <Txt kind="meta" style={{ flex: 1 }}>
-                            {join(t('输出摘要', 'Output excerpt'), stamp(m.createdAt, true))}
-                          </Txt>
-                          <CopyFeedbackButton text={tool.output!} label={t('复制输出', 'Copy output')} />
-                        </View>
-                        <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
-                          <Txt selectable kind="mono">
-                            {tool.output}
-                          </Txt>
-                        </ScrollView>
-                      </>
-                    )}
-                    {!!tool.error && (
-                      <Txt selectable style={{ color: c.danger }}>
-                        {tool.error}
-                      </Txt>
-                    )}
-                  </View>
-                ))}
-            </>
           )}
           {waitingForFirstToken && (
             <LiveTurnIndicator
@@ -777,13 +680,30 @@ const MessageRow = memo(function MessageRow({
                           rawTarget: f.path,
                         })
                       }}
-                      style={styles.row}
+                      style={({ pressed }) => [
+                        styles.row,
+                        {
+                          alignSelf: 'flex-start',
+                          gap: 6,
+                          paddingVertical: 3,
+                          opacity: pressed ? 0.6 : 1,
+                        },
+                      ]}
                     >
-                      <Paperclip size={15} strokeWidth={1.75} color={clickable ? c.accent : c.muted} />
+                      {f.mimeType === 'folder' ? (
+                        <Folder size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
+                      ) : (
+                        <FileText size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
+                      )}
                       <Txt
-                        kind="meta"
+                        kind="label"
                         selectable={!clickable}
-                        style={{ flexShrink: 1, color: clickable ? c.accent : c.muted }}
+                        numberOfLines={1}
+                        style={{
+                          flexShrink: 1,
+                          color: clickable ? c.accent : c.muted,
+                          fontWeight: '500',
+                        }}
                       >
                         {f.name}
                       </Txt>
@@ -810,11 +730,13 @@ const MessageRow = memo(function MessageRow({
           </View>
         )}
         {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
-          <View style={[styles.row, { gap: 2, paddingTop: 3 }]}>
+          <View style={[styles.row, { gap: 4, paddingTop: 4, minHeight: 28 }]}>
             {m.streaming ? (
               <RunStatus value="Working" since={m.createdAt} />
             ) : (
-              <Txt kind="meta">{stamp(m.createdAt)}</Txt>
+              <Txt kind="meta" style={{ fontSize: 12, marginRight: 2 }}>
+                {stamp(m.createdAt)}
+              </Txt>
             )}
             {!m.streaming && !!m.content && (
               <CopyFeedbackButton text={m.content} label={t('复制回复', 'Copy response')} />
@@ -822,7 +744,8 @@ const MessageRow = memo(function MessageRow({
             {!m.streaming && !!m.content && !!onQuote && (
               <IconButton
                 icon={MessageSquareQuote}
-                size={15}
+                size={14}
+                compact
                 color={c.muted}
                 label={t('引用到输入框', 'Quote to input')}
                 onPress={() => onQuote(m.content)}
@@ -1574,19 +1497,50 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       turn.activity.phase === 'compacting' ||
       turn.activity.phase === 'connecting')
 
+  const headerLeading = bot ? (
+    <View
+      style={[
+        styles.centered,
+        {
+          width: 30,
+          height: 30,
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          backgroundColor: tint?.halo ?? c.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+        },
+      ]}
+    >
+      <BotFace bot={bot} size={20} />
+    </View>
+  ) : owner && owner !== title ? (
+    <ProjectBadge name={owner} size={26} />
+  ) : undefined
+  const statusDot =
+    h.status === 'online'
+      ? c.success
+      : h.status === 'connecting' || h.status === 'approval'
+        ? c.sky
+        : h.status === 'offline'
+          ? c.muted
+          : c.danger
+
   return (
     <>
       <Header
         title={title}
         subtitle={sub}
+        subtitleDot={statusDot}
         subtitleEllipsizeMode={narrowHeading ? 'middle' : 'tail'}
+        leading={headerLeading}
         onBack={flow.back}
         onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : openMenu}
         right={
-          <>
-            <HostAction host={h} />
-            <IconButton icon={Ellipsis} label={t('更多', 'More')} onPress={openMenu} />
-          </>
+          <HeaderActionPill>
+            <HostAction host={h} compact />
+            <IconButton icon={Ellipsis} size={18} compact color={c.text} label={t('更多', 'More')} onPress={openMenu} />
+          </HeaderActionPill>
         }
       />
       {!!error && (
@@ -1594,35 +1548,53 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
         </View>
       )}
-      {missed && (
-        <View style={{ paddingHorizontal: 20 + extraPad, paddingBottom: 4 }}>
-          <Button
-            label={
-              anchor
-                ? t('重新定位原消息', 'Locate original message')
-                : t('恢复上次阅读位置', 'Restore reading position')
-            }
-            variant="plain"
-            onPress={timeline.retry}
-          />
-        </View>
-      )}
       <View style={{ flex: 1 }} onLayout={(e) => resize(e.nativeEvent.layout.height)}>
         <View style={{ flex: 1 }}>
           <TopSyncBar visible={loading && !!chat} />
-          {tint && (
+          {missed && (
             <View
-              pointerEvents="none"
+              pointerEvents="box-none"
               style={{
                 position: 'absolute',
-                top: 0,
+                top: 8,
                 left: 0,
                 right: 0,
-                height: 64,
-                zIndex: 1,
-                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, ${tint.washEnd} 100%)`,
+                zIndex: 14,
+                alignItems: 'center',
               }}
-            />
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  anchor
+                    ? t('重新定位原消息', 'Locate original message')
+                    : t('恢复上次阅读位置', 'Restore reading position')
+                }
+                onPress={() => {
+                  feedback('select')
+                  timeline.retry()
+                }}
+                style={({ pressed }) => [
+                  styles.row,
+                  {
+                    height: 34,
+                    paddingHorizontal: 14,
+                    borderRadius: 999,
+                    borderCurve: 'continuous',
+                    backgroundColor: pressed ? c.hover : c.elevated,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                    boxShadow: `0 6px 18px -6px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
+                  },
+                ]}
+              >
+                <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
+                  {anchor
+                    ? t('重新定位原消息', 'Locate original message')
+                    : t('恢复上次阅读位置', 'Restore reading position')}
+                </Txt>
+              </Pressable>
+            </View>
           )}
           <ReplyFileHandlerContext.Provider value={setPreviewFile}>
             <ReplyImageContext.Provider value={replyImageCtx}>
@@ -1827,15 +1799,37 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
                 ],
               }}
             >
-              <Button
-                icon={ArrowDown}
-                variant="secondary"
-                label={jumpLabel}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={jumpLabel}
                 onPress={() => {
                   feedback('select')
                   timeline.jumpLatest(!reduceMotion)
                 }}
-              />
+                style={({ pressed }) => [
+                  styles.row,
+                  {
+                    height: 34,
+                    paddingHorizontal: 13,
+                    borderRadius: 17,
+                    borderCurve: 'continuous',
+                    gap: 5,
+                    backgroundColor: pressed ? c.hover : c.card,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                    shadowColor: '#000',
+                    shadowOpacity: dark ? 0.32 : 0.08,
+                    shadowRadius: 10,
+                    shadowOffset: { width: 0, height: 3 },
+                    elevation: 3,
+                  },
+                ]}
+              >
+                <ArrowDown size={14} strokeWidth={2.1} color={c.text} />
+                <Txt kind="meta" style={{ color: c.text, fontSize: 12.5, fontWeight: '600' }}>
+                  {jumpLabel}
+                </Txt>
+              </Pressable>
             </Animated.View>
           )}
           {composerPopover && (

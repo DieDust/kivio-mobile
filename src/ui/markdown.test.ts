@@ -107,6 +107,13 @@ test('fileLink parses file://, sandbox:/, POSIX and Windows links with line rang
   const sandbox = fileLink('[guide.md](sandbox:/notes/guide.md)')
   assert.equal(sandbox?.path, '/notes/guide.md')
 
+  const spaced = fileLink('[Kivio.ipa](/Users/zmair/ZM database/Kivio (1).ipa)')
+  assert.equal(spaced?.path, '/Users/zmair/ZM database/Kivio (1).ipa')
+  assert.equal(spaced?.displayName, 'Kivio.ipa')
+
+  const tilde = fileLink('[notes.md](~/Desktop/My Notes.md)')
+  assert.equal(tilde?.path, '~/Desktop/My Notes.md')
+
   // Reject web/script schemes so webLink and fileLink stay strictly disjoint.
   assert.equal(fileLink('[Docs](https://example.org/docs)'), undefined)
   assert.equal(fileLink('[XSS](javascript:alert(1))'), undefined)
@@ -167,6 +174,12 @@ test('imageLink classifies HTTPS, data URLs, and host image paths while rejectin
     src: 'sandbox:/out/shot.webp',
     kind: 'host',
     path: '/out/shot.webp',
+  })
+  assert.deepEqual(imageLink('![屏幕截图](/Users/zmair/ZM database/Screenshot (1).png)'), {
+    alt: '屏幕截图',
+    src: '/Users/zmair/ZM database/Screenshot (1).png',
+    kind: 'host',
+    path: '/Users/zmair/ZM database/Screenshot (1).png',
   })
   assert.equal(imageLink('![Bad](http://insecure.example/a.png)'), undefined)
   assert.equal(imageLink('![XSS](javascript:alert(1))'), undefined)

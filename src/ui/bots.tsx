@@ -250,8 +250,8 @@ const BotRosterChip = memo(function BotRosterChip({
               height: 46,
               borderRadius: 23,
               backgroundColor: halo,
-              borderWidth: working ? 0 : StyleSheet.hairlineWidth,
-              borderColor: c.border,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: working ? 'transparent' : c.border,
             },
           ]}
         >
@@ -293,13 +293,12 @@ const BotRosterChip = memo(function BotRosterChip({
 
 export function Bots() {
   const { hosts } = useDirectory()
-  const { c, dark, t, reduceMotion } = useKit()
+  const { c, dark, t, feedback } = useKit()
   const { busy, show } = useOpenBot()
   const { open, selection, tab } = useFlow()
   const [value, set] = useState<string | null>(null)
   useTabReselect('Bots', () => {
     if (value === '') {
-      animateLayout(reduceMotion)
       set(null)
     }
   })
@@ -542,6 +541,7 @@ export function Bots() {
             chevron={false}
             right={!selectedHost && <Check size={18} strokeWidth={1.85} color={c.accent} />}
             onPress={() => {
+              if (selectedHost) feedback('select')
               setHostFilter(null)
               setHostSheet(false)
             }}
@@ -568,6 +568,7 @@ export function Bots() {
                 </View>
               }
               onPress={() => {
+                if (selectedHost?.key !== h.key) feedback('select')
                 setHostFilter(h.key)
                 setHostSheet(false)
               }}
@@ -977,7 +978,8 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                 paddingTop: 18,
                 paddingBottom: 16,
                 gap: 14,
-                backgroundImage: `linear-gradient(180deg, ${tint.wash} 0%, ${tint.washEnd} 100%)`,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderColor: c.border,
               }}
             >
               <View style={[styles.row, { gap: 14 }]}>
@@ -1656,8 +1658,8 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
                             width: 18,
                             height: 18,
                             borderRadius: q.multi ? 5 : 9,
-                            borderWidth: checked ? 0 : 1.5,
-                            borderColor: c.strong,
+                            borderWidth: 1.5,
+                            borderColor: checked ? c.prominent : c.strong,
                             backgroundColor: checked ? c.prominent : 'transparent',
                           },
                         ]}
