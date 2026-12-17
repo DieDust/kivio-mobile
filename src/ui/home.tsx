@@ -1,5 +1,5 @@
-import React, { memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Image, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import React, { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Animated, Image, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Check,
@@ -54,11 +54,13 @@ import {
   useRotation,
   useScalePress,
   useTabReselect,
+  useWindowMetrics,
   type Translate,
 } from './kit'
 import {
   ConnectionStatus,
   RunStatus,
+  currentDirectory,
   deviceStatus,
   freshness,
   join,
@@ -126,9 +128,23 @@ export function resolveBotColor(bot: Bot, hosts: Host[]) {
   return color
 }
 
+const noopSubscribe = () => () => {}
+
+export function useResolvedBotColor(bot?: Bot): string | undefined {
+  const needsDisambiguation = Boolean(
+    bot &&
+      (!bot.avatar || bot.avatar === 'seahorse') &&
+      (!bot.color || bot.color.toLowerCase() === '#1d6bf0'),
+  )
+  const getSnapshot = useCallback(
+    () => (bot && needsDisambiguation ? resolveBotColor(bot, currentDirectory().hosts) : bot?.color),
+    [bot, needsDisambiguation],
+  )
+  return useSyncExternalStore(needsDisambiguation ? mobile.subscribe : noopSubscribe, getSnapshot)
+}
+
 export const BotFace = memo(function BotFace({ bot, size = 40 }: { bot: Bot; size?: number }) {
-  const { hosts } = useDirectory()
-  const color = useMemo(() => resolveBotColor(bot, hosts), [bot, hosts])
+  const color = useResolvedBotColor(bot)
   if (bot.avatar?.startsWith('data:image/'))
     return (
       <Image
@@ -167,9 +183,8 @@ export function resolveEntryBot(
 export function useOpenBot() {
   const flow = useFlow()
   const { run, busy } = useAction()
-  return {
-    busy,
-    show: (h: Host, b: Bot) =>
+  const show = useCallback(
+    (h: Host, b: Bot) =>
       run(async () => {
         if (!b.homeConversationId && !h.writable) {
           flow.open({ name: 'bot', id: b.id, hostId: h.key })
@@ -178,7 +193,9 @@ export function useOpenBot() {
         const id = b.homeConversationId || (await mobile.botChat(h.key, b.id))
         if (flow.isVisible()) flow.open({ name: 'chat', hostId: h.key, conversationId: id })
       }),
-  }
+    [flow, run],
+  )
+  return useMemo(() => ({ busy, show }), [busy, show])
 }
 
 function StatusDotTag({ color, label }: { color: string; label: string }) {
@@ -262,6 +279,69 @@ const ResultPreview = memo(function ResultPreview({
   )
 })
 
+const homeStyles = StyleSheet.create({
+  triageOuter: { position: 'relative' },
+  triageFrame: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 8,
+    marginVertical: 1,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  triageFrameSelected: { borderWidth: StyleSheet.hairlineWidth },
+  triagePress: {
+    flex: 1,
+    paddingStart: 12,
+    justifyContent: 'center',
+    gap: 3,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
+  triagePressFull: { paddingVertical: 10.5, minHeight: 54 },
+  triagePressSlim: { paddingVertical: 9.5, minHeight: 42 },
+  triageRow: { gap: 10, alignItems: 'center' },
+  triageStatus: { flexShrink: 0, paddingStart: 6 },
+  triageMeta: { paddingStart: 34 },
+  triageDivider: {
+    position: 'absolute',
+    height: StyleSheet.hairlineWidth,
+    start: 54,
+    end: 20,
+    bottom: 0,
+  },
+  badgeSlot: { width: 24, height: 24 },
+  groupToggle: { width: 36, height: 36, marginEnd: 2, borderRadius: 18 },
+})
+
+function GroupToggleButton({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
+  const { c, t, reduceMotion } = useKit()
+  const groupChevron = useRotation(expanded, reduceMotion, '0deg', '180deg')
+  const toggle = usePress(onToggle)
+  return (
+    <Pressable
+      {...toggle}
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      accessibilityLabel={
+        expanded
+          ? t('收起较早的结果', 'Collapse earlier results')
+          : t('展开较早的结果', 'Show earlier results')
+      }
+      style={({ pressed }) => [
+        styles.centered,
+        homeStyles.groupToggle,
+        pressed && Platform.OS !== 'android' ? { backgroundColor: c.hover } : undefined,
+      ]}
+    >
+      <Animated.View style={groupChevron}>
+        <ChevronDown size={16} strokeWidth={1.85} color={c.muted} />
+      </Animated.View>
+    </Pressable>
+  )
+}
+
 const TriageRow = memo(function TriageRow({
   entry,
   multi,
@@ -281,12 +361,11 @@ const TriageRow = memo(function TriageRow({
   allHosts?: Entry['host'][]
   group?: { count: number; unread: number; expanded: boolean; toggle: () => void }
 }) {
-  const { c, t, reduceMotion } = useKit()
+  const { c, t } = useKit()
   const { open, selection, isVisible } = useFlow()
   const { run } = useAction()
   const { host: h, thread: x, bot: b, request: p, notice: n, items } = entry
   const owner = x && source(h, x)
-  const groupChevron = useRotation(Boolean(group?.expanded), reduceMotion, '0deg', '180deg')
   const result = n && n.kind !== 'question' && n.kind !== 'approval' && resultHeading(n, x?.title)
   const title = (result && result.title) || b?.name || x?.title || owner || n?.title || h.label
   const event =
@@ -404,13 +483,12 @@ const TriageRow = memo(function TriageRow({
 
   const intent = cid && h.status === 'online' ? () => mobile.prefetch(h.key, cid) : undefined
   const tap = usePress(visit, intent)
-  const toggle = usePress(group?.toggle)
 
   const resolvedBot = resolveEntryBot(h, { bot: b, thread: x, cid })
   const fallbackBotId = x?.botId || (cid ? h.chats[cid]?.botId : undefined)
   const fadedBadge = settled && !failed && !unread
   const badge = (
-    <View style={[styles.centered, { width: 24, height: 24 }]}>
+    <View style={[styles.centered, homeStyles.badgeSlot]}>
       {entry.device ? (
         <ProjectBadge
           name={h.label}
@@ -468,20 +546,12 @@ const TriageRow = memo(function TriageRow({
   const metaLine = join(summary, stale)
 
   return (
-    <View style={{ position: 'relative' }}>
+    <View style={homeStyles.triageOuter}>
       <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          marginHorizontal: 8,
-          marginVertical: 1,
-          borderRadius: 14,
-          borderCurve: 'continuous',
-          backgroundColor: selected ? c.soft : undefined,
-          borderWidth: selected ? StyleSheet.hairlineWidth : 0,
-          borderColor: selected ? c.softLine : 'transparent',
-          overflow: 'hidden',
-        }}
+        style={[
+          homeStyles.triageFrame,
+          selected ? [homeStyles.triageFrameSelected, { backgroundColor: c.soft, borderColor: c.softLine }] : undefined,
+        ]}
       >
         <Pressable
           {...tap}
@@ -494,21 +564,16 @@ const TriageRow = memo(function TriageRow({
             isWorking ? t('工作中', 'Working') : isNeedsYou ? t('需要你', 'Needs you') : stamp(entry.time, true),
             unread && t('未读', 'Unread'),
           )}
-          style={({ pressed }) => ({
-            flex: 1,
-            paddingStart: 12,
-            paddingEnd: group ? 4 : 12,
-            paddingVertical: isSlimSettled ? 9.5 : 10.5,
-            minHeight: isSlimSettled ? 42 : 54,
-            justifyContent: 'center',
-            gap: 3,
-            borderRadius: 14,
-            borderCurve: 'continuous',
-            backgroundColor:
-              pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
-          })}
+          style={({ pressed }) => [
+            homeStyles.triagePress,
+            isSlimSettled ? homeStyles.triagePressSlim : homeStyles.triagePressFull,
+            { paddingEnd: group ? 4 : 12 },
+            pressed && Platform.OS !== 'android'
+              ? { backgroundColor: selected ? c.softDeep : c.hover }
+              : undefined,
+          ]}
         >
-          <View style={[styles.row, { gap: 10, alignItems: 'center' }]}>
+          <View style={[styles.row, homeStyles.triageRow]}>
             {badge}
             <Txt
               numberOfLines={settled ? 1 : 2}
@@ -522,57 +587,25 @@ const TriageRow = memo(function TriageRow({
             >
               {headline}
             </Txt>
-            <View style={{ flexShrink: 0, paddingStart: 6 }}>{statusNode}</View>
+            <View style={homeStyles.triageStatus}>{statusNode}</View>
           </View>
           {!isSlimSettled && !!metaLine && (
             <Txt
               kind="meta"
               numberOfLines={1}
               ellipsizeMode="middle"
-              style={{ paddingStart: 34, color: c.muted }}
+              style={[homeStyles.triageMeta, { color: c.muted }]}
             >
               {metaLine}
             </Txt>
           )}
         </Pressable>
-        {group && (
-          <Pressable
-            {...toggle}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: group.expanded }}
-            accessibilityLabel={
-              group.expanded
-                ? t('收起较早的结果', 'Collapse earlier results')
-                : t('展开较早的结果', 'Show earlier results')
-            }
-            style={({ pressed }) => [
-              styles.centered,
-              {
-                width: 36,
-                height: 36,
-                marginEnd: 2,
-                borderRadius: 18,
-                backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
-              },
-            ]}
-          >
-            <Animated.View style={groupChevron}>
-              <ChevronDown size={16} strokeWidth={1.85} color={c.muted} />
-            </Animated.View>
-          </Pressable>
-        )}
+        {group && <GroupToggleButton expanded={group.expanded} onToggle={group.toggle} />}
       </View>
       {!selected && (
         <View
           pointerEvents="none"
-          style={{
-            position: 'absolute',
-            height: StyleSheet.hairlineWidth,
-            backgroundColor: c.border,
-            start: 54,
-            end: 20,
-            bottom: 0,
-          }}
+          style={[homeStyles.triageDivider, { backgroundColor: c.border }]}
         />
       )}
     </View>
@@ -769,7 +802,7 @@ export function FeedList({ section }: { section: SectionName }) {
   const { t } = useKit()
   const { back } = useFlow()
   const [search, set] = useState<string | null>(null)
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWindowMetrics()
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 310
   const extraPad = useReadingExtraPad()
   const deferred = useDeferredValue(search?.trim())
@@ -792,6 +825,34 @@ export function FeedList({ section }: { section: SectionName }) {
     )
   }, [query, all])
   const refresh = useRefresh()
+  const multi = hosts.length > 1
+  const multiHosts = multi ? hosts : undefined
+  const keyExtractor = useCallback((e: Entry) => e.key, [])
+  const renderItem = useCallback(
+    ({ item }: { item: Entry }) => (
+      <FeedRow
+        entry={item}
+        multi={multi}
+        allHosts={multiHosts}
+        compact={compact}
+        fullTime={section === 'results'}
+        staleText={item.device ? '' : conn.quietFreshness(item.host, t)}
+      />
+    ),
+    [multi, multiHosts, compact, section, conn, t],
+  )
+  const contentStyle = useMemo(() => ({ paddingHorizontal: extraPad, paddingBottom: 28 }), [extraPad])
+  const emptyNode = useMemo(
+    () =>
+      query ? (
+        <Empty icon={Search} title={t('没有匹配结果', 'No matches')}>
+          <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
+        </Empty>
+      ) : (
+        <Empty icon={Inbox} title={t('暂无记录', 'No entries yet')} />
+      ),
+    [query, t],
+  )
   return (
     <>
       <Header
@@ -807,32 +868,90 @@ export function FeedList({ section }: { section: SectionName }) {
       <DirectoryList
         filter={query}
         refreshControl={refresh}
-        contentContainerStyle={{ paddingHorizontal: extraPad, paddingBottom: 28 }}
+        contentContainerStyle={contentStyle}
         data={data}
-        keyExtractor={(e) => e.key}
-        renderItem={({ item }) => (
-          <FeedRow
-            entry={item}
-            multi={hosts.length > 1}
-            allHosts={hosts.length > 1 ? hosts : undefined}
-            compact={compact}
-            fullTime={section === 'results'}
-            staleText={item.device ? '' : conn.quietFreshness(item.host, t)}
-          />
-        )}
-        ListEmptyComponent={
-          query ? (
-            <Empty icon={Search} title={t('没有匹配结果', 'No matches')}>
-              <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
-            </Empty>
-          ) : (
-            <Empty icon={Inbox} title={t('暂无记录', 'No entries yet')} />
-          )
-        }
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        ListEmptyComponent={emptyNode}
       />
     </>
   )
 }
+
+const ChangedActivityPill = memo(function ChangedActivityPill({
+  visible,
+  onPress,
+}: {
+  visible: boolean
+  onPress: () => void
+}) {
+  const { t, c, feedback, reduceMotion } = useKit()
+  const changedPill = usePresence(visible, reduceMotion)
+  const changedSpring = useScalePress(reduceMotion, 0.97)
+  if (!changedPill.mounted) return null
+  return (
+    <Animated.View
+      pointerEvents={visible ? 'box-none' : 'none'}
+      style={{
+        position: 'absolute',
+        top: 8,
+        left: 0,
+        right: 0,
+        zIndex: 15,
+        alignItems: 'center',
+        opacity: changedPill.progress,
+        transform: [
+          {
+            translateY: changedPill.progress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [-8, 0],
+            }),
+          },
+          {
+            scale: Animated.multiply(
+              changedPill.progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.96, 1],
+              }),
+              changedSpring.scale,
+            ),
+          },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+        accessibilityLabel={t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
+        onPressIn={changedSpring.onPressIn}
+        onPressOut={changedSpring.onPressOut}
+        onPress={() => {
+          feedback('select')
+          onPress()
+        }}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            height: 34,
+            paddingHorizontal: 14,
+            gap: 6,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.elevated,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            boxShadow: `0 6px 16px -6px ${c.shadowStrong}`,
+          },
+        ]}
+      >
+        <RefreshCw size={12.5} strokeWidth={2} color={c.accent} />
+        <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
+          {t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
+        </Txt>
+      </Pressable>
+    </Animated.View>
+  )
+})
 
 export function Home() {
   const state = useDirectory()
@@ -840,7 +959,7 @@ export function Home() {
   const insets = useSafeAreaInsets()
   const flow = useFlow()
   const refresh = useRefresh()
-  const { fontScale, width } = useWindowDimensions()
+  const { fontScale, width } = useWindowMetrics()
   const { rail } = useLayoutMetrics()
   const pane = useContext(ListPaneWidth) ?? width
   const setup = setupOnly(state.hosts)
@@ -1001,20 +1120,69 @@ export function Home() {
   const showDirectoryError =
     Boolean(state.error) && (!isTransientSyncError(state.error) || bannerHosts.length > 0)
   const changedVisible = !setup && !query && changed
-  const changedPill = usePresence(changedVisible, reduceMotion)
-  const changedSpring = useScalePress(reduceMotion, 0.97)
 
   const justExpandedSectionRef = useRef<Partial<Record<'pending' | 'running' | 'results', number>>>({})
-  const toggleSection = (key: 'pending' | 'running' | 'results') =>
+  const toggleSection = useCallback((key: 'pending' | 'running' | 'results') => {
     setCollapsed((prev) => {
       const nextCollapsed = !prev[key]
       if (!nextCollapsed) justExpandedSectionRef.current[key] = Date.now()
       return { ...prev, [key]: nextCollapsed }
     })
+  }, [])
+  const togglePending = useCallback(() => toggleSection('pending'), [toggleSection])
+  const toggleRunning = useCallback(() => toggleSection('running'), [toggleSection])
+  const toggleResults = useCallback(() => toggleSection('results'), [toggleSection])
   const isSectionJustExpanded = (key: 'pending' | 'running' | 'results') => {
     const at = justExpandedSectionRef.current[key]
     return at !== undefined && Date.now() - at < 350
   }
+  const pendingAction = useMemo(
+    () =>
+      !query && pendingEntries.length > 5
+        ? {
+            label: t('全部', 'All'),
+            compactIcon: ChevronRight,
+            onPress: () => flow.open({ name: 'feed', section: 'pending' }),
+          }
+        : undefined,
+    [query, pendingEntries.length, t, flow],
+  )
+  const runningAction = useMemo(
+    () =>
+      !query && runningEntries.length > 6
+        ? {
+            label: t('全部', 'All'),
+            compactIcon: ChevronRight,
+            onPress: () => flow.open({ name: 'feed', section: 'running' }),
+          }
+        : undefined,
+    [query, runningEntries.length, t, flow],
+  )
+  const resultsAction = useMemo(
+    () =>
+      query
+        ? undefined
+        : {
+            label: t('按项目浏览', 'By project'),
+            compactIcon: Folder,
+            onPress: () => flow.tab('Workspace'),
+          },
+    [query, t, flow],
+  )
+  const handleJumpTop = useCallback(() => {
+    scrolledOrderRef.current = undefined
+    hold(undefined)
+    list.current?.scrollTo({ y: 0, animated: !reduceMotion })
+  }, [reduceMotion])
+  const handleHomeScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y
+    if (!scrolledOrderRef.current && y > 64) {
+      scrolledOrderRef.current = previewOrder(liveRef.current)
+    } else if (scrolledOrderRef.current && y < 16) {
+      scrolledOrderRef.current = undefined
+      hold((prev) => (prev ? undefined : prev))
+    }
+  }, [])
 
   const hostLabel = selectedHost
     ? selectedHost.label
@@ -1074,70 +1242,7 @@ export function Home() {
       />
       <TopSyncBar inline visible={!setup && conn.anySyncBar} />
       <View style={{ flex: 1 }}>
-        {changedPill.mounted && (
-          <Animated.View
-            pointerEvents={changedVisible ? 'box-none' : 'none'}
-            style={{
-              position: 'absolute',
-              top: 8,
-              left: 0,
-              right: 0,
-              zIndex: 15,
-              alignItems: 'center',
-              opacity: changedPill.progress,
-              transform: [
-                {
-                  translateY: changedPill.progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [-8, 0],
-                  }),
-                },
-                {
-                  scale: Animated.multiply(
-                    changedPill.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.96, 1],
-                    }),
-                    changedSpring.scale,
-                  ),
-                },
-              ],
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              accessibilityLabel={t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
-              onPressIn={changedSpring.onPressIn}
-              onPressOut={changedSpring.onPressOut}
-              onPress={() => {
-                feedback('select')
-                scrolledOrderRef.current = undefined
-                hold(undefined)
-                list.current?.scrollTo({ y: 0, animated: !reduceMotion })
-              }}
-              style={({ pressed }) => [
-                styles.row,
-                {
-                  height: 34,
-                  paddingHorizontal: 14,
-                  gap: 6,
-                  borderRadius: 999,
-                  borderCurve: 'continuous',
-                  backgroundColor: pressed ? c.hover : c.elevated,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: c.border,
-                  boxShadow: `0 6px 18px -6px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
-                },
-              ]}
-            >
-              <RefreshCw size={12.5} strokeWidth={2} color={c.accent} />
-              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
-                {t('有新动态，点击刷新排序', 'New activity · Tap to sort')}
-              </Txt>
-            </Pressable>
-          </Animated.View>
-        )}
+        <ChangedActivityPill visible={changedVisible} onPress={handleJumpTop} />
         <ScrollView
         ref={list}
         contentContainerStyle={{ paddingBottom: (rail ? 24 : 96) + insets.bottom, flexGrow: 1 }}
@@ -1145,16 +1250,8 @@ export function Home() {
         directionalLockEnabled
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        scrollEventThrottle={80}
-        onScroll={(e) => {
-          const y = e.nativeEvent.contentOffset.y
-          if (!scrolledOrderRef.current && y > 64) {
-            scrolledOrderRef.current = previewOrder(liveRef.current)
-          } else if (scrolledOrderRef.current && y < 16) {
-            scrolledOrderRef.current = undefined
-            hold((prev) => (prev ? undefined : prev))
-          }
-        }}
+        scrollEventThrottle={120}
+        onScroll={handleHomeScroll}
       >
         {setup ? (
           <Welcome />
@@ -1231,16 +1328,8 @@ export function Home() {
                   count={pendingCount}
                   highlight
                   collapsed={!query && !!collapsed.pending}
-                  onToggle={query ? undefined : () => toggleSection('pending')}
-                  action={
-                    !query && pendingEntries.length > 5
-                      ? {
-                          label: t('全部', 'All'),
-                          compactIcon: ChevronRight,
-                          onPress: () => flow.open({ name: 'feed', section: 'pending' }),
-                        }
-                      : undefined
-                  }
+                  onToggle={query ? undefined : togglePending}
+                  action={pendingAction}
                 />
                 {(!collapsed.pending || !!query) && (
                   <RevealMotion animate={!query && isSectionJustExpanded('pending')} reduce={reduceMotion} offset={-4} duration={135}>
@@ -1265,16 +1354,8 @@ export function Home() {
                   title={headings(t).running}
                   count={runningEntries.length}
                   collapsed={!query && !!collapsed.running}
-                  onToggle={query ? undefined : () => toggleSection('running')}
-                  action={
-                    !query && runningEntries.length > 6
-                      ? {
-                          label: t('全部', 'All'),
-                          compactIcon: ChevronRight,
-                          onPress: () => flow.open({ name: 'feed', section: 'running' }),
-                        }
-                      : undefined
-                  }
+                  onToggle={query ? undefined : toggleRunning}
+                  action={runningAction}
                 />
                 {(!collapsed.running || !!query) && (
                   <RevealMotion animate={!query && isSectionJustExpanded('running')} reduce={reduceMotion} offset={-4} duration={135}>
@@ -1299,16 +1380,8 @@ export function Home() {
                   title={query ? t('匹配对话', 'Matching chats') : headings(t).results}
                   count={settledTotal}
                   collapsed={!query && !!collapsed.results}
-                  onToggle={query ? undefined : () => toggleSection('results')}
-                  action={
-                    query
-                      ? undefined
-                      : {
-                          label: t('按项目浏览', 'By project'),
-                          compactIcon: Folder,
-                          onPress: () => flow.tab('Workspace'),
-                        }
-                  }
+                  onToggle={query ? undefined : toggleResults}
+                  action={resultsAction}
                 />
                 {(!collapsed.results || !!query) && (
                   <RevealMotion animate={!query && isSectionJustExpanded('results')} reduce={reduceMotion} offset={-4} duration={135}>

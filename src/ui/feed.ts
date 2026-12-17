@@ -181,16 +181,25 @@ export type PreviewOrder = Record<(typeof previewSections)[number], string[]>
 export type SectionName = 'pending' | 'inbox' | 'running' | 'results'
 export const needsAuth = (h: Host) => ['login', 'approval', 'revoked', 'mismatch'].includes(h.status)
 
+const pendingCounts = new WeakMap<Host[], number>()
+
 export function countPending(hosts: Host[]) {
+  const cached = pendingCounts.get(hosts)
+  if (cached !== undefined) return cached
   let count = 0
   for (const h of hosts) {
     if (needsAuth(h)) {
       count++
       continue
     }
-    count += new Set(h.pending.map((p) => p.interactionId)).size
+    if (h.pending.length) {
+      const seen = new Set<string>()
+      for (const p of h.pending) seen.add(p.interactionId)
+      count += seen.size
+    }
     for (const b of h.bots) count += b.needsYouCount || 0
   }
+  pendingCounts.set(hosts, count)
   return count
 }
 
@@ -305,9 +314,15 @@ export function arrangePreview(live: Feed, held?: PreviewOrder) {
 // mounted without invalidating them on every key. All other fields, including
 // permission changes and disappearing optional properties, stay live.
 export function makeTimelineSnapshot() {
+  let lastInput: Host | undefined
   let last: Host | undefined
   return (host: Host | undefined) => {
-    if (!host) return (last = undefined)
+    if (!host) {
+      lastInput = undefined
+      return (last = undefined)
+    }
+    if (last && host === lastInput) return last
+    lastInput = host
     const keys = Object.keys(host) as (keyof Host)[]
     const previous = last
     if (
@@ -323,6 +338,7 @@ export function makeTimelineSnapshot() {
 // A token, keystroke or attachment acknowledgement does not affect a directory.
 // Keep the subscription stable until an actual list field changes.
 export function makeDirectorySnapshot() {
+  let lastInput: import('../core/types').State | undefined
   let last: import('../core/types').State | undefined
   const fields: (keyof Host)[] = [
     'key',
@@ -357,6 +373,8 @@ export function makeDirectorySnapshot() {
     'lastInboxSync',
   ]
   return (next: import('../core/types').State): import('../core/types').State => {
+    if (last && next === lastInput) return last
+    lastInput = next
     const hosts = devices(next.hosts)
     const routes = next.routes ?? next.hosts
     const previousRoutes = last?.routes

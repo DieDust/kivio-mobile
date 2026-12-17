@@ -2,6 +2,7 @@ import { routeFor } from '../core/devices'
 import { retryAfterSeconds } from '../core/decode'
 import React, {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -67,15 +68,23 @@ export function useFlow() {
 const named = makeNamedSnapshot()
 const snapshot = () => named(mobile.snapshot())
 const directory = makeDirectorySnapshot()
-const currentDirectory = () => directory(snapshot())
+export const currentDirectory = () => directory(snapshot())
+const noopSubscribe = () => () => {}
+const alwaysUndefined = () => undefined
+const hasMultipleHostsSnapshot = () => currentDirectory().hosts.length > 1
 export const useStateView = () => useSyncExternalStore(mobile.subscribe, snapshot)
 export const useDirectory = () => useSyncExternalStore(mobile.subscribe, currentDirectory)
+export const useHasMultipleHosts = () => useSyncExternalStore(mobile.subscribe, hasMultipleHostsSnapshot)
 export function useHost(key?: string, timeline = false) {
   const [project] = useState(makeTimelineSnapshot)
-  return useSyncExternalStore(mobile.subscribe, () => {
+  const getSnapshot = useCallback(() => {
     const host = key ? routeFor(snapshot(), key) : undefined
     return timeline ? project(host) : host
-  })
+  }, [key, timeline, project])
+  return useSyncExternalStore(
+    key ? mobile.subscribe : noopSubscribe,
+    key ? getSnapshot : alwaysUndefined,
+  )
 }
 
 export function problem(e: unknown, t: Translate) {
@@ -343,10 +352,10 @@ const deviceIcons = {
 export function machine(host: Host) {
   return deviceIcons[machineClass(host.machine)]
 }
-export function HostAction({ host, compact }: { host: Host; compact?: boolean }) {
-  const { hosts } = useDirectory()
-  return hosts.length > 1 ? <Device host={host} compact={compact} /> : null
-}
+export const HostAction = memo(function HostAction({ host, compact }: { host: Host; compact?: boolean }) {
+  const multi = useHasMultipleHosts()
+  return multi ? <Device host={host} compact={compact} /> : null
+})
 export function Device({ host, compact }: { host: Host; compact?: boolean }) {
   const { open } = useFlow(),
     { c, t } = useKit()
@@ -359,6 +368,48 @@ export function Device({ host, compact }: { host: Host; compact?: boolean }) {
       compact={compact}
       icon={machine(host)}
       onPress={() => open({ name: 'device', hostId: host.key })}
+    />
+  )
+}
+
+function PulsingHalo({ color }: { color: string }) {
+  const [halo] = useState(() => new Animated.Value(0))
+  useEffect(() => {
+    halo.setValue(0)
+    const loop = Animated.loop(
+      Animated.timing(halo, {
+        toValue: 1,
+        duration: 1450,
+        easing: EASE_OUT,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    )
+    loop.start()
+    return () => loop.stop()
+  }, [halo])
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: color,
+        opacity: halo.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.58, 0],
+        }),
+        transform: [
+          {
+            scale: halo.interpolate({
+              inputRange: [0, 1],
+              outputRange: [1, 2.45],
+            }),
+          },
+        ],
+      }}
     />
   )
 }
@@ -378,8 +429,7 @@ export function ConnectionStatus({
   const { c, t, reduceMotion } = useKit()
   const activePulse = host.status === 'connecting' || host.status === 'approval'
   const animatePulse = useMotionActive(activePulse)
-  const halo = useRef(new Animated.Value(0)).current
-  const dotPop = useRef(new Animated.Value(1)).current
+  const [dotPop] = useState(() => new Animated.Value(1))
   const prevStatus = useRef(host.status)
 
   useEffect(() => {
@@ -398,25 +448,6 @@ export function ConnectionStatus({
       }
     }
   }, [host.status, reduceMotion, dotPop])
-
-  useEffect(() => {
-    if (!animatePulse) {
-      halo.setValue(0)
-      return
-    }
-    halo.setValue(0)
-    const loop = Animated.loop(
-      Animated.timing(halo, {
-        toValue: 1,
-        duration: 1450,
-        easing: EASE_OUT,
-        useNativeDriver: true,
-        isInteraction: false,
-      }),
-    )
-    loop.start()
-    return () => loop.stop()
-  }, [animatePulse, halo])
 
   const color =
     host.status === 'online'
@@ -439,30 +470,7 @@ export function ConnectionStatus({
   const inner = (
     <>
       <View style={[styles.centered, { width: 12, height: 12 }]}>
-        {animatePulse && (
-          <Animated.View
-            pointerEvents="none"
-            style={{
-              position: 'absolute',
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: color,
-              opacity: halo.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.58, 0],
-              }),
-              transform: [
-                {
-                  scale: halo.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [1, 2.45],
-                  }),
-                },
-              ],
-            }}
-          />
-        )}
+        {animatePulse && <PulsingHalo color={color} />}
         <Animated.View
           style={{
             width: 6,
@@ -515,7 +523,7 @@ export function ConnectionStatus({
   return <View style={[styles.row, { gap: 6 }]}>{inner}</View>
 }
 
-export function RunStatus({
+export const RunStatus = memo(function RunStatus({
   value,
   since,
   showLabel = false,
@@ -542,18 +550,11 @@ export function RunStatus({
       </Txt>
     </View>
   )
-}
-// Active runs breathe with a soft halo so they read as live at a glance,
-// and pause cleanly when off-screen or backgrounded to save battery.
-function StatusDot({ color, live }: { color: string; live: boolean }) {
-  const { reduceMotion } = useKit()
-  const wantsMotion = live && !reduceMotion
-  const focused = useScreenFocused(wantsMotion)
-  const appActive = useAppActive(wantsMotion)
-  const animate = wantsMotion && focused && appActive
-  const pulse = useRef(new Animated.Value(0)).current
+})
+
+function StatusPulseHalo({ color }: { color: string }) {
+  const [pulse] = useState(() => new Animated.Value(0))
   useEffect(() => {
-    if (!animate) return pulse.setValue(0)
     const loop = Animated.loop(
       Animated.timing(pulse, {
         toValue: 1,
@@ -565,23 +566,34 @@ function StatusDot({ color, live }: { color: string; live: boolean }) {
     )
     loop.start()
     return () => loop.stop()
-  }, [animate, pulse])
+  }, [pulse])
+  return (
+    <Animated.View
+      style={{
+        position: 'absolute',
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: color,
+        opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }),
+        transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 2.6] }) }],
+      }}
+    />
+  )
+}
+
+// Active runs breathe with a soft halo so they read as live at a glance,
+// and pause cleanly when off-screen or backgrounded to save battery.
+const StatusDot = memo(function StatusDot({ color, live }: { color: string; live: boolean }) {
+  const { reduceMotion } = useKit()
+  const wantsMotion = live && !reduceMotion
+  const focused = useScreenFocused(wantsMotion)
+  const appActive = useAppActive(wantsMotion)
+  const animate = wantsMotion && focused && appActive
   return (
     <View style={[styles.centered, { width: 8, height: 8 }]}>
-      {animate && (
-        <Animated.View
-          style={{
-            position: 'absolute',
-            width: 8,
-            height: 8,
-            borderRadius: 4,
-            backgroundColor: color,
-            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }),
-            transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 2.6] }) }],
-          }}
-        />
-      )}
+      {animate && <StatusPulseHalo color={color} />}
       <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />
     </View>
   )
-}
+})

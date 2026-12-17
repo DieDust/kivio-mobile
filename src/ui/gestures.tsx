@@ -159,7 +159,10 @@ export function useScalePress(reduce: boolean, pressedScale = 0.97, disabled = f
     if (disabled || reduce) scale.setValue(1)
   }, [disabled, reduce, scale])
 
-  return { scale, onPressIn: pressIn, onPressOut: pressOut }
+  return useMemo(
+    () => ({ scale, onPressIn: pressIn, onPressOut: pressOut }),
+    [scale, pressIn, pressOut],
+  )
 }
 
 // Interruptible native-driver chevron rotation without overshoot wobble.
@@ -198,13 +201,14 @@ export function useRotation(open: boolean, reduce: boolean, closedDeg = '-90deg'
 export function usePresence(
   visible: boolean,
   reduce: boolean,
-  options?: { enterDuration?: number; exitDuration?: number },
+  options?: { enterDuration?: number; exitDuration?: number; animateOnMount?: boolean },
 ) {
   const enterDuration = options?.enterDuration ?? 200
   const exitDuration = options?.exitDuration ?? 150
+  const animateOnMount = Boolean(options?.animateOnMount)
   const [mounted, setMounted] = useState(visible)
-  const mountedRef = useRef(visible)
-  const [progress] = useState(() => new Animated.Value(visible ? 1 : 0))
+  const mountedRef = useRef(visible && !animateOnMount)
+  const [progress] = useState(() => new Animated.Value(visible && (!animateOnMount || reduce) ? 1 : 0))
   useEffect(() => {
     if (visible) {
       const wasMounted = mountedRef.current
@@ -249,35 +253,40 @@ export function usePresence(
       })
     }
   }, [visible, reduce, enterDuration, exitDuration, progress])
-  return { mounted: visible || mounted, progress }
+  const isMounted = visible || mounted
+  return useMemo(() => ({ mounted: isMounted, progress }), [isMounted, progress])
 }
 
 // Native press retention handles leaving a small target. Also cancel drags
 // inside a large row, even if the finger returns before lifting.
 function useTap(onPress?: ((event: GestureResponderEvent) => unknown) | null) {
   const start = useRef<{ x: number; y: number; cancelled: boolean } | undefined>(undefined)
-  const move = ({ nativeEvent: e }: GestureResponderEvent) => {
-    const origin = start.current
-    if (origin && (e.touches?.length > 1 || moved(e.pageX - origin.x, e.pageY - origin.y)))
-      origin.cancelled = true
-  }
-  return {
-    pressRetentionOffset: 12,
-    onTouchStart: ({ nativeEvent: e }: GestureResponderEvent) => {
-      start.current = { x: e.pageX, y: e.pageY, cancelled: e.touches.length > 1 }
-    },
-    onTouchCancel: () => {
-      start.current = undefined
-    },
-    onPressMove: move,
-    onPress: (event: GestureResponderEvent) => {
-      if (event.nativeEvent.changedTouches) {
-        move(event)
-        if (start.current?.cancelled) return
-      }
-      onPress?.(event)
-    },
-  }
+  const onPressRef = useRef(onPress)
+  onPressRef.current = onPress
+  return useMemo(() => {
+    const move = ({ nativeEvent: e }: GestureResponderEvent) => {
+      const origin = start.current
+      if (origin && (e.touches?.length > 1 || moved(e.pageX - origin.x, e.pageY - origin.y)))
+        origin.cancelled = true
+    }
+    return {
+      pressRetentionOffset: 12,
+      onTouchStart: ({ nativeEvent: e }: GestureResponderEvent) => {
+        start.current = { x: e.pageX, y: e.pageY, cancelled: e.touches.length > 1 }
+      },
+      onTouchCancel: () => {
+        start.current = undefined
+      },
+      onPressMove: move,
+      onPress: (event: GestureResponderEvent) => {
+        if (event.nativeEvent.changedTouches) {
+          move(event)
+          if (start.current?.cancelled) return
+        }
+        onPressRef.current?.(event)
+      },
+    }
+  }, [])
 }
 
 export const FocusColor = createContext('#2457d6')
@@ -291,22 +300,32 @@ export function FocusablePressable({
   const tap = useTap(onPress)
   const outlineColor = useContext(FocusColor)
   const [focused, set] = useState(false)
+  const onFocusRef = useRef(onFocus)
+  const onBlurRef = useRef(onBlur)
+  onFocusRef.current = onFocus
+  onBlurRef.current = onBlur
+  const handleFocus = useCallback((event: Parameters<NonNullable<typeof onFocus>>[0]) => {
+    set(true)
+    onFocusRef.current?.(event)
+  }, [])
+  const handleBlur = useCallback((event: Parameters<NonNullable<typeof onBlur>>[0]) => {
+    set(false)
+    onBlurRef.current?.(event)
+  }, [])
   return (
     <NativePressable
       {...tap}
       {...props}
-      onFocus={(event) => {
-        set(true)
-        onFocus?.(event)
-      }}
-      onBlur={(event) => {
-        set(false)
-        onBlur?.(event)
-      }}
-      style={(state) => [
-        typeof style === 'function' ? style(state) : style,
-        focused && !state.pressed && { outlineWidth: 2, outlineOffset: -2, outlineColor },
-      ]}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      style={
+        focused
+          ? (state) => [
+              typeof style === 'function' ? style(state) : style,
+              !state.pressed && { outlineWidth: 2, outlineOffset: -2, outlineColor },
+            ]
+          : style
+      }
     />
   )
 }
@@ -336,7 +355,7 @@ export function useSegmentTrack(
   onDetent?: () => void,
 ) {
   const [bounds, set] = useState<LayoutRectangle[]>([])
-  const track = useRef(new Animated.Value(0)).current
+  const [track] = useState(() => new Animated.Value(0))
   const liveTrack = useRef(0)
   const first = useRef(true)
   const landing = useRef<number | undefined>(undefined)
@@ -454,23 +473,25 @@ export function useSegmentTrack(
       onPanResponderTerminate: () => settle(live.current.index, 0),
     })
   }, [track, axis])
+  const measure = useCallback((i: number, rect: LayoutRectangle) => {
+    set((old) => {
+      const last = old[i]
+      if (
+        last &&
+        last.x === rect.x &&
+        last.y === rect.y &&
+        last.width === rect.width &&
+        last.height === rect.height
+      )
+        return old
+      const next = old.slice()
+      next[i] = rect
+      return next
+    })
+  }, [])
   return {
     handlers: responder.panHandlers,
-    measure: (i: number, rect: LayoutRectangle) =>
-      set((old) => {
-        const last = old[i]
-        if (
-          last &&
-          last.x === rect.x &&
-          last.y === rect.y &&
-          last.width === rect.width &&
-          last.height === rect.height
-        )
-          return old
-        const next = old.slice()
-        next[i] = rect
-        return next
-      }),
+    measure,
     track,
     bottom: current ? current.y + current.height : undefined,
     frame: current,
@@ -492,10 +513,10 @@ export function useSheetDrag(
   const closing = useRef(false)
   const [isClosing, setIsClosing] = useState(false)
   const initialY = skipMotion ? 0 : dialog ? 12 : initialSheetOffset
-  const translateY = useRef(new Animated.Value(initialY)).current
+  const [translateY] = useState(() => new Animated.Value(initialY))
   const liveY = useRef(initialY)
-  const scale = useRef(new Animated.Value(skipMotion || !dialog ? 1 : 0.96)).current
-  const scrim = useRef(new Animated.Value(skipMotion ? 1 : 0)).current
+  const [scale] = useState(() => new Animated.Value(skipMotion || !dialog ? 1 : 0.96))
+  const [scrim] = useState(() => new Animated.Value(skipMotion ? 1 : 0))
   const live = useRef({ close, skipMotion, reduce, onThreshold, dialog, initialSheetOffset })
   live.current = { close, skipMotion, reduce, onThreshold, dialog, initialSheetOffset }
 
@@ -733,7 +754,7 @@ export function useToastDrag(
   reduce: boolean,
   onSnapBack?: () => void,
 ) {
-  const dragY = useRef(new Animated.Value(0)).current
+  const [dragY] = useState(() => new Animated.Value(0))
   const liveY = useRef(0)
   const [dragging, setDragging] = useState(false)
   const live = useRef({ dismiss, reduce, onSnapBack })

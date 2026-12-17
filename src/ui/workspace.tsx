@@ -1,5 +1,5 @@
-import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Animated, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View, useWindowDimensions } from 'react-native'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Animated, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import {
   ArrowUp,
@@ -51,6 +51,7 @@ import {
   useReadingExtraPad,
   useRotation,
   useScalePress,
+  useWindowMetrics,
 } from './kit'
 import {
   HostAction,
@@ -65,6 +66,7 @@ import {
   useAction,
   useDirectory,
   useFlow,
+  useHasMultipleHosts,
   useLoad,
 } from './flow'
 import { replaceLiveDraft, useDraft } from './draft'
@@ -134,6 +136,11 @@ export const ThreadRow = memo(function ThreadRow({
   const status = attention || (working && t('工作中', 'Working'))
   const bot = x.botId ? resolveEntryBot(h, { thread: x }) : undefined
   const fadedLead = !working && !attention && !x.unread
+  const handleIntent = useCallback(() => mobile.prefetch(h.key, x.id), [h.key, x.id])
+  const handlePress = useCallback(
+    () => open({ name: 'chat', hostId: h.key, conversationId: x.id }),
+    [open, h.key, x.id],
+  )
   const rowContent = (
     <View style={{ paddingStart: indent ? 34 : 0 }}>
       {indent && (
@@ -205,8 +212,8 @@ export const ThreadRow = memo(function ThreadRow({
             </Txt>
           )
         }
-        onIntent={() => mobile.prefetch(h.key, x.id)}
-        onPress={() => open({ name: 'chat', hostId: h.key, conversationId: x.id })}
+        onIntent={handleIntent}
+        onPress={handlePress}
       />
     </View>
   )
@@ -220,26 +227,36 @@ export const ThreadRow = memo(function ThreadRow({
 })
 
 const ProjectGroupRow = memo(function ProjectGroupRow({
+  itemKey,
   host: h,
   group: g,
   set,
   choose,
   isOpen,
   subtitle,
-  onToggle,
-  onAdd,
+  onToggleGroup,
+  onAddGroup,
 }: {
+  itemKey: string
   host: Host
   group: Group
   set: boolean
   choose: boolean
   isOpen: boolean
   subtitle: string
-  onToggle: () => void
-  onAdd: () => void
+  onToggleGroup: (itemKey: string, hostKey: string, groupId: string, isSet: boolean, isOpen: boolean) => void
+  onAddGroup: (hostKey: string, groupId: string, isSet: boolean) => void
 }) {
   const { c, t, reduceMotion } = useKit()
-  const press = usePress(choose ? onAdd : onToggle)
+  const handleToggle = useCallback(
+    () => onToggleGroup(itemKey, h.key, g.id, set, isOpen),
+    [onToggleGroup, itemKey, h.key, g.id, set, isOpen],
+  )
+  const handleAdd = useCallback(
+    () => onAddGroup(h.key, g.id, set),
+    [onAddGroup, h.key, g.id, set],
+  )
+  const press = usePress(choose ? handleAdd : handleToggle)
   const chevronStyle = useRotation(isOpen, reduceMotion, '0deg', '90deg')
   return (
     <View style={{ position: 'relative' }}>
@@ -316,7 +333,7 @@ const ProjectGroupRow = memo(function ProjectGroupRow({
             icon={Plus}
             size={17}
             color={c.secondary}
-            onPress={onAdd}
+            onPress={handleAdd}
           />
         )}
       </View>
@@ -339,11 +356,11 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
   const { hosts: rawHosts } = useDirectory()
   const hosts = useOptimisticHosts(rawHosts)
   const conn = useStabilizedConnections(hosts)
-  const { t, c, feedback, reduceMotion } = useKit()
+  const { t, feedback } = useKit()
   const { back, open, replace, tab } = useFlow()
   const refresh = useRefresh()
   const multi = hosts.length > 1
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWindowMetrics()
   const pane = useContext(ListPaneWidth) ?? width
   const compact = pane / fontScale < 310
   const [index, select] = useState<WorkspaceFilter['index']>(choose ? 1 : (filter?.index ?? 1))
@@ -397,78 +414,179 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
     setSearch(value)
     collapse((old) => (old.size ? new Set() : old))
   }, [])
-  function apply(next: Facets) {
+  const apply = useCallback((next: Facets) => {
     setFacets(next)
     collapse(new Set())
     pick(false)
-  }
+  }, [])
   const noHosts = !hosts.length
 
-  function render({ item }: { item: WorkRow }) {
-    const { h, group: g, set, thread, key } = item
-    if (thread) {
-      const parentGroupKey = set
-        ? thread.setId
-          ? `${h.key}:set:${thread.setId}`
-          : undefined
-        : thread.projectId
-          ? `${h.key}:project:${thread.projectId}`
-          : undefined
-      const reveal =
-        !!index &&
-        !!justExpandedRef.current &&
-        justExpandedRef.current.groupKey === parentGroupKey &&
-        Date.now() - justExpandedRef.current.at < 350
-      return choose ? null : (
-        <ThreadRow
-          host={h}
-          thread={thread}
-          multi={multi}
-          indent={!!index}
-          duplicate={item.duplicate}
-          query={query}
-          staleText={conn.quietFreshness(h, t)}
-          reveal={reveal}
-        />
-      )
-    }
-    if (!g) return null
-    const isOpen = !choose && (filtered ? !collapsed.has(key) : expanded.has(key))
-    const toggle = () => {
+  const handleToggleGroup = useCallback(
+    (itemKey: string, hostKey: string, groupId: string, isSet: boolean, isOpen: boolean) => {
       feedback('select')
       if (!isOpen) {
-        justExpandedRef.current = { groupKey: `${h.key}:${set ? 'set' : 'project'}:${g.id}`, at: Date.now() }
+        justExpandedRef.current = { groupKey: `${hostKey}:${isSet ? 'set' : 'project'}:${groupId}`, at: Date.now() }
       } else {
         justExpandedRef.current = null
       }
       const change = filtered ? collapse : expand
       change((old) => {
         const next = new Set(old)
-        if (next.has(key)) next.delete(key)
-        else next.add(key)
+        if (next.has(itemKey)) next.delete(itemKey)
+        else next.add(itemKey)
         return next
       })
-    }
-    const add = () => {
+    },
+    [feedback, filtered],
+  )
+  const handleAddGroup = useCallback(
+    (hostKey: string, groupId: string, isSet: boolean) => {
       ;(choose ? replace : open)({
         name: 'new',
-        hostId: h.key,
-        ...(set ? { setId: g.id } : { projectId: g.id }),
+        hostId: hostKey,
+        ...(isSet ? { setId: groupId } : { projectId: groupId }),
       })
-    }
-    return (
-      <ProjectGroupRow
-        host={h}
-        group={g}
-        set={!!set}
-        choose={choose}
-        isOpen={isOpen}
-        subtitle={join((item.duplicate || multi) && h.label, conn.quietFreshness(h, t))}
-        onToggle={toggle}
-        onAdd={add}
-      />
-    )
-  }
+    },
+    [choose, replace, open],
+  )
+
+  const render = useCallback(
+    ({ item }: { item: WorkRow }) => {
+      const { h, group: g, set, thread, key } = item
+      if (thread) {
+        const parentGroupKey = set
+          ? thread.setId
+            ? `${h.key}:set:${thread.setId}`
+            : undefined
+          : thread.projectId
+            ? `${h.key}:project:${thread.projectId}`
+            : undefined
+        const reveal =
+          !!index &&
+          !!justExpandedRef.current &&
+          justExpandedRef.current.groupKey === parentGroupKey &&
+          Date.now() - justExpandedRef.current.at < 350
+        return choose ? null : (
+          <ThreadRow
+            host={h}
+            thread={thread}
+            multi={multi}
+            indent={!!index}
+            duplicate={item.duplicate}
+            query={query}
+            staleText={conn.quietFreshness(h, t)}
+            reveal={reveal}
+          />
+        )
+      }
+      if (!g) return null
+      const isOpen = !choose && (filtered ? !collapsed.has(key) : expanded.has(key))
+      return (
+        <ProjectGroupRow
+          itemKey={key}
+          host={h}
+          group={g}
+          set={!!set}
+          choose={choose}
+          isOpen={isOpen}
+          subtitle={join((item.duplicate || multi) && h.label, conn.quietFreshness(h, t))}
+          onToggleGroup={handleToggleGroup}
+          onAddGroup={handleAddGroup}
+        />
+      )
+    },
+    [
+      index,
+      choose,
+      multi,
+      query,
+      conn,
+      t,
+      filtered,
+      collapsed,
+      expanded,
+      handleToggleGroup,
+      handleAddGroup,
+    ],
+  )
+  const keyExtractor = useCallback((e: WorkRow) => e.key, [])
+  const listFooter = useMemo(
+    () =>
+      !choose && earlier.length ? (
+        <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+          <Button
+            label={t('加载更早对话', 'Load older conversations')}
+            variant="plain"
+            busy={busy}
+            onPress={() => run(() => Promise.all(earlier.map((h) => mobile.loadAll(h.key))))}
+          />
+        </View>
+      ) : undefined,
+    [choose, earlier, t, busy, run],
+  )
+  const listEmpty = useMemo(
+    () => (
+      <Empty
+        icon={active || query ? Search : index === 1 ? Folder : index === 2 ? Layers : MessagesSquare}
+        title={
+          unavailable
+            ? t('原电脑已不可用', 'Computer unavailable')
+            : active || query
+              ? t('没有匹配结果', 'No matches')
+              : !hosts.length
+                ? t('尚未连接电脑', 'No computers yet')
+                : !index
+                  ? t('暂无最近对话', 'No recent conversations')
+                  : index === 1
+                    ? t('暂无项目', 'No projects yet')
+                    : t('暂无集', 'No sets yet')
+        }
+        body={
+          unavailable
+            ? t('重置筛选或在设置中重新连接。', 'Reset filters or reconnect in Settings.')
+            : active || query
+              ? t('试试更短的关键词，或换个分类。', 'Try fewer words or a different view.')
+              : noHosts
+                ? undefined
+                : !index
+                  ? t('选择项目或集，开始第一段对话。', 'Start a conversation in a project or set.')
+                  : index === 1
+                    ? t(
+                        '在电脑上添加项目，然后下拉刷新。',
+                        'Add a project on your computer, then pull to refresh.',
+                      )
+                    : t(
+                        '在电脑上创建集，然后下拉刷新。',
+                        'Create a set on your computer, then pull to refresh.',
+                      )
+        }
+      >
+        {!!query || active ? (
+          <>
+            {!!query && (
+              <Button
+                variant="plain"
+                label={t('清空搜索', 'Clear search')}
+                onPress={() => changeSearch('')}
+              />
+            )}
+            {active && (
+              <Button
+                variant="secondary"
+                label={t('重置筛选', 'Reset filters')}
+                onPress={() => apply({ status: 'all' })}
+              />
+            )}
+          </>
+        ) : noHosts ? (
+          <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
+        ) : !index ? (
+          <Button icon={Folder} label={t('打开项目', 'Open projects')} onPress={() => select(1)} />
+        ) : null}
+      </Empty>
+    ),
+    [active, query, index, unavailable, hosts.length, noHosts, t, changeSearch, apply, tab],
+  )
 
   return (
     <>
@@ -531,79 +649,9 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
         refreshControl={refresh}
         data={data}
         renderItem={render}
-        keyExtractor={(e) => e.key}
-        ListFooterComponent={
-          !choose && earlier.length ? (
-            <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
-              <Button
-                label={t('加载更早对话', 'Load older conversations')}
-                variant="plain"
-                busy={busy}
-                onPress={() => run(() => Promise.all(earlier.map((h) => mobile.loadAll(h.key))))}
-              />
-            </View>
-          ) : undefined
-        }
-        ListEmptyComponent={
-          <Empty
-            icon={active || query ? Search : index === 1 ? Folder : index === 2 ? Layers : MessagesSquare}
-            title={
-              unavailable
-                ? t('原电脑已不可用', 'Computer unavailable')
-                : active || query
-                  ? t('没有匹配结果', 'No matches')
-                  : !hosts.length
-                    ? t('尚未连接电脑', 'No computers yet')
-                    : !index
-                      ? t('暂无最近对话', 'No recent conversations')
-                      : index === 1
-                        ? t('暂无项目', 'No projects yet')
-                        : t('暂无集', 'No sets yet')
-            }
-            body={
-              unavailable
-                ? t('重置筛选或在设置中重新连接。', 'Reset filters or reconnect in Settings.')
-                : active || query
-                  ? t('试试更短的关键词，或换个分类。', 'Try fewer words or a different view.')
-                  : noHosts
-                    ? undefined
-                    : !index
-                      ? t('选择项目或集，开始第一段对话。', 'Start a conversation in a project or set.')
-                      : index === 1
-                        ? t(
-                            '在电脑上添加项目，然后下拉刷新。',
-                            'Add a project on your computer, then pull to refresh.',
-                          )
-                        : t(
-                            '在电脑上创建集，然后下拉刷新。',
-                            'Create a set on your computer, then pull to refresh.',
-                          )
-            }
-          >
-            {!!query || active ? (
-              <>
-                {!!query && (
-                  <Button
-                    variant="plain"
-                    label={t('清空搜索', 'Clear search')}
-                    onPress={() => changeSearch('')}
-                  />
-                )}
-                {active && (
-                  <Button
-                    variant="secondary"
-                    label={t('重置筛选', 'Reset filters')}
-                    onPress={() => apply({ status: 'all' })}
-                  />
-                )}
-              </>
-            ) : noHosts ? (
-              <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
-            ) : !index ? (
-              <Button icon={Folder} label={t('打开项目', 'Open projects')} onPress={() => select(1)} />
-            ) : null}
-          </Empty>
-        }
+        keyExtractor={keyExtractor}
+        ListFooterComponent={listFooter}
+        ListEmptyComponent={listEmpty}
       />
       {picking && (
         <WorkspaceFilters
@@ -622,6 +670,86 @@ function shortWorkspacePath(path?: string) {
   return path.length > 42 ? '…/' + path.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : path
 }
 
+function NewConversationInputCapsule({
+  text,
+  busy,
+  compact,
+  viewport,
+  onChangeText,
+  onFocusChange,
+  children,
+}: {
+  text: string
+  busy: boolean
+  compact: boolean
+  viewport: number
+  onChangeText: (v: string) => void
+  onFocusChange: (focused: boolean) => void
+  children: ReactNode
+}) {
+  const { c, dark, t } = useKit()
+  const [focused, setFocused] = useState(false)
+  return (
+    <View
+      style={{
+        borderWidth: 1,
+        borderColor: focused ? c.accent : c.border,
+        borderRadius: 24,
+        borderCurve: 'continuous',
+        backgroundColor: c.card,
+        boxShadow: focused
+          ? `0 0 0 3px ${c.soft}`
+          : `0 6px 18px -10px ${c.shadowStrong}`,
+        paddingHorizontal: 6,
+        paddingTop: 6,
+        paddingBottom: 4,
+      }}
+    >
+      <TextInput
+        autoComplete="off"
+        importantForAutofill="no"
+        multiline
+        submitBehavior="newline"
+        textBreakStrategy="simple"
+        textAlignVertical="top"
+        accessibilityLabel={t('第一条消息', 'First message')}
+        placeholder={
+          compact
+            ? t('描述要完成的工作…', 'What to build…')
+            : t('描述要完成的工作…', 'Describe what you want to work on…')
+        }
+        placeholderTextColor={c.muted}
+        cursorColor={c.accent}
+        selectionColor={c.accent}
+        keyboardAppearance={dark ? 'dark' : 'light'}
+        value={text}
+        editable={!busy}
+        onFocus={() => {
+          setFocused(true)
+          onFocusChange(true)
+        }}
+        onBlur={() => {
+          setFocused(false)
+          onFocusChange(false)
+        }}
+        onChangeText={onChangeText}
+        style={[
+          styles.body,
+          {
+            minHeight: 44,
+            maxHeight: Math.max(88, Math.min(180, viewport * 0.36)),
+            paddingHorizontal: 12,
+            paddingTop: 8,
+            paddingBottom: 6,
+            color: c.text,
+          },
+        ]}
+      />
+      {children}
+    </View>
+  )
+}
+
 export function NewConversation({
   host: h,
   projectId,
@@ -632,12 +760,12 @@ export function NewConversation({
   setId?: string
 }) {
   const flow = useFlow()
-  const { hosts } = useDirectory()
-  const { t, c, dark, feedback, reduceMotion, notice } = useKit()
-  const { height, width, fontScale } = useWindowDimensions()
+  const multiHosts = useHasMultipleHosts()
+  const { t, c, feedback, reduceMotion, notice } = useKit()
+  const { height, width, fontScale } = useWindowMetrics()
   const extraPad = useReadingExtraPad()
   const [viewport, setViewport] = useState(height)
-  const [focused, setFocused] = useState(false)
+  const focusedRef = useRef(false)
   const [recording, setRecording] = useState(false)
   const listening = useRef(false)
   const dictationSeq = useRef(0)
@@ -821,9 +949,20 @@ export function NewConversation({
   const submitRef = useRef(submit)
   submitRef.current = submit
   useEffect(() => {
-    if (!focused) return
-    return observeShortcut('submit', () => submitRef.current())
-  }, [focused])
+    return observeShortcut('submit', () => {
+      if (focusedRef.current) submitRef.current()
+    })
+  }, [])
+  const handleFocusChange = useCallback((next: boolean) => {
+    focusedRef.current = next
+  }, [])
+  const handleTextChange = useCallback(
+    (v: string) => {
+      edit(v)
+      fail((prev) => (prev ? '' : prev))
+    },
+    [edit],
+  )
 
   const loadingAgents = list.busy && !list.data
   const hasRunIssue = !loadingAgents && (staleModel || !agent || !!agent.unavailable)
@@ -955,7 +1094,7 @@ export function NewConversation({
                 onPress={() => {
                   feedback('select')
                   Keyboard.dismiss()
-                  if (hosts.length > 1) show('project')
+                  if (multiHosts) show('project')
                   else flow.open({ name: 'device', hostId: h.key })
                 }}
                 style={({ pressed }) => [
@@ -991,7 +1130,7 @@ export function NewConversation({
                 >
                   {h.label}
                 </Txt>
-                {hosts.length > 1 && <ChevronDown size={13} strokeWidth={1.85} color={c.muted} />}
+                {multiHosts && <ChevronDown size={13} strokeWidth={1.85} color={c.muted} />}
               </Pressable>
               {!!shortPath && (
                 <Pressable
@@ -1110,7 +1249,7 @@ export function NewConversation({
               </Txt>
               <ChevronDown size={12} strokeWidth={2} color={c.muted} />
             </Pressable>
-            {(hosts.length > 1 || h.status !== 'online') && (
+            {(multiHosts || h.status !== 'online') && (
               <Pressable
                 accessibilityRole="button"
                 hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
@@ -1118,7 +1257,7 @@ export function NewConversation({
                 onPress={() => {
                   feedback('select')
                   Keyboard.dismiss()
-                  if (hosts.length > 1) show('project')
+                  if (multiHosts) show('project')
                   else flow.open({ name: 'device', hostId: h.key })
                 }}
                 style={({ pressed }) => [
@@ -1177,58 +1316,14 @@ export function NewConversation({
               {t('本机听写中，点方块取消', 'Dictating on device. Tap stop to cancel.')}
             </Txt>
           )}
-          <View
-            style={{
-              borderWidth: 1,
-              borderColor: focused ? c.accent : c.border,
-              borderRadius: 24,
-              borderCurve: 'continuous',
-              backgroundColor: c.card,
-              boxShadow: focused
-                ? `0 0 0 3px ${c.soft}, 0 8px 24px -14px ${c.shadowStrong}`
-                : `0 1px 2px ${c.shadow}, 0 8px 22px -14px ${c.shadowStrong}`,
-              paddingHorizontal: 6,
-              paddingTop: 6,
-              paddingBottom: 4,
-            }}
+          <NewConversationInputCapsule
+            text={text}
+            busy={busy}
+            compact={compact}
+            viewport={viewport}
+            onChangeText={handleTextChange}
+            onFocusChange={handleFocusChange}
           >
-            <TextInput
-              autoComplete="off"
-              importantForAutofill="no"
-              multiline
-              submitBehavior="newline"
-              textBreakStrategy="simple"
-              textAlignVertical="top"
-              accessibilityLabel={t('第一条消息', 'First message')}
-              placeholder={
-                compact
-                  ? t('描述要完成的工作…', 'What to build…')
-                  : t('描述要完成的工作…', 'Describe what you want to work on…')
-              }
-              placeholderTextColor={c.muted}
-              cursorColor={c.accent}
-              selectionColor={c.accent}
-              keyboardAppearance={dark ? 'dark' : 'light'}
-              value={text}
-              editable={!busy}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onChangeText={(v) => {
-                edit(v)
-                if (error) fail('')
-              }}
-              style={[
-                styles.body,
-                {
-                  minHeight: 44,
-                  maxHeight: Math.max(88, Math.min(180, viewport * 0.36)),
-                  paddingHorizontal: 12,
-                  paddingTop: 8,
-                  paddingBottom: 6,
-                  color: c.text,
-                },
-              ]}
-            />
             <View
               style={[
                 styles.row,
@@ -1330,7 +1425,7 @@ export function NewConversation({
                 />
               </View>
             </View>
-          </View>
+          </NewConversationInputCapsule>
         </View>
       </View>
 
@@ -1410,7 +1505,6 @@ export function NewConversation({
 
       {picker === 'project' && (
         <ProjectSwitcherSheet
-          hosts={hosts}
           currentHostKey={h.key}
           currentProjectId={projectId}
           currentSetId={setId}
@@ -1435,20 +1529,19 @@ export function NewConversation({
 }
 
 function ProjectSwitcherSheet({
-  hosts,
   currentHostKey,
   currentProjectId,
   currentSetId,
   close,
   onSelect,
 }: {
-  hosts: Host[]
   currentHostKey: string
   currentProjectId?: string
   currentSetId?: string
   close: () => void
   onSelect: (host: Host, group: Group, isSet: boolean) => void
 }) {
+  const { hosts } = useDirectory()
   const { c, t, feedback } = useKit()
   const [search, setSearch] = useState('')
   const query = useDeferredValue(search)

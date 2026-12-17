@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -88,7 +88,7 @@ import {
   useFlow,
   useLoad,
 } from './flow'
-import { BotFace, resolveBotColor, useOpenBot, useRefresh } from './home'
+import { BotFace, resolveBotColor, useOpenBot, useRefresh, useResolvedBotColor } from './home'
 import { useMotionActive } from './chatLoading'
 import { directoryFeed } from './feed'
 import { DirectoryList } from './directoryList'
@@ -125,7 +125,7 @@ function findBotWork(host: Host, bot: Bot) {
 
 function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: boolean }) {
   const active = useMotionActive(!reduceMotion)
-  const spin = useRef(new Animated.Value(0)).current
+  const [spin] = useState(() => new Animated.Value(0))
   useEffect(() => {
     if (!active) {
       spin.setValue(0)
@@ -195,23 +195,25 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
 }
 
 const BotRosterChip = memo(function BotRosterChip({
+  host: h,
   bot: b,
   halo,
   working,
   needsYou,
   unread,
   disabled,
-  onPress,
-  onLongPress,
+  onOpenBot,
+  onOpenProfile,
 }: {
+  host: Host
   bot: Bot
   halo: string
   working: boolean
   needsYou: boolean
   unread: boolean
   disabled: boolean
-  onPress: () => void
-  onLongPress: () => void
+  onOpenBot: (h: Host, b: Bot) => void
+  onOpenProfile: (hostKey: string, botId: string) => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const springPress = useScalePress(reduceMotion, 0.95, disabled)
@@ -228,11 +230,11 @@ const BotRosterChip = memo(function BotRosterChip({
         onPressOut={springPress.onPressOut}
         onPress={() => {
           feedback('select')
-          onPress()
+          onOpenBot(h, b)
         }}
         onLongPress={() => {
           feedback('confirm')
-          onLongPress()
+          onOpenProfile(h.key, b.id)
         }}
         style={({ pressed }) => [
           styles.centered,
@@ -368,6 +370,159 @@ export function Bots() {
       ? t(`${onlineCount} 台在线`, `${onlineCount} online`)
       : hosts[0]?.label || t('电脑', 'Mac')
 
+  const handleOpenBot = useCallback(
+    (h: Host, b: Bot) => {
+      void show(h, b)
+    },
+    [show],
+  )
+  const handleOpenProfile = useCallback(
+    (hostKey: string, botId: string) => {
+      open({ name: 'bot', hostId: hostKey, id: botId })
+    },
+    [open],
+  )
+  const handleOpenUrgent = useCallback(() => {
+    if (!urgentBot) return
+    const h = urgentBot.host
+    const b = urgentBot.bot!
+    const p = urgentBot.pending
+    if (p) {
+      open({
+        name: 'chat',
+        hostId: h.key,
+        conversationId: p.conversationId,
+        interactionId: p.interactionId,
+        fromEvent: true,
+        runId: p.runId,
+      })
+    } else if (b.needsYouCount) {
+      open({ name: 'bot', hostId: h.key, id: b.id })
+    } else {
+      void show(h, b)
+    }
+  }, [urgentBot, open, show])
+  const keyExtractor = useCallback((e: (typeof entries)[number]) => e.key, [])
+  const listHeader = useMemo(
+    () =>
+      !query && entries.length > 0 ? (
+        <View>
+          {/* Uniform 46pt circular colleague bar with 11% self-tint halo & single-color sky working ring */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{
+              paddingHorizontal: 20,
+              paddingTop: 4,
+              paddingBottom: 12,
+              gap: 16,
+            }}
+            style={{
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            }}
+          >
+            {entries.slice(0, 12).map((e) => {
+              const b = e.bot!
+              const h = e.host
+              const tint = botTint(resolveBotColor(b, hosts), b.avatar || b.id, dark)
+              const working = !!e.runningThread && !e.items
+              const needsYou = !!e.items
+              return (
+                <BotRosterChip
+                  key={e.key}
+                  host={h}
+                  bot={b}
+                  halo={tint.halo}
+                  working={working}
+                  needsYou={needsYou}
+                  unread={!!e.unread}
+                  disabled={busy}
+                  onOpenBot={handleOpenBot}
+                  onOpenProfile={handleOpenProfile}
+                />
+              )
+            })}
+          </ScrollView>
+
+          {/* Clean white bordered Quick-Decision card when a Bot colleague needs an answer */}
+          {urgentBot && (
+            <BotQuickDecisionCard
+              entry={urgentBot}
+              busy={busy}
+              onOpen={handleOpenUrgent}
+            />
+          )}
+        </View>
+      ) : undefined,
+    [query, entries, c.border, hosts, dark, busy, handleOpenBot, handleOpenProfile, urgentBot, handleOpenUrgent],
+  )
+  const listEmpty = useMemo(
+    () => (
+      <Empty
+        icon={query ? Search : BotGlyph}
+        title={
+          query
+            ? t('没有匹配结果', 'No matches')
+            : hosts.length
+              ? t('暂无 Bot', 'No Bots yet')
+              : t('尚未连接电脑', 'No computers yet')
+        }
+        body={
+          query
+            ? t('试试电脑名、代理名或“待处理”。', 'Try a computer, agent or “Needs you”.')
+            : hosts.length
+              ? t(
+                  '在电脑上创建长期协作的 Bot 同事，然后下拉刷新。',
+                  'Create a Bot colleague on your computer, then pull to refresh.',
+                )
+              : undefined
+        }
+      >
+        {query ? (
+          <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
+        ) : !hosts.length ? (
+          <Button label={t('前往连接电脑', 'Connect a computer')} onPress={() => tab('Home')} />
+        ) : null}
+      </Empty>
+    ),
+    [query, hosts.length, t, tab],
+  )
+  const renderBotItem = useCallback(
+    ({ item: e }: { item: (typeof entries)[number] }) => {
+      const h = e.host
+      const b = e.bot!
+      const duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name))
+      const showHost = (duplicate || multi) && h.label
+      const stale = conn.quietFreshness(h, t)
+      const working = !!e.runningThread && !e.items
+      const message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent || t('点击开始对话', 'Tap to chat')
+      const selected =
+        showingChat(selection, h.key, b.homeConversationId) ||
+        (selection?.name === 'bot' && selection.hostId === h.key && selection.id === b.id)
+
+      return (
+        <BotMessageRow
+          host={h}
+          bot={b}
+          hostLabel={showHost || undefined}
+          stale={stale || undefined}
+          message={message}
+          query={!!query}
+          items={e.items || 0}
+          unread={!!e.unread}
+          working={working}
+          workingSince={e.runningThread?.updatedAt}
+          selected={selected}
+          disabled={busy}
+          onOpenBot={handleOpenBot}
+          onOpenProfile={handleOpenProfile}
+        />
+      )
+    },
+    [hosts, multi, conn, t, query, selection, busy, handleOpenBot, handleOpenProfile],
+  )
+
   return (
     <>
       <Header
@@ -399,136 +554,11 @@ export function Bots() {
         reselectTab="Bots"
         filter={JSON.stringify([hostFilter, query])}
         data={entries}
-        keyExtractor={(e) => e.key}
+        keyExtractor={keyExtractor}
         refreshControl={refresh}
-        ListHeaderComponent={
-          !query && entries.length > 0 ? (
-            <View>
-              {/* Uniform 46pt circular colleague bar with 11% self-tint halo & single-color sky working ring */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{
-                  paddingHorizontal: 20,
-                  paddingTop: 4,
-                  paddingBottom: 12,
-                  gap: 16,
-                }}
-                style={{
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderColor: c.border,
-                }}
-              >
-                {entries.slice(0, 12).map((e) => {
-                  const b = e.bot!
-                  const h = e.host
-                  const tint = botTint(resolveBotColor(b, hosts), b.avatar || b.id, dark)
-                  const working = !!e.runningThread && !e.items
-                  const needsYou = !!e.items
-                  return (
-                    <BotRosterChip
-                      key={e.key}
-                      bot={b}
-                      halo={tint.halo}
-                      working={working}
-                      needsYou={needsYou}
-                      unread={!!e.unread}
-                      disabled={busy}
-                      onPress={() => show(h, b)}
-                      onLongPress={() => open({ name: 'bot', hostId: h.key, id: b.id })}
-                    />
-                  )
-                })}
-              </ScrollView>
-
-              {/* Clean white bordered Quick-Decision card when a Bot colleague needs an answer */}
-              {urgentBot && (
-                <BotQuickDecisionCard
-                  entry={urgentBot}
-                  busy={busy}
-                  onOpen={() => {
-                    const h = urgentBot.host
-                    const b = urgentBot.bot!
-                    const p = urgentBot.pending
-                    if (p) {
-                      open({
-                        name: 'chat',
-                        hostId: h.key,
-                        conversationId: p.conversationId,
-                        interactionId: p.interactionId,
-                        fromEvent: true,
-                        runId: p.runId,
-                      })
-                    } else if (b.needsYouCount) {
-                      open({ name: 'bot', hostId: h.key, id: b.id })
-                    } else {
-                      show(h, b)
-                    }
-                  }}
-                />
-              )}
-            </View>
-          ) : undefined
-        }
-        ListEmptyComponent={
-          <Empty
-            icon={query ? Search : BotGlyph}
-            title={
-              query
-                ? t('没有匹配结果', 'No matches')
-                : hosts.length
-                  ? t('暂无 Bot', 'No Bots yet')
-                  : t('尚未连接电脑', 'No computers yet')
-            }
-            body={
-              query
-                ? t('试试电脑名、代理名或“待处理”。', 'Try a computer, agent or “Needs you”.')
-                : hosts.length
-                  ? t(
-                      '在电脑上创建长期协作的 Bot 同事，然后下拉刷新。',
-                      'Create a Bot colleague on your computer, then pull to refresh.',
-                    )
-                  : undefined
-            }
-          >
-            {query ? (
-              <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
-            ) : !hosts.length ? (
-              <Button label={t('前往连接电脑', 'Connect a computer')} onPress={() => tab('Home')} />
-            ) : null}
-          </Empty>
-        }
-        renderItem={({ item: e }) => {
-          const h = e.host
-          const b = e.bot!
-          const duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name))
-          const showHost = (duplicate || multi) && h.label
-          const stale = conn.quietFreshness(h, t)
-          const working = !!e.runningThread && !e.items
-          const message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent || t('点击开始对话', 'Tap to chat')
-          const selected =
-            showingChat(selection, h.key, b.homeConversationId) ||
-            (selection?.name === 'bot' && selection.hostId === h.key && selection.id === b.id)
-
-          return (
-            <BotMessageRow
-              host={h}
-              bot={b}
-              hostLabel={showHost || undefined}
-              stale={stale || undefined}
-              message={message}
-              query={!!query}
-              items={e.items || 0}
-              unread={!!e.unread}
-              working={working}
-              workingSince={e.runningThread?.updatedAt}
-              selected={selected}
-              disabled={busy}
-              onOpen={() => show(h, b)}
-              onProfile={() => open({ name: 'bot', hostId: h.key, id: b.id })}
-            />
-          )
-        }}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        renderItem={renderBotItem}
       />
 
       {hostSheet && (
@@ -580,7 +610,7 @@ export function Bots() {
   )
 }
 
-function BotQuickDecisionCard({
+const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
   entry,
   busy,
   onOpen,
@@ -677,9 +707,9 @@ function BotQuickDecisionCard({
       </SurfaceCard>
     </Animated.View>
   )
-}
+})
 
-function BotMessageRow({
+const BotMessageRow = memo(function BotMessageRow({
   host: h,
   bot: b,
   hostLabel,
@@ -692,8 +722,8 @@ function BotMessageRow({
   workingSince,
   selected,
   disabled,
-  onOpen,
-  onProfile,
+  onOpenBot,
+  onOpenProfile,
 }: {
   host: Host
   bot: Bot
@@ -707,12 +737,14 @@ function BotMessageRow({
   workingSince?: number
   selected: boolean
   disabled: boolean
-  onOpen: () => void
-  onProfile: () => void
+  onOpenBot: (h: Host, b: Bot) => void
+  onOpenProfile: (hostKey: string, botId: string) => void
 }) {
   const { c, t } = useKit()
+  const handleOpen = useCallback(() => onOpenBot(h, b), [onOpenBot, h, b])
+  const handleProfile = useCallback(() => onOpenProfile(h.key, b.id), [onOpenProfile, h.key, b.id])
   const intent = b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
-  const press = usePress(onOpen, intent)
+  const press = usePress(handleOpen, intent)
   const statusNote = h.status !== 'online' ? deviceStatus(h, t) : undefined
   const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), statusNote)
 
@@ -736,7 +768,7 @@ function BotMessageRow({
         <Pressable
           {...press}
           disabled={disabled}
-          onLongPress={onProfile}
+          onLongPress={handleProfile}
           accessibilityRole="button"
           accessibilityState={{ selected, disabled }}
           accessibilityLabel={join(
@@ -861,7 +893,7 @@ function BotMessageRow({
           size={17}
           color={c.muted}
           label={join(b.name, t('Bot 资料', 'Bot profile'))}
-          onPress={onProfile}
+          onPress={handleProfile}
         />
       </View>
       {!selected && (
@@ -879,15 +911,15 @@ function BotMessageRow({
       )}
     </View>
   )
-}
+})
 
 export function BotDetails({ host: h, id }: { host: Host; id: string }) {
   const flow = useFlow()
-  const { hosts } = useDirectory()
   const { t, c, dark, zh, feedback, reduceMotion } = useKit()
   const { run, busy } = useAction()
   const { show, busy: opening } = useOpenBot()
   const bot = h.bots.find((b) => b.id === id)
+  const resolvedBotColor = useResolvedBotColor(bot)
   const [title, enter] = useState('')
   const [newTopic, create] = useState(false)
   const [itemLimit, more] = useState(5)
@@ -919,7 +951,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
         <Empty title={t('未找到 Bot', 'Bot unavailable')} />
       </>
     )
-  const tint = botTint(resolveBotColor(bot, hosts), bot.avatar || bot.id, dark)
+  const tint = botTint(resolvedBotColor, bot.avatar || bot.id, dark)
   const attention = items.data?.filter((x) => x.status === 'needs_you') || []
   const others = items.data?.filter((x) => x.status !== 'needs_you') || []
   const threads = h.threads

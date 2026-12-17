@@ -16,6 +16,7 @@ import {
   AccessibilityInfo,
   BackHandler,
   ActivityIndicator,
+  Dimensions,
   Keyboard,
   Modal,
   Platform,
@@ -138,21 +139,43 @@ export function useCommandOrigin() {
   )
 }
 
+export type WindowMetrics = { width: number; height: number; fontScale: number }
+const WindowMetricsContext = createContext<WindowMetrics | null>(null)
+function WindowMetricsProvider({ children }: { children: ReactNode }) {
+  const { width, height, fontScale } = useWindowDimensions()
+  const value = useMemo(() => ({ width, height, fontScale }), [width, height, fontScale])
+  return <WindowMetricsContext.Provider value={value}>{children}</WindowMetricsContext.Provider>
+}
+export function useWindowMetrics(): WindowMetrics {
+  const ctx = useContext(WindowMetricsContext)
+  if (ctx) return ctx
+  const win = Dimensions.get('window')
+  return { width: win.width, height: win.height, fontScale: win.fontScale }
+}
+
 export function usePress(press?: () => void, intent?: () => void) {
   const source = useContext(FocusReturn)
   const ref = useRef<ElementRef<typeof View>>(null)
-  return {
-    ref,
-    onPress: () => {
-      if (source) source.current = ref
-      press?.()
-    },
-    // Let scrolling claim a touch before starting speculative reads.
-    delayHoverIn: 180,
-    onHoverIn: intent,
-    onPressIn: intent,
-    unstable_pressDelay: intent ? 65 : undefined,
-  }
+  const pressRef = useRef(press)
+  pressRef.current = press
+  const intentRef = useRef(intent)
+  intentRef.current = intent
+  const hasIntent = Boolean(intent)
+  return useMemo(() => {
+    const onIntent = hasIntent ? () => intentRef.current?.() : undefined
+    return {
+      ref,
+      onPress: () => {
+        if (source) source.current = ref
+        pressRef.current?.()
+      },
+      // Let scrolling claim a touch before starting speculative reads.
+      delayHoverIn: 180,
+      onHoverIn: onIntent,
+      onPressIn: onIntent,
+      unstable_pressDelay: hasIntent ? 65 : undefined,
+    }
+  }, [source, hasIntent])
 }
 
 const Context = createContext<Kit | null>(null)
@@ -240,34 +263,61 @@ export function KitProvider({ children }: { children: ReactNode }) {
     }),
     [c, t, dark, zh, settings, change, reduceMotion, preferencesReady, feedback],
   )
+  const dismissToast = useCallback(() => notice(''), [])
+  const rootBg = useMemo(() => ({ flex: 1, backgroundColor: c.bg }), [c.bg])
   return (
     <FocusReturn.Provider value={source}>
       <Context.Provider value={kit}>
-        <FocusColor.Provider value={c.accent}>
-          <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
-          {/* True edge-to-edge root: NavigationContainer and RNSScreenStack occupy the full physical
-              screen (0..W, 0..H) without an outer KeyboardAvoidingView resizing UITabBarController /
-              UINavigationController. Active screens track the keyboard directly via KeyboardBottomSpacer. */}
-          <View style={{ flex: 1, backgroundColor: c.bg }}>
-            <View style={{ flex: 1, backgroundColor: c.bg }}>{children}</View>
-            <Toast message={message} dismiss={() => notice('')} />
-          </View>
-        </FocusColor.Provider>
+        <WindowMetricsProvider>
+          <FocusColor.Provider value={c.accent}>
+            <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
+            {/* True edge-to-edge root: NavigationContainer and RNSScreenStack occupy the full physical
+                screen (0..W, 0..H) without an outer KeyboardAvoidingView resizing UITabBarController /
+                UINavigationController. Active screens track the keyboard directly via KeyboardBottomSpacer. */}
+            <View style={rootBg}>
+              <View style={rootBg}>{children}</View>
+              <Toast message={message} dismiss={dismissToast} />
+            </View>
+          </FocusColor.Provider>
+        </WindowMetricsProvider>
       </Context.Provider>
     </FocusReturn.Provider>
   )
 }
 
+// Thin shell so idle state (message === '') mounts zero safe-area, PanResponder, or Animated hooks.
+function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
+  const [active, setActive] = useState(() => Boolean(message))
+  useEffect(() => {
+    if (message) setActive(true)
+  }, [message])
+  const handleExited = useCallback(() => setActive(false), [])
+  if (!message && !active) return null
+  return <ToastOverlay message={message} dismiss={dismiss} onExited={handleExited} />
+}
+
 // Compact floating capsule seated just below the 58px header so back navigation stays reachable.
 // Follows Sonner principles: stays mounted through asymmetric exit, retargets without jumping to 0
 // when a newer notice arrives, pauses auto-dismiss while dragging or backgrounded, and swipes up to dismiss.
-function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
+function ToastOverlay({
+  message,
+  dismiss,
+  onExited,
+}: {
+  message: string
+  dismiss: () => void
+  onExited: () => void
+}) {
   const { c, dark, feedback, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
   const visible = Boolean(message)
   const [shownMessage, setShownMessage] = useState(message)
-  const presence = usePresence(visible, reduceMotion, { enterDuration: 220, exitDuration: 170 })
-  const pulse = useRef(new Animated.Value(1)).current
+  const presence = usePresence(visible, reduceMotion, {
+    enterDuration: 220,
+    exitDuration: 170,
+    animateOnMount: true,
+  })
+  const [pulse] = useState(() => new Animated.Value(1))
   const prevMessage = useRef('')
   const appActive = useAppActive(presence.mounted)
   const drag = useToastDrag(
@@ -278,6 +328,10 @@ function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
     reduceMotion,
   )
   const pressScale = useScalePress(reduceMotion, 0.975)
+
+  useEffect(() => {
+    if (!visible && !presence.mounted) onExited()
+  }, [visible, presence.mounted, onExited])
 
   useEffect(() => {
     if (message) {
@@ -340,24 +394,15 @@ function Toast({ message, dismiss }: { message: string; dismiss: () => void }) {
           onPressIn={pressScale.onPressIn}
           onPressOut={pressScale.onPressOut}
           onPress={dismiss}
-          style={{
-            maxWidth: 440,
-            minHeight: 40,
-            borderRadius: 999,
-            borderCurve: 'continuous',
-            backgroundColor: dark ? '#24242b' : '#1c1c1e',
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: 'rgba(255, 255, 255, 0.14)',
-            paddingVertical: 10,
-            paddingStart: 18,
-            paddingEnd: 14,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 10,
-            boxShadow: `0 12px 28px -8px ${c.shadowStrong}, 0 2px 6px ${c.shadow}`,
-          }}
+          style={[
+            kitStyles.toastPill,
+            {
+              backgroundColor: dark ? '#24242b' : '#1c1c1e',
+              boxShadow: `0 10px 24px -8px ${c.shadowStrong}`,
+            },
+          ]}
         >
-          <Text style={[styles.label, { flexShrink: 1, color: ink }]}>{shownMessage}</Text>
+          <Text style={[styles.label, kitStyles.toastText]}>{shownMessage}</Text>
           <X color={ink} opacity={0.72} size={16} strokeWidth={1.85} />
         </Pressable>
       </View>
@@ -405,6 +450,137 @@ const androidFontFix = Platform.OS === 'android' ? ({ includeFontPadding: false 
 const androidRipple = (color: string, borderless = false, radius?: number) =>
   Platform.OS === 'android' ? { color, borderless, radius } : undefined
 
+const kitStyles = StyleSheet.create({
+  toastPill: {
+    maxWidth: 440,
+    minHeight: 40,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    paddingVertical: 10,
+    paddingStart: 18,
+    paddingEnd: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  toastText: { flexShrink: 1, color: '#f5f5f7' },
+  surfaceCard: {
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  filterPillWrap: { borderRadius: 999 },
+  filterPillBase: {
+    gap: 4,
+    minHeight: 32,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  headerActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 36,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+    paddingHorizontal: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  headerPillBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  headerContent: { flexDirection: 'row', alignItems: 'center', gap: 9, flexShrink: 1 },
+  headerLeading: { flexShrink: 0 },
+  headerTitleCol: { flexShrink: 1, gap: 1 },
+  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  headerTitleDetail: { fontSize: 15.5, lineHeight: 20, fontWeight: '600', letterSpacing: -0.25 },
+  headerSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  headerSubDot: { width: 6, height: 6, borderRadius: 3 },
+  headerSubTxt: { fontSize: 12, lineHeight: 16, fontWeight: '500', flexShrink: 1 },
+  headerTitlePress: { flex: 1, minHeight: 40, justifyContent: 'center' },
+  flex1: { flex: 1 },
+  shrink1: { flexShrink: 1 },
+  sectionBar: { paddingLeft: 20, paddingRight: 10, marginTop: 14, minHeight: 36 },
+  sectionHeading: { flex: 1, flexWrap: 'wrap', paddingVertical: 5, gap: 6 },
+  sectionTitle: { fontSize: 13, lineHeight: 18, fontWeight: '500', flexShrink: 1, letterSpacing: 0 },
+  sectionCount: { fontSize: 12.5, lineHeight: 18, fontWeight: '500', fontVariant: ['tabular-nums'] },
+  sectionAction: {
+    gap: 2,
+    minHeight: 36,
+    minWidth: touch,
+    maxWidth: '44%',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 8,
+  },
+  rowRelative: { position: 'relative' },
+  rowFrameBase: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 1,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  rowFrameInset: { marginHorizontal: 8, borderRadius: 14 },
+  rowFrameCompact: { marginHorizontal: 4, borderRadius: 12 },
+  rowFrameSecondary: { paddingEnd: 2 },
+  rowFrameSelected: { borderWidth: StyleSheet.hairlineWidth },
+  rowPressBase: { flex: 1, gap: 10, borderCurve: 'continuous' },
+  rowPressRadiusInset: { borderRadius: 14 },
+  rowPressRadiusCompact: { borderRadius: 12 },
+  rowPressTop: { alignItems: 'flex-start' },
+  rowPressCenter: { alignItems: 'center' },
+  rowLeadingTop: { marginTop: 1 },
+  rowIconTop: { marginTop: 2 },
+  rowCol: { flex: 1, gap: 3 },
+  rowMeta: { gap: 5 },
+  rowMetaIcon: { opacity: 0.75 },
+  rowTitleBase: { flex: 1, fontSize: 15, lineHeight: 22 },
+  rowTitleBold: { fontWeight: '600' },
+  rowTitleMed: { fontWeight: '500' },
+  rowPreviewBase: { fontSize: 13.5, lineHeight: 20 },
+  rowRightDir: { maxWidth: '42%', alignItems: 'flex-end', justifyContent: 'center' },
+  rowRightDefault: { maxWidth: '36%', alignItems: 'flex-end', justifyContent: 'center' },
+  rowRightTop: { paddingTop: 3 },
+  rowChevron: { opacity: 0.48 },
+  rowChevronTop: { marginTop: 3 },
+  rowDivider: { position: 'absolute', height: StyleSheet.hairlineWidth, bottom: 0 },
+  emptyBox: {
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 400,
+    paddingVertical: 44,
+    paddingHorizontal: 24,
+    gap: 10,
+  },
+  emptyIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 6,
+  },
+})
+
+const paletteTxtColorCache = new WeakMap<typeof light, { text: { color: string }; muted: { color: string } }>()
+function paletteTxtColors(c: typeof light) {
+  let cached = paletteTxtColorCache.get(c)
+  if (!cached) {
+    cached = { text: { color: c.text }, muted: { color: c.muted } }
+    paletteTxtColorCache.set(c, cached)
+  }
+  return cached
+}
+
 export function Txt({
   kind = 'body',
   style,
@@ -412,12 +588,13 @@ export function Txt({
 }: TextProps & { kind?: 'headline' | 'title' | 'body' | 'label' | 'meta' | 'mono' }) {
   const { c } = useKit()
   const title = kind === 'headline' || kind === 'title'
+  const colors = paletteTxtColors(c)
   return (
     <Text
       textBreakStrategy={title ? 'balanced' : undefined}
       lineBreakStrategyIOS={title ? 'standard' : undefined}
       {...rest}
-      style={[styles[kind], androidFontFix, { color: kind === 'meta' ? c.muted : c.text }, style]}
+      style={[styles[kind], androidFontFix, kind === 'meta' ? colors.muted : colors.text, style]}
     />
   )
 }
@@ -523,14 +700,8 @@ export function SurfaceCard({ children, style }: { children: ReactNode; style?: 
   return (
     <View
       style={[
-        {
-          backgroundColor: c.card,
-          borderRadius: 20,
-          borderCurve: 'continuous',
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: c.border,
-          overflow: 'hidden',
-        },
+        kitStyles.surfaceCard,
+        { backgroundColor: c.card, borderColor: c.border },
         style,
       ]}
     >
@@ -540,7 +711,7 @@ export function SurfaceCard({ children, style }: { children: ReactNode; style?: 
 }
 
 // Quiet top-bar filter chip ("全部电脑 ▾", "2 台在线 ▾").
-export function FilterPill({
+export const FilterPill = memo(function FilterPill({
   label,
   icon: Icon,
   active,
@@ -556,7 +727,7 @@ export function FilterPill({
   onPress: () => void
 }) {
   const { c, feedback, reduceMotion } = useKit()
-  const { width } = useWindowDimensions()
+  const { width } = useWindowMetrics()
   const textMax = maxWidth ?? (width < 380 ? 104 : 128)
   const press = usePress(() => {
     feedback('select')
@@ -565,7 +736,7 @@ export function FilterPill({
   const springPress = useScalePress(reduceMotion, 0.97)
   const fg = active ? c.accent : c.secondary
   return (
-    <Animated.View style={{ transform: [{ scale: springPress.scale }], borderRadius: 999 }}>
+    <Animated.View style={[kitStyles.filterPillWrap, { transform: [{ scale: springPress.scale }] }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -580,15 +751,9 @@ export function FilterPill({
         onPressOut={springPress.onPressOut}
         style={({ pressed }) => [
           styles.row,
+          kitStyles.filterPillBase,
           {
-            gap: 4,
-            minHeight: 32,
-            paddingHorizontal: 11,
-            paddingVertical: 5,
-            borderRadius: 999,
-            borderCurve: 'continuous',
             backgroundColor: active ? c.soft : pressed && Platform.OS !== 'android' ? c.hover : c.surface,
-            borderWidth: StyleSheet.hairlineWidth,
             borderColor: active ? c.softLine : c.border,
           },
         ]}
@@ -601,7 +766,7 @@ export function FilterPill({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
 type Action = { label: string; onPress: () => void; disabled?: boolean; busy?: boolean }
 export function Button({
@@ -850,8 +1015,11 @@ export const LayoutMetricsContext = createContext<LayoutMetrics>(defaultLayoutMe
 
 export function useLayoutMetrics(): LayoutMetrics {
   const ctx = useContext(LayoutMetricsContext)
-  const { width } = useWindowDimensions()
-  return ctx.detailWidth > 0 ? ctx : { ...ctx, detailWidth: width }
+  const { width } = useWindowMetrics()
+  return useMemo(
+    () => (ctx.detailWidth > 0 ? ctx : { ...ctx, detailWidth: width }),
+    [ctx, width],
+  )
 }
 
 /** Extra horizontal inset beyond `basePad` to center reading panes at READING_MAX_WIDTH on tablets. */
@@ -865,18 +1033,14 @@ export function HeaderActionPill({ children }: { children: ReactNode }) {
   const { c, dark } = useKit()
   return (
     <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        height: 36,
-        borderRadius: 18,
-        borderCurve: 'continuous',
-        paddingHorizontal: 3,
-        backgroundColor: dark ? c.surface : c.card,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: c.border,
-        boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
-      }}
+      style={[
+        kitStyles.headerActionPill,
+        {
+          backgroundColor: dark ? c.surface : c.card,
+          borderColor: c.border,
+          boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
+        },
+      ]}
     >
       {children}
     </View>
@@ -1108,6 +1272,80 @@ function InlineHeaderSearch({
   )
 }
 
+function HeaderBackButton({ onBack }: { onBack: () => void }) {
+  const { t, c, dark, reduceMotion } = useKit()
+  const backSpring = useScalePress(reduceMotion, 0.95)
+  const pillColor = {
+    backgroundColor: dark ? c.surface : c.card,
+    borderColor: c.border,
+    boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
+  }
+  return (
+    <Animated.View style={[kitStyles.headerLeading, { transform: [{ scale: backSpring.scale }] }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('返回', 'Back')}
+        hitSlop={6}
+        onPressIn={backSpring.onPressIn}
+        onPressOut={backSpring.onPressOut}
+        onPress={onBack}
+        style={({ pressed }) => [
+          styles.centered,
+          kitStyles.headerPillBtn,
+          pillColor,
+          pressed && { backgroundColor: c.hover },
+        ]}
+      >
+        {I18nManager.isRTL ? (
+          <ChevronRight size={19} strokeWidth={2} color={c.text} />
+        ) : (
+          <ChevronLeft size={19} strokeWidth={2} color={c.text} style={{ marginRight: 1 }} />
+        )}
+      </Pressable>
+    </Animated.View>
+  )
+}
+
+function HeaderSidebarButton() {
+  const { t, c, dark, reduceMotion } = useKit()
+  const layout = useLayoutMetrics()
+  const sidebarSpring = useScalePress(reduceMotion, 0.95)
+  if (!layout.canSplit) return null
+  const pillColor = {
+    backgroundColor: dark ? c.surface : c.card,
+    borderColor: c.border,
+    boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
+  }
+  return (
+    <Animated.View style={[kitStyles.headerLeading, { transform: [{ scale: sidebarSpring.scale }] }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          layout.sidebarCollapsed
+            ? t('展开侧边栏', 'Show sidebar')
+            : t('收起侧边栏', 'Hide sidebar')
+        }
+        hitSlop={6}
+        onPressIn={sidebarSpring.onPressIn}
+        onPressOut={sidebarSpring.onPressOut}
+        onPress={layout.toggleSidebar}
+        style={({ pressed }) => [
+          styles.centered,
+          kitStyles.headerPillBtn,
+          pillColor,
+          pressed && { backgroundColor: c.hover },
+        ]}
+      >
+        {layout.sidebarCollapsed ? (
+          <PanelLeftOpen size={17} strokeWidth={1.85} color={c.secondary} />
+        ) : (
+          <PanelLeftClose size={17} strokeWidth={1.85} color={c.secondary} />
+        )}
+      </Pressable>
+    </Animated.View>
+  )
+}
+
 export function Header({
   title,
   subtitle,
@@ -1133,18 +1371,15 @@ export function Header({
   compact?: boolean
   search?: HeaderSearchConfig
 }) {
-  const { t, c, dark, reduceMotion } = useKit()
-  const { fontScale } = useWindowDimensions()
+  const { c } = useKit()
+  const { fontScale } = useWindowMetrics()
   const insets = useSafeAreaInsets()
   const inSheet = useContext(InsideSheet)
   const topInset = inSheet ? 0 : insets.top
   const splitRoot = useContext(DetailAtRoot)
-  const layout = useLayoutMetrics()
   const showBack = !!onBack && !splitRoot
-  const showSidebarToggle = !!onBack && splitRoot && layout.canSplit
+  const showSidebarToggle = !!onBack && splitRoot
   const titlePress = usePress(onTitle)
-  const backSpring = useScalePress(reduceMotion, 0.95)
-  const sidebarSpring = useScalePress(reduceMotion, 0.95)
   const detail = !!onBack || compact
   if (search && search.value !== null) {
     return (
@@ -1159,28 +1394,15 @@ export function Header({
       />
     )
   }
-  const pillSurface = {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderCurve: 'continuous' as const,
-    backgroundColor: dark ? c.surface : c.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    boxShadow: dark ? undefined : `0 1px 3px ${c.shadow}`,
-  }
   const content = (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flexShrink: 1 }}>
-      {leading && <View style={{ flexShrink: 0 }}>{leading}</View>}
-      <View style={{ flexShrink: 1, gap: 1 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+    <View style={kitStyles.headerContent}>
+      {leading && <View style={kitStyles.headerLeading}>{leading}</View>}
+      <View style={kitStyles.headerTitleCol}>
+        <View style={kitStyles.headerTitleRow}>
           <Txt
             accessibilityRole="header"
             kind={detail ? 'title' : 'headline'}
-            style={[
-              { flexShrink: 1 },
-              detail && { fontSize: 15.5, lineHeight: 20, fontWeight: '600', letterSpacing: -0.25 },
-            ]}
+            style={[kitStyles.shrink1, detail && kitStyles.headerTitleDetail]}
             numberOfLines={fontScale > 1.3 && !subtitle ? 2 : 1}
           >
             {title}
@@ -1188,22 +1410,15 @@ export function Header({
           {!!onTitle && <ChevronRight size={14} strokeWidth={2} color={c.muted} style={forward} />}
         </View>
         {!!subtitle && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+          <View style={kitStyles.headerSubRow}>
             {!!subtitleDot && (
-              <View
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: subtitleDot,
-                }}
-              />
+              <View style={[kitStyles.headerSubDot, { backgroundColor: subtitleDot }]} />
             )}
             <Txt
               kind="meta"
               numberOfLines={1}
               ellipsizeMode={subtitleEllipsizeMode}
-              style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', flexShrink: 1 }}
+              style={kitStyles.headerSubTxt}
             >
               {subtitle}
             </Txt>
@@ -1228,78 +1443,40 @@ export function Header({
         borderColor: c.border,
       }}
     >
-      {showBack && (
-        <Animated.View style={{ transform: [{ scale: backSpring.scale }], flexShrink: 0 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('返回', 'Back')}
-            hitSlop={6}
-            onPressIn={backSpring.onPressIn}
-            onPressOut={backSpring.onPressOut}
-            onPress={onBack}
-            style={({ pressed }) => [
-              styles.centered,
-              pillSurface,
-              pressed && { backgroundColor: c.hover },
-            ]}
-          >
-            {I18nManager.isRTL ? (
-              <ChevronRight size={19} strokeWidth={2} color={c.text} />
-            ) : (
-              <ChevronLeft size={19} strokeWidth={2} color={c.text} style={{ marginRight: 1 }} />
-            )}
-          </Pressable>
-        </Animated.View>
-      )}
-      {showSidebarToggle && (
-        <Animated.View style={{ transform: [{ scale: sidebarSpring.scale }], flexShrink: 0 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              layout.sidebarCollapsed
-                ? t('展开侧边栏', 'Show sidebar')
-                : t('收起侧边栏', 'Hide sidebar')
-            }
-            hitSlop={6}
-            onPressIn={sidebarSpring.onPressIn}
-            onPressOut={sidebarSpring.onPressOut}
-            onPress={layout.toggleSidebar}
-            style={({ pressed }) => [
-              styles.centered,
-              pillSurface,
-              pressed && { backgroundColor: c.hover },
-            ]}
-          >
-            {layout.sidebarCollapsed ? (
-              <PanelLeftOpen size={17} strokeWidth={1.85} color={c.secondary} />
-            ) : (
-              <PanelLeftClose size={17} strokeWidth={1.85} color={c.secondary} />
-            )}
-          </Pressable>
-        </Animated.View>
-      )}
+      {showBack && <HeaderBackButton onBack={onBack} />}
+      {showSidebarToggle && <HeaderSidebarButton />}
       {left}
       {onTitle ? (
         <Pressable
           accessibilityRole="button"
           {...titlePress}
-          style={({ pressed }) => ({
-            flex: 1,
-            minHeight: 40,
-            justifyContent: 'center',
-            opacity: pressed ? 0.65 : 1,
-          })}
+          style={({ pressed }) => [kitStyles.headerTitlePress, pressed && { opacity: 0.65 }]}
         >
           {content}
         </Pressable>
       ) : (
-        <View style={{ flex: 1 }}>{content}</View>
+        <View style={kitStyles.flex1}>{content}</View>
       )}
       {right}
     </View>
   )
 }
-export function Section({
+
+function SectionChevron({ open, reduceMotion, color }: { open: boolean; reduceMotion: boolean; color: string }) {
+  const chevronRotation = useRotation(
+    open,
+    reduceMotion,
+    I18nManager.isRTL ? '90deg' : '-90deg',
+    '0deg',
+  )
+  return (
+    <Animated.View style={chevronRotation}>
+      <ChevronDown size={13} strokeWidth={1.75} color={color} />
+    </Animated.View>
+  )
+}
+
+export const Section = memo(function Section({
   title,
   count,
   action,
@@ -1315,16 +1492,10 @@ export function Section({
   onToggle?: () => void
 }) {
   const { c, feedback, reduceMotion } = useKit()
-  const { fontScale, width } = useWindowDimensions()
+  const { fontScale, width } = useWindowMetrics()
   const pane = useContext(ListPaneWidth)
   const compact = (pane ?? width) / fontScale < 300
   const more = usePress(action?.onPress)
-  const chevronRotation = useRotation(
-    !collapsed,
-    reduceMotion,
-    I18nManager.isRTL ? '90deg' : '-90deg',
-    '0deg',
-  )
   const togglePress = usePress(
     onToggle
       ? () => {
@@ -1338,47 +1509,32 @@ export function Section({
       accessible
       accessibilityRole={onToggle ? 'button' : 'header'}
       accessibilityState={onToggle ? { expanded: !collapsed } : undefined}
-      style={[styles.row, { flex: 1, flexWrap: 'wrap', paddingVertical: 5, gap: 6 }]}
+      style={[styles.row, kitStyles.sectionHeading]}
     >
       <Txt
         kind="meta"
-        style={{
-          fontSize: 13,
-          lineHeight: 18,
-          fontWeight: '500',
-          flexShrink: 1,
-          letterSpacing: 0,
-          color: highlight ? c.warning : c.muted,
-        }}
+        style={[kitStyles.sectionTitle, { color: highlight ? c.warning : c.muted }]}
       >
         {title}
       </Txt>
       {count !== undefined && (
         <Txt
           kind="meta"
-          style={{
-            fontSize: 12.5,
-            lineHeight: 18,
-            fontWeight: '500',
-            fontVariant: ['tabular-nums'],
-            color: highlight ? c.warning : c.muted,
-            opacity: highlight ? 0.95 : 0.78,
-          }}
+          style={[
+            kitStyles.sectionCount,
+            { color: highlight ? c.warning : c.muted, opacity: highlight ? 0.95 : 0.78 },
+          ]}
         >
           {count}
         </Txt>
       )}
-      {onToggle && (
-        <Animated.View style={chevronRotation}>
-          <ChevronDown size={13} strokeWidth={1.75} color={c.muted} />
-        </Animated.View>
-      )}
+      {onToggle && <SectionChevron open={!collapsed} reduceMotion={reduceMotion} color={c.muted} />}
     </View>
   )
   return (
-    <View style={[styles.row, { paddingLeft: 20, paddingRight: 10, marginTop: 14, minHeight: 36 }]}>
+    <View style={[styles.row, kitStyles.sectionBar]}>
       {onToggle ? (
-        <Pressable {...togglePress} style={({ pressed }) => ({ flex: 1, opacity: pressed ? 0.6 : 1 })}>
+        <Pressable {...togglePress} style={({ pressed }) => [kitStyles.flex1, pressed && { opacity: 0.6 }]}>
           {heading}
         </Pressable>
       ) : (
@@ -1400,18 +1556,11 @@ export function Section({
             disabled={action.disabled || action.busy}
             style={({ pressed }) => [
               styles.row,
-              {
-                gap: 2,
-                minHeight: 36,
-                minWidth: touch,
-                maxWidth: '44%',
-                justifyContent: 'flex-end',
-                paddingHorizontal: 8,
-                opacity: pressed ? 0.55 : 1,
-              },
+              kitStyles.sectionAction,
+              pressed && { opacity: 0.55 },
             ]}
           >
-            <Txt kind="meta" style={{ flexShrink: 1 }}>
+            <Txt kind="meta" style={kitStyles.shrink1}>
               {action.label}
             </Txt>
             <ChevronRight color={c.muted} size={14} strokeWidth={1.75} style={forward} />
@@ -1419,7 +1568,7 @@ export function Section({
         ))}
     </View>
   )
-}
+})
 
 // A split view can have a compact list beside a roomy conversation.
 export const ListPaneWidth = createContext<number | null>(null)
@@ -1481,13 +1630,12 @@ export const Row = memo(function Row({
   hideBorder?: boolean
 }) {
   const { c } = useKit()
-  const { fontScale, width } = useWindowDimensions()
+  const { fontScale, width } = useWindowMetrics()
   const press = usePress(onPress, onIntent)
   const pane = useContext(ListPaneWidth) ?? width
   const padH = inset ? 20 : 14
   const outerInset = inset ? 8 : 4
   const innerPadH = padH - outerInset
-  const rowRadius = inset ? 14 : 12
   const dividerStart = leading
     ? padH + (leadingWidth ?? 24) + 10
     : Icon
@@ -1503,36 +1651,35 @@ export const Row = memo(function Row({
   )
   const detail = !!(subtitle || context || preview)
   const topAlign = !!(directory || detail)
-  const meta = [subtitle, context].filter(Boolean).join(' · ')
+  const meta = subtitle && context ? `${subtitle} · ${context}` : subtitle || context || ''
   const metadata = !!meta && (
-    <View style={[styles.row, { gap: 5 }]}>
-      {MetaIcon && <MetaIcon size={13} color={c.muted} strokeWidth={1.75} style={{ opacity: 0.75 }} />}
+    <View style={[styles.row, kitStyles.rowMeta]}>
+      {MetaIcon && <MetaIcon size={13} color={c.muted} strokeWidth={1.75} style={kitStyles.rowMetaIcon} />}
       <Txt
         kind="meta"
         numberOfLines={bounded ? 1 : unlimited || context ? undefined : 2}
         ellipsizeMode={bounded ? 'middle' : 'tail'}
-        style={{ flexShrink: 1 }}
+        style={kitStyles.shrink1}
       >
         {meta}
       </Txt>
     </View>
   )
+  const pressPadStyle = {
+    minHeight: detail ? 60 : touch,
+    paddingStart: innerPadH,
+    paddingEnd: secondary ? 0 : innerPadH,
+    paddingVertical: directory ? 10 : detail ? 11 : 9,
+  }
   return (
-    <View style={{ position: 'relative' }}>
+    <View style={kitStyles.rowRelative}>
       <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          marginHorizontal: outerInset,
-          marginVertical: 1,
-          paddingEnd: secondary ? 2 : 0,
-          borderRadius: rowRadius,
-          borderCurve: 'continuous',
-          backgroundColor: selected ? c.soft : undefined,
-          borderWidth: selected ? StyleSheet.hairlineWidth : 0,
-          borderColor: selected ? c.softLine : 'transparent',
-          overflow: 'hidden',
-        }}
+        style={[
+          kitStyles.rowFrameBase,
+          inset ? kitStyles.rowFrameInset : kitStyles.rowFrameCompact,
+          secondary ? kitStyles.rowFrameSecondary : undefined,
+          selected ? [kitStyles.rowFrameSelected, { backgroundColor: c.soft, borderColor: c.softLine }] : undefined,
+        ]}
       >
         <Pressable
           accessible
@@ -1544,56 +1691,46 @@ export const Row = memo(function Row({
           {...press}
           style={({ pressed }) => [
             styles.row,
-            {
-              flex: 1,
-              gap: 10,
-              minHeight: detail ? 60 : touch,
-              paddingStart: innerPadH,
-              paddingEnd: secondary ? 0 : innerPadH,
-              paddingVertical: directory ? 10 : detail ? 11 : 9,
-              alignItems: topAlign ? 'flex-start' : 'center',
-              borderRadius: rowRadius,
-              borderCurve: 'continuous',
-              backgroundColor:
-                pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
-            },
+            kitStyles.rowPressBase,
+            inset ? kitStyles.rowPressRadiusInset : kitStyles.rowPressRadiusCompact,
+            topAlign ? kitStyles.rowPressTop : kitStyles.rowPressCenter,
+            pressPadStyle,
+            pressed && Platform.OS !== 'android'
+              ? { backgroundColor: selected ? c.softDeep : c.hover }
+              : undefined,
           ]}
         >
         {leading ? (
-          <View style={topAlign ? { marginTop: 1 } : undefined}>{leading}</View>
+          <View style={topAlign ? kitStyles.rowLeadingTop : undefined}>{leading}</View>
         ) : (
           Icon && (
             <Icon
               size={19}
               color={iconColor || (selected ? c.accent : c.muted)}
               strokeWidth={1.75}
-              style={topAlign ? { marginTop: 2 } : undefined}
+              style={topAlign ? kitStyles.rowIconTop : undefined}
             />
           )
         )}
-        <View style={{ flex: 1, gap: 3 }}>
+        <View style={kitStyles.rowCol}>
           {actionFirst && right}
-          <View style={[styles.row, { alignItems: topAlign ? 'flex-start' : 'center' }]}>
+          <View style={[styles.row, topAlign ? kitStyles.rowPressTop : kitStyles.rowPressCenter]}>
             <Txt
               numberOfLines={unlimited ? undefined : titleLines}
-              style={{
-                flex: 1,
-                fontSize: 15,
-                lineHeight: 22,
-                fontWeight: selected || unread || directory === 'attention' ? '600' : '500',
-                color: disabled ? c.muted : c.text,
-              }}
+              style={[
+                kitStyles.rowTitleBase,
+                selected || unread || directory === 'attention' ? kitStyles.rowTitleBold : kitStyles.rowTitleMed,
+                disabled ? { color: c.muted } : undefined,
+              ]}
             >
               {title}
             </Txt>
             {!stacked && !!right && (
               <View
-                style={{
-                  maxWidth: directory ? '42%' : '36%',
-                  alignItems: 'flex-end',
-                  justifyContent: 'center',
-                  paddingTop: topAlign ? 3 : 0,
-                }}
+                style={[
+                  directory ? kitStyles.rowRightDir : kitStyles.rowRightDefault,
+                  topAlign ? kitStyles.rowRightTop : undefined,
+                ]}
               >
                 {right}
               </View>
@@ -1603,7 +1740,7 @@ export const Row = memo(function Row({
           {!!preview && (
             <Txt
               numberOfLines={compactPreview ? 1 : unlimited ? undefined : previewLines}
-              style={{ fontSize: 13.5, lineHeight: 20, color: c.secondary }}
+              style={[kitStyles.rowPreviewBase, { color: c.secondary }]}
             >
               {preview}
             </Txt>
@@ -1616,7 +1753,7 @@ export const Row = memo(function Row({
             size={15}
             strokeWidth={1.75}
             color={c.muted}
-            style={[forward, { opacity: 0.48 }, topAlign && { marginTop: 3 }]}
+            style={[forward, kitStyles.rowChevron, topAlign && kitStyles.rowChevronTop]}
           />
         )}
         </Pressable>
@@ -1625,14 +1762,10 @@ export const Row = memo(function Row({
       {!hideBorder && !selected && (
         <View
           pointerEvents="none"
-          style={{
-            position: 'absolute',
-            height: StyleSheet.hairlineWidth,
-            backgroundColor: c.border,
-            start: dividerStart,
-            end: padH,
-            bottom: 0,
-          }}
+          style={[
+            kitStyles.rowDivider,
+            { backgroundColor: c.border, start: dividerStart, end: padH },
+          ]}
         />
       )}
     </View>
@@ -1766,7 +1899,7 @@ export function SearchBar({
       isInteraction: false,
     }).start()
   }, [skipEnter, enter])
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWindowMetrics()
   const short = ((useContext(ListPaneWidth) ?? width) - 80) / fontScale < 204
   return (
     <Animated.View
@@ -1851,7 +1984,7 @@ export function Segments({
     onChange(i)
   }
   const slider = useSegmentTrack(items.length, index, reduceMotion, choose, () => feedback('select'))
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWindowMetrics()
   const paneWidth = useContext(ListPaneWidth) ?? width
   const perPill = (paneWidth - (noMargin ? 0 : 40) - 6) / Math.max(1, items.length)
   const compact =
@@ -2041,33 +2174,13 @@ export function Empty({
 }) {
   const { c } = useKit()
   return (
-    <View
-      style={[
-        styles.centered,
-        {
-          alignSelf: 'center',
-          width: '100%',
-          maxWidth: 400,
-          paddingVertical: 44,
-          paddingHorizontal: 24,
-          gap: 10,
-        },
-      ]}
-    >
+    <View style={[styles.centered, kitStyles.emptyBox]}>
       {Icon && (
         <View
           style={[
             styles.centered,
-            {
-              width: 60,
-              height: 60,
-              borderRadius: 20,
-              borderCurve: 'continuous',
-              backgroundColor: c.surface,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-              marginBottom: 6,
-            },
+            kitStyles.emptyIcon,
+            { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
           <Icon color={c.secondary} strokeWidth={1.75} size={27} />
@@ -2105,7 +2218,7 @@ export function Sheet({
   instant?: boolean
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
-  const { width, height } = useWindowDimensions()
+  const { width, height } = useWindowMetrics()
   const asDialog = width >= 680 && height >= 560
   const presence = useContext(SheetPresence)
   const switcher = !!toolbar
@@ -2233,8 +2346,8 @@ export function Sheet({
             alignSelf: 'center',
             overflow: asDialog ? 'hidden' : undefined,
             boxShadow: asDialog
-              ? `0 24px 60px -16px ${c.shadowStrong}, 0 4px 16px ${c.shadow}`
-              : `0 -10px 36px -12px ${c.shadowStrong}`,
+              ? `0 20px 50px -14px ${c.shadowStrong}`
+              : `0 -10px 30px -12px ${c.shadowStrong}`,
             opacity: drag.contentOpacity,
             transform: [{ translateY: drag.translateY }, { scale: drag.scale }],
           }}

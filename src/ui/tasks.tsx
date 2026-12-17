@@ -1,4 +1,4 @@
-import { useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Animated,
@@ -8,7 +8,6 @@ import {
   ScrollView,
   StyleSheet,
   View,
-  useWindowDimensions,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -47,6 +46,7 @@ import {
   useReadingExtraPad,
   useRotation,
   useTabReselect,
+  useWindowMetrics,
   type Translate,
 } from './kit'
 import {
@@ -121,13 +121,89 @@ function ScheduleState({ enabled }: { enabled: boolean }) {
   )
 }
 
+const TaskRow = memo(function TaskRow({
+  host: h,
+  task: x,
+  history,
+  compact,
+  hostLabel,
+  stale,
+  selected,
+  onOpenTask,
+}: {
+  host: Host
+  task: Task
+  history: boolean
+  compact: boolean
+  hostLabel?: string
+  stale?: string
+  selected?: boolean
+  onOpenTask: (hostKey: string, id: string, kind: Task['kind']) => void
+}) {
+  const { c, t, zh } = useKit()
+  const status = x.status || x.lastRunStatus
+  const last = x.lastRunAt ? stamp(x.lastRunAt, true) : undefined
+  const schedule = join(trigger(x, zh), x.timeZone)
+  const details = history
+    ? join(last, hostLabel)
+    : join(compact ? trigger(x, zh) : schedule, hostLabel)
+
+  // Single priority status badge so right column never stacks two clashing colored labels.
+  const isLive = !!x.status && (runTone(x.status) === 'accent' || x.status === 'running')
+  const failed = !!status && runTone(status) === 'danger'
+  const statusBadge = history ? (
+    status ? (
+      <RunStatus value={status} />
+    ) : undefined
+  ) : isLive ? (
+    <RunStatus value={x.status!} />
+  ) : !x.enabled ? (
+    <ScheduleState enabled={false} />
+  ) : failed ? (
+    <RunStatus value={status!} />
+  ) : status && runTone(status) === 'success' ? (
+    <RunStatus value={status} />
+  ) : (
+    <ScheduleState enabled={x.enabled} />
+  )
+  const handlePress = useCallback(
+    () => onOpenTask(h.key, x.id, x.kind),
+    [onOpenTask, h.key, x.id, x.kind],
+  )
+
+  return (
+    <Row
+      title={x.name}
+      titleLines={2}
+      context={stale}
+      selected={selected}
+      icon={x.kind === 'schedule' ? CalendarClock : Workflow}
+      iconColor={x.enabled ? c.secondary : c.muted}
+      subtitle={details}
+      preview={!history && last ? t('上次运行 ', 'Last run ') + last : undefined}
+      previewLines={1}
+      accessibilityLabel={join(
+        x.name,
+        h.label,
+        schedule,
+        last,
+        x.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused'),
+        status && formatRunStatus(status, zh),
+        freshness(h, t),
+      )}
+      right={statusBadge}
+      onPress={handlePress}
+    />
+  )
+})
+
 export function Tasks({ history = false }: { history?: boolean }) {
   const { hosts } = useDirectory()
   const conn = useStabilizedConnections(hosts)
-  const { c, t, settings, change, zh, reduceMotion } = useKit()
+  const { t, settings, change } = useKit()
   const { open, back, selection, tab } = useFlow()
   const refresh = useRefresh()
-  const { fontScale, width } = useWindowDimensions()
+  const { fontScale, width } = useWindowMetrics()
   const compact = (useContext(ListPaneWidth) ?? width) / fontScale < 350
   const [q, set] = useState<string | null>(null)
   useTabReselect(history ? '' : 'Tasks', () => {
@@ -177,6 +253,101 @@ export function Tasks({ history = false }: { history?: boolean }) {
     return { rows: items, alternatives }
   }, [hosts, history, query, scheduled])
 
+  const handleOpenTask = useCallback(
+    (hostKey: string, id: string, kind: Task['kind']) => {
+      open({ name: 'task', hostId: hostKey, id, kind })
+    },
+    [open],
+  )
+  const keyExtractor = useCallback(
+    ({ h, task }: { h: Host; task: Task }) => JSON.stringify([h.environmentId, task.kind, task.id]),
+    [],
+  )
+  const listEmpty = useMemo(
+    () => (
+      <Empty
+        icon={query ? Search : history ? History : scheduled ? CalendarClock : Workflow}
+        title={
+          query
+            ? t('没有匹配结果', 'No matches')
+            : !hosts.length
+              ? t('尚未连接电脑', 'No computers yet')
+              : history
+                ? t('暂无运行记录', 'No runs yet')
+                : scheduled
+                  ? t('暂无定时任务', 'No schedules yet')
+                  : t('暂无自动化', 'No automations yet')
+        }
+        body={
+          query && !alternatives
+            ? t('试试电脑名、触发时间或任务状态。', 'Try a computer, trigger time or task status.')
+            : query || !hosts.length || history
+              ? undefined
+              : scheduled
+                ? t(
+                    '在电脑上添加定时任务，然后下拉刷新。',
+                    'Add a schedule on your computer, then pull to refresh.',
+                  )
+                : t(
+                    '在电脑上创建自动化，然后下拉刷新。',
+                    'Create an automation on your computer, then pull to refresh.',
+                  )
+        }
+      >
+        {!!alternatives && (
+          <Button
+            variant="secondary"
+            label={
+              scheduled
+                ? t(
+                    '查看自动化中的 ' + alternatives + ' 条结果',
+                    'Show automations (' + alternatives + ')',
+                  )
+                : t(
+                    '查看定时任务中的 ' + alternatives + ' 条结果',
+                    'Show schedules (' + alternatives + ')',
+                  )
+            }
+            onPress={() => change({ taskTab: scheduled ? 1 : 0 })}
+          />
+        )}
+        {query ? (
+          <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
+        ) : !hosts.length ? (
+          <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
+        ) : null}
+      </Empty>
+    ),
+    [query, history, scheduled, hosts.length, alternatives, t, change, tab],
+  )
+  const renderTaskItem = useCallback(
+    ({ item: { h, task: x } }: { item: { h: Host; task: Task } }) => {
+      const duplicate = needsDeviceName(h, hosts, (other) =>
+        other.tasks.some((task) => task.kind === x.kind && task.name === x.name),
+      )
+      const hostLabel = (duplicate || multi) ? h.label : undefined
+      const selected =
+        (selection?.name === 'task' &&
+          selection.hostId === h.key &&
+          selection.kind === x.kind &&
+          selection.id === x.id) ||
+        undefined
+      return (
+        <TaskRow
+          host={h}
+          task={x}
+          history={history}
+          compact={compact}
+          hostLabel={hostLabel}
+          stale={conn.quietFreshness(h, t) || undefined}
+          selected={selected}
+          onOpenTask={handleOpenTask}
+        />
+      )
+    },
+    [hosts, multi, selection, history, compact, conn, t, handleOpenTask],
+  )
+
   return (
     <>
       <Header
@@ -215,123 +386,9 @@ export function Tasks({ history = false }: { history?: boolean }) {
         filter={query}
         data={rows}
         refreshControl={refresh}
-        keyExtractor={({ h, task }) => JSON.stringify([h.environmentId, task.kind, task.id])}
-        ListEmptyComponent={
-          <Empty
-            icon={query ? Search : history ? History : scheduled ? CalendarClock : Workflow}
-            title={
-              query
-                ? t('没有匹配结果', 'No matches')
-                : !hosts.length
-                  ? t('尚未连接电脑', 'No computers yet')
-                  : history
-                    ? t('暂无运行记录', 'No runs yet')
-                    : scheduled
-                      ? t('暂无定时任务', 'No schedules yet')
-                      : t('暂无自动化', 'No automations yet')
-            }
-            body={
-              query && !alternatives
-                ? t('试试电脑名、触发时间或任务状态。', 'Try a computer, trigger time or task status.')
-                : query || !hosts.length || history
-                  ? undefined
-                  : scheduled
-                    ? t(
-                        '在电脑上添加定时任务，然后下拉刷新。',
-                        'Add a schedule on your computer, then pull to refresh.',
-                      )
-                    : t(
-                        '在电脑上创建自动化，然后下拉刷新。',
-                        'Create an automation on your computer, then pull to refresh.',
-                      )
-            }
-          >
-            {!!alternatives && (
-              <Button
-                variant="secondary"
-                label={
-                  scheduled
-                    ? t(
-                        '查看自动化中的 ' + alternatives + ' 条结果',
-                        'Show automations (' + alternatives + ')',
-                      )
-                    : t(
-                        '查看定时任务中的 ' + alternatives + ' 条结果',
-                        'Show schedules (' + alternatives + ')',
-                      )
-                }
-                onPress={() => change({ taskTab: scheduled ? 1 : 0 })}
-              />
-            )}
-            {query ? (
-              <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
-            ) : !hosts.length ? (
-              <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
-            ) : null}
-          </Empty>
-        }
-        renderItem={({ item: { h, task: x } }) => {
-          const status = x.status || x.lastRunStatus
-          const last = x.lastRunAt ? stamp(x.lastRunAt, true) : undefined
-          const schedule = join(trigger(x, zh), x.timeZone)
-          const duplicate = needsDeviceName(h, hosts, (other) =>
-            other.tasks.some((task) => task.kind === x.kind && task.name === x.name),
-          )
-          const hostLabel = (duplicate || multi) && h.label
-          const details = history
-            ? join(last, hostLabel)
-            : join(compact ? trigger(x, zh) : schedule, hostLabel)
-
-          // Single priority status badge so right column never stacks two clashing colored labels.
-          const isLive = !!x.status && (runTone(x.status) === 'accent' || x.status === 'running')
-          const failed = !!status && runTone(status) === 'danger'
-          const statusBadge = history ? (
-            status ? (
-              <RunStatus value={status} />
-            ) : undefined
-          ) : isLive ? (
-            <RunStatus value={x.status!} />
-          ) : !x.enabled ? (
-            <ScheduleState enabled={false} />
-          ) : failed ? (
-            <RunStatus value={status!} />
-          ) : status && runTone(status) === 'success' ? (
-            <RunStatus value={status} />
-          ) : (
-            <ScheduleState enabled={x.enabled} />
-          )
-
-          return (
-            <Row
-              title={x.name}
-              titleLines={2}
-              context={conn.quietFreshness(h, t) || undefined}
-              selected={
-                (selection?.name === 'task' &&
-                  selection.hostId === h.key &&
-                  selection.kind === x.kind &&
-                  selection.id === x.id) ||
-                undefined
-              }
-              icon={x.kind === 'schedule' ? CalendarClock : Workflow}
-              iconColor={x.enabled ? c.secondary : c.muted}
-              subtitle={details}
-              preview={!history && last ? t('上次运行 ', 'Last run ') + last : undefined}
-              previewLines={1}
-              accessibilityLabel={join(
-                x.name,
-                h.label,
-                schedule,
-                last,
-                x.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused'),
-                status && formatRunStatus(status, zh),
-                freshness(h, t),
-              )}
-              right={statusBadge}
-              onPress={() => open({ name: 'task', hostId: h.key, id: x.id, kind: x.kind })}
-            />
-          )
-        }}
+        keyExtractor={keyExtractor}
+        ListEmptyComponent={listEmpty}
+        renderItem={renderTaskItem}
       />
     </>
   )
@@ -379,7 +436,7 @@ function MinuteStops({
   disabled: boolean
 }) {
   const { c, feedback, reduceMotion } = useKit()
-  const { fontScale } = useWindowDimensions()
+  const { fontScale } = useWindowMetrics()
   const step = Math.ceil(64 * fontScale)
   const row = useRef<React.ElementRef<typeof ScrollView>>(null)
   const offset = Math.max(0, Math.floor(time.minute / 5) - 1) * step
@@ -450,7 +507,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
   const { back, open, isVisible } = useFlow()
   const { t, c, zh, notice, feedback, reduceMotion } = useKit()
   const focused = useIsFocused()
-  const { fontScale } = useWindowDimensions()
+  const { fontScale } = useWindowMetrics()
   const extraPad = useReadingExtraPad()
   const actionSlot = {
     flexGrow: 1,

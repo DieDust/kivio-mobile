@@ -143,96 +143,152 @@ export function useAgentCatalog(host: Host, projectId?: string) {
   }, [host.key, host.environmentId, projectId, online, seq, t])
 
   const data = cached ? (cached as Agent[]) : undefined
-  return {
-    data,
-    busy: !data && online && fetching,
-    revalidating: Boolean(data) && online && fetching,
-    failure: data ? '' : online ? failure : '',
-    reload,
+  const busy = !data && online && fetching
+  const revalidating = Boolean(data) && online && fetching
+  const resolvedFailure = data ? '' : online ? failure : ''
+  return useMemo(
+    () => ({
+      data,
+      busy,
+      revalidating,
+      failure: resolvedFailure,
+      reload,
+    }),
+    [data, busy, revalidating, resolvedFailure],
+  )
+}
+
+function sameDisplayMap(
+  a: Map<string, HostConnectionDisplay>,
+  b: Map<string, HostConnectionDisplay>,
+): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    const o = b.get(k)
+    if (
+      !o ||
+      o.showSyncBar !== v.showSyncBar ||
+      o.showOfflineBanner !== v.showOfflineBanner ||
+      o.showRowStaleMeta !== v.showRowStaleMeta
+    ) {
+      return false
+    }
   }
+  return true
 }
 
 /**
  * Stabilizes transient foreground-return and Wi-Fi/cellular reconnect states across `Home` and
  * `Workspace` so sub-2.6s handoffs never pop offline banners or reflow list row subtitles.
+ * Returns a referentially stable object unless a host's resolved connection display flags change.
  */
 export function useStabilizedConnections(hosts: readonly Host[]) {
   const unhealthySinceRef = useRef(new Map<string, number>())
-  const [, bump] = useReducer((n: number) => n + 1, 0)
-  const nowMs = Date.now()
+  const [tick, bump] = useReducer((n: number) => n + 1, 0)
+  const hostsRef = useRef(hosts)
+  hostsRef.current = hosts
 
-  const activeKeys = new Set<string>()
-  let nextWakeDelayMs: number | undefined
-
-  for (const h of hosts) {
-    activeKeys.add(h.key)
-    if (h.status === 'online') {
-      unhealthySinceRef.current.delete(h.key)
-      continue
-    }
-    if ((h.status === 'connecting' || h.status === 'offline') && h.lastSync) {
-      let since = unhealthySinceRef.current.get(h.key)
-      if (since === undefined) {
-        since = nowMs
-        unhealthySinceRef.current.set(h.key, since)
-      }
-      const elapsed = Math.max(0, nowMs - since)
-      if (h.status === 'connecting' && elapsed < SYNC_BAR_DELAY_MS) {
-        const rem = SYNC_BAR_DELAY_MS - elapsed + 16
-        nextWakeDelayMs = nextWakeDelayMs === undefined ? rem : Math.min(nextWakeDelayMs, rem)
-      }
-      if (elapsed < OFFLINE_BANNER_GRACE_MS) {
-        const rem = OFFLINE_BANNER_GRACE_MS - elapsed + 16
-        nextWakeDelayMs = nextWakeDelayMs === undefined ? rem : Math.min(nextWakeDelayMs, rem)
-      }
-    } else {
-      unhealthySinceRef.current.delete(h.key)
-    }
+  let statusSig = ''
+  for (let i = 0; i < hosts.length; i++) {
+    const h = hosts[i]!
+    statusSig += `${h.key}\u0000${h.status}\u0000${h.lastSync ? 1 : 0}\n`
   }
 
-  for (const k of [...unhealthySinceRef.current.keys()]) {
-    if (!activeKeys.has(k)) unhealthySinceRef.current.delete(k)
-  }
+  const prevStableRef = useRef<{
+    displayByKey: Map<string, HostConnectionDisplay>
+    result: {
+      displayFor: (h: Host) => HostConnectionDisplay
+      anySyncBar: boolean
+      quietFreshness: (h: Host, t: Translate) => string
+    }
+  } | null>(null)
+
+  const computed = useMemo(() => {
+    const list = hostsRef.current
+    const nowMs = Date.now()
+    const activeKeys = new Set<string>()
+    let nextWakeDelayMs: number | undefined
+
+    for (const h of list) {
+      activeKeys.add(h.key)
+      if (h.status === 'online') {
+        unhealthySinceRef.current.delete(h.key)
+        continue
+      }
+      if ((h.status === 'connecting' || h.status === 'offline') && h.lastSync) {
+        let since = unhealthySinceRef.current.get(h.key)
+        if (since === undefined) {
+          since = nowMs
+          unhealthySinceRef.current.set(h.key, since)
+        }
+        const elapsed = Math.max(0, nowMs - since)
+        if (h.status === 'connecting' && elapsed < SYNC_BAR_DELAY_MS) {
+          const rem = SYNC_BAR_DELAY_MS - elapsed + 16
+          nextWakeDelayMs = nextWakeDelayMs === undefined ? rem : Math.min(nextWakeDelayMs, rem)
+        }
+        if (elapsed < OFFLINE_BANNER_GRACE_MS) {
+          const rem = OFFLINE_BANNER_GRACE_MS - elapsed + 16
+          nextWakeDelayMs = nextWakeDelayMs === undefined ? rem : Math.min(nextWakeDelayMs, rem)
+        }
+      } else {
+        unhealthySinceRef.current.delete(h.key)
+      }
+    }
+
+    for (const k of [...unhealthySinceRef.current.keys()]) {
+      if (!activeKeys.has(k)) unhealthySinceRef.current.delete(k)
+    }
+
+    const displayByKey = new Map<string, HostConnectionDisplay>()
+    let anySyncBar = false
+    for (const h of list) {
+      const d = evaluateHostConnectionDisplay(h, unhealthySinceRef.current.get(h.key), nowMs)
+      displayByKey.set(h.key, d)
+      if (d.showSyncBar) anySyncBar = true
+    }
+
+    if (prevStableRef.current && sameDisplayMap(prevStableRef.current.displayByKey, displayByKey)) {
+      return { nextWakeDelayMs, result: prevStableRef.current.result }
+    }
+
+    const displayFor = (h: Host): HostConnectionDisplay =>
+      displayByKey.get(h.key) ?? evaluateHostConnectionDisplay(h, undefined, Date.now())
+    const quietFreshness = (h: Host, t: Translate): string =>
+      displayFor(h).showRowStaleMeta ? freshness(h, t) : ''
+    const result = { displayFor, anySyncBar, quietFreshness }
+    prevStableRef.current = { displayByKey, result }
+    return { nextWakeDelayMs, result }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusSig, tick])
 
   useEffect(() => {
-    if (nextWakeDelayMs === undefined) return
-    const timer = setTimeout(bump, nextWakeDelayMs)
+    if (computed.nextWakeDelayMs === undefined) return
+    const timer = setTimeout(bump, computed.nextWakeDelayMs)
     return () => clearTimeout(timer)
-  }, [nextWakeDelayMs, hosts])
+  }, [computed.nextWakeDelayMs, statusSig, tick])
 
-  const displayByKey = new Map<string, HostConnectionDisplay>()
-  let anySyncBar = false
-  for (const h of hosts) {
-    const d = evaluateHostConnectionDisplay(h, unhealthySinceRef.current.get(h.key), nowMs)
-    displayByKey.set(h.key, d)
-    if (d.showSyncBar) anySyncBar = true
-  }
-
-  const displayFor = (h: Host): HostConnectionDisplay =>
-    displayByKey.get(h.key) ?? evaluateHostConnectionDisplay(h, undefined, nowMs)
-
-  const quietFreshness = (h: Host, t: Translate): string =>
-    displayFor(h).showRowStaleMeta ? freshness(h, t) : ''
-
-  return {
-    displayFor,
-    anySyncBar,
-    quietFreshness,
-  }
+  return computed.result
 }
 
 /**
  * Projects active local sends and unmirrored deliveries onto `hosts` so `Home` and `Workspace`
  * immediately reflect newly sent messages and `running` state in 0ms.
+ * Preserves the exact input array reference when no host has local activity so downstream
+ * WeakMap caches (`directoryFeed`) hit without recomputing.
  */
 export function useOptimisticHosts(hosts: readonly Host[]): Host[] {
   const [outboxTick, bumpOutbox] = useReducer((n: number) => n + 1, 0)
   useEffect(() => subscribeLocalOutbox(bumpOutbox), [])
-  return useMemo(
-    () => hosts.map(projectHostWithLocalActivity),
+  return useMemo(() => {
+    let changed = false
+    const next = hosts.map((h) => {
+      const projected = projectHostWithLocalActivity(h)
+      if (projected !== h) changed = true
+      return projected
+    })
+    return changed ? next : (hosts as Host[])
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hosts, outboxTick],
-  )
+  }, [hosts, outboxTick])
 }
 
 /**
