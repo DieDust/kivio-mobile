@@ -329,7 +329,7 @@ const ExpandedReasoningRow = memo(function ExpandedReasoningRow({
 
 /**
  * T3 Code mobile style unified work-log disclosure:
- * - Whisper-quiet borderless fold row ("已思考 · 2 个步骤 ›") with delicate bottom rule
+ * - Whisper-quiet borderless fold row ("已思考 · 2 个步骤 ›") flowing seamlessly into prose
  * - Live shimmering status row while thinking or executing tools
  * - Expands inline into clean borderless WorkLogRows (reasoning + contextual tool rows)
  */
@@ -397,7 +397,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   const liveToolDetail = latestActive ? conciseToolDetail(latestActive) : undefined
   const finishedCount = Math.max(0, totalTools - activeTools.length)
   const liveStepCounter = totalTools > 1 ? `${Math.min(totalTools, finishedCount + 1)}/${totalTools}` : undefined
-  const liveTail = isLiveThinking ? reasoningTail(trimmedReasoning, 140) : ''
+  const liveTail = isLiveThinking ? reasoningTail(trimmedReasoning, 3) : ''
 
   // Build concise T3-style settled fold label.
   const settledLabel =
@@ -407,15 +407,10 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         ? t('思考过程', 'Thought process')
         : t(`已执行 ${totalTools} 个步骤`, `Ran ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
 
-  const LiveToolIcon = latestActive ? toolGlyph(latestActive.name) : Wrench
-
   return (
     <View
       style={{
-        borderBottomWidth: hasReplyBody ? StyleSheet.hairlineWidth : 0,
-        borderColor: c.border,
-        paddingBottom: hasReplyBody ? 6 : 0,
-        marginBottom: hasReplyBody ? 2 : 0,
+        marginBottom: hasReplyBody ? 4 : 0,
       }}
     >
       <Pressable
@@ -457,7 +452,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         ) : isLiveTool && liveToolVerb ? (
           <>
             <View style={[styles.centered, { width: 18, height: 18 }]}>
-              <LiveToolIcon size={14} strokeWidth={1.85} color={c.secondary} />
+              <ThinkingOrb size={14} color={ink} />
             </View>
             <ShimmerLabel
               text={liveToolVerb}
@@ -518,7 +513,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
       {isLiveThinking && !!liveTail && !expanded && (
         <Txt
           kind="meta"
-          numberOfLines={2}
+          numberOfLines={3}
           style={{
             fontSize: 12.5,
             lineHeight: 18,

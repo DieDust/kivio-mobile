@@ -444,7 +444,7 @@ export const ChatSkeleton = memo(function ChatSkeleton() {
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={{ paddingHorizontal: 20, paddingVertical: 16, gap: 22, opacity: enter }}
+      style={{ paddingHorizontal: 16, paddingVertical: 16, gap: 22, opacity: enter }}
     >
       <Animated.View style={{ gap: 22, opacity }}>
         {/* User bubble */}
@@ -452,8 +452,7 @@ export const ChatSkeleton = memo(function ChatSkeleton() {
           style={{
             alignSelf: 'flex-end',
             width: '56%',
-            borderRadius: 18,
-            borderBottomEndRadius: 6,
+            borderRadius: 20,
             borderCurve: 'continuous',
             backgroundColor: softTone,
             paddingHorizontal: 14,
@@ -477,8 +476,7 @@ export const ChatSkeleton = memo(function ChatSkeleton() {
           style={{
             alignSelf: 'flex-end',
             width: '44%',
-            borderRadius: 18,
-            borderBottomEndRadius: 6,
+            borderRadius: 20,
             borderCurve: 'continuous',
             backgroundColor: softTone,
             paddingHorizontal: 14,
@@ -511,7 +509,7 @@ export const OlderHistorySkeleton = memo(function OlderHistorySkeleton() {
         styles.row,
         {
           height: 52,
-          paddingHorizontal: 20,
+          paddingHorizontal: 16,
           justifyContent: 'center',
           gap: 8,
         },
@@ -880,11 +878,21 @@ export const ActiveToolCard = memo(function ActiveToolCard({
   )
 })
 
+const inlineCursorWrapStyle = {
+  width: 6,
+  height: 15,
+  paddingLeft: 3,
+  justifyContent: 'center',
+  transform: [{ translateY: 2 }],
+} as const
+
 /**
  * Subtle breathing vertical streaming cursor attached to the trailing edge
  * of live assistant text while tokens are arriving.
+ * Pass `inline` when rendering directly inside a `<Text>`/`<Txt>` span so it
+ * sits right at the end of the active text line without jumping to a new line.
  */
-export const StreamingCursor = memo(function StreamingCursor() {
+export const StreamingCursor = memo(function StreamingCursor({ inline = false }: { inline?: boolean } = {}) {
   const { c } = useKit()
   const active = useMotionActive(true)
   const [opacity] = useState(() => new Animated.Value(0.85))
@@ -916,9 +924,34 @@ export const StreamingCursor = memo(function StreamingCursor() {
     return () => loop.stop()
   }, [active, opacity])
 
+  if (inline) {
+    return (
+      <View
+        pointerEvents="none"
+        collapsable={false}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={inlineCursorWrapStyle}
+      >
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            width: 2.5,
+            height: 14.5,
+            borderRadius: 1.25,
+            backgroundColor: c.accent,
+            opacity,
+          }}
+        />
+      </View>
+    )
+  }
+
   return (
     <Animated.View
       pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={{
         width: 2.5,
         height: 15,

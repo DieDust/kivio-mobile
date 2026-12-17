@@ -49,8 +49,10 @@ const LANGUAGE_LABELS: Record<string, string> = {
 
 export function formatCodeLanguage(raw?: string): string {
   if (!raw) return 'code'
-  const key = raw.trim().toLowerCase()
-  return LANGUAGE_LABELS[key] || raw.trim()
+  const trimmed = raw.trim()
+  if (!trimmed) return 'code'
+  const key = trimmed.toLowerCase()
+  return LANGUAGE_LABELS[key] || trimmed
 }
 
 const KEYWORDS = new Set([

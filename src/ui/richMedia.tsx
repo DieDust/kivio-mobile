@@ -27,14 +27,59 @@ const ALL_ORIENTATIONS = ['portrait', 'portrait-upside-down', 'landscape', 'land
 // Byte-budgeted in-memory LRU cache (16 MiB / 32 items) so scrolling FlatList never refetches
 // attachments or HTML cards, while staying bounded on low-RAM mobile devices and purging on revoke.
 const mediaCache = new MediaLruCache(32, 16 * 1024 * 1024, 4 * 1024 * 1024)
+const ASPECT_RATIO_CACHE_LIMIT = 64
+const aspectRatioCache = new Map<string, number>()
+
 function readMediaCache(key: string): string | undefined {
   return mediaCache.get(key)
 }
 function writeMediaCache(key: string, value: string) {
   mediaCache.set(key, value)
 }
+function readAspectRatio(key: string): number | undefined {
+  if (!key) return undefined
+  const hit = aspectRatioCache.get(key)
+  if (hit === undefined) return undefined
+  aspectRatioCache.delete(key)
+  aspectRatioCache.set(key, hit)
+  return hit
+}
+function writeAspectRatio(key: string, ratio: number) {
+  if (!key || !Number.isFinite(ratio) || ratio <= 0) return
+  if (aspectRatioCache.has(key)) aspectRatioCache.delete(key)
+  else if (aspectRatioCache.size >= ASPECT_RATIO_CACHE_LIMIT) {
+    const oldest = aspectRatioCache.keys().next().value
+    if (oldest !== undefined) aspectRatioCache.delete(oldest)
+  }
+  aspectRatioCache.set(key, ratio)
+}
 export function purgeMediaCache(hostId?: string) {
   mediaCache.purge(hostId ? `${hostId}:` : undefined)
+  if (!hostId) {
+    aspectRatioCache.clear()
+  } else {
+    const prefix = `${hostId}:`
+    for (const key of aspectRatioCache.keys()) {
+      if (key.startsWith(prefix)) aspectRatioCache.delete(key)
+    }
+  }
+}
+
+function fitNaturalImageFrame(
+  ratio: number | undefined,
+  fallbackSize: number,
+  maxWidth: number,
+  maxHeight: number,
+): { width: number; height: number } {
+  if (!ratio || !Number.isFinite(ratio) || ratio <= 0) {
+    const side = Math.min(fallbackSize, maxWidth, maxHeight)
+    return { width: side, height: side }
+  }
+  const clamped = Math.max(0.45, Math.min(2.4, ratio))
+  if (clamped >= maxWidth / maxHeight) {
+    return { width: maxWidth, height: Math.max(88, Math.round(maxWidth / clamped)) }
+  }
+  return { width: Math.max(96, Math.round(maxHeight * clamped)), height: maxHeight }
 }
 
 export function ImageLightBox({
@@ -498,9 +543,15 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
 }) {
   const { c, t, feedback } = useKit()
   const { detailWidth } = useLayoutMetrics()
-  const tileSize = Math.min(size, Math.max(112, Math.min(detailWidth, 780) - 84))
+  const useNaturalAspect = size >= 150
+  const maxAvailableWidth = Math.max(112, Math.min(detailWidth, 780) - 84)
+  const tileSize = Math.min(size, maxAvailableWidth)
   const thumbKey = path ? `${hostId}:thumb:${conversationId}:${path}` : ''
+  const ratioKey = thumbKey || (inlineUri ? `inline:${inlineUri.slice(0, 96)}:${inlineUri.length}` : '')
   const [thumb, setThumb] = useState<string | undefined>(() => inlineUri || (thumbKey ? readMediaCache(thumbKey) : undefined))
+  const [naturalRatio, setNaturalRatio] = useState<number | undefined>(() =>
+    useNaturalAspect ? readAspectRatio(ratioKey) : undefined,
+  )
   const [failed, setFailed] = useState<false | 'forbidden' | 'missing' | 'generic'>(false)
   const [retryCount, setRetryCount] = useState(0)
   const [fullUri, setFullUri] = useState<string | null>(null)
@@ -513,6 +564,17 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
       mounted.current = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!useNaturalAspect) return
+    setNaturalRatio(readAspectRatio(ratioKey))
+  }, [useNaturalAspect, ratioKey])
+
+  const frame = useMemo(() => {
+    if (!useNaturalAspect) return { width: tileSize, height: tileSize }
+    const maxW = Math.min(240, maxAvailableWidth)
+    return fitNaturalImageFrame(naturalRatio, tileSize, maxW, 220)
+  }, [useNaturalAspect, naturalRatio, tileSize, maxAvailableWidth])
 
   const isLocalPath = Boolean(path && (path.includes('/') || path.includes('\\')))
   const isAbsolute = Boolean(path && /^(?:\/|~[\\/]|[A-Za-z]:[\\/])/.test(path))
@@ -686,8 +748,8 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
         accessibilityLabel={t('查看图片 ', 'View image ') + name}
         onPress={openFull}
         style={({ pressed }) => ({
-          width: tileSize,
-          height: tileSize,
+          width: frame.width,
+          height: frame.height,
           maxWidth: '100%',
           borderRadius: 14,
           borderCurve: 'continuous',
@@ -701,7 +763,26 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
         })}
       >
         {thumb ? (
-          <Image source={{ uri: thumb }} resizeMode="cover" style={{ width: '100%', height: '100%' }} />
+          <Image
+            source={{ uri: thumb }}
+            resizeMode="cover"
+            onLoad={
+              useNaturalAspect
+                ? ({ nativeEvent }) => {
+                    const w = nativeEvent?.source?.width
+                    const h = nativeEvent?.source?.height
+                    if (w && h && w > 0 && h > 0) {
+                      const next = w / h
+                      writeAspectRatio(ratioKey, next)
+                      setNaturalRatio((prev) =>
+                        prev !== undefined && Math.abs(prev - next) < 0.01 ? prev : next,
+                      )
+                    }
+                  }
+                : undefined
+            }
+            style={{ width: '100%', height: '100%' }}
+          />
         ) : (
           <MediaTileSkeleton compact />
         )}
