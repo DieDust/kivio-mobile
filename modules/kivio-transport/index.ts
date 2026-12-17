@@ -1,6 +1,8 @@
+import type { ComponentType } from 'react'
+import type { ViewProps } from 'react-native'
 import { TransportError } from './error'
 export { TransportError } from './error'
-import { requireNativeModule } from 'expo-modules-core'
+import { requireNativeModule, requireNativeViewManager } from 'expo-modules-core'
 
 export const defaultLink = 'https://link.kivio-desktop.xyz'
 
@@ -85,6 +87,8 @@ export interface Transport {
 
 type Bridge = {
   request(action: string, input: string): Promise<string>
+  setKeyboardModalScopeDepth?(depth: number): void
+  getKeyboardOverlap?(): number
   addListener(name: 'pushUrl', listener: (event: { url: string }) => void): { remove(): void }
   addListener(name: 'frame', listener: (event: {
     id: string
@@ -240,4 +244,51 @@ export function onPushUrl(listener: (url: string) => void): () => void {
   const subscription = getBridge().addListener('pushUrl', event => emit(event.url))
   void call<string[]>('pendingPush').then(urls => urls.forEach(emit)).catch(() => {})
   return () => { active = false; subscription.remove() }
+}
+
+export type KivioKeyboardSpacerNativeProps = ViewProps & {
+  baseInset: number
+  active: boolean
+  inModal: boolean
+  reduceMotion: boolean
+}
+
+let cachedKeyboardSpacerView: ComponentType<KivioKeyboardSpacerNativeProps> | null | undefined
+
+/**
+ * Returns the native iOS 120fps `KivioKeyboardSpacerView` when compiled into the
+ * `KivioTransport` binary, or `null` on non-iOS platforms / older binaries.
+ */
+export function getNativeKeyboardSpacerView(): ComponentType<KivioKeyboardSpacerNativeProps> | null {
+  if (cachedKeyboardSpacerView !== undefined) return cachedKeyboardSpacerView
+  try {
+    const expoGlobal = (globalThis as { expo?: { getViewConfig?: (m: string, v?: string) => unknown } }).expo
+    if (!expoGlobal?.getViewConfig?.('KivioTransport', 'KivioKeyboardSpacerView')) {
+      cachedKeyboardSpacerView = null
+      return null
+    }
+    cachedKeyboardSpacerView = requireNativeViewManager<KivioKeyboardSpacerNativeProps>(
+      'KivioTransport',
+      'KivioKeyboardSpacerView',
+    )
+    return cachedKeyboardSpacerView
+  } catch {
+    cachedKeyboardSpacerView = null
+    return null
+  }
+}
+
+export function setNativeKeyboardModalScopeDepth(depth: number): void {
+  try {
+    getBridge().setKeyboardModalScopeDepth?.(Math.max(0, Math.round(depth)))
+  } catch {}
+}
+
+export function getNativeKeyboardOverlap(): number {
+  try {
+    const raw = getBridge().getKeyboardOverlap?.()
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0
+  } catch {
+    return 0
+  }
 }

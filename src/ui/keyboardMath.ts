@@ -35,6 +35,32 @@ export function normalizeKeyboardDuration(rawDurationMs?: number | null): number
 }
 
 /**
+ * Resolves the target height of a bottom keyboard spacer while respecting
+ * `active` screen focus, safe-area `baseInset`, and modal sheet scope isolation
+ * (so opening a keyboard inside a Sheet never shifts the underlying screen, while
+ * dismissing the keyboard always collapses back to `baseInset`).
+ */
+export function computeSpacerTargetHeight(params: {
+  platform: string
+  baseInset: number
+  keyboardOverlap: number
+  active: boolean
+  inModal: boolean
+  modalScopeDepth: number
+  previousHeight: number
+}): number {
+  const safeBase = Math.max(0, Math.round(params.baseInset))
+  if (params.platform !== 'ios' || !params.active) return safeBase
+  const overlap = Number.isFinite(params.keyboardOverlap) && params.keyboardOverlap > 0
+    ? Math.round(params.keyboardOverlap)
+    : 0
+  if (!params.inModal && params.modalScopeDepth > 0 && overlap > 0) {
+    return Math.max(0, Math.round(params.previousHeight))
+  }
+  return overlap > 0 ? Math.max(safeBase, overlap) : safeBase
+}
+
+/**
  * Prevents `onLayout` on the main chat container from triggering 30 full React re-renders
  * across a 250ms keyboard animation when the composer's `tight` (<176pt) and `maxEditorHeight`
  * (capped at 148pt once viewport >= 412pt) thresholds do not change.

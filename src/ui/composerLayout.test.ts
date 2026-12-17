@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { composerLayout, nextComposerExpansion, type ComposerExpansionState } from './composerLayout'
+import {
+  composerLayout,
+  hasComposerTokenTrigger,
+  mayTriggerComposerSuggestion,
+  nextComposerExpansion,
+  shouldTrackCaretState,
+  type ComposerExpansionState,
+} from './composerLayout'
 
 const phone = {
   text: '请检查这个改动',
@@ -123,4 +130,34 @@ test('T3 composer expansion hysteresis prevents toolbar oscillation during mid-s
     forceExpanded: true,
   })
   assert.equal(state.expanded, true)
+})
+
+test('focus and selection fast-path skips Composer re-renders when no token or completion can trigger', () => {
+  // Empty draft and short drafts without /, $, or @ never trigger focus/selection state churn
+  assert.equal(hasComposerTokenTrigger(''), false)
+  assert.equal(mayTriggerComposerSuggestion(''), false)
+  assert.equal(mayTriggerComposerSuggestion('hi'), false)
+  assert.equal(mayTriggerComposerSuggestion('  '), false)
+  assert.equal(shouldTrackCaretState('', undefined, 0), false)
+  assert.equal(shouldTrackCaretState('hi', 2, 1), false)
+
+  // Long plain sentences (>96 chars, no triggers) skip selection state churn too
+  const longPlain = '这是一段很长的普通消息，用来确认在没有斜杠命令或引用符号的时候移动光标不会触发整个输入框重渲染，即使超过九十六个字符也可以保持高帧率。'.repeat(2)
+  assert.equal(mayTriggerComposerSuggestion(longPlain), false)
+  assert.equal(shouldTrackCaretState(longPlain, 10, 42), false)
+
+  // Trigger characters activate exact caret tracking immediately
+  assert.equal(hasComposerTokenTrigger('/plan'), true)
+  assert.equal(hasComposerTokenTrigger('看看 @src/ui'), true)
+  assert.equal(hasComposerTokenTrigger('运行 $audit'), true)
+  assert.equal(mayTriggerComposerSuggestion('/'), true)
+  assert.equal(shouldTrackCaretState('/plan', 5, 5), false)
+  assert.equal(shouldTrackCaretState('/plan', 5, 3), true)
+
+  // Local completion candidates (3..96 chars starting with letter/CJK) only care whether caret is at end
+  assert.equal(mayTriggerComposerSuggestion('修复键盘'), true)
+  assert.equal(shouldTrackCaretState('修复键盘', 4, 4), false)
+  assert.equal(shouldTrackCaretState('修复键盘', 4, 2), true)
+  assert.equal(shouldTrackCaretState('修复键盘', 2, 1), false)
+  assert.equal(shouldTrackCaretState('修复键盘', 2, 4), true)
 })

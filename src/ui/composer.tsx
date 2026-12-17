@@ -2,9 +2,11 @@ import { routesOf } from '../core/devices'
 import {
   createContext,
   memo,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -54,7 +56,13 @@ import * as DocumentPicker from 'expo-document-picker'
 import { File, Paths } from 'expo-file-system'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import { composeState, localCompletion } from './composition'
-import { nextComposerExpansion, type ComposerExpansionState } from './composerLayout'
+import {
+  hasComposerTokenTrigger,
+  mayTriggerComposerSuggestion,
+  nextComposerExpansion,
+  shouldTrackCaretState,
+  type ComposerExpansionState,
+} from './composerLayout'
 import {
   applyComposerToken,
   buildMentionSuggestions,
@@ -113,6 +121,55 @@ const cap = 16 * 1024 * 1024 - 8192
 const COMPOSER_FONT_SIZE = 16
 const COMPOSER_LINE_HEIGHT = 22
 const MIN_MEASURABLE_SLOT_WIDTH = 3 * COMPOSER_FONT_SIZE
+
+const composerStyles = StyleSheet.create({
+  actionTouch: {
+    width: 42,
+    height: 42,
+  },
+  actionCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+  },
+  attachBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+  },
+  micBtn: {
+    width: 38,
+    height: 40,
+    borderRadius: 20,
+  },
+  stopInlineBtn: {
+    width: 36,
+    height: 40,
+    borderRadius: 18,
+  },
+  trailingRow: {
+    gap: 0,
+    flexShrink: 0,
+  },
+  inputFlex: {
+    flex: 1,
+    minWidth: 0,
+  },
+  expandedToolbar: {
+    minHeight: 42,
+    paddingHorizontal: 6,
+    paddingBottom: 4,
+    gap: 4,
+  },
+  focusRing: {
+    borderWidth: 1.5,
+    borderCurve: 'continuous',
+  },
+  noticePad: {
+    paddingHorizontal: 8,
+  },
+})
 
 async function pick(source: 'camera' | 'photos' | 'files'): Promise<Upload[]> {
   let picked: { name: string; uri: string; mimeType?: string }[]
@@ -330,7 +387,7 @@ const ComposerModelChip = memo(function ComposerModelChip({
 
 // T3 Code Mobile RoundButton: 42pt touch target around a crisp 32pt filled action circle
 // (or clean icon glyph), with optional long-press follow-up menu.
-function RoundActionButton({
+const RoundActionButton = memo(function RoundActionButton({
   role,
   enabled,
   busy,
@@ -375,18 +432,13 @@ function RoundActionButton({
               }
             : undefined
         }
-        style={[styles.centered, { width: 42, height: 42 }]}
+        style={[styles.centered, composerStyles.actionTouch]}
       >
         <View
           style={[
             styles.centered,
-            {
-              width: 32,
-              height: 32,
-              borderRadius: 16,
-              borderCurve: 'continuous',
-              backgroundColor: circleFill,
-            },
+            composerStyles.actionCircle,
+            { backgroundColor: circleFill },
           ]}
         >
           {busy ? (
@@ -402,7 +454,7 @@ function RoundActionButton({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
 export const ComposerPopoverContext = createContext<((node: ReactNode) => void) | null>(null)
 
@@ -434,6 +486,25 @@ function lastPlainUserMessageId(chat?: Chat) {
   return ''
 }
 
+function sameConversationItems<T extends { conversationId: string }>(
+  prev: readonly T[],
+  next: readonly T[],
+  id: string,
+) {
+  if (prev === next) return true
+  let pi = 0
+  let ni = 0
+  while (true) {
+    while (pi < prev.length && prev[pi]!.conversationId !== id) pi++
+    while (ni < next.length && next[ni]!.conversationId !== id) ni++
+    if (pi >= prev.length && ni >= next.length) return true
+    if (pi >= prev.length || ni >= next.length) return false
+    if (prev[pi] !== next[ni]) return false
+    pi++
+    ni++
+  }
+}
+
 // Isolate Composer from 25fps assistant streaming text_delta / reasoning_delta / tool_updated
 // broadcasts so typing and CJK IME composition never contend with streaming re-renders.
 function sameComposerProps(prev: ComposerProps, next: ComposerProps) {
@@ -463,11 +534,11 @@ function sameComposerProps(prev: ComposerProps, next: ComposerProps) {
     a.canQueue !== b.canQueue ||
     a.capabilities.attachmentUploads !== b.capabilities.attachmentUploads ||
     a.uploads[prev.id] !== b.uploads[next.id] ||
-    a.deliveries !== b.deliveries ||
-    a.pending !== b.pending ||
+    !sameConversationItems(a.deliveries, b.deliveries, next.id) ||
+    !sameConversationItems(a.pending, b.pending, next.id) ||
     a.bots !== b.bots ||
     a.projects !== b.projects ||
-    a.threads !== b.threads
+    a.threads.length !== b.threads.length
   ) {
     return false
   }
@@ -552,11 +623,51 @@ export const Composer = memo(function Composer({
     plain,
   } = composeState(h, id, stage, skill?.id, composedPayload)
 
-  const [focused, focus] = useState(false)
+  // Decouple visual focus feedback (GPU-composited native driver opacity) and submit shortcut
+  // registration from React state so tapping an empty composer triggers ZERO React re-renders
+  // on frame 0 of the iOS keyboard animation.
+  const focusedRef = useRef(false)
+  const [tokenFocusActive, setTokenFocusActive] = useState(false)
+  const tokenFocusActiveRef = useRef(tokenFocusActive)
+  tokenFocusActiveRef.current = tokenFocusActive
+  const [focusVisual] = useState(() => new Animated.Value(0))
+  const shortcutUnsubRef = useRef<(() => void) | null>(null)
   const active = useIsFocused()
   const [caret, moveCaret] = useState<number>()
+  const caretRef = useRef<number | undefined>(caret)
+  const caretStateRef = useRef<number | undefined>(caret)
+  caretStateRef.current = caret
+  const textRef = useRef(text)
+  textRef.current = text
   const [forcedSelection, forceSelection] = useState<{ start: number; end: number }>()
+  const forcedSelectionRef = useRef(forcedSelection)
+  forcedSelectionRef.current = forcedSelection
   const [dismissedTokenKey, dismissToken] = useState<string>()
+
+  useEffect(() => {
+    return () => {
+      shortcutUnsubRef.current?.()
+      shortcutUnsubRef.current = null
+    }
+  }, [])
+
+  const animateFocusRing = useCallback(
+    (isFocused: boolean) => {
+      const target = isFocused ? 1 : 0
+      if (reduceMotion) {
+        focusVisual.setValue(target)
+        return
+      }
+      Animated.timing(focusVisual, {
+        toValue: target,
+        duration: isFocused ? 120 : 100,
+        easing: EASE_OUT,
+        useNativeDriver: true,
+        isInteraction: false,
+      }).start()
+    },
+    [focusVisual, reduceMotion],
+  )
 
   // Reset transient quote / skill when switching threads
   const prevScopeRef = useRef(`${h.key}:${id}`)
@@ -573,7 +684,8 @@ export const Composer = memo(function Composer({
     return registerDraftLoader(scope, {
       replace: (next, shouldFocus = true) => {
         void edit(next, true)
-        moveCaret(next.length)
+        caretRef.current = next.length
+        if (mayTriggerComposerSuggestion(next)) moveCaret(next.length)
         if (shouldFocus) {
           setTimeout(() => inputRef.current?.focus(), 40)
         }
@@ -587,7 +699,7 @@ export const Composer = memo(function Composer({
   }, [h.key, h.environmentId, id, edit, flush])
 
   const rawToken =
-    focused && active && h.writable && !recording && menu === undefined
+    tokenFocusActive && active && h.writable && !recording && menu === undefined
       ? findActiveComposerToken(text, caret)
       : null
   const tokenKey = rawToken ? `${rawToken.trigger}:${rawToken.start}` : undefined
@@ -765,6 +877,7 @@ export const Composer = memo(function Composer({
 
   const applyEditWithCursor = (nextText: string, nextCursor: number) => {
     void edit(nextText, true)
+    caretRef.current = nextCursor
     moveCaret(nextCursor)
     forceSelection({ start: nextCursor, end: nextCursor })
   }
@@ -805,9 +918,11 @@ export const Composer = memo(function Composer({
   const triggerQuickInsert = (ch: '/' | '@') => {
     feedback('select')
     dismissToken(undefined)
-    const next = insertTriggerAtCursor(text, ch, caret)
+    const next = insertTriggerAtCursor(text, ch, caretRef.current)
     applyEditWithCursor(next.text, next.cursor)
-    focus(true)
+    focusedRef.current = true
+    setTokenFocusActive(true)
+    animateFocusRing(true)
     inputRef.current?.focus()
   }
 
@@ -855,12 +970,14 @@ export const Composer = memo(function Composer({
   const bottomPadding = tight ? 2 : 8
   const scaledLineHeight = Math.ceil(COMPOSER_LINE_HEIGHT * fontScale)
   const hasRichStrip = uploads.length > 0 || Boolean(skill) || Boolean(quotedPassage)
-  const [slotWidth, setSlotWidth] = useState(0)
+  const slotWidthRef = useRef(0)
   const [expansion, setExpansion] = useState<ComposerExpansionState>({
     height: scaledLineHeight,
     expanded: false,
     inlineWidth: 0,
   })
+  const expansionExpandedRef = useRef(expansion.expanded)
+  expansionExpandedRef.current = expansion.expanded
 
   useEffect(() => {
     if (!text && !hasRichStrip) {
@@ -882,7 +999,7 @@ export const Composer = memo(function Composer({
   )
 
   const suggest =
-    focused &&
+    tokenFocusActive &&
     active &&
     !tight &&
     !popoverVisible &&
@@ -1170,14 +1287,43 @@ export const Composer = memo(function Composer({
 
   const sendRef = useRef(send)
   sendRef.current = send
-  useEffect(() => {
-    if (!focused) return
-    return observeShortcut('submit', () => sendRef.current())
-  }, [focused])
+
+  const handleSendPress = useCallback(() => sendRef.current(), [])
+  const handleSendLongPress = useCallback(() => {
+    feedback('confirm')
+    Keyboard.dismiss()
+    show('sendMode')
+  }, [feedback])
+
+  const handleInputFocus = useCallback(() => {
+    focusedRef.current = true
+    animateFocusRing(true)
+    if (!shortcutUnsubRef.current) {
+      shortcutUnsubRef.current = observeShortcut('submit', () => sendRef.current())
+    }
+    if (mayTriggerComposerSuggestion(textRef.current)) {
+      startTransition(() => {
+        if (!focusedRef.current) return
+        if (!tokenFocusActiveRef.current) setTokenFocusActive(true)
+        const cPos = caretRef.current ?? textRef.current.length
+        if (caretStateRef.current !== cPos) moveCaret(cPos)
+      })
+    }
+  }, [animateFocusRing])
+
+  const handleInputBlur = useCallback(() => {
+    focusedRef.current = false
+    animateFocusRing(false)
+    shortcutUnsubRef.current?.()
+    shortcutUnsubRef.current = null
+    if (forcedSelectionRef.current !== undefined) forceSelection(undefined)
+    if (tokenFocusActiveRef.current) setTokenFocusActive(false)
+    void flush()
+  }, [animateFocusRing, flush])
 
   const file = typeof menu === 'number' ? uploads[menu] : undefined
   const slotRole = presentation.role
-  const slotPop = useRef(new Animated.Value(1)).current
+  const [slotPop] = useState(() => new Animated.Value(1))
   const prevSlotRole = useRef(slotRole)
   useEffect(() => {
     if (prevSlotRole.current !== slotRole && !reduceMotion) {
@@ -1420,14 +1566,26 @@ export const Composer = memo(function Composer({
       </Animated.View>
     ) : null
 
+  const lastOverlayActiveRef = useRef(false)
   useEffect(() => {
     if (!setOverlayPopover) return
-    setOverlayPopover(popoverCard)
+    if (popoverCard) {
+      lastOverlayActiveRef.current = true
+      setOverlayPopover(popoverCard)
+    } else if (lastOverlayActiveRef.current) {
+      lastOverlayActiveRef.current = false
+      setOverlayPopover(null)
+    }
   }, [setOverlayPopover, popoverCard])
 
   useEffect(() => {
     if (!setOverlayPopover) return
-    return () => setOverlayPopover(null)
+    return () => {
+      if (lastOverlayActiveRef.current) {
+        lastOverlayActiveRef.current = false
+        setOverlayPopover(null)
+      }
+    }
   }, [setOverlayPopover])
 
   const attachBtn = stage >= 2 && (
@@ -1442,10 +1600,8 @@ export const Composer = memo(function Composer({
       }}
       style={({ pressed }) => [
         styles.centered,
+        composerStyles.attachBtn,
         {
-          width: 40,
-          height: 40,
-          borderRadius: 20,
           backgroundColor: pressed ? c.hover : 'transparent',
           opacity: busy || editingFiles ? 0.45 : 1,
         },
@@ -1468,7 +1624,7 @@ export const Composer = memo(function Composer({
   )
 
   const trailingButtons = (
-    <View style={[styles.row, { gap: 0, flexShrink: 0 }]}>
+    <View style={[styles.row, composerStyles.trailingRow]}>
       {!expanded && modelChip}
       {stage >= 2 && (
         <Pressable
@@ -1479,10 +1635,8 @@ export const Composer = memo(function Composer({
           onPress={speak}
           style={({ pressed }) => [
             styles.centered,
+            composerStyles.micBtn,
             {
-              width: 38,
-              height: 40,
-              borderRadius: 20,
               backgroundColor: pressed ? c.hover : 'transparent',
             },
           ]}
@@ -1505,10 +1659,8 @@ export const Composer = memo(function Composer({
           }}
           style={({ pressed }) => [
             styles.centered,
+            composerStyles.stopInlineBtn,
             {
-              width: 36,
-              height: 40,
-              borderRadius: 18,
               backgroundColor: pressed ? c.dangerSoft : 'transparent',
               opacity: !canStop || stopping ? 0.45 : 1,
             },
@@ -1542,32 +1694,41 @@ export const Composer = memo(function Composer({
               ? t('长按选择立即打断并发送', 'Long-press to interrupt current turn and send now')
               : undefined
           }
-          onPress={() => send()}
-          onLongPress={
-            presentation.canInterruptAndSend
-              ? () => {
-                  feedback('confirm')
-                  Keyboard.dismiss()
-                  show('sendMode')
-                }
-              : undefined
-          }
+          onPress={handleSendPress}
+          onLongPress={presentation.canInterruptAndSend ? handleSendLongPress : undefined}
         />
       </Animated.View>
     </View>
   )
 
   const extraPad = useReadingExtraPad()
+  const backdropStyle = useMemo(
+    () => ({
+      paddingHorizontal: 12 + extraPad,
+      paddingBottom: bottomPadding,
+      paddingTop: tight ? 2 : 6,
+      gap: 6,
+      backgroundImage: easedBackdropGradient(c.bg, 56),
+    }),
+    [extraPad, bottomPadding, tight, c.bg],
+  )
+  const cardRadius = expanded ? 22 : 24
+  const cardStyle = useMemo(
+    () => ({
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: cardRadius,
+      borderCurve: 'continuous' as const,
+      backgroundColor: c.card,
+      // Single constant lightweight shadow cached once by CoreAnimation (never re-rasterized on focus).
+      boxShadow: dark ? undefined : `0 2px 10px -4px ${c.shadowStrong}`,
+      overflow: 'hidden' as const,
+    }),
+    [c.border, c.card, c.shadowStrong, cardRadius, dark],
+  )
+
   return (
-    <View
-      style={{
-        paddingHorizontal: 12 + extraPad,
-        paddingBottom: bottomPadding,
-        paddingTop: tight ? 2 : 6,
-        gap: 6,
-        backgroundImage: easedBackdropGradient(c.bg, 56),
-      }}
-    >
+    <View style={backdropStyle}>
       {!!error && (
         <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 8 }}>
           {error}
@@ -1666,19 +1827,7 @@ export const Composer = memo(function Composer({
 
       {/* T3 Code Mobile ComposerSurface: floating pill at rest (minHeight 48, r24),
           expanding smoothly into a full-width two-row card (r22) without sideways text jumps. */}
-      <View
-        style={{
-          borderWidth: 1,
-          borderColor: focused ? c.accent : c.border,
-          borderRadius: expanded ? 22 : 24,
-          borderCurve: 'continuous',
-          backgroundColor: c.card,
-          boxShadow: focused
-            ? `0 0 0 3px ${c.soft}, 0 8px 24px -14px ${c.shadowStrong}`
-            : `0 1px 3px ${c.shadow}, 0 8px 22px -14px ${c.shadowStrong}`,
-          overflow: 'hidden',
-        }}
-      >
+      <View style={cardStyle}>
         {!!quotedPassage && (
           <View
             style={[
@@ -1779,12 +1928,9 @@ export const Composer = memo(function Composer({
           <View
             onLayout={(e) => {
               const w = e.nativeEvent.layout.width
-              if (w > 0 && Math.abs(w - slotWidth) > 2) setSlotWidth(w)
+              if (w > 0) slotWidthRef.current = w
             }}
-            style={{
-              flex: 1,
-              minWidth: 0,
-            }}
+            style={composerStyles.inputFlex}
           >
             <TextInput
               ref={inputRef}
@@ -1819,31 +1965,33 @@ export const Composer = memo(function Composer({
               underlineColorAndroid="transparent"
               keyboardAppearance={dark ? 'dark' : 'light'}
               selection={forcedSelection}
-              onFocus={() => focus(true)}
-              onBlur={() => {
-                focus(false)
-                forceSelection(undefined)
-                void flush()
-              }}
+              onFocus={handleInputFocus}
+              onBlur={handleInputBlur}
               onSelectionChange={({ nativeEvent: { selection } }) => {
-                if (forcedSelection) {
-                  if (selection.start === forcedSelection.start && selection.end === forcedSelection.end) {
+                const pendingForced = forcedSelectionRef.current
+                if (pendingForced) {
+                  if (selection.start === pendingForced.start && selection.end === pendingForced.end) {
                     forceSelection(undefined)
                   } else {
                     return
                   }
                 }
-                moveCaret(selection.start === selection.end ? selection.end : -1)
+                const nextCaret = selection.start === selection.end ? selection.end : -1
+                caretRef.current = nextCaret
+                if (shouldTrackCaretState(textRef.current, caretStateRef.current, nextCaret)) {
+                  moveCaret(nextCaret)
+                }
               }}
               onContentSizeChange={({ nativeEvent: { contentSize } }) => {
+                if (!textRef.current && !hasRichStrip && !expansionExpandedRef.current) return
                 setExpansion((prev) =>
                   nextComposerExpansion(
                     prev,
                     {
                       height: Math.max(0, contentSize.height - (expanded ? 14 : 18)),
-                      viewWidth: slotWidth,
+                      viewWidth: slotWidthRef.current,
                     },
-                    text,
+                    textRef.current,
                     {
                       lineHeight: scaledLineHeight,
                       minMeasurableWidth: Math.round(MIN_MEASURABLE_SLOT_WIDTH * fontScale),
@@ -1861,9 +2009,22 @@ export const Composer = memo(function Composer({
               value={text}
               onChangeText={(v) => {
                 if (completion && v === text + '\t') return accept()
-                forceSelection(undefined)
-                if (caret === undefined || caret === text.length) moveCaret(v.length)
+                if (forcedSelectionRef.current !== undefined) forceSelection(undefined)
+                const nextCaret =
+                  caretRef.current === undefined || caretRef.current === text.length
+                    ? v.length
+                    : caretRef.current
+                caretRef.current = nextCaret
                 void edit(v)
+                const wantsSuggestions = focusedRef.current && mayTriggerComposerSuggestion(v)
+                if (wantsSuggestions) {
+                  if (!tokenFocusActiveRef.current) setTokenFocusActive(true)
+                  if (hasComposerTokenTrigger(v) || caretStateRef.current !== nextCaret) {
+                    moveCaret(nextCaret)
+                  }
+                } else if (tokenFocusActiveRef.current) {
+                  setTokenFocusActive(false)
+                }
                 if (error) fail('')
               }}
               style={[
@@ -1885,23 +2046,25 @@ export const Composer = memo(function Composer({
         </View>
 
         {expanded && (
-          <View
-            style={[
-              styles.row,
-              {
-                minHeight: 42,
-                paddingHorizontal: 6,
-                paddingBottom: 4,
-                gap: 4,
-              },
-            ]}
-          >
+          <View style={[styles.row, composerStyles.expandedToolbar]}>
             {attachBtn}
             {modelChip}
             <View style={{ flex: 1 }} />
             {trailingButtons}
           </View>
         )}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            composerStyles.focusRing,
+            {
+              borderRadius: cardRadius - 1,
+              borderColor: c.accent,
+              opacity: focusVisual,
+            },
+          ]}
+        />
       </View>
 
       {menu !== undefined && (

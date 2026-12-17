@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   computeIosKeyboardOverlap,
+  computeSpacerTargetHeight,
   normalizeKeyboardDuration,
   shouldUpdateViewportState,
 } from './keyboardMath'
@@ -49,4 +50,97 @@ test('shouldUpdateViewportState suppresses mid-animation re-renders above 420pt 
   // When an interactive Question prompt is open, tracks 12pt+ changes
   assert.equal(shouldUpdateViewportState(600, 595, true), null)
   assert.equal(shouldUpdateViewportState(600, 440, true), 440)
+})
+
+test('computeSpacerTargetHeight enforces baseInset, focus isolation, modal scope locking, and collapse on hide', () => {
+  // Active iOS chat screen rises to keyboard height and collapses back to baseInset
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 24,
+      keyboardOverlap: 336,
+      active: true,
+      inModal: false,
+      modalScopeDepth: 0,
+      previousHeight: 24,
+    }),
+    336,
+  )
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 24,
+      keyboardOverlap: 0,
+      active: true,
+      inModal: false,
+      modalScopeDepth: 0,
+      previousHeight: 336,
+    }),
+    24,
+  )
+
+  // While a modal Sheet is open (modalScopeDepth > 0), underlying screen stays steady when keyboard opens,
+  // while the modal's own spacer tracks the keyboard and underlying screen still collapses on hide.
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 24,
+      keyboardOverlap: 336,
+      active: true,
+      inModal: false,
+      modalScopeDepth: 1,
+      previousHeight: 24,
+    }),
+    24,
+  )
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 0,
+      keyboardOverlap: 336,
+      active: true,
+      inModal: true,
+      modalScopeDepth: 1,
+      previousHeight: 0,
+    }),
+    336,
+  )
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 24,
+      keyboardOverlap: 0,
+      active: true,
+      inModal: false,
+      modalScopeDepth: 1,
+      previousHeight: 336,
+    }),
+    24,
+  )
+
+  // Inactive background screens and Android always clamp to baseInset
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset: 24,
+      keyboardOverlap: 336,
+      active: false,
+      inModal: false,
+      modalScopeDepth: 0,
+      previousHeight: 24,
+    }),
+    24,
+  )
+  assert.equal(
+    computeSpacerTargetHeight({
+      platform: 'android',
+      baseInset: 16,
+      keyboardOverlap: 336,
+      active: true,
+      inModal: false,
+      modalScopeDepth: 0,
+      previousHeight: 16,
+    }),
+    16,
+  )
 })

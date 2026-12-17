@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Animated,
   Dimensions,
   Easing,
   Keyboard,
   Platform,
+  View,
   type KeyboardEvent,
 } from 'react-native'
-import { computeIosKeyboardOverlap, normalizeKeyboardDuration } from './keyboardMath'
+import {
+  getNativeKeyboardOverlap,
+  getNativeKeyboardSpacerView,
+  setNativeKeyboardModalScopeDepth,
+} from '../../modules/kivio-transport'
+import {
+  computeIosKeyboardOverlap,
+  computeSpacerTargetHeight,
+  normalizeKeyboardDuration,
+} from './keyboardMath'
 
 /**
  * Matches iOS UIKit `UIViewAnimationCurve` 7 (`_UIKeyboardAnimationCurve`):
@@ -40,7 +50,7 @@ function publishFrame(next: KeyboardFrameSnapshot) {
   const prevHeight = currentFrame.height
   if (prevOpen === next.open && prevHeight === next.height) return
   currentFrame = next
-  // Fire animated spacers FIRST synchronously inside the native event tick before any React re-render.
+  // Fire fallback animated spacers FIRST synchronously inside the native event tick before any React re-render.
   for (const fn of frameListeners) fn(next)
   if (prevOpen !== next.open) {
     for (const fn of openBoolListeners) fn()
@@ -83,8 +93,10 @@ function ensureKeyboardListeners() {
 
 export function enterKeyboardModalScope() {
   modalScopeDepth++
+  if (Platform.OS === 'ios') setNativeKeyboardModalScopeDepth(modalScopeDepth)
   return () => {
     modalScopeDepth = Math.max(0, modalScopeDepth - 1)
+    if (Platform.OS === 'ios') setNativeKeyboardModalScopeDepth(modalScopeDepth)
   }
 }
 
@@ -117,59 +129,121 @@ export function useKeyboardOpen(enabled = true): boolean {
   )
 }
 
-/**
- * Zero-re-render bottom keyboard & safe-area spacer.
- * Drives an `<Animated.View>` directly from native `keyboardWillChangeFrame` events on iOS
- * without waiting for React state commits or async `measureInWindow` microtasks.
- */
-export function KeyboardBottomSpacer({
-  baseInset = 0,
-  backgroundColor,
-  active = true,
-  inModal = false,
-  reduceMotion = false,
-}: {
+export type KeyboardBottomSpacerProps = {
   baseInset?: number
   backgroundColor?: string
   active?: boolean
   inModal?: boolean
   reduceMotion?: boolean
-}) {
-  const safeBase = Math.max(0, Math.round(baseInset))
-  const computeTarget = useCallback(
-    (kbHeight: number, base: number) => (Platform.OS === 'ios' && kbHeight > 0 ? Math.max(base, kbHeight) : base),
-    [],
-  )
+}
 
-  const initialTarget = active ? computeTarget(getKeyboardFrame().height, safeBase) : safeBase
-  const heightAnim = useRef(new Animated.Value(initialTarget)).current
+const NativeIosKeyboardSpacer = memo(function NativeIosKeyboardSpacer({
+  baseInset,
+  backgroundColor,
+  active,
+  inModal,
+  reduceMotion,
+}: {
+  baseInset: number
+  backgroundColor?: string
+  active: boolean
+  inModal: boolean
+  reduceMotion: boolean
+}) {
+  const NativeSpacer = getNativeKeyboardSpacerView()!
+  // Compute initial height synchronously from native coordinator without initializing JS Keyboard listeners.
+  const [initialHeight] = useState(() =>
+    computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset,
+      keyboardOverlap: getNativeKeyboardOverlap(),
+      active,
+      inModal,
+      modalScopeDepth,
+      previousHeight: baseInset,
+    }),
+  )
+  const spacerStyle = useMemo(
+    () => ({
+      height: initialHeight,
+      backgroundColor,
+    }),
+    [initialHeight, backgroundColor],
+  )
+  return (
+    <NativeSpacer
+      pointerEvents="none"
+      baseInset={baseInset}
+      active={active}
+      inModal={inModal}
+      reduceMotion={reduceMotion}
+      style={spacerStyle}
+    />
+  )
+})
+
+const FallbackIosKeyboardSpacer = memo(function FallbackIosKeyboardSpacer({
+  baseInset,
+  backgroundColor,
+  active,
+  inModal,
+  reduceMotion,
+}: {
+  baseInset: number
+  backgroundColor?: string
+  active: boolean
+  inModal: boolean
+  reduceMotion: boolean
+}) {
+  const initialTarget = computeSpacerTargetHeight({
+    platform: 'ios',
+    baseInset,
+    keyboardOverlap: getKeyboardFrame().height,
+    active,
+    inModal,
+    modalScopeDepth,
+    previousHeight: baseInset,
+  })
+  const [heightAnim] = useState(() => new Animated.Value(initialTarget))
   const targetRef = useRef(initialTarget)
-  const propsRef = useRef({ safeBase, active, inModal, reduceMotion })
-  propsRef.current = { safeBase, active, inModal, reduceMotion }
+  const propsRef = useRef({ baseInset, active, inModal, reduceMotion })
+  propsRef.current = { baseInset, active, inModal, reduceMotion }
 
   // Sync baseline changes (e.g. device rotation or safe-area update) when idle.
   useEffect(() => {
     const kb = getKeyboardFrame()
-    if (!inModal && modalScopeDepth > 0 && kb.height > 0) return
-    const nextTarget = active ? computeTarget(kb.height, safeBase) : safeBase
+    const nextTarget = computeSpacerTargetHeight({
+      platform: 'ios',
+      baseInset,
+      keyboardOverlap: kb.height,
+      active,
+      inModal,
+      modalScopeDepth,
+      previousHeight: targetRef.current,
+    })
     if (nextTarget === targetRef.current) return
     targetRef.current = nextTarget
     heightAnim.stopAnimation()
     heightAnim.setValue(nextTarget)
-  }, [safeBase, active, inModal, computeTarget, heightAnim])
+  }, [baseInset, active, inModal, heightAnim])
 
   useEffect(() => {
     ensureKeyboardListeners()
     const onFrame = (frame: KeyboardFrameSnapshot) => {
-      const { safeBase: base, active: isActive, inModal: isModal, reduceMotion: reduced } = propsRef.current
+      const { baseInset: base, active: isActive, inModal: isModal, reduceMotion: reduced } = propsRef.current
       if (!isActive) return
-      // Keep underlying screen steady when a modal Sheet opens the keyboard on top,
-      // while always allowing collapse back to `base` when the keyboard dismisses.
-      if (!isModal && modalScopeDepth > 0 && frame.height > 0) return
-      const nextTarget = Platform.OS === 'ios' && frame.height > 0 ? Math.max(base, frame.height) : base
+      const nextTarget = computeSpacerTargetHeight({
+        platform: 'ios',
+        baseInset: base,
+        keyboardOverlap: frame.height,
+        active: isActive,
+        inModal: isModal,
+        modalScopeDepth,
+        previousHeight: targetRef.current,
+      })
       if (nextTarget === targetRef.current) return
       targetRef.current = nextTarget
-      if (reduced || frame.duration <= 0 || Platform.OS !== 'ios') {
+      if (reduced || frame.duration <= 0) {
         heightAnim.stopAnimation()
         heightAnim.setValue(nextTarget)
         return
@@ -187,8 +261,6 @@ export function KeyboardBottomSpacer({
     }
   }, [heightAnim])
 
-  if (Platform.OS !== 'ios' && safeBase === 0) return null
-
   return (
     <Animated.View
       pointerEvents="none"
@@ -198,4 +270,49 @@ export function KeyboardBottomSpacer({
       }}
     />
   )
-}
+})
+
+/**
+ * Zero-re-render bottom keyboard & safe-area spacer.
+ *
+ * On iOS, delegates directly to native `KivioKeyboardSpacerView` which observes
+ * `UIKeyboardWillChangeFrameNotification` on the UIKit main thread and commits a single
+ * synchronous Fabric layout inside `UIView.animate` using Apple's exact keyboard curve (7)
+ * at locked 120fps — eliminating all 30/250ms JS-driven per-frame Yoga layout passes.
+ */
+export const KeyboardBottomSpacer = memo(function KeyboardBottomSpacer({
+  baseInset = 0,
+  backgroundColor,
+  active = true,
+  inModal = false,
+  reduceMotion = false,
+}: KeyboardBottomSpacerProps) {
+  const safeBase = Math.max(0, Math.round(baseInset))
+
+  if (Platform.OS !== 'ios') {
+    if (safeBase === 0) return null
+    return <View pointerEvents="none" style={{ height: safeBase, backgroundColor }} />
+  }
+
+  if (getNativeKeyboardSpacerView()) {
+    return (
+      <NativeIosKeyboardSpacer
+        baseInset={safeBase}
+        backgroundColor={backgroundColor}
+        active={active}
+        inModal={inModal}
+        reduceMotion={reduceMotion}
+      />
+    )
+  }
+
+  return (
+    <FallbackIosKeyboardSpacer
+      baseInset={safeBase}
+      backgroundColor={backgroundColor}
+      active={active}
+      inModal={inModal}
+      reduceMotion={reduceMotion}
+    />
+  )
+})

@@ -3,11 +3,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { mobile, type Host } from '../core'
 import { useKit } from './kit'
 
-export function draftText(host: Host, id: string) {
+function draftTextByScope(hostKey: string, environmentId: string, id: string) {
   return (
-    routesOf(mobile.snapshot()).find((h) => h.key === host.key && h.environmentId === host.environmentId)
+    routesOf(mobile.snapshot()).find((h) => h.key === hostKey && h.environmentId === environmentId)
       ?.drafts[id] || ''
   )
+}
+
+export function draftText(host: Host, id: string) {
+  return draftTextByScope(host.key, host.environmentId, id)
 }
 
 type DraftLoader = {
@@ -77,13 +81,19 @@ const DRAFT_PERSIST_DEBOUNCE_MS = 160
 // guaranteeing durable flush on pause, blur, recipient switch, unmount, and send.
 export function useDraft(host: Host, id: string) {
   const { notice, t } = useKit()
-  const externalText = useSyncExternalStore(mobile.subscribe, () => draftText(host, id))
-  const scope = composerScopeKey(host.key, host.environmentId, id)
+  const hostKey = host.key
+  const environmentId = host.environmentId
+  const getExternalDraft = useCallback(
+    () => draftTextByScope(hostKey, environmentId, id),
+    [hostKey, environmentId, id],
+  )
+  const externalText = useSyncExternalStore(mobile.subscribe, getExternalDraft)
+  const scope = composerScopeKey(hostKey, environmentId, id)
 
   const [text, setText] = useState(() => externalText)
   const latestRef = useRef(text)
   const dirtyRef = useRef(false)
-  const scopeStateRef = useRef({ scope, hostKey: host.key, id })
+  const scopeStateRef = useRef({ scope, hostKey, environmentId, id })
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const writeChainRef = useRef<Promise<void>>(Promise.resolve())
 
@@ -123,7 +133,7 @@ export function useDraft(host: Host, id: string) {
     if (dirtyRef.current) {
       void persistNow(prev.hostKey, prev.id, latestRef.current)
     }
-    scopeStateRef.current = { scope, hostKey: host.key, id }
+    scopeStateRef.current = { scope, hostKey, environmentId, id }
     dirtyRef.current = false
     latestRef.current = externalText
     if (text !== externalText) setText(externalText)
@@ -186,16 +196,16 @@ export function useDraft(host: Host, id: string) {
         latestRef.current = next
         setText(next)
       }
-      const { hostKey, id: targetId } = scopeStateRef.current
-      if (dirtyRef.current || override !== undefined || draftText(host, targetId) !== next) {
+      const { hostKey: targetKey, environmentId: targetEnvId, id: targetId } = scopeStateRef.current
+      if (dirtyRef.current || override !== undefined || draftTextByScope(targetKey, targetEnvId, targetId) !== next) {
         dirtyRef.current = false
-        await persistNow(hostKey, targetId, next)
+        await persistNow(targetKey, targetId, next)
       } else {
         await writeChainRef.current.catch(() => {})
       }
       return next
     },
-    [host, persistNow],
+    [persistNow],
   )
 
   return { text, edit, flush }

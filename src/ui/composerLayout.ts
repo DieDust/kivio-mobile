@@ -81,3 +81,39 @@ export function nextComposerExpansion(
   }
   return { height, expanded, inlineWidth }
 }
+
+/** Fast non-regex check for whether a draft could contain a `/`, `$`, or `@` composer token. */
+export function hasComposerTokenTrigger(text: string): boolean {
+  return text.includes('/') || text.includes('$') || text.includes('@')
+}
+
+/**
+ * Determines whether focus or caret changes in `Composer` can possibly surface
+ * a slash/mention popover or local prefix completion. When false (e.g. tapping
+ * an empty input bar to open the keyboard), `onFocus` and `onSelectionChange`
+ * skip React state updates completely so the entire Composer avoids re-rendering
+ * on frame 0 of the keyboard animation.
+ */
+export function mayTriggerComposerSuggestion(text: string): boolean {
+  if (!text) return false
+  if (hasComposerTokenTrigger(text)) return true
+  return text.length <= 96 && text.trim().length >= 3 && /^[a-zA-Z\u3400-\u9fff]/.test(text)
+}
+
+/**
+ * Returns true only when a caret move can change active token detection or
+ * end-of-input local completion eligibility.
+ */
+export function shouldTrackCaretState(
+  text: string,
+  prevCaret: number | undefined,
+  nextCaret: number,
+): boolean {
+  if (hasComposerTokenTrigger(text)) {
+    return nextCaret !== prevCaret
+  }
+  if (mayTriggerComposerSuggestion(text)) {
+    return (nextCaret === text.length) !== (prevCaret === text.length)
+  }
+  return false
+}
