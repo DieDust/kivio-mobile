@@ -69,12 +69,38 @@
 
   public final class KivioPushDelegate: ExpoAppDelegateSubscriber, UNUserNotificationCenterDelegate
   {
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+
+    @MainActor
+    private func endBackgroundKeepalive(_ application: UIApplication) {
+      let id = backgroundTaskId
+      guard id != .invalid else { return }
+      backgroundTaskId = .invalid
+      application.endBackgroundTask(id)
+    }
+
     public func application(
       _ application: UIApplication,
       didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
       UNUserNotificationCenter.current().delegate = self
       return true
+    }
+
+    @MainActor
+    public func applicationDidEnterBackground(_ application: UIApplication) {
+      endBackgroundKeepalive(application)
+      backgroundTaskId = application.beginBackgroundTask(withName: "kivio-keepalive") { [weak self, weak application] in
+        Task { @MainActor in
+          guard let self, let app = application else { return }
+          self.endBackgroundKeepalive(app)
+        }
+      }
+    }
+
+    @MainActor
+    public func applicationWillEnterForeground(_ application: UIApplication) {
+      endBackgroundKeepalive(application)
     }
 
     public func application(

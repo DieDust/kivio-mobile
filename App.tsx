@@ -14,6 +14,10 @@ import { activityPublisher, observeActivityLanguage, resolveActivity } from './s
 let roots = 0
 let stopping: ReturnType<typeof setTimeout> | undefined
 
+// Keep sockets warm across brief app switches (e.g. replying in chat or copying
+// a code) while iOS background-task keepalive holds the network open.
+const BACKGROUND_GRACE_MS = 25_000
+
 export default function App() {
   const [target, setTarget] = useState<LaunchTarget>()
   const [launchReady, ready] = useState(false)
@@ -21,8 +25,16 @@ export default function App() {
     ++roots
     clearTimeout(stopping)
     let live = true,
-      foreground = AppState.currentState == null || AppState.currentState === 'active',
+      foreground = AppState.currentState !== 'background',
       connected = true
+    let suspendTimer: ReturnType<typeof setTimeout> | undefined
+    let backgroundedAt: number | undefined
+    const clearSuspendTimer = () => {
+      if (suspendTimer !== undefined) {
+        clearTimeout(suspendTimer)
+        suspendTimer = undefined
+      }
+    }
     const publish = activityPublisher()
     let canPublish = false
     let incoming = 0
@@ -56,9 +68,44 @@ export default function App() {
         publish(mobile.snapshot())
       })
     const lifecycle = AppState.addEventListener('change', (v) => {
-      foreground = v === 'active'
-      mobile.setActive(foreground, connected)
-      if (foreground && canPublish) publish(mobile.snapshot(), true)
+      if (v === 'active') {
+        const bgStart = backgroundedAt
+        backgroundedAt = undefined
+        const hadTimer = suspendTimer !== undefined
+        clearSuspendTimer()
+        if (!foreground) {
+          foreground = true
+          mobile.setActive(true, connected)
+        } else if (hadTimer || bgStart !== undefined) {
+          const elapsed = bgStart !== undefined ? Date.now() - bgStart : 0
+          if (elapsed >= BACKGROUND_GRACE_MS) {
+            // iOS froze the process before our JS grace timer could fire; force an
+            // immediate clean reconnect instead of waiting on a dead socket timeout.
+            mobile.setActive(false, connected)
+            mobile.setActive(true, connected)
+          } else {
+            // Verify live sockets with a lightweight heartbeat without tearing down
+            // healthy connections or flashing an offline state.
+            mobile.probe?.()
+          }
+        }
+        if (canPublish) publish(mobile.snapshot(), true)
+      } else if (v === 'background') {
+        // Persist pending cache immediately in case the OS terminates us early,
+        // then allow a short grace window before tearing down sockets.
+        mobile.prepareBackground?.()
+        if (backgroundedAt === undefined) backgroundedAt = Date.now()
+        if (foreground && suspendTimer === undefined) {
+          suspendTimer = setTimeout(() => {
+            suspendTimer = undefined
+            if (!live) return
+            foreground = false
+            mobile.setActive(false, connected)
+          }, BACKGROUND_GRACE_MS)
+        }
+      }
+      // Ignore transient iOS 'inactive' states (Control Center, Notification Center,
+      // App Switcher, Face ID, Share Sheet) so connections stay uninterrupted.
     })
     const network = NetInfo.addEventListener((s) => {
       connected = s.isConnected !== false
@@ -75,6 +122,7 @@ export default function App() {
     void mobile.start().catch(() => {})
     return () => {
       live = false
+      clearSuspendTimer()
       links.remove()
       push?.()
       lifecycle.remove()

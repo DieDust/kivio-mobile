@@ -248,7 +248,8 @@ function models(value: unknown) {
   return rows(value ?? []).map((m) => ({
     id: id(m.id),
     name: str(m.name ?? m.label) ?? id(m.id),
-    providerId: str(m.providerId),
+    providerId: str(m.providerId ?? m.provider_id),
+    ...(str(m.providerName ?? m.provider_name) ? { providerName: str(m.providerName ?? m.provider_name) } : {}),
   }))
 }
 export function catalog(value: unknown) {

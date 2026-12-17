@@ -379,6 +379,9 @@ export class Session {
       if (active) void this.expire()
     }
   }
+  flushPendingCache() {
+    if (!this.retired && this.timers.has('cache')) this.flushCache()
+  }
   checkRoute() {
     if (this.retired || !this.foreground || !this.connected || this.connecting) return
     if (this.state.status === 'offline' && !this.restricted) {

@@ -42,15 +42,24 @@ public final class KivioSystemModule: Module {
         }
       }
     }
-    AsyncFunction("navigationAppearance") { (dark: Bool) in
+    AsyncFunction("navigationAppearance") { (dark: Bool, followSystem: Bool?) in
       DispatchQueue.main.async {
-        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let style: UIUserInterfaceStyle = (followSystem == true) ? .unspecified : (dark ? .dark : .light)
         let bg = dark
           ? UIColor(red: 12.0 / 255.0, green: 12.0 / 255.0, blue: 14.0 / 255.0, alpha: 1.0)
           : UIColor(red: 252.0 / 255.0, green: 251.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
+        let appWindow: UIWindow? = UIApplication.shared.delegate?.window ?? nil
         for scene in UIApplication.shared.connectedScenes {
           guard let windowScene = scene as? UIWindowScene else { continue }
+          let sceneWindow: UIWindow? = (windowScene.delegate as? UIWindowSceneDelegate)?.window ?? nil
           for window in windowScene.windows {
+            // Never paint UIKit overlay windows (UITextEffectsWindow, UIRemoteKeyboardWindow, etc.);
+            // setting an opaque backgroundColor on them covers the entire app in a solid curtain.
+            let isAppWindow =
+              window === sceneWindow
+              || window === appWindow
+              || (window.windowLevel == .normal && type(of: window) == UIWindow.self)
+            guard isAppWindow else { continue }
             window.overrideUserInterfaceStyle = style
             window.backgroundColor = bg
           }

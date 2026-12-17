@@ -331,6 +331,29 @@ test('background launch stays idle and an old handoff error cannot disconnect th
   assert.ok(host('A').directoryReady)
 })
 
+test('prepareBackground flushes cache without disconnecting and probe checks live sockets without redialing', async (t) => {
+  const { mobile, start, native, host, generations, store } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  const genA = generations.get('A')
+  assert.ok(genA)
+  assert.equal(host('A').status, 'online')
+  const probed: string[] = []
+  native.checkConnection = async (key, generation) => {
+    probed.push(`${key}:${generation}`)
+  }
+  await mobile.open('A', 'conv')
+  mobile.prepareBackground?.()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(host('A').status, 'online')
+  assert.equal(generations.get('A'), genA)
+  assert.ok(store.saved.has('mobile.1.A.cache'))
+  mobile.probe?.()
+  assert.equal(host('A').status, 'online')
+  assert.equal(generations.get('A'), genA)
+  assert.ok(probed.includes(`A:${genA}`))
+})
+
 test('resume does not redial an identity failure or race its own catalog refresh', async (t) => {
   const { mobile, start, native, host, descriptors } = environment()
   t.after(() => mobile.stop())

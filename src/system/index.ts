@@ -27,7 +27,7 @@ const native = requireNativeModule<{
     name: 'commandPalette' | 'shortcut',
     listener: (payload?: { action?: string }) => void,
   ): { remove(): void }
-  navigationAppearance(dark: boolean): Promise<void>
+  navigationAppearance(dark: boolean, followSystem?: boolean): Promise<void>
   dictation(): Promise<string>
   cancelDictation(): Promise<void>
   enable(on: boolean): Promise<void>
@@ -108,9 +108,9 @@ export function observeCompletion(accept: () => void) {
   const sub = DeviceEventEmitter.addListener('KivioAcceptCompletion', accept)
   return () => sub.remove()
 }
-export function setNavigationAppearance(dark: boolean) {
+export function setNavigationAppearance(dark: boolean, followSystem = false) {
   if (Platform.OS === 'android' || Platform.OS === 'ios') {
-    void native.navigationAppearance?.(dark).catch(() => {})
+    void native.navigationAppearance?.(dark, followSystem).catch(() => {})
   }
 }
 export async function dictation() {

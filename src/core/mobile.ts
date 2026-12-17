@@ -197,6 +197,13 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       // setActive already initiated exactly one attempt per eligible session.
       if (active && reachable && detach) void refresh(false).catch(ignored)
     },
+    prepareBackground() {
+      hosts.forEach((s) => s.flushPendingCache())
+    },
+    probe() {
+      if (!foreground || !connected) return
+      hosts.forEach((s) => s.checkRoute())
+    },
     refresh: () => refresh(),
     loadAll: (key) => session(key).resync(true),
     selectRoute(key) {

@@ -337,7 +337,7 @@ class KivioSystemModule : Module() {
       }
       Unit
     }
-    AsyncFunction("navigationAppearance") { dark: Boolean ->
+    AsyncFunction("navigationAppearance") { dark: Boolean, _: Boolean? ->
       main.post {
         val window = appContext.currentActivity?.window ?: return@post
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false

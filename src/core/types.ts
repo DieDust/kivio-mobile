@@ -286,7 +286,7 @@ export interface Delivery {
 export interface Agent {
   id: string
   name: string
-  models: { id: string; name: string; providerId?: string }[]
+  models: { id: string; name: string; providerId?: string; providerName?: string }[]
   unavailable?: string
 }
 export interface Create {
@@ -413,6 +413,8 @@ export interface Mobile {
   start(): Promise<void>
   stop(): void
   setActive(foreground: boolean, connected?: boolean, networkType?: string): void
+  prepareBackground?(): void
+  probe?(): void
   refresh(): Promise<void>
   loadAll(key: string): Promise<void>
   selectRoute(key: string): void
