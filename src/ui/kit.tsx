@@ -2210,6 +2210,8 @@ export function Sheet({
   restoreFocus,
   tall = false,
   instant = false,
+  visible = true,
+  onDismiss,
 }: {
   title: string
   close: () => void
@@ -2220,6 +2222,10 @@ export function Sheet({
   tall?: boolean
   /** Skip open/close motion for keyboard-triggered surfaces (e.g. ⌘K command palette). */
   instant?: boolean
+  /** Allows keeping `<Modal>` mounted while transitioning `visible` to `false` so iOS `onDismiss` fires cleanly. */
+  visible?: boolean
+  /** Fires on iOS once UIKit has finished dismissing the native modal view controller. */
+  onDismiss?: () => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const { width, height } = useWindowMetrics()
@@ -2229,6 +2235,7 @@ export function Sheet({
   const fixedHeight = switcher || tall
   const keyboardOpen = useKeyboardOpen()
   useLayoutEffect(() => {
+    if (!visible) return
     const leaveKeyboardModal = enterKeyboardModalScope()
     if (switcher) return leaveKeyboardModal
     presence(1)
@@ -2236,12 +2243,12 @@ export function Sheet({
       leaveKeyboardModal()
       presence(-1)
     }
-  }, [presence, switcher])
+  }, [presence, switcher, visible])
   const drag = useSheetDrag(close, reduceMotion, () => feedback('select'), asDialog, {
     instant,
     windowHeight: height,
   })
-  useEffect(() => observeEscape(drag.dismiss), [drag.dismiss])
+  useEffect(() => (visible ? observeEscape(drag.dismiss) : undefined), [drag.dismiss, visible])
   const heading = useRef<ElementRef<typeof Text>>(null)
   const lastPress = useContext(FocusReturn)
   const [trigger] = useState(() => lastPress?.current)
@@ -2263,6 +2270,8 @@ export function Sheet({
   )
   return (
     <Modal
+      visible={visible}
+      onDismiss={onDismiss}
       onRequestClose={drag.dismiss}
       transparent
       statusBarTranslucent
@@ -2302,7 +2311,7 @@ export function Sheet({
           style={[StyleSheet.absoluteFill, { backgroundColor: c.scrim, opacity: drag.backdropOpacity }]}
         />
         <Pressable
-          pointerEvents={drag.closing ? 'none' : 'auto'}
+          pointerEvents={drag.closing || !visible ? 'none' : 'auto'}
           style={StyleSheet.absoluteFill}
           accessible={false}
           focusable={false}
@@ -2310,7 +2319,7 @@ export function Sheet({
           onPress={drag.dismiss}
         />
         <Animated.View
-          pointerEvents={drag.closing ? 'none' : 'auto'}
+          pointerEvents={drag.closing || !visible ? 'none' : 'auto'}
           onLayout={(e) => {
             drag.height.current = e.nativeEvent.layout.height
           }}

@@ -43,6 +43,24 @@ function validCatalog(catalog: Catalog) {
   return catalog
 }
 
+// Match Desktop Kivio's `normalize_pasted_image_mime` allowlist so SVG / AVIF / exotic
+// `image/*` files route to `chat_save_pasted_attachment` instead of being rejected.
+const SUPPORTED_PASTED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'image/heic',
+  'image/heif',
+])
+
+export function isSupportedPastedImageMime(mimeType: string): boolean {
+  return SUPPORTED_PASTED_IMAGE_MIMES.has(mimeType.trim().toLowerCase())
+}
+
 export function createMobile(native: Transport, uuid: () => string, stage: number): Mobile {
   let state: State = { ready: false, hosts: [], account: null }
   let sequence = 0
@@ -286,7 +304,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           )
           const args = { name: file.name, dataBase64: file.base64 }
           const uploaded = object(
-            file.mimeType.startsWith('image/')
+            isSupportedPastedImageMime(file.mimeType)
               ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
               : await rpc('chat_save_pasted_attachment', args, uuid()),
           )

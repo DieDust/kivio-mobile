@@ -55,6 +55,19 @@ import * as Picker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
 import { File, Paths } from 'expo-file-system'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import {
+  ATTACHMENT_ENCODED_CAP,
+  createDismissWaiter,
+  encodePickedFiles,
+  encodedUploadsBytes,
+  formatAttachmentError,
+  isCacheUri,
+  normalizePickedDocument,
+  normalizePickedImage,
+  type AttachmentSource,
+  type DismissWaiter,
+  type PickedAsset,
+} from './attachmentFlow'
 import { composeState, localCompletion } from './composition'
 import {
   COMPOSER_OUTER_INSET,
@@ -116,7 +129,6 @@ import {
   subscribeLocalOutbox,
 } from './optimisticTimeline'
 
-const cap = 16 * 1024 * 1024 - 8192
 const COMPOSER_FONT_SIZE = 16
 const COMPOSER_LINE_HEIGHT = 22
 const COMPOSER_CARD_RADIUS = 22
@@ -170,12 +182,12 @@ const composerStyles = StyleSheet.create({
   },
 })
 
-async function pick(source: 'camera' | 'photos' | 'files'): Promise<Upload[]> {
-  let picked: { name: string; uri: string; mimeType?: string }[]
+async function pick(source: AttachmentSource, existingEncodedBytes = 0): Promise<Upload[]> {
+  let picked: PickedAsset[]
   if (source === 'files') {
     const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true })
     if (result.canceled) return []
-    picked = result.assets
+    picked = result.assets.map((asset, i) => normalizePickedDocument(asset, i))
   } else {
     if (source === 'camera' && !(await Picker.requestCameraPermissionsAsync()).granted)
       throw new Error('PERMISSION')
@@ -187,38 +199,30 @@ async function pick(source: 'camera' | 'photos' | 'files'): Promise<Upload[]> {
             allowsMultipleSelection: true,
             selectionLimit: 8,
             quality: 0.85,
+            preferredAssetRepresentationMode:
+              Picker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
           })
     if (result.canceled) return []
-    picked = result.assets.map((asset, i) => ({
-      name: asset.fileName || 'image-' + (i + 1) + '.jpg',
-      uri: asset.uri,
-      mimeType: asset.mimeType || 'image/jpeg',
-    }))
+    picked = result.assets.map((asset, i) => normalizePickedImage(asset, i))
   }
-  const uploads: Upload[] = []
-  let total = 0
-  try {
-    for (const p of picked) {
-      const file = new File(p.uri)
-      total += 4 * Math.ceil(file.size / 3) + p.name.length * 4
-      if (total > cap) throw new Error('SIZE')
-      if (!file.size) throw new Error('EMPTY')
-      uploads.push({
-        name: p.name,
-        mimeType: p.mimeType || 'application/octet-stream',
-        base64: await file.base64(),
-      })
-    }
-    return uploads
-  } finally {
-    const cache = Paths.cache.uri.replace(/\/+$/, '') + '/'
-    for (const p of picked) {
-      try {
-        const file = new File(p.uri)
-        if (file.uri.startsWith(cache) && file.exists) file.delete()
-      } catch {}
-    }
-  }
+  const cacheUri = Paths.cache.uri
+  return encodePickedFiles(
+    picked,
+    {
+      inspect(uri) {
+        const file = new File(uri)
+        return { exists: file.exists, size: file.size }
+      },
+      readBase64(uri) {
+        return new File(uri).base64()
+      },
+      cleanupCacheFile(uri) {
+        const file = new File(uri)
+        if (isCacheUri(file.uri, cacheUri) && file.exists) file.delete()
+      },
+    },
+    { existingEncodedBytes },
+  )
 }
 
 const AttachmentPreview = memo(function AttachmentPreview({
@@ -597,7 +601,22 @@ export const Composer = memo(function Composer({
   const { run, busy } = useAction()
   const files = useAction()
   const [undo, allowUndo] = useState<{ name: string; before: Upload[]; after: Upload[] | null }>()
-  const [menu, show] = useState<'add' | 'skills' | 'sendMode' | number>()
+  const [menu, setMenu] = useState<'add' | 'skills' | 'sendMode' | number>()
+  const [menuDismissing, setMenuDismissing] = useState(false)
+  const restoreSheetFocusRef = useRef(true)
+  const dismissWaiterRef = useRef<DismissWaiter | null>(null)
+  if (!dismissWaiterRef.current) dismissWaiterRef.current = createDismissWaiter()
+  const attachSeqRef = useRef(0)
+  const picking = useRef(false)
+  const show = useCallback((next: 'add' | 'skills' | 'sendMode' | number | undefined) => {
+    if (picking.current) return
+    restoreSheetFocusRef.current = true
+    setMenuDismissing(false)
+    setMenu(next)
+  }, [])
+  const handleSheetDismiss = useCallback(() => {
+    dismissWaiterRef.current?.notifyDismissed()
+  }, [])
   const [skill, select] = useState<{ id: string; name: string }>()
   const [quotedPassage, setQuotedPassage] = useState('')
   const [error, fail] = useState('')
@@ -666,13 +685,16 @@ export const Composer = memo(function Composer({
     [focusVisual, reduceMotion],
   )
 
-  // Reset transient quote / skill when switching threads
+  // Reset transient quote / skill / menu state when switching threads
   const prevScopeRef = useRef(`${h.key}:${id}`)
   if (prevScopeRef.current !== `${h.key}:${id}`) {
     prevScopeRef.current = `${h.key}:${id}`
     if (quotedPassage) setQuotedPassage('')
     if (skill) select(undefined)
     if (error) fail('')
+    if (menu !== undefined) setMenu(undefined)
+    if (menuDismissing) setMenuDismissing(false)
+    if (loading) load(false)
   }
 
   // Register live draft loader so timeline Quote / Queue Edit actions populate and focus immediately
@@ -923,7 +945,7 @@ export const Composer = memo(function Composer({
     inputRef.current?.focus()
   }
 
-  const editingFiles = loading || files.busy
+  const editingFiles = loading || menuDismissing || files.busy
   const hasContent = !!composedPayload.trim() || uploads.length > 0
   const running = Boolean(chat?.runId)
   const outboxKey = localOutboxScope(h.key, h.environmentId, id)
@@ -1019,7 +1041,6 @@ export const Composer = memo(function Composer({
   const [uploaded, progress] = useState(0)
   const [uploadingTotal, setUploadingTotal] = useState(0)
   const listening = useRef(false)
-  const picking = useRef(false)
   const mounted = useRef(true)
   const scopeRef = useRef(`${h.key}:${id}`)
   scopeRef.current = `${h.key}:${id}`
@@ -1029,6 +1050,13 @@ export const Composer = memo(function Composer({
       mounted.current = false
     }
   }, [])
+  useEffect(() => {
+    return () => {
+      ++attachSeqRef.current
+      picking.current = false
+      dismissWaiterRef.current?.cancel()
+    }
+  }, [h.key, id])
   useFocusEffect(
     useCallback(() => {
       return () => {
@@ -1063,34 +1091,58 @@ export const Composer = memo(function Composer({
     }, fail)
   }
 
-  async function attach(source: Parameters<typeof pick>[0]) {
+  function cancelAttach() {
+    ++attachSeqRef.current
+    picking.current = false
+    load(false)
+    setMenuDismissing(false)
+    dismissWaiterRef.current?.cancel()
+    fail('')
+  }
+
+  async function attach(source: AttachmentSource) {
     if (picking.current || !canUpload || files.busy || busy) return
     const scope = `${h.key}:${id}`
+    const op = ++attachSeqRef.current
+    const sheetWasOpen = menu !== undefined
     picking.current = true
-    show(undefined)
-    load(true)
     fail('')
     try {
-      const added = await pick(source)
-      if (!mounted.current || scopeRef.current !== scope || !added.length) return
-      const all = [...uploads, ...added]
-      if (all.reduce((n, x) => n + x.base64.length + x.name.length * 4, 0) > cap) throw new Error('SIZE')
-      await mobile.draftUploads(h.key, id, all, h.uploads[id] ?? null)
+      if (sheetWasOpen) {
+        // On iOS UIKit, presenting a native picker while `<Modal>` is still visible or
+        // mid-dismissal silently drops presentation and leaves Expo's Promise hanging.
+        restoreSheetFocusRef.current = false
+        await dismissWaiterRef.current!.wait({
+          isOpen: true,
+          platform: Platform.OS,
+          beginHide: () => setMenuDismissing(true),
+          onSettled: () => {
+            if (!mounted.current) return
+            setMenuDismissing(false)
+            setMenu(undefined)
+          },
+        })
+        if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op) return
+      }
+      load(true)
+      const latestBefore = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+      const currentUploads = latestBefore?.uploads[id] ?? uploads
+      const added = await pick(source, encodedUploadsBytes(currentUploads))
+      if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op || !added.length) return
+      const latestAfter = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+      const baseUploads = latestAfter?.uploads[id] ?? currentUploads
+      const expectedUploads = latestAfter ? (latestAfter.uploads[id] ?? null) : (h.uploads[id] ?? null)
+      const all = [...baseUploads, ...added]
+      if (encodedUploadsBytes(all) > ATTACHMENT_ENCODED_CAP) throw new Error('SIZE')
+      await mobile.draftUploads(h.key, id, all, expectedUploads)
     } catch (e) {
-      if (!mounted.current || scopeRef.current !== scope) return
-      fail(
-        e instanceof Error && e.message === 'SIZE'
-          ? t(
-              '附件编码后超过 16 MiB，请压缩或分批发送。',
-              'Attachments exceed 16 MiB when encoded. Compress or send separately.',
-            )
-          : e instanceof Error && e.message === 'STALE'
-            ? problem(e, t)
-            : t('无法添加附件，请检查权限或重试。', 'Check permissions and try attaching again.'),
-      )
+      if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op) return
+      fail(formatAttachmentError(e, source, t, problem))
     } finally {
-      picking.current = false
-      if (mounted.current) load(false)
+      if (attachSeqRef.current === op) {
+        picking.current = false
+        if (mounted.current) load(false)
+      }
     }
   }
 
@@ -1270,10 +1322,11 @@ export const Composer = memo(function Composer({
 
   const handleSendPress = useCallback(() => sendRef.current(), [])
   const handleSendLongPress = useCallback(() => {
+    if (picking.current) return
     feedback('confirm')
     Keyboard.dismiss()
     show('sendMode')
-  }, [feedback])
+  }, [feedback, show])
 
   const handleInputFocus = useCallback(() => {
     focusedRef.current = true
@@ -1755,16 +1808,21 @@ export const Composer = memo(function Composer({
           {t('本机听写中，点红色方块结束', 'Dictating on device. Tap stop to finish.')}
         </Txt>
       )}
-      {(loading || (uploadingTotal > 0 && uploaded < uploadingTotal)) && (
+      {loading ? (
+        <View style={[styles.row, { paddingStart: 8 }]}>
+          <Txt kind="meta" accessibilityLiveRegion="polite" style={{ flex: 1 }}>
+            {t('正在准备附件…', 'Preparing attachments…')}
+          </Txt>
+          <Button variant="plain" label={t('取消', 'Cancel')} onPress={cancelAttach} />
+        </View>
+      ) : uploadingTotal > 0 && uploaded < uploadingTotal ? (
         <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
-          {loading
-            ? t('正在准备附件…', 'Preparing attachments…')
-            : t(
-                '正在上传附件 ' + (uploaded + 1) + ' / ' + uploadingTotal,
-                'Uploading ' + (uploaded + 1) + ' of ' + uploadingTotal,
-              )}
+          {t(
+            '正在上传附件 ' + (uploaded + 1) + ' / ' + uploadingTotal,
+            'Uploading ' + (uploaded + 1) + ' of ' + uploadingTotal,
+          )}
         </Txt>
-      )}
+      ) : null}
       {canUndo && undo && (
         <View style={[styles.row, { paddingStart: 8 }]}>
           <Txt kind="meta" numberOfLines={1} accessibilityLiveRegion="polite" style={{ flex: 1 }}>
@@ -2012,6 +2070,9 @@ export const Composer = memo(function Composer({
 
       {menu !== undefined && (
         <Sheet
+          visible={!menuDismissing}
+          onDismiss={handleSheetDismiss}
+          restoreFocus={restoreSheetFocusRef}
           title={
             file?.name ||
             (menu === 'skills'

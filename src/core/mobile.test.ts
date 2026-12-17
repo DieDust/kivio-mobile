@@ -2639,3 +2639,39 @@ test('session reconnect honors server Retry-After hints and decode maps all tran
   for (let i = 0; i < 6; i++) await Promise.resolve()
   assert.equal(attempts, 2)
 })
+
+test('attachment uploads route supported pasted image MIME types to chat_save_pasted_image and SVG/AVIF/files to chat_save_pasted_attachment', async (t) => {
+  const { mobile, native, descriptors, start } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.capabilities.attachmentUploads = true
+  const routed: { cmd: string; name: string; mimeType?: string }[] = []
+  const rpc = native.rpc!
+  native.rpc = async (...p) => {
+    const [, , cmd, args] = p
+    if (cmd === 'chat_save_pasted_image' || cmd === 'chat_save_pasted_attachment') {
+      routed.push({
+        cmd,
+        name: String(args?.name),
+        mimeType: typeof args?.mimeType === 'string' ? args.mimeType : undefined,
+      })
+      return { success: true, path: '/attachments/' + String(args?.name) }
+    }
+    return rpc(...p)
+  }
+  await start()
+  await mobile.open('A', 'conv')
+  await mobile.send('A', 'conv', 'mixed attachments', [
+    { name: 'photo.jpg', mimeType: 'image/jpeg', base64: 'YQ==' },
+    { name: 'iphone.heic', mimeType: 'image/heic', base64: 'Yg==' },
+    { name: 'vector.svg', mimeType: 'image/svg+xml', base64: 'Yw==' },
+    { name: 'modern.avif', mimeType: 'image/avif', base64: 'ZA==' },
+    { name: 'notes.pdf', mimeType: 'application/pdf', base64: 'ZQ==' },
+  ])
+  assert.deepEqual(routed, [
+    { cmd: 'chat_save_pasted_image', name: 'photo.jpg', mimeType: 'image/jpeg' },
+    { cmd: 'chat_save_pasted_image', name: 'iphone.heic', mimeType: 'image/heic' },
+    { cmd: 'chat_save_pasted_attachment', name: 'vector.svg', mimeType: undefined },
+    { cmd: 'chat_save_pasted_attachment', name: 'modern.avif', mimeType: undefined },
+    { cmd: 'chat_save_pasted_attachment', name: 'notes.pdf', mimeType: undefined },
+  ])
+})
