@@ -1,4 +1,5 @@
 import type { Delivery, Message, Subagent, Upload } from '../core/types'
+import { isSystemOrSubagentNotice } from './subagentNotice'
 
 export type LocalOptimisticSend = {
   messageId: string
@@ -389,14 +390,14 @@ function findOwningAssistantByToolOrTime(
     }
   }
 
-  // 2. If `createdAt` is known, bind to the latest assistant turn before any subsequent user turn
+  // 2. If `createdAt` is known, bind to the latest real assistant turn before any subsequent user turn
   if (agent.createdAt !== undefined) {
     let candidate: string | undefined
     for (const m of chronological) {
       if (m.role === 'user' && m.createdAt > agent.createdAt + 1000 && candidate) {
         return candidate
       }
-      if (m.role === 'assistant') {
+      if (m.role === 'assistant' && !isSystemOrSubagentNotice(m)) {
         candidate = m.id
       }
     }
@@ -405,9 +406,10 @@ function findOwningAssistantByToolOrTime(
   }
 
   // 3. Pre-upgrade cached settled subagent without `parentMessageId` or `createdAt`:
-  //    attach to the latest assistant message rather than floating in `ListHeaderComponent` below newer user sends.
+  //    attach to the latest real assistant message rather than floating in `ListHeaderComponent` below newer user sends.
   for (let i = chronological.length - 1; i >= 0; i--) {
-    if (chronological[i]!.role === 'assistant') return chronological[i]!.id
+    const m = chronological[i]!
+    if (m.role === 'assistant' && !isSystemOrSubagentNotice(m)) return m.id
   }
   return undefined
 }

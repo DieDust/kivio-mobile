@@ -374,3 +374,37 @@ test('partitionTimelineSubagents anchors historical completed delegations to own
     ['task_live'],
   )
 })
+
+test('partitionTimelineSubagents skips <system-notice> / subagent-result-* receipts when anchoring fallback delegations', () => {
+  const invertedMessages: Message[] = [
+    msg({
+      id: 'subagent-result-studio',
+      role: 'assistant',
+      content: '<system-notice>\nBackground job Studio-2 has completed.\n<task-result id="Studio" status="completed"><output>Done</output></task-result>\n</system-notice>',
+      createdAt: 2_000,
+    }),
+    msg({ id: 'a_real', role: 'assistant', content: '已派发 Studio 核对文档。', createdAt: 1_500 }),
+    msg({ id: 'u1', role: 'user', content: '检查一下文档', createdAt: 1_000 }),
+  ]
+
+  const legacyDelegation: Subagent = {
+    id: 'task_studio',
+    currentTaskId: 'task_studio',
+    threadId: 'conv_studio',
+    name: 'Studio',
+    status: 'completed',
+    cancellable: false,
+  }
+
+  const placed = partitionTimelineSubagents({
+    subagents: [legacyDelegation],
+    invertedMessages,
+    activeRunId: undefined,
+  })
+  assert.equal(placed.headerSubagents.length, 0)
+  assert.deepEqual(
+    placed.byMessageId.get('a_real')?.map((s) => s.id),
+    ['task_studio'],
+  )
+  assert.equal(placed.byMessageId.has('subagent-result-studio'), false)
+})

@@ -1,4 +1,5 @@
 import type { Translate } from './kit'
+import { summarizeSubagentNotice } from './subagentNotice'
 
 export type BotTurn = { title: string; body?: string }
 
@@ -85,5 +86,7 @@ export function botTurn(text: string, t: Translate): BotTurn | undefined {
 export function botPreview(preview: string | undefined, t: Translate) {
   if (!preview) return undefined
   const turn = botTurn(preview, t)
-  return turn ? turn.body || turn.title : preview
+  if (turn) return turn.body || turn.title
+  const notice = summarizeSubagentNotice(preview, t('zh', 'en') === 'zh')
+  return notice !== undefined ? notice || undefined : preview
 }

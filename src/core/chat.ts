@@ -253,6 +253,17 @@ function messages(raw: unknown) {
       check(typeof m.content === 'string')
       const reasoning = str(m.reasoning ?? m.thinking)
       const artifacts = parseArtifacts(m.artifacts)
+      const delegationTaskId = str(m.delegation_task_id ?? m.delegationTaskId)
+      const rawIrc = m.irc_message ?? m.ircMessage
+      const ircMessage =
+        record(rawIrc) && str(rawIrc.fromAgent ?? rawIrc.from_agent)
+          ? {
+              fromAgent: str(rawIrc.fromAgent ?? rawIrc.from_agent)!,
+              toAgent: str(rawIrc.toAgent ?? rawIrc.to_agent) ?? 'main',
+              content: str(rawIrc.content) ?? '',
+              ...(rawIrc.progress === true ? { progress: true } : {}),
+            }
+          : undefined
       return {
         id: id(m.id),
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
@@ -269,6 +280,8 @@ function messages(raw: unknown) {
         ...(artifacts ? { artifacts } : {}),
         diffId: record(m.turn_diff) ? str(m.turn_diff.diffId) : undefined,
         error: m.stream_outcome === 'error' ? (str(m.error) ?? 'Failed') : undefined,
+        ...(delegationTaskId ? { delegationTaskId } : {}),
+        ...(ircMessage ? { ircMessage } : {}),
       }
     }),
   )
@@ -495,11 +508,12 @@ export function requests(sync: ChatSyncResult) {
       : [],
   )
 }
-function subagent(event: ChatSubagentSnapshot) {
+function subagent(event: ChatSubagentSnapshot): Subagent {
   return {
     id: event.taskId,
     name: event.name,
     status: event.status,
+    ...(event.model ? { model: event.model } : {}),
     activity: event.preview ?? event.steps.at(-1),
   }
 }
@@ -767,6 +781,11 @@ export function recover(current: Window, result: ChatSyncResult) {
   return true
 }
 
+function optionalEpochMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
+  return value < 1e12 ? value * 1000 : value
+}
+
 export function delegationRows(value: unknown, parent: string): Subagent[] {
   return unique(
     rows(object(value).children).map((r) => {
@@ -774,15 +793,21 @@ export function delegationRows(value: unknown, parent: string): Subagent[] {
       check(threadId !== parent)
       const status = id(r.status)
       const parentMessageId = str(r.parentMessageId)
-      const rawCreatedAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > 0
-        ? (r.createdAt < 1e12 ? r.createdAt * 1000 : r.createdAt)
-        : undefined
+      const rawCreatedAt = optionalEpochMs(r.createdAt)
+      const startedAt = optionalEpochMs(r.startedAt)
+      const finishedAt = optionalEpochMs(r.finishedAt)
+      const result = str(r.result)?.slice(0, 8192)
+      const error = str(r.error)?.slice(0, 2048)
       return {
         id: id(r.taskId),
         currentTaskId: id(r.currentTaskId),
         threadId,
         ...(parentMessageId ? { parentMessageId } : {}),
         ...(rawCreatedAt !== undefined ? { createdAt: rawCreatedAt } : {}),
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(finishedAt !== undefined ? { finishedAt } : {}),
+        ...(result ? { result } : {}),
+        ...(error ? { error } : {}),
         name: str(r.title) ?? threadId,
         runtime: str(r.runtime),
         model: str(r.model),

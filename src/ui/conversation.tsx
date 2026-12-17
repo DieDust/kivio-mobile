@@ -31,6 +31,7 @@ import * as Clipboard from 'expo-clipboard'
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -115,6 +116,19 @@ import {
 import { relevantQuestions } from './routes'
 import { useTimeline } from './timelineView'
 import { botTurn } from './botTurn'
+import { stripPreviewMarkdown } from './catalog'
+import {
+  formatDurationMs,
+  formatSubagentStatus,
+  isSystemOrSubagentNotice,
+  normalizeSubagentStatus,
+  parseSubagentNotice,
+  stripUserRuntimeEnvelope,
+  type ParsedSubagentNotice,
+  type ParsedTaskResult,
+  type SubagentTaskStatus,
+} from './subagentNotice'
+import { useElapsed } from './motionClock'
 import { Reply, ReplyFileHandlerContext, ReplyImageContext } from './reply'
 import { FilePreviewSheet } from './filePreviewSheet'
 import { ArtifactStrip, AttachmentImageTile, InlineHtmlRenderCard, isImageName } from './richMedia'
@@ -174,6 +188,7 @@ import {
   LiveTurnIndicator,
   OlderHistorySkeleton,
   StreamEntryMotion,
+  ThinkingOrb,
   TopSyncBar,
   useMotionActive,
 } from './chatLoading'
@@ -438,6 +453,485 @@ const CopyFeedbackButton = memo(function CopyFeedbackButton({ text, label }: { t
       label={label}
       onPress={handleCopy}
     />
+  )
+})
+
+function subagentStatusVisual(
+  status: SubagentTaskStatus,
+  c: ReturnType<typeof useKit>['c'],
+  dark: boolean,
+  waitingForInput = false,
+) {
+  if (waitingForInput) {
+    return {
+      color: c.warning,
+      badgeBg: dark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.11)',
+      iconBg: dark ? 'rgba(251, 191, 36, 0.14)' : 'rgba(217, 119, 6, 0.09)',
+      isLive: true,
+      isFailed: false,
+    }
+  }
+  switch (status) {
+    case 'running':
+      return {
+        color: c.sky,
+        badgeBg: c.soft,
+        iconBg: c.soft,
+        isLive: true,
+        isFailed: false,
+      }
+    case 'completed':
+      return {
+        color: c.success,
+        badgeBg: dark ? 'rgba(52, 211, 153, 0.14)' : 'rgba(22, 163, 74, 0.10)',
+        iconBg: dark ? 'rgba(52, 211, 153, 0.12)' : 'rgba(22, 163, 74, 0.08)',
+        isLive: false,
+        isFailed: false,
+      }
+    case 'failed':
+      return {
+        color: c.danger,
+        badgeBg: c.dangerSoft,
+        iconBg: c.dangerSoft,
+        isLive: false,
+        isFailed: true,
+      }
+    default:
+      return {
+        color: c.muted,
+        badgeBg: c.surface,
+        iconBg: c.surface,
+        isLive: false,
+        isFailed: false,
+      }
+  }
+}
+
+const subagentCardStyles = StyleSheet.create({
+  card: {
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  iconBox: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    marginTop: 1,
+  },
+  headerMain: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  title: {
+    fontSize: 13.5,
+    lineHeight: 18,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  badge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    flexShrink: 0,
+  },
+  badgeText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '600',
+  },
+  trailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+    paddingTop: 2,
+  },
+  duration: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  preview: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 12,
+  },
+  body: {
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 10,
+    gap: 8,
+  },
+  errorBox: {
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 2,
+  },
+  batchHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingBottom: 2,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  cancelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 26,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  openThreadPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 26,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+})
+
+const SubagentResultCard = memo(function SubagentResultCard({ result }: { result: ParsedTaskResult }) {
+  const { c, dark, t, zh, feedback, reduceMotion } = useKit()
+  const [open, setOpen] = useState(false)
+  const st = subagentStatusVisual(result.status, c, dark)
+  const displayName = result.label || result.id
+  const showRoleTag = Boolean(
+    result.agent &&
+      result.agent !== 'task' &&
+      result.agent.toLowerCase() !== displayName.toLowerCase(),
+  )
+  const previewSource = result.error || result.abortReason || result.output || result.mergeSummary
+  const previewText = useMemo(
+    () => (previewSource ? stripPreviewMarkdown(previewSource) : ''),
+    [previewSource],
+  )
+  const previewIsError = Boolean((result.error || result.abortReason) && !result.output)
+  const hasDetails = Boolean(
+    result.output || result.error || result.abortReason || result.mergeSummary || result.agentRef,
+  )
+  const copyPayload = result.output || result.error || result.abortReason || result.mergeSummary || ''
+  const refLine = join(
+    result.agentRef,
+    result.jobId && result.jobId !== displayName ? result.jobId : undefined,
+  )
+
+  const chevronStyle = useRotation(open, reduceMotion, '0deg', '90deg')
+  const springPress = useScalePress(reduceMotion, 0.985)
+  const toggle = useCallback(() => {
+    if (!hasDetails) return
+    feedback('select')
+    setOpen((v) => !v)
+  }, [hasDetails, feedback])
+  const press = usePress(toggle)
+
+  return (
+    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+      <View
+        style={[
+          subagentCardStyles.card,
+          {
+            backgroundColor: c.card,
+            borderColor: st.isFailed ? c.dangerSoft : c.border,
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole={hasDetails ? 'button' : 'text'}
+          accessibilityState={hasDetails ? { expanded: open } : undefined}
+          disabled={!hasDetails}
+          {...(hasDetails ? press : {})}
+          onPressIn={
+            hasDetails
+              ? () => {
+                  press.onPressIn?.()
+                  springPress.onPressIn()
+                }
+              : undefined
+          }
+          onPressOut={hasDetails ? springPress.onPressOut : undefined}
+          style={({ pressed }) => [
+            subagentCardStyles.header,
+            pressed && hasDetails ? { backgroundColor: c.surface } : undefined,
+          ]}
+        >
+          <View style={[subagentCardStyles.iconBox, { backgroundColor: st.iconBg }]}>
+            {st.isLive ? (
+              <ThinkingOrb size={13} color={st.color} />
+            ) : (
+              <Cpu size={13.5} strokeWidth={1.85} color={st.color} />
+            )}
+          </View>
+          <View style={subagentCardStyles.headerMain}>
+            <View style={subagentCardStyles.titleRow}>
+              <Txt kind="label" numberOfLines={1} style={[subagentCardStyles.title, { color: c.text }]}>
+                {displayName}
+              </Txt>
+              {showRoleTag && (
+                <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, color: c.muted }}>
+                  {result.agent}
+                </Txt>
+              )}
+              <View style={[subagentCardStyles.badge, { backgroundColor: st.badgeBg }]}>
+                <Txt kind="meta" style={[subagentCardStyles.badgeText, { color: st.color }]}>
+                  {formatSubagentStatus(result.status, zh)}
+                </Txt>
+              </View>
+            </View>
+            {!open && !!previewText && (
+              <Txt
+                kind="meta"
+                numberOfLines={2}
+                style={[subagentCardStyles.preview, { color: previewIsError ? c.danger : c.secondary }]}
+              >
+                {previewText}
+              </Txt>
+            )}
+          </View>
+          <View style={subagentCardStyles.trailing}>
+            {!!result.duration && (
+              <Txt kind="meta" style={[subagentCardStyles.duration, { color: c.muted }]}>
+                {result.duration}
+              </Txt>
+            )}
+            {hasDetails && (
+              <Animated.View style={chevronStyle}>
+                <ChevronRight size={14} strokeWidth={2} color={c.muted} />
+              </Animated.View>
+            )}
+          </View>
+        </Pressable>
+        {open && hasDetails && (
+          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={150}>
+            <View style={[subagentCardStyles.divider, { backgroundColor: c.border }]} />
+            <View style={subagentCardStyles.body}>
+              {!!(result.error || result.abortReason) && (
+                <View style={[subagentCardStyles.errorBox, { backgroundColor: c.dangerSoft }]}>
+                  <Txt selectable style={{ fontSize: 13, lineHeight: 19, color: c.danger }}>
+                    {result.error || result.abortReason}
+                  </Txt>
+                </View>
+              )}
+              {!!result.output && <Reply body={result.output} streaming={false} />}
+              {!!result.mergeSummary && (
+                <View style={{ gap: 4 }}>
+                  <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.muted }}>
+                    {t('合并摘要', 'Merge summary')}
+                  </Txt>
+                  <Reply body={result.mergeSummary} streaming={false} />
+                </View>
+              )}
+              {result.truncated && (
+                <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted }}>
+                  {join(
+                    t('输出已截断', 'Output truncated'),
+                    result.meta?.lines ? t(`${result.meta.lines} 行`, `${result.meta.lines} lines`) : undefined,
+                    result.meta?.size,
+                  )}
+                </Txt>
+              )}
+              {(!!refLine || !!copyPayload) && (
+                <View style={subagentCardStyles.footer}>
+                  <Txt
+                    kind="mono"
+                    numberOfLines={1}
+                    style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}
+                  >
+                    {refLine || ''}
+                  </Txt>
+                  {!!copyPayload && (
+                    <CopyFeedbackButton text={copyPayload} label={t('复制结果', 'Copy result')} />
+                  )}
+                </View>
+              )}
+            </View>
+          </RevealMotion>
+        )}
+      </View>
+    </Animated.View>
+  )
+})
+
+const SubagentNoticeRow = memo(function SubagentNoticeRow({
+  parsed,
+  highlight,
+  gap,
+  timestampDivider,
+  hasTimestamp,
+  animateEntry,
+  fromUser,
+  deliveryIssue,
+  hostId,
+  writable,
+  compaction,
+}: {
+  parsed: ParsedSubagentNotice
+  highlight: boolean
+  gap: number
+  timestampDivider: ReactNode
+  hasTimestamp: boolean
+  animateEntry: boolean
+  fromUser: boolean
+  deliveryIssue?: MessageDeliveryIssue
+  hostId: string
+  writable: boolean
+  compaction?: CompactionMarker
+}) {
+  const { c, t, zh, reduceMotion } = useKit()
+  const [expanded, setExpanded] = useState(false)
+  const toggle = useCallback(() => setExpanded((v) => !v), [])
+
+  if (parsed.kind === 'system_notice' && parsed.variant === 'hidden_context') {
+    return null
+  }
+
+  const rowContainerStyle = {
+    marginHorizontal: highlight ? 8 : 0,
+    paddingHorizontal: highlight ? 8 : 16,
+    paddingTop: hasTimestamp ? 0 : gap,
+    paddingBottom: highlight ? 8 : 0,
+    gap: 8,
+    borderRadius: highlight ? 16 : 0,
+    borderCurve: 'continuous' as const,
+    backgroundColor: highlight ? c.soft : undefined,
+  }
+
+  let content: ReactNode
+  if (parsed.kind === 'task_results') {
+    content = (
+      <View style={{ gap: 8 }}>
+        {parsed.results.length > 1 && (
+          <View style={subagentCardStyles.batchHeader}>
+            <Cpu size={13} strokeWidth={1.85} color={c.muted} />
+            <Txt kind="meta" style={{ fontSize: 12, fontWeight: '500', color: c.muted }}>
+              {zh
+                ? `${parsed.results.length} 个后台任务结果`
+                : `${parsed.results.length} background job results`}
+            </Txt>
+          </View>
+        )}
+        {parsed.results.map((res, idx) => (
+          <SubagentResultCard key={`${res.jobId ?? res.id}-${idx}`} result={res} />
+        ))}
+        {!!parsed.note && (
+          <Txt kind="meta" selectable style={{ color: c.muted, fontSize: 12.5, lineHeight: 18 }}>
+            {parsed.note}
+          </Txt>
+        )}
+      </View>
+    )
+  } else if (parsed.kind === 'irc_message') {
+    const preview = stripPreviewMarkdown(parsed.body)
+    const pillTitle = join(
+      zh ? `来自 ${parsed.from}` : `From ${parsed.from}`,
+      parsed.progress ? t('进度', 'Progress') : undefined,
+      !expanded && preview ? preview : undefined,
+    )
+    content = (
+      <View style={{ gap: 6 }}>
+        <TurnFold icon={MessageCircle} title={pillTitle} expanded={expanded} toggle={toggle} />
+        {expanded && (
+          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={140}>
+            <View
+              style={[
+                subagentCardStyles.card,
+                {
+                  backgroundColor: c.card,
+                  borderColor: c.border,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                },
+              ]}
+            >
+              <Reply body={parsed.body} streaming={false} />
+            </View>
+          </RevealMotion>
+        )}
+      </View>
+    )
+  } else if (parsed.kind === 'delegation_wake') {
+    const pillTitle = join(t('委派任务已结束', 'Delegated task ended'), parsed.taskId)
+    content = (
+      <View style={{ gap: 6 }}>
+        <TurnFold icon={Zap} title={pillTitle} expanded={expanded} toggle={toggle} />
+        {expanded && (
+          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+            <Txt kind="meta" selectable style={{ color: c.muted, fontSize: 12.5, lineHeight: 18 }}>
+              {parsed.body}
+            </Txt>
+          </RevealMotion>
+        )}
+      </View>
+    )
+  } else {
+    const label =
+      parsed.variant === 'reminder' ? t('系统提醒', 'System reminder') : t('系统提示', 'System notice')
+    const preview = stripPreviewMarkdown(parsed.body)
+    const pillTitle = join(label, !expanded && preview ? preview : undefined)
+    content = (
+      <View style={{ gap: 6 }}>
+        <TurnFold icon={Info} title={pillTitle} expanded={expanded} toggle={toggle} />
+        {expanded && (
+          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+            <Txt kind="meta" selectable style={{ color: c.secondary, fontSize: 12.5, lineHeight: 18 }}>
+              {parsed.body}
+            </Txt>
+          </RevealMotion>
+        )}
+      </View>
+    )
+  }
+
+  return (
+    <StreamEntryMotion animate={animateEntry} fromUser={fromUser}>
+      {timestampDivider}
+      <View style={rowContainerStyle}>
+        {content}
+        {deliveryIssue && (
+          <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+        )}
+      </View>
+      {compaction && <CompactionDivider marker={compaction} />}
+    </StreamEntryMotion>
   )
 })
 
@@ -886,6 +1380,22 @@ const MessageRow = memo(function MessageRow({
     () => (user && (isBot || m.content.includes('<external_message')) ? botTurn(m.content, t) : undefined),
     [m.content, isBot, user, t],
   )
+  const subagentNotice = useMemo(
+    () =>
+      event
+        ? undefined
+        : parseSubagentNotice(m.content, {
+            id: m.id,
+            role: m.role,
+            delegationTaskId: m.delegationTaskId,
+            ircMessage: m.ircMessage,
+          }),
+    [event, m.content, m.id, m.role, m.delegationTaskId, m.ircMessage],
+  )
+  const displayUserContent = useMemo(
+    () => (user && !event && !subagentNotice ? stripUserRuntimeEnvelope(m.content) : m.content),
+    [user, event, subagentNotice, m.content],
+  )
 
   // Auto-collapse tool details once a live streaming turn finishes (unless the
   // user explicitly tapped to inspect them). Avoid global LayoutAnimation here
@@ -964,6 +1474,23 @@ const MessageRow = memo(function MessageRow({
       </StreamEntryMotion>
     )
 
+  if (subagentNotice)
+    return (
+      <SubagentNoticeRow
+        parsed={subagentNotice}
+        highlight={highlight}
+        gap={gap}
+        timestampDivider={timestampDivider}
+        hasTimestamp={Boolean(timestampLabel)}
+        animateEntry={animateEntry}
+        fromUser={user}
+        deliveryIssue={user ? deliveryIssue : undefined}
+        hostId={hostId}
+        writable={writable}
+        compaction={compaction}
+      />
+    )
+
   const totalTools = m.tools?.length ?? 0
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
   const hasDelegations = Boolean(!user && delegations?.length)
@@ -1036,10 +1563,10 @@ const MessageRow = memo(function MessageRow({
           hasReasoning={hasReasoning}
         />
       )}
-      {!!m.content &&
+      {!!displayUserContent &&
         (user ? (
           <UserMessageBody
-            content={m.content}
+            content={displayUserContent}
             selectable={!onOpenActions}
             onOpenFile={stage >= 2 ? onOpenFile : undefined}
           />
@@ -1430,11 +1957,67 @@ const Delegation = memo(function Delegation({
   inline?: boolean
 }) {
   const { open } = useFlow()
-  const { t } = useKit()
+  const { c, dark, t, zh, feedback, reduceMotion } = useKit()
   const { busy, run } = useAction()
+  const [expanded, setExpanded] = useState(false)
   const task = x.currentTaskId
-  function confirm() {
+  const normalizedStatus = normalizeSubagentStatus(x.status)
+  const isActive =
+    Boolean(x.cancellable) ||
+    Boolean(x.waitingForInput) ||
+    normalizedStatus === 'running'
+  const effectiveStatus: SubagentTaskStatus = isActive ? 'running' : normalizedStatus
+  const st = subagentStatusVisual(effectiveStatus, c, dark, Boolean(x.waitingForInput))
+  const liveElapsed = useElapsed(x.startedAt ?? x.createdAt, isActive)
+  const settledDuration =
+    !isActive && x.startedAt && x.finishedAt && x.finishedAt >= x.startedAt
+      ? formatDurationMs(x.finishedAt - x.startedAt)
+      : undefined
+  const durationLabel = isActive ? liveElapsed : settledDuration
+
+  const fullSummary = x.result || x.activity || ''
+  const hasError = Boolean(x.error)
+  const previewSource = x.error || x.result || x.activity
+  const previewText = useMemo(
+    () => (previewSource ? stripPreviewMarkdown(previewSource) : ''),
+    [previewSource],
+  )
+  const metaLine = join(x.runtime, shortModelLabel(x.model))
+  const canOpenThread = Boolean(x.threadId && x.threadId !== id)
+  const canExpand = Boolean(previewText || hasError)
+  const canCancel = Boolean(stage >= 2 && writable && x.cancellable && task)
+  const copyPayload = x.result || x.error || x.activity || ''
+
+  const statusLabel = x.waitingForInput
+    ? t('需要回答', 'Needs input')
+    : x.status === 'queued'
+      ? t('排队中', 'Queued')
+      : formatSubagentStatus(effectiveStatus, zh)
+
+  const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
+  const springPress = useScalePress(reduceMotion, 0.985)
+
+  const openChildThread = useCallback(() => {
+    if (!x.threadId || x.threadId === id) return
+    feedback('select')
+    open({ name: 'chat', hostId: hostKey, conversationId: x.threadId })
+  }, [x.threadId, id, feedback, open, hostKey])
+
+  const handleHeaderPress = useCallback(() => {
+    if (canExpand) {
+      feedback('select')
+      setExpanded((v) => !v)
+    } else if (canOpenThread) {
+      openChildThread()
+    }
+  }, [canExpand, canOpenThread, feedback, openChildThread])
+
+  const headerInteractive = canExpand || canOpenThread
+  const headerPress = usePress(handleHeaderPress)
+
+  const confirm = useCallback(() => {
     if (!task) return
+    feedback('select')
     Alert.alert(
       t('取消这次委派？', 'Cancel delegation?'),
       join(hostLabel, x.name) +
@@ -1452,33 +2035,166 @@ const Delegation = memo(function Delegation({
         },
       ],
     )
-  }
+  }, [task, feedback, t, hostLabel, x.name, run, hostKey, id])
+
   return (
-    <SurfaceCard style={inline ? { marginTop: 2 } : { marginHorizontal: 16, marginTop: 8 }}>
-      <Row
-        inset={false}
-        hideBorder={!(stage >= 2 && writable && x.cancellable && !!task)}
-        title={x.name}
-        subtitle={join(x.waitingForInput && t('需要回答', 'Needs you'), x.activity, x.runtime, x.model)}
-        onPress={
-          x.threadId && x.threadId !== id
-            ? () => open({ name: 'chat', hostId: hostKey, conversationId: x.threadId! })
-            : undefined
-        }
-        right={<RunStatus value={x.status} />}
-      />
-      {stage >= 2 && writable && x.cancellable && !!task && (
-        <View style={{ alignItems: 'flex-end', padding: 10 }}>
-          <Button
-            variant="danger"
-            icon={Square}
-            label={t('取消委派', 'Cancel delegation')}
-            busy={busy}
-            onPress={confirm}
-          />
+    <Animated.View
+      style={[
+        inline ? { marginTop: 2 } : { marginHorizontal: 16, marginTop: 8 },
+        { transform: [{ scale: springPress.scale }] },
+      ]}
+    >
+      <View
+        style={[
+          subagentCardStyles.card,
+          {
+            backgroundColor: c.card,
+            borderColor: st.isFailed ? c.dangerSoft : c.border,
+          },
+        ]}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+          <Pressable
+            accessibilityRole={headerInteractive ? 'button' : 'text'}
+            accessibilityState={canExpand ? { expanded } : undefined}
+            disabled={!headerInteractive}
+            {...(headerInteractive ? headerPress : {})}
+            onPressIn={
+              headerInteractive
+                ? () => {
+                    headerPress.onPressIn?.()
+                    springPress.onPressIn()
+                  }
+                : undefined
+            }
+            onPressOut={headerInteractive ? springPress.onPressOut : undefined}
+            style={({ pressed }) => [
+              subagentCardStyles.header,
+              { flex: 1, minWidth: 0, paddingRight: canCancel ? 6 : 12 },
+              pressed && headerInteractive ? { backgroundColor: c.surface } : undefined,
+            ]}
+          >
+            <View style={[subagentCardStyles.iconBox, { backgroundColor: st.iconBg }]}>
+              {st.isLive ? (
+                <ThinkingOrb size={13} color={st.color} />
+              ) : (
+                <View style={[subagentCardStyles.statusDot, { backgroundColor: st.color }]} />
+              )}
+            </View>
+            <View style={subagentCardStyles.headerMain}>
+              <View style={subagentCardStyles.titleRow}>
+                <Txt kind="label" numberOfLines={1} style={[subagentCardStyles.title, { color: c.text }]}>
+                  {x.name}
+                </Txt>
+                <View style={[subagentCardStyles.badge, { backgroundColor: st.badgeBg }]}>
+                  <Txt kind="meta" style={[subagentCardStyles.badgeText, { color: st.color }]}>
+                    {statusLabel}
+                  </Txt>
+                </View>
+              </View>
+              {!!metaLine && (
+                <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, color: c.muted }}>
+                  {metaLine}
+                </Txt>
+              )}
+              {!expanded && !!previewText && (
+                <Txt
+                  kind="meta"
+                  numberOfLines={2}
+                  style={[subagentCardStyles.preview, { color: hasError && !x.result ? c.danger : c.secondary }]}
+                >
+                  {previewText}
+                </Txt>
+              )}
+            </View>
+            <View style={subagentCardStyles.trailing}>
+              {!!durationLabel && (
+                <Txt kind="meta" style={[subagentCardStyles.duration, { color: c.muted }]}>
+                  {durationLabel}
+                </Txt>
+              )}
+              {canExpand ? (
+                <Animated.View style={chevronStyle}>
+                  <ChevronRight size={14} strokeWidth={2} color={c.muted} />
+                </Animated.View>
+              ) : canOpenThread ? (
+                <ChevronRight size={14} strokeWidth={2} color={c.muted} />
+              ) : null}
+            </View>
+          </Pressable>
+          {canCancel && (
+            <View style={{ paddingTop: 10, paddingRight: 10, flexShrink: 0 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('取消委派', 'Cancel delegation')}
+                accessibilityState={{ busy }}
+                disabled={busy}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                onPress={confirm}
+                style={({ pressed }) => [
+                  subagentCardStyles.cancelPill,
+                  {
+                    backgroundColor: c.dangerSoft,
+                    opacity: busy ? 0.5 : pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                {busy ? (
+                  <DelayedSpinner size="small" color={c.danger} />
+                ) : (
+                  <Square size={9} strokeWidth={2.2} color={c.danger} fill={c.danger} />
+                )}
+                <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.danger }}>
+                  {t('取消', 'Cancel')}
+                </Txt>
+              </Pressable>
+            </View>
+          )}
         </View>
-      )}
-    </SurfaceCard>
+        {expanded && canExpand && (
+          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={150}>
+            <View style={[subagentCardStyles.divider, { backgroundColor: c.border }]} />
+            <View style={subagentCardStyles.body}>
+              {hasError && x.error && (
+                <View style={[subagentCardStyles.errorBox, { backgroundColor: c.dangerSoft }]}>
+                  <Txt selectable style={{ fontSize: 13, lineHeight: 19, color: c.danger }}>
+                    {x.error}
+                  </Txt>
+                </View>
+              )}
+              {!!fullSummary && fullSummary !== x.error && (
+                <Reply body={fullSummary} streaming={false} />
+              )}
+              {(canOpenThread || !!copyPayload) && (
+                <View style={subagentCardStyles.footer}>
+                  {canOpenThread ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      onPress={openChildThread}
+                      style={({ pressed }) => [
+                        subagentCardStyles.openThreadPill,
+                        { backgroundColor: pressed ? c.softDeep : c.soft },
+                      ]}
+                    >
+                      <Txt kind="meta" style={{ fontSize: 12, fontWeight: '600', color: c.accent }}>
+                        {t('查看子对话', 'Open thread')}
+                      </Txt>
+                      <ArrowUpRight size={12.5} strokeWidth={2} color={c.accent} />
+                    </Pressable>
+                  ) : (
+                    <View />
+                  )}
+                  {!!copyPayload && (
+                    <CopyFeedbackButton text={copyPayload} label={t('复制内容', 'Copy summary')} />
+                  )}
+                </View>
+              )}
+            </View>
+          </RevealMotion>
+        )}
+      </View>
+    </Animated.View>
   )
 })
 
@@ -2178,7 +2894,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     )
   }, [chat?.hasMore, older, h.status, h.key, id])
   const focused = useIsFocused()
-  const finished = useMemo(() => messages.find((m) => m.role === 'assistant' && !m.streaming)?.id, [messages])
+  const finished = useMemo(
+    () => messages.find((m) => m.role === 'assistant' && !m.streaming && !isSystemOrSubagentNotice(m))?.id,
+    [messages],
+  )
   const lastReply = useRef<{ id?: string } | undefined>(undefined)
   useEffect(() => {
     if (!focused || loading) {

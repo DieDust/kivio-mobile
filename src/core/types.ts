@@ -140,10 +140,14 @@ export interface Subagent {
   name: string
   status: string
   activity?: string
+  result?: string
+  error?: string
   threadId?: string
   currentTaskId?: string
   parentMessageId?: string
   createdAt?: number
+  startedAt?: number
+  finishedAt?: number
   runtime?: string
   model?: string
   waitingForInput?: boolean
@@ -273,6 +277,8 @@ export interface Message {
   diffId?: string
   streaming?: boolean
   error?: string
+  delegationTaskId?: string
+  ircMessage?: { fromAgent: string; toAgent: string; content: string; progress?: boolean }
 }
 export interface Delivery {
   id: string
