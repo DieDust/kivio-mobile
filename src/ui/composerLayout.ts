@@ -82,6 +82,58 @@ export function nextComposerExpansion(
   return { height, expanded, inlineWidth }
 }
 
+export const COMPOSER_OUTER_INSET = 12
+export const COMPOSER_EDITOR_PAD_X = 14
+export const COMPOSER_TOOLBAR_HEIGHT = 36
+export const COMPOSER_MAX_EDITOR_HEIGHT = 132
+
+/**
+ * Pure geometry for the unified 2-row floating composer capsule:
+ * - Row 1: full-width `<TextInput>` with constant `paddingHorizontal: 14` (zero 1->2 line horizontal jump)
+ * - Row 2: compact 36px action toolbar (`+`, `Model · Effort`, Mic, Send/Stop)
+ * Keeps collapsed height sleek (~82–86pt) and writing width generous (~336pt on 390pt iPhone).
+ */
+export function unifiedComposerMetrics({
+  windowWidth,
+  extraPad = 0,
+  viewport,
+  lineHeight,
+  tight = false,
+}: {
+  windowWidth: number
+  extraPad?: number
+  viewport: number
+  lineHeight: number
+  tight?: boolean
+}) {
+  const padTop = tight ? 8 : 10
+  const padBottom = 4
+  const minHeight = Math.max(36, Math.ceil(lineHeight) + padTop + padBottom)
+  const viewportCap = Math.round((viewport || 360) * 0.34)
+  const maxHeight = Math.max(minHeight, Math.min(COMPOSER_MAX_EDITOR_HEIGHT, viewportCap))
+  const toolbarPadTop = tight ? 0 : 2
+  const toolbarPadBottom = tight ? 4 : 6
+  const borderWidth = 1
+  const writingWidth = Math.max(
+    0,
+    windowWidth - 2 * (COMPOSER_OUTER_INSET + extraPad) - 2 * borderWidth - 2 * COMPOSER_EDITOR_PAD_X,
+  )
+  const collapsedCapsuleHeight =
+    minHeight + COMPOSER_TOOLBAR_HEIGHT + toolbarPadTop + toolbarPadBottom + 2 * borderWidth
+  return {
+    padX: COMPOSER_EDITOR_PAD_X,
+    padTop,
+    padBottom,
+    minHeight,
+    maxHeight,
+    toolbarHeight: COMPOSER_TOOLBAR_HEIGHT,
+    toolbarPadTop,
+    toolbarPadBottom,
+    writingWidth,
+    collapsedCapsuleHeight,
+  }
+}
+
 /** Fast non-regex check for whether a draft could contain a `/`, `$`, or `@` composer token. */
 export function hasComposerTokenTrigger(text: string): boolean {
   return text.includes('/') || text.includes('$') || text.includes('@')

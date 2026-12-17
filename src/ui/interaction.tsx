@@ -1,7 +1,6 @@
 import { routesOf } from '../core/devices'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Alert,
   Animated,
   ScrollView,
   StyleSheet,
@@ -44,7 +43,7 @@ const card = StyleSheet.create({
   shell: {
     borderRadius: 20,
     borderCurve: 'continuous',
-    marginHorizontal: 16,
+    marginHorizontal: 12,
     marginVertical: 6,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
@@ -313,7 +312,7 @@ export const Question = memo(function Question({
     run(async () => {
       fail('')
       await mobile.answer(h.key, p, value)
-      if (isVisible()) feedback('confirm')
+      if (value !== true && isVisible()) feedback('confirm')
       keepAnswer(h, p)
       update({ answers: {}, other: new Set() })
       savedCustom.current.clear()
@@ -321,17 +320,10 @@ export const Question = memo(function Question({
       complete()
     }, fail)
   }
-  function reviewApproval() {
-    Alert.alert(
-      p.kind === 'consent'
-        ? t('允许本轮继续运行？', 'Allow this turn to continue?')
-        : t('允许这次工具调用？', 'Allow this tool call?'),
-      [context, p.title, p.target, origin, risk, chat?.cwd, p.details].filter(Boolean).join('\n'),
-      [
-        { text: t('返回核对', 'Go back'), style: 'cancel' },
-        { text: t('允许本次', 'Allow once'), onPress: () => submit(true) },
-      ],
-    )
+  function approveNow() {
+    if (!allowed || !isVisible()) return
+    feedback('confirm')
+    submit(true)
   }
   const incomplete = questions.filter((q) => {
     const answer = answers[q.id]
@@ -761,8 +753,8 @@ export const Question = memo(function Question({
                     <Button
                       disabled={!allowed}
                       busy={busy && decision.current === true}
-                      label={narrow ? t('允许', 'Allow') : t('核对并允许', 'Review & allow')}
-                      onPress={reviewApproval}
+                      label={t('允许', 'Allow')}
+                      onPress={approveNow}
                     />
                   </View>
                 </View>

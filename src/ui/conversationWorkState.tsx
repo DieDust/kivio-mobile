@@ -99,7 +99,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
   const pillSpring = useScalePress(reduceMotion, 0.97, !expandable)
 
   return (
-    <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4, gap: 6 }}>
+    <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4, gap: 6 }}>
       <View style={[styles.row, { gap: 10 }]}>
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
         <Animated.View style={{ transform: [{ scale: pillSpring.scale }] }}>
@@ -243,10 +243,13 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
 }) {
   const { c, t, feedback } = useKit()
   const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
-  const hasTodos = Boolean(todos && todos.length > 0)
+  const hasIncompleteTodos = Boolean(
+    todos?.some((x) => x.status !== 'completed' && x.status !== 'cancelled'),
+  )
   const hasPlan = Boolean(plan?.plan?.trim())
   const hasGoal = Boolean(goal && (goal.objective?.trim() || goal.criteria.length > 0))
-  if (!hasTodos && !hasPlan && !hasGoal) return null
+  const showStrip = hasIncompleteTodos || hasPlan || hasGoal
+  if (!showStrip && !sheet) return null
 
   const todoDone = todos?.filter((x) => x.status === 'completed').length ?? 0
   const todoTotal = todos?.length ?? 0
@@ -267,96 +270,98 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
 
   return (
     <>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 4,
-          paddingBottom: 2,
-          gap: 8,
-        }}
-      >
-        {hasTodos && (
-          <ProgressStripPill
-            label={t('查看代理待办清单', 'View agent checklist')}
-            borderColor={activeTodo ? c.softLine : c.border}
-            maxWidth={260}
-            onPress={() => {
-              feedback('select')
-              setSheet('todos')
-            }}
-          >
-            {activeTodo ? (
-              <ThinkingOrb size={13} color={c.accent} />
-            ) : (
-              <ListTodo size={13} strokeWidth={1.85} color={todoDone === todoTotal ? c.success : c.secondary} />
-            )}
-            <Txt
-              kind="meta"
-              numberOfLines={1}
-              style={{
-                fontSize: 12.5,
-                fontWeight: '500',
-                color: c.text,
-                flexShrink: 1,
-                fontVariant: ['tabular-nums'],
+      {showStrip && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{
+            paddingHorizontal: 12,
+            paddingTop: 4,
+            paddingBottom: 2,
+            gap: 8,
+          }}
+        >
+          {hasIncompleteTodos && (
+            <ProgressStripPill
+              label={t('查看代理待办清单', 'View agent checklist')}
+              borderColor={activeTodo ? c.softLine : c.border}
+              maxWidth={260}
+              onPress={() => {
+                feedback('select')
+                setSheet('todos')
               }}
             >
-              {activeTodo
-                ? `${todoDone}/${todoTotal} · ${activeTodo.content}`
-                : t(`待办 ${todoDone}/${todoTotal}`, `Tasks ${todoDone}/${todoTotal}`)}
-            </Txt>
-            <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </ProgressStripPill>
-        )}
-        {hasGoal && goal && (
-          <ProgressStripPill
-            label={t('查看目标验收进度', 'View goal criteria')}
-            borderColor={goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border}
-            maxWidth={240}
-            onPress={() => {
-              feedback('select')
-              setSheet('goal')
-            }}
-          >
-            <Target size={13} strokeWidth={1.85} color={goalColor} />
-            <Txt
-              kind="meta"
-              numberOfLines={1}
-              style={{
-                fontSize: 12.5,
-                fontWeight: '500',
-                color: c.text,
-                flexShrink: 1,
-                fontVariant: ['tabular-nums'],
+              {activeTodo ? (
+                <ThinkingOrb size={13} color={c.accent} />
+              ) : (
+                <ListTodo size={13} strokeWidth={1.85} color={c.secondary} />
+              )}
+              <Txt
+                kind="meta"
+                numberOfLines={1}
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: '500',
+                  color: c.text,
+                  flexShrink: 1,
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {activeTodo
+                  ? `${todoDone}/${todoTotal} · ${activeTodo.content}`
+                  : t(`待办 ${todoDone}/${todoTotal}`, `Tasks ${todoDone}/${todoTotal}`)}
+              </Txt>
+              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
+            </ProgressStripPill>
+          )}
+          {hasGoal && goal && (
+            <ProgressStripPill
+              label={t('查看目标验收进度', 'View goal criteria')}
+              borderColor={goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border}
+              maxWidth={240}
+              onPress={() => {
+                feedback('select')
+                setSheet('goal')
               }}
             >
-              {goalTotal > 0
-                ? t(`目标 ${goalDone}/${goalTotal}`, `Goal ${goalDone}/${goalTotal}`)
-                : goal.objective || t('目标进度', 'Goal')}
-            </Txt>
-            <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </ProgressStripPill>
-        )}
-        {hasPlan && plan && (
-          <ProgressStripPill
-            label={t('查看执行方案', 'View plan')}
-            borderColor={c.border}
-            onPress={() => {
-              feedback('select')
-              setSheet('plan')
-            }}
-          >
-            <FileText size={13} strokeWidth={1.85} color={c.secondary} />
-            <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: c.text }}>
-              {t('执行方案', 'Plan')}
-            </Txt>
-            <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-          </ProgressStripPill>
-        )}
-      </ScrollView>
+              <Target size={13} strokeWidth={1.85} color={goalColor} />
+              <Txt
+                kind="meta"
+                numberOfLines={1}
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: '500',
+                  color: c.text,
+                  flexShrink: 1,
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {goalTotal > 0
+                  ? t(`目标 ${goalDone}/${goalTotal}`, `Goal ${goalDone}/${goalTotal}`)
+                  : goal.objective || t('目标进度', 'Goal')}
+              </Txt>
+              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
+            </ProgressStripPill>
+          )}
+          {hasPlan && plan && (
+            <ProgressStripPill
+              label={t('查看执行方案', 'View plan')}
+              borderColor={c.border}
+              onPress={() => {
+                feedback('select')
+                setSheet('plan')
+              }}
+            >
+              <FileText size={13} strokeWidth={1.85} color={c.secondary} />
+              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: c.text }}>
+                {t('执行方案', 'Plan')}
+              </Txt>
+              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
+            </ProgressStripPill>
+          )}
+        </ScrollView>
+      )}
 
       {sheet === 'todos' && todos && (
         <Sheet

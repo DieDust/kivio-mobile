@@ -6,6 +6,7 @@ import {
   mayTriggerComposerSuggestion,
   nextComposerExpansion,
   shouldTrackCaretState,
+  unifiedComposerMetrics,
   type ComposerExpansionState,
 } from './composerLayout'
 
@@ -160,4 +161,38 @@ test('focus and selection fast-path skips Composer re-renders when no token or c
   assert.equal(shouldTrackCaretState('修复键盘', 4, 2), true)
   assert.equal(shouldTrackCaretState('修复键盘', 2, 1), false)
   assert.equal(shouldTrackCaretState('修复键盘', 2, 4), true)
+})
+
+test('unified 2-row composer capsule gives ~336pt writing width, sleek 82pt height, and 132pt max editor cap', () => {
+  const iphone = unifiedComposerMetrics({
+    windowWidth: 390,
+    viewport: 460,
+    lineHeight: 22,
+  })
+  assert.equal(iphone.padX, 14)
+  assert.equal(iphone.minHeight, 36)
+  assert.equal(iphone.maxHeight, 132)
+  assert.equal(iphone.toolbarHeight, 36)
+  assert.equal(iphone.writingWidth, 336)
+  assert.equal(iphone.collapsedCapsuleHeight, 82)
+
+  // Short viewport caps editor growth without collapsing below minHeight
+  const shortViewport = unifiedComposerMetrics({
+    windowWidth: 390,
+    viewport: 240,
+    lineHeight: 22,
+  })
+  assert.equal(shortViewport.maxHeight, 82)
+  assert.equal(shortViewport.padX, iphone.padX)
+
+  // Tight split-screen viewport keeps compact padding and valid bounds
+  const tight = unifiedComposerMetrics({
+    windowWidth: 375,
+    viewport: 160,
+    lineHeight: 22,
+    tight: true,
+  })
+  assert.equal(tight.minHeight, 36)
+  assert.equal(tight.maxHeight, 54)
+  assert.ok(tight.collapsedCapsuleHeight <= 80)
 })
