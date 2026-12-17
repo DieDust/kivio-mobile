@@ -80,6 +80,7 @@ import {
   HeaderActionPill,
   IconButton,
   ProjectBadge,
+  READING_MAX_WIDTH,
   RevealMotion,
   Row,
   Section,
@@ -93,7 +94,6 @@ import {
   useLayoutMetrics,
   usePresence,
   usePress,
-  useReadingExtraPad,
   useRotation,
   useScalePress,
 } from './kit'
@@ -107,8 +107,6 @@ import {
   source,
   stamp,
   useAction,
-  useDirectory,
-  useElapsed,
   useFlow,
   useLoad,
   type Page,
@@ -167,7 +165,6 @@ import {
   FirstTokenHandoff,
   LiveTurnIndicator,
   OlderHistorySkeleton,
-  ShimmerLabel,
   StreamEntryMotion,
   ThinkingOrb,
   TopSyncBar,
@@ -192,7 +189,7 @@ function useDelayedFlag(active: boolean, delayMs: number): boolean {
   return active && shown
 }
 
-function InlineDeliveryIssue({
+const InlineDeliveryIssue = memo(function InlineDeliveryIssue({
   hostKey,
   writable,
   issue,
@@ -278,10 +275,10 @@ function InlineDeliveryIssue({
       )}
     </View>
   )
-}
+})
 
 // T3 Turn-Fold style compact expandable pill row with elastic press & smooth chevron rotation.
-function TurnFold({
+const TurnFold = memo(function TurnFold({
   icon: Icon,
   title,
   expanded,
@@ -347,9 +344,9 @@ function TurnFold({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
-function DeliverableDiffCard({ onPress }: { onPress: () => void }) {
+const DeliverableDiffCard = memo(function DeliverableDiffCard({ onPress }: { onPress: () => void }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const springPress = useScalePress(reduceMotion, 0.975)
   const press = usePress(() => {
@@ -406,9 +403,9 @@ function DeliverableDiffCard({ onPress }: { onPress: () => void }) {
       </Pressable>
     </Animated.View>
   )
-}
+})
 
-function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
+const CopyFeedbackButton = memo(function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
   const { c, t, feedback, notice } = useKit()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -416,6 +413,15 @@ function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
     const timer = setTimeout(() => setCopied(false), 1600)
     return () => clearTimeout(timer)
   }, [copied])
+  const handleCopy = useCallback(() => {
+    Clipboard.setStringAsync(text)
+      .then(() => {
+        setCopied(true)
+        feedback('confirm')
+        notice(t('已复制', 'Copied'))
+      })
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }, [text, feedback, notice, t])
   return (
     <IconButton
       icon={copied ? Check : Copy}
@@ -423,18 +429,10 @@ function CopyFeedbackButton({ text, label }: { text: string; label: string }) {
       compact
       color={copied ? c.success : c.muted}
       label={label}
-      onPress={() => {
-        Clipboard.setStringAsync(text)
-          .then(() => {
-            setCopied(true)
-            feedback('confirm')
-            notice(t('已复制', 'Copied'))
-          })
-          .catch(() => notice(t('复制失败', 'Could not copy')))
-      }}
+      onPress={handleCopy}
     />
   )
-}
+})
 
 const bubble = {
   alignSelf: 'flex-end',
@@ -623,24 +621,150 @@ const PacedReply = memo(function PacedReply({
   return <StreamingPacedReply content={content} streaming={streaming} />
 })
 
-const TurnElapsedText = memo(function TurnElapsedText({
-  since,
-  active,
-}: {
-  since?: number
-  active: boolean
-}) {
-  const { c } = useKit()
-  const elapsed = useElapsed(since, active)
-  if (!active || !elapsed) return null
-  return (
-    <Txt kind="meta" style={{ color: c.muted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
-      {elapsed}
-    </Txt>
-  )
+const EMPTY_TOOLS: NonNullable<Message['tools']> = []
+const EMPTY_HTML_RENDERS: HtmlRenderRef[] = []
+const EMPTY_ARTIFACTS: Artifact[] = []
+const EMPTY_COMPACTIONS_MAP: ReadonlyMap<string, CompactionMarker> = new Map()
+const MAINTAIN_VISIBLE_POSITION = { minIndexForVisible: 0 } as const
+
+const chatStyles = StyleSheet.create({
+  bubbleBodyBase: { gap: 8 },
+  wideBubbleMax: { maxWidth: 540 },
+  delegationList: { gap: 8 },
+  botHeader: { gap: 7, paddingBottom: 6 },
+  botHeaderName: { fontWeight: '600' },
+  userFooter: { alignSelf: 'flex-end', gap: 2, paddingTop: 2, minHeight: 24 },
+  userTimestamp: { fontSize: 11.5, marginRight: 2 },
+  assistantFooter: { gap: 2, paddingTop: 4, minHeight: 28 },
+  assistantTimestamp: { fontSize: 12, marginLeft: 4 },
+  userPressable: { alignSelf: 'flex-end', maxWidth: '100%' },
+  userPressablePressed: { alignSelf: 'flex-end', maxWidth: '100%', opacity: 0.9 },
+  rowHighlighted: {
+    marginHorizontal: 8,
+    paddingHorizontal: 8,
+    paddingBottom: 8,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+  },
+  rowPlain: {
+    paddingHorizontal: 16,
+  },
+  rowUserPlain: {
+    paddingHorizontal: 16,
+    paddingLeft: 52,
+  },
+  rowUserHighlighted: {
+    marginHorizontal: 8,
+    paddingHorizontal: 8,
+    paddingLeft: 44,
+    paddingBottom: 8,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+  },
+  attachmentsStack: { gap: 6 },
+  attachmentsWrap: { gap: 8 },
+  fileAttachmentRow: { alignSelf: 'flex-start', gap: 6, paddingVertical: 3 },
+  fileAttachmentLabel: { flexShrink: 1, fontWeight: '500' },
+  flex1: { flex: 1 },
 })
 
 const messageKeyExtractor = (m: Message) => m.id
+
+const MessageAttachments = memo(function MessageAttachments({
+  attachments,
+  hostId,
+  id,
+  online,
+  onOpenFile,
+  onOpenMemoryAttachment,
+}: {
+  attachments: NonNullable<Message['attachments']>
+  hostId: string
+  id: string
+  online: boolean
+  onOpenFile: (link: FileLink) => void
+  onOpenMemoryAttachment?: (att: { name: string; content: string }) => void
+}) {
+  const { c, feedback } = useKit()
+  const { imgAtts, fileAtts } = useMemo(() => {
+    const imgs: NonNullable<Message['attachments']> = []
+    const files: NonNullable<Message['attachments']> = []
+    for (let i = 0; i < attachments.length; i++) {
+      const f = attachments[i]!
+      if (isImageName(f.name, f.mimeType) && !!f.path && !f.path.startsWith('memory://')) imgs.push(f)
+      else files.push(f)
+    }
+    return { imgAtts: imgs, fileAtts: files }
+  }, [attachments])
+
+  return (
+    <View style={chatStyles.attachmentsStack}>
+      {imgAtts.length > 0 && (
+        <View style={[styles.wrap, chatStyles.attachmentsWrap]}>
+          {imgAtts.map((f, i) => (
+            <AttachmentImageTile
+              key={`${f.path || f.name}-${i}`}
+              hostId={hostId}
+              conversationId={id}
+              name={f.name}
+              path={f.path}
+              online={online}
+              size={imgAtts.length === 1 ? 168 : 112}
+            />
+          ))}
+        </View>
+      )}
+      {fileAtts.map((f, i) => {
+        const isMemory = Boolean(f.path?.startsWith('memory://'))
+        const canOpenMemory = isMemory && Boolean(f.content && onOpenMemoryAttachment)
+        const canOpenDisk = !isMemory && Boolean(f.path)
+        const clickable = canOpenMemory || canOpenDisk
+        return (
+          <Pressable
+            key={`${f.path || f.name}-${i}`}
+            disabled={!clickable}
+            accessibilityRole={clickable ? 'button' : 'text'}
+            onPress={() => {
+              if (canOpenMemory && f.content) {
+                feedback('select')
+                onOpenMemoryAttachment?.({ name: f.name, content: f.content })
+                return
+              }
+              if (!canOpenDisk || !f.path) return
+              feedback('select')
+              onOpenFile({
+                label: f.name,
+                path: f.path,
+                displayName: f.name,
+                isDir: f.mimeType === 'folder',
+                rawTarget: f.path,
+              })
+            }}
+            style={({ pressed }) => [
+              styles.row,
+              chatStyles.fileAttachmentRow,
+              pressed ? { opacity: 0.6 } : undefined,
+            ]}
+          >
+            {f.mimeType === 'folder' ? (
+              <Folder size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
+            ) : (
+              <FileText size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
+            )}
+            <Txt
+              kind="label"
+              selectable={!clickable}
+              numberOfLines={1}
+              style={[chatStyles.fileAttachmentLabel, { color: clickable ? c.accent : c.muted }]}
+            >
+              {f.name}
+            </Txt>
+          </Pressable>
+        )
+      })}
+    </View>
+  )
+})
 
 const MessageRow = memo(function MessageRow({
   m,
@@ -653,12 +777,14 @@ const MessageRow = memo(function MessageRow({
   bot,
   botInk,
   isBot,
+  wideBubble,
   deliveryIssue,
   delegations,
   compaction,
   showProgress,
   gap,
   animateEntry,
+  onOpenTools,
   onOpenFile,
   onOpenMemoryAttachment,
   onSendPrompt,
@@ -676,12 +802,14 @@ const MessageRow = memo(function MessageRow({
   bot?: Bot
   botInk?: string
   isBot: boolean
+  wideBubble: boolean
   deliveryIssue?: MessageDeliveryIssue
   delegations?: readonly Subagent[]
   compaction?: CompactionMarker
   showProgress: boolean
   gap: number
   animateEntry: boolean
+  onOpenTools: (initial: 'files' | 'diff', diffId?: string) => void
   onOpenFile: (link: FileLink) => void
   onOpenMemoryAttachment?: (att: { name: string; content: string }) => void
   onSendPrompt?: (prompt: string) => void
@@ -690,39 +818,52 @@ const MessageRow = memo(function MessageRow({
   onOpenActions?: (message: Message) => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
-  const { detailWidth } = useLayoutMetrics()
-  const { open } = useFlow()
   const [expanded, expand] = useState(false)
   const userToggledRef = useRef(false)
   const wasStreamingRef = useRef(!!m.streaming)
   const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
-  const activeTools = useMemo(() => (m.tools ?? []).filter(isToolActive), [m.tools])
+  const activeTools = useMemo(() => {
+    if (!m.tools?.length) return EMPTY_TOOLS
+    const out = m.tools.filter(isToolActive)
+    return out.length ? out : EMPTY_TOOLS
+  }, [m.tools])
   const htmlRenders = useMemo(() => {
-    const seen = new Set<string>()
-    const out: HtmlRenderRef[] = []
-    for (const tool of m.tools ?? []) {
+    if (!m.tools?.length) return EMPTY_HTML_RENDERS
+    let seen: Set<string> | undefined
+    let out: HtmlRenderRef[] | undefined
+    for (const tool of m.tools) {
       const hr = tool.htmlRender
-      if (hr && !seen.has(hr.attachmentId)) {
-        seen.add(hr.attachmentId)
-        out.push(hr)
+      if (hr) {
+        seen ??= new Set()
+        if (!seen.has(hr.attachmentId)) {
+          seen.add(hr.attachmentId)
+          out ??= []
+          out.push(hr)
+        }
       }
     }
-    return out
+    return out ?? EMPTY_HTML_RENDERS
   }, [m.tools])
   const allArtifacts = useMemo(() => {
-    const seen = new Set<string>()
-    const out: Artifact[] = []
+    if (!m.artifacts?.length && !m.tools?.length) return EMPTY_ARTIFACTS
+    let seen: Set<string> | undefined
+    let out: Artifact[] | undefined
     const push = (list?: Artifact[]) => {
-      for (const a of list ?? []) {
+      if (!list?.length) return
+      for (const a of list) {
         const key = a.id || a.path || a.name
+        seen ??= new Set()
         if (seen.has(key)) continue
         seen.add(key)
+        out ??= []
         out.push(a)
       }
     }
     push(m.artifacts)
-    for (const tool of m.tools ?? []) push(tool.artifacts)
-    return out
+    if (m.tools?.length) {
+      for (const tool of m.tools) push(tool.artifacts)
+    }
+    return out ?? EMPTY_ARTIFACTS
   }, [m.artifacts, m.tools])
   const user = m.role === 'user'
   const event = useMemo(
@@ -745,6 +886,22 @@ const MessageRow = memo(function MessageRow({
     userToggledRef.current = true
     expand((v) => !v)
   }, [])
+  const toggleEvent = useCallback(() => expand((v) => !v), [])
+  const openFiles = useCallback(() => onOpenTools('files'), [onOpenTools])
+  const openDiff = useCallback(() => onOpenTools('diff', m.diffId), [onOpenTools, m.diffId])
+  const handleQuoteMsg = useCallback(() => onQuote?.(m.content), [onQuote, m.content])
+  const handleSelectMsg = useCallback(() => {
+    feedback('select')
+    onSelectText?.(m)
+  }, [feedback, onSelectText, m])
+  const handleOpenActionsMsg = useCallback(() => {
+    feedback('select')
+    onOpenActions?.(m)
+  }, [feedback, onOpenActions, m])
+  const handleLongPressUser = useCallback(() => {
+    feedback('confirm')
+    onOpenActions?.(m)
+  }, [feedback, onOpenActions, m])
 
   if (event)
     return (
@@ -765,7 +922,7 @@ const MessageRow = memo(function MessageRow({
             icon={BotIcon}
             title={event.title}
             expanded={expanded}
-            toggle={() => expand(!expanded)}
+            toggle={toggleEvent}
           />
           {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
           {expanded && (
@@ -792,9 +949,9 @@ const MessageRow = memo(function MessageRow({
   const bubbleBody = (
     <View
       style={[
-        { gap: 8 },
+        chatStyles.bubbleBodyBase,
         user && bubble,
-        user && detailWidth > 620 && { maxWidth: 540 },
+        user && wideBubble && chatStyles.wideBubbleMax,
         user && {
           backgroundColor: highlight ? c.softDeep : c.bubble,
           borderWidth: StyleSheet.hairlineWidth,
@@ -815,10 +972,10 @@ const MessageRow = memo(function MessageRow({
         />
       )}
       {hasDelegations && delegations && (
-        <View style={{ gap: 8 }}>
+        <View style={chatStyles.delegationList}>
           {delegations.map((x) => (
             <Delegation
-              key={JSON.stringify([x.id, x.currentTaskId])}
+              key={`${x.id}:${x.currentTaskId ?? ''}`}
               hostKey={hostId}
               hostLabel={hostLabel}
               writable={writable}
@@ -843,150 +1000,71 @@ const MessageRow = memo(function MessageRow({
           <UserMessageBody
             content={m.content}
             selectable={!onOpenActions}
-            onOpenFiles={
-              stage >= 2 ? () => open({ name: 'tools', id, hostId, initial: 'files' }) : undefined
-            }
+            onOpenFiles={stage >= 2 ? openFiles : undefined}
           />
         ) : (
           <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
             <PacedReply content={m.content} streaming={!!m.streaming} />
           </FirstTokenHandoff>
         ))}
-          {!user &&
-            htmlRenders.map((hr) => (
-              <InlineHtmlRenderCard
-                key={hr.attachmentId}
-                hostId={hostId}
-                conversationId={id}
-                reference={hr}
-                online={online}
-                onSendPrompt={onSendPrompt}
-              />
-            ))}
-          {allArtifacts.length > 0 && (
-            <ArtifactStrip
-              hostId={hostId}
-              conversationId={id}
-              artifacts={allArtifacts}
-              online={online}
-              onOpenFile={onOpenFile}
-            />
-          )}
-          {!!m.attachments?.length && (() => {
-            const imgAtts = m.attachments.filter(
-              (f) => isImageName(f.name, f.mimeType) && !!f.path && !f.path.startsWith('memory://'),
-            )
-            const fileAtts = m.attachments.filter(
-              (f) => !(isImageName(f.name, f.mimeType) && !!f.path && !f.path.startsWith('memory://')),
-            )
-            return (
-              <View style={{ gap: 6 }}>
-                {imgAtts.length > 0 && (
-                  <View style={[styles.wrap, { gap: 8 }]}>
-                    {imgAtts.map((f, i) => (
-                      <AttachmentImageTile
-                        key={`${f.path || f.name}-${i}`}
-                        hostId={hostId}
-                        conversationId={id}
-                        name={f.name}
-                        path={f.path}
-                        online={online}
-                        size={imgAtts.length === 1 ? 168 : 112}
-                      />
-                    ))}
-                  </View>
-                )}
-                {fileAtts.map((f, i) => {
-                  const isMemory = Boolean(f.path?.startsWith('memory://'))
-                  const canOpenMemory = isMemory && Boolean(f.content && onOpenMemoryAttachment)
-                  const canOpenDisk = !isMemory && Boolean(f.path)
-                  const clickable = canOpenMemory || canOpenDisk
-                  return (
-                    <Pressable
-                      key={`${f.path || f.name}-${i}`}
-                      disabled={!clickable}
-                      accessibilityRole={clickable ? 'button' : 'text'}
-                      onPress={() => {
-                        if (canOpenMemory && f.content) {
-                          feedback('select')
-                          onOpenMemoryAttachment?.({ name: f.name, content: f.content })
-                          return
-                        }
-                        if (!canOpenDisk || !f.path) return
-                        feedback('select')
-                        onOpenFile({
-                          label: f.name,
-                          path: f.path,
-                          displayName: f.name,
-                          isDir: f.mimeType === 'folder',
-                          rawTarget: f.path,
-                        })
-                      }}
-                      style={({ pressed }) => [
-                        styles.row,
-                        {
-                          alignSelf: 'flex-start',
-                          gap: 6,
-                          paddingVertical: 3,
-                          opacity: pressed ? 0.6 : 1,
-                        },
-                      ]}
-                    >
-                      {f.mimeType === 'folder' ? (
-                        <Folder size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
-                      ) : (
-                        <FileText size={15.5} strokeWidth={1.85} color={clickable ? c.accent : c.muted} />
-                      )}
-                      <Txt
-                        kind="label"
-                        selectable={!clickable}
-                        numberOfLines={1}
-                        style={{
-                          flexShrink: 1,
-                          color: clickable ? c.accent : c.muted,
-                          fontWeight: '500',
-                        }}
-                      >
-                        {f.name}
-                      </Txt>
-                    </Pressable>
-                  )
-                })}
-              </View>
-            )
-          })()}
-          {m.error && (
-            <Txt selectable style={{ color: c.danger }}>
-              {m.error}
-            </Txt>
-          )}
-          {stage >= 2 && !!m.diffId && (
-            <DeliverableDiffCard
-              onPress={() => open({ name: 'tools', id, hostId, initial: 'diff', diffId: m.diffId })}
-            />
-          )}
-        </View>
+      {!user &&
+        htmlRenders.map((hr) => (
+          <InlineHtmlRenderCard
+            key={hr.attachmentId}
+            hostId={hostId}
+            conversationId={id}
+            reference={hr}
+            online={online}
+            onSendPrompt={onSendPrompt}
+          />
+        ))}
+      {allArtifacts.length > 0 && (
+        <ArtifactStrip
+          hostId={hostId}
+          conversationId={id}
+          artifacts={allArtifacts}
+          online={online}
+          onOpenFile={onOpenFile}
+        />
+      )}
+      {!!m.attachments?.length && (
+        <MessageAttachments
+          attachments={m.attachments}
+          hostId={hostId}
+          id={id}
+          online={online}
+          onOpenFile={onOpenFile}
+          onOpenMemoryAttachment={onOpenMemoryAttachment}
+        />
+      )}
+      {m.error && (
+        <Txt selectable style={{ color: c.danger }}>
+          {m.error}
+        </Txt>
+      )}
+      {stage >= 2 && !!m.diffId && <DeliverableDiffCard onPress={openDiff} />}
+    </View>
   )
 
   return (
     <StreamEntryMotion animate={animateEntry} fromUser={user}>
       <View
-        style={{
-          marginHorizontal: highlight ? 8 : 0,
-          paddingHorizontal: highlight ? 8 : 16,
-          paddingLeft: user ? (highlight ? 44 : 52) : highlight ? 8 : 16,
-          paddingTop: gap,
-          paddingBottom: highlight ? 8 : 0,
-          borderRadius: highlight ? 16 : 0,
-          borderCurve: 'continuous',
-          backgroundColor: highlight ? c.soft : undefined,
-        }}
+        style={[
+          user
+            ? highlight
+              ? chatStyles.rowUserHighlighted
+              : chatStyles.rowUserPlain
+            : highlight
+              ? chatStyles.rowHighlighted
+              : chatStyles.rowPlain,
+          { paddingTop: gap, backgroundColor: highlight ? c.soft : undefined },
+        ]}
       >
         {/* Naked Momo colleague marker on Bot assistant replies */}
         {!user && bot && gap >= 16 && (
-          <View style={[styles.row, { gap: 7, paddingBottom: 6 }]}>
+          <View style={[styles.row, chatStyles.botHeader]}>
             <BotFace bot={bot} size={22} />
-            <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+            <Txt kind="meta" style={[chatStyles.botHeaderName, { color: c.secondary }]}>
               {bot.name}
             </Txt>
           </View>
@@ -994,15 +1072,8 @@ const MessageRow = memo(function MessageRow({
         {user && onOpenActions ? (
           <Pressable
             delayLongPress={340}
-            onLongPress={() => {
-              feedback('confirm')
-              onOpenActions(m)
-            }}
-            style={({ pressed }) => ({
-              alignSelf: 'flex-end',
-              maxWidth: '100%',
-              opacity: pressed ? 0.9 : 1,
-            })}
+            onLongPress={handleLongPressUser}
+            style={({ pressed }) => (pressed ? chatStyles.userPressablePressed : chatStyles.userPressable)}
           >
             {bubbleBody}
           </Pressable>
@@ -1013,15 +1084,15 @@ const MessageRow = memo(function MessageRow({
           <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
         )}
         {user && !deliveryIssue && !!m.content && (
-          <View style={[styles.row, { alignSelf: 'flex-end', gap: 2, paddingTop: 2, minHeight: 24 }]}>
-            <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, marginRight: 2 }}>
+          <View style={[styles.row, chatStyles.userFooter]}>
+            <Txt kind="meta" style={[chatStyles.userTimestamp, { color: c.muted }]}>
               {stamp(m.createdAt)}
             </Txt>
             <CopyFeedbackButton text={m.content} label={t('复制消息', 'Copy message')} />
           </View>
         )}
         {!user && (!m.streaming || showProgress) && (!!m.content || !m.tools?.length || showProgress) && (
-          <View style={[styles.row, { gap: 2, paddingTop: 4, minHeight: 28 }]}>
+          <View style={[styles.row, chatStyles.assistantFooter]}>
             {m.streaming ? (
               <RunStatus value="Working" since={m.createdAt} />
             ) : (
@@ -1036,7 +1107,7 @@ const MessageRow = memo(function MessageRow({
                     compact
                     color={c.muted}
                     label={t('引用追问', 'Quote to input')}
-                    onPress={() => onQuote(m.content)}
+                    onPress={handleQuoteMsg}
                   />
                 )}
                 {!!m.content && !!onSelectText && (
@@ -1046,10 +1117,7 @@ const MessageRow = memo(function MessageRow({
                     compact
                     color={c.muted}
                     label={t('自由选词与分段引用', 'Select text or quote passage')}
-                    onPress={() => {
-                      feedback('select')
-                      onSelectText(m)
-                    }}
+                    onPress={handleSelectMsg}
                   />
                 )}
                 {!!m.content && !!onOpenActions && (
@@ -1059,13 +1127,10 @@ const MessageRow = memo(function MessageRow({
                     compact
                     color={c.muted}
                     label={t('更多消息操作', 'More message actions')}
-                    onPress={() => {
-                      feedback('select')
-                      onOpenActions(m)
-                    }}
+                    onPress={handleOpenActionsMsg}
                   />
                 )}
-                <Txt kind="meta" style={{ fontSize: 12, color: c.muted, marginLeft: 4 }}>
+                <Txt kind="meta" style={[chatStyles.assistantTimestamp, { color: c.muted }]}>
                   {stamp(m.createdAt)}
                 </Txt>
               </>
@@ -1140,29 +1205,89 @@ const UserMessageBody = memo(function UserMessageBody({
   )
 })
 
+const InlineStopButton = memo(function InlineStopButton({
+  canStop,
+  stopping,
+  busy,
+  submitting,
+  onStop,
+}: {
+  canStop: boolean
+  stopping: boolean
+  busy: boolean
+  submitting: boolean
+  onStop: () => void
+}) {
+  const { c, t, reduceMotion } = useKit()
+  const stopSpring = useScalePress(reduceMotion, 0.96)
+  const stopPress = usePress(onStop)
+  const disabled = !canStop || submitting
+  return (
+    <Animated.View style={{ transform: [{ scale: stopSpring.scale }], flexShrink: 0 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
+        accessibilityState={{ busy, disabled }}
+        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+        disabled={disabled}
+        {...stopPress}
+        onPressIn={() => {
+          stopPress.onPressIn?.()
+          if (!disabled) stopSpring.onPressIn()
+        }}
+        onPressOut={stopSpring.onPressOut}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            gap: 5,
+            minHeight: touch - 8,
+            paddingHorizontal: 10,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: c.dangerSoft,
+            opacity: pressed ? 0.76 : 1,
+          },
+        ]}
+      >
+        {stopping ? (
+          <DelayedSpinner size="small" color={c.danger} />
+        ) : (
+          <Square size={10} strokeWidth={2.3} color={c.danger} fill={c.danger} />
+        )}
+        <Txt kind="meta" style={{ fontWeight: '600', color: c.danger }}>
+          {stopping ? t('停止中', 'Stopping') : t('停止', 'Stop')}
+        </Txt>
+      </Pressable>
+    </Animated.View>
+  )
+})
+
+function sameTurnActivity(a: TurnActivity | undefined, b: TurnActivity): boolean {
+  return (
+    a !== undefined &&
+    a.phase === b.phase &&
+    a.label === b.label &&
+    a.detail === b.detail &&
+    a.retryAtMs === b.retryAtMs &&
+    a.needsHeaderIndicator === b.needsHeaderIndicator
+  )
+}
+
 function useTurnControls(
   h: Host,
   id: string,
   runId: string | undefined,
-  since: number | undefined,
   messages: Message[],
   pending: Pending[],
-  hasDraftContent: boolean,
-  runMeta: {
-    statusNote?: string
-    retryStatus?: Host['chats'][string]['retryStatus']
-    compacting?: boolean
-    cliConnectingAgent?: string
-  },
-  details: () => void,
+  statusNote: string | undefined,
+  retryStatus: Host['chats'][string]['retryStatus'],
+  compacting: boolean | undefined,
+  cliConnectingAgent: string | undefined,
 ) {
-  const { t, c, notice, feedback, reduceMotion } = useKit()
+  const { t, notice, feedback } = useKit()
   const { busy, run } = useAction()
   const [stopped, mark] = useState<string>()
   const stopping = busy || stopped === runId
-  const press = usePress(details)
-  const barSpring = useScalePress(reduceMotion, 0.97)
-  const stopSpring = useScalePress(reduceMotion, 0.96)
   const canStop = Boolean(runId && h.canStop && h.writable && h.status === 'online' && !stopping)
   const triggerStop = useCallback(() => {
     if (!runId || !canStop) return
@@ -1188,164 +1313,57 @@ function useTurnControls(
       },
     )
   }, [runId, canStop, feedback, run, h.key, id, notice, t])
-  const stopPress = usePress(triggerStop)
-  const activity = useMemo(
-    () =>
-      deriveTurnActivity({
-        runId,
-        messages,
-        pending,
-        stopping,
-        statusNote: runMeta.statusNote,
-        retryStatus: runMeta.retryStatus,
-        compacting: runMeta.compacting,
-        cliConnectingAgent: runMeta.cliConnectingAgent,
-        t,
-      }),
-    [
+
+  const prevActivityRef = useRef<TurnActivity | undefined>(undefined)
+  const activity = useMemo(() => {
+    const next = deriveTurnActivity({
       runId,
       messages,
       pending,
       stopping,
-      runMeta.statusNote,
-      runMeta.retryStatus,
-      runMeta.compacting,
-      runMeta.cliConnectingAgent,
+      statusNote,
+      retryStatus,
+      compacting,
+      cliConnectingAgent,
       t,
-    ],
-  )
-  const isWaiting = activity.phase === 'approval' || activity.phase === 'question'
-  const isLive = Boolean(runId) && !isWaiting && activity.phase !== 'idle'
+    })
+    if (sameTurnActivity(prevActivityRef.current, next)) {
+      return prevActivityRef.current!
+    }
+    prevActivityRef.current = next
+    return next
+  }, [runId, messages, pending, stopping, statusNote, retryStatus, compacting, cliConnectingAgent, t])
 
-  if (!runId) return { activity }
-
-  const phaseColor =
-    activity.phase === 'stopping'
-      ? c.danger
-      : isWaiting || activity.phase === 'retry'
-        ? c.warning
-        : activity.phase === 'tool'
-          ? c.sky
-          : activity.phase === 'compacting' || activity.phase === 'connecting'
-            ? c.indigo
-            : c.accent
-
-  function inlineStopButton(submitting = false) {
-    const disabled = !canStop || submitting
-    return (
-      <Animated.View style={{ transform: [{ scale: stopSpring.scale }], flexShrink: 0 }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止本轮', 'Stop turn')}
-          accessibilityState={{ busy, disabled }}
-          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          disabled={disabled}
-          {...stopPress}
-          onPressIn={() => {
-            stopPress.onPressIn?.()
-            if (!disabled) stopSpring.onPressIn()
-          }}
-          onPressOut={stopSpring.onPressOut}
-          style={({ pressed }) => [
-            styles.row,
-            {
-              gap: 5,
-              minHeight: touch - 8,
-              paddingHorizontal: 10,
-              borderRadius: 999,
-              borderCurve: 'continuous',
-              backgroundColor: c.dangerSoft,
-              opacity: pressed ? 0.76 : 1,
-            },
-          ]}
-        >
-          {stopping ? (
-            <DelayedSpinner size="small" color={c.danger} />
-          ) : (
-            <Square size={10} strokeWidth={2.3} color={c.danger} fill={c.danger} />
-          )}
-          <Txt kind="meta" style={{ fontWeight: '600', color: c.danger }}>
-            {stopping ? t('停止中', 'Stopping') : t('停止', 'Stop')}
-          </Txt>
-        </Pressable>
-      </Animated.View>
-    )
-  }
-
-  return {
-    activity,
-    stopping,
-    canStop,
-    triggerStop,
-    stop: h.canStop && h.writable ? (submitting: boolean) => inlineStopButton(submitting) : undefined,
-    bar: (
-      <View
-        style={[
-          styles.row,
-          { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 2, justifyContent: 'space-between' },
-        ]}
-      >
-        <Animated.View style={{ flexShrink: 1, transform: [{ scale: barSpring.scale }] }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={join(activity.label || t('工作中', 'Working'), t('查看本轮详情', 'View turn details'))}
-            hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
-            {...press}
-            onPressIn={() => {
-              press.onPressIn?.()
-              barSpring.onPressIn()
-            }}
-            onPressOut={barSpring.onPressOut}
-            style={({ pressed }) => [
-              styles.row,
-              {
-                flexShrink: 1,
-                minHeight: 30,
-                paddingHorizontal: 11,
-                paddingVertical: 5,
-                borderRadius: 999,
-                borderCurve: 'continuous',
-                backgroundColor: pressed ? c.hover : c.surface,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: activity.phase === 'tool' ? c.softLine : c.border,
-                gap: 6,
-              },
-            ]}
-          >
-          {isWaiting ? (
-            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: phaseColor }} />
-          ) : (
-            <ThinkingOrb size={14} color={phaseColor} />
-          )}
-          {isLive && activity.phase !== 'stopping' ? (
-            <ShimmerLabel
-              text={activity.label}
-              fontSize={12.5}
-              lineHeight={17}
-              color={c.secondary}
-              highlightColor={c.text}
-            />
-          ) : (
-            <Txt kind="meta" numberOfLines={1} style={{ fontWeight: '500', color: phaseColor, flexShrink: 1 }}>
-              {activity.label}
-            </Txt>
-          )}
-          <TurnElapsedText since={since} active={isLive} />
-          <ChevronRight size={13} strokeWidth={1.85} color={c.muted} />
-          {h.status === 'online' && !h.canStop && (
-            <Txt kind="meta" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {'· ' + t('更新电脑端可停止', 'Update Mac to stop')}
-            </Txt>
-          )}
-          </Pressable>
-        </Animated.View>
-        {hasDraftContent && h.canStop && h.writable && inlineStopButton(false)}
-      </View>
+  const showStop = Boolean(runId && h.canStop && h.writable)
+  const stop = useCallback(
+    (submitting = false) => (
+      <InlineStopButton
+        canStop={canStop}
+        stopping={stopping}
+        busy={busy}
+        submitting={submitting}
+        onStop={triggerStop}
+      />
     ),
-  }
+    [canStop, stopping, busy, triggerStop],
+  )
+
+  return useMemo(
+    () =>
+      runId
+        ? {
+            activity,
+            stopping,
+            canStop,
+            triggerStop,
+            stop: showStop ? stop : undefined,
+          }
+        : { activity },
+    [runId, activity, stopping, canStop, triggerStop, showStop, stop],
+  )
 }
 
-function Delegation({
+const Delegation = memo(function Delegation({
   hostKey,
   hostLabel,
   writable,
@@ -1411,7 +1429,7 @@ function Delegation({
       )}
     </SurfaceCard>
   )
-}
+})
 
 function RequestNotice({ h, page, answered }: { h: Host; page: ChatPage; answered?: string }) {
   const { t, c } = useKit()
@@ -1443,13 +1461,380 @@ function RequestNotice({ h, page, answered }: { h: Host; page: ChatPage; answere
   )
 }
 
+function sameRefArray<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function stabilizeDeliveryIssues(
+  prev: ReadonlyMap<string, MessageDeliveryIssue>,
+  next: ReadonlyMap<string, MessageDeliveryIssue>,
+): ReadonlyMap<string, MessageDeliveryIssue> {
+  if (prev === next) return prev
+  if (prev.size === 0 && next.size === 0) return prev
+  let sameMap = prev.size === next.size
+  let rebuilt: Map<string, MessageDeliveryIssue> | undefined
+  for (const [k, v] of next) {
+    const old = prev.get(k)
+    if (old && old.kind === v.kind && old.delivery === v.delivery) {
+      if (rebuilt) rebuilt.set(k, old)
+    } else {
+      sameMap = false
+      if (!rebuilt) {
+        rebuilt = new Map()
+        for (const [pk, pv] of next) {
+          if (pk === k) break
+          const prevHit = prev.get(pk)
+          rebuilt.set(pk, prevHit && prevHit.kind === pv.kind && prevHit.delivery === pv.delivery ? prevHit : pv)
+        }
+      }
+      rebuilt.set(k, v)
+    }
+  }
+  if (sameMap) return prev
+  return rebuilt ?? next
+}
+
+function stabilizeSubagentPlacement(
+  prev: {
+    byMessageId: ReadonlyMap<string, readonly Subagent[]>
+    headerSubagents: readonly Subagent[]
+  },
+  next: {
+    byMessageId: ReadonlyMap<string, readonly Subagent[]>
+    headerSubagents: readonly Subagent[]
+  },
+) {
+  const headerSubagents = sameRefArray(prev.headerSubagents, next.headerSubagents)
+    ? prev.headerSubagents
+    : next.headerSubagents
+  let byMessageId = next.byMessageId
+  if (prev.byMessageId.size === 0 && next.byMessageId.size === 0) {
+    byMessageId = prev.byMessageId
+  } else {
+    let sameMap = prev.byMessageId.size === next.byMessageId.size
+    const reconciled = new Map<string, readonly Subagent[]>()
+    for (const [k, list] of next.byMessageId) {
+      const oldList = prev.byMessageId.get(k)
+      if (oldList && sameRefArray(oldList, list)) {
+        reconciled.set(k, oldList)
+      } else {
+        sameMap = false
+        reconciled.set(k, list)
+      }
+    }
+    byMessageId = sameMap ? prev.byMessageId : reconciled
+  }
+  if (byMessageId === prev.byMessageId && headerSubagents === prev.headerSubagents) {
+    return prev
+  }
+  return { byMessageId, headerSubagents }
+}
+
+function stabilizeCompactions(
+  prev: ReadonlyMap<string, CompactionMarker>,
+  compactions?: CompactionMarker[],
+): ReadonlyMap<string, CompactionMarker> {
+  if (!compactions?.length) return EMPTY_COMPACTIONS_MAP
+  const map = new Map<string, CompactionMarker>()
+  for (const marker of compactions) {
+    if (marker.afterMessageId) map.set(marker.afterMessageId, marker)
+  }
+  if (map.size === 0) return EMPTY_COMPACTIONS_MAP
+  if (prev.size === map.size) {
+    let same = true
+    for (const [k, v] of map) {
+      if (prev.get(k) !== v) {
+        same = false
+        break
+      }
+    }
+    if (same) return prev
+  }
+  return map
+}
+
+const MissedAnchorBannerInner = memo(function MissedAnchorBannerInner({
+  missed,
+  anchor,
+  onRetry,
+  onHidden,
+}: {
+  missed: boolean
+  anchor?: string
+  onRetry: () => void
+  onHidden: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const missedPill = usePresence(missed, reduceMotion)
+  const missedPillSpring = useScalePress(reduceMotion, 0.97)
+  const translateY = useMemo(
+    () =>
+      missedPill.progress.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-8, 0],
+      }),
+    [missedPill.progress],
+  )
+  const scale = useMemo(
+    () =>
+      Animated.multiply(
+        missedPill.progress.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.96, 1],
+        }),
+        missedPillSpring.scale,
+      ),
+    [missedPill.progress, missedPillSpring.scale],
+  )
+
+  useEffect(() => {
+    if (!missed && !missedPill.mounted) onHidden()
+  }, [missed, missedPill.mounted, onHidden])
+
+  if (!missedPill.mounted) return null
+  const label = anchor
+    ? t('重新定位原消息', 'Locate original message')
+    : t('恢复上次阅读位置', 'Restore reading position')
+  return (
+    <Animated.View
+      pointerEvents={missed ? 'box-none' : 'none'}
+      style={{
+        position: 'absolute',
+        top: 8,
+        left: 0,
+        right: 0,
+        zIndex: 14,
+        alignItems: 'center',
+        opacity: missedPill.progress,
+        transform: [{ translateY }, { scale }],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+        accessibilityLabel={label}
+        onPressIn={missedPillSpring.onPressIn}
+        onPressOut={missedPillSpring.onPressOut}
+        onPress={() => {
+          feedback('select')
+          onRetry()
+        }}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            height: 34,
+            paddingHorizontal: 14,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.elevated,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            boxShadow: `0 2px 10px ${c.shadow}`,
+          },
+        ]}
+      >
+        <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
+          {label}
+        </Txt>
+      </Pressable>
+    </Animated.View>
+  )
+})
+
+const MissedAnchorBanner = memo(function MissedAnchorBanner({
+  missed,
+  anchor,
+  onRetry,
+}: {
+  missed: boolean
+  anchor?: string
+  onRetry: () => void
+}) {
+  const [active, setActive] = useState(missed)
+  if (missed && !active) setActive(true)
+  const handleHidden = useCallback(() => setActive(false), [])
+  if (!active) return null
+  return <MissedAnchorBannerInner missed={missed} anchor={anchor} onRetry={onRetry} onHidden={handleHidden} />
+})
+
+const JumpToLatestOverlayInner = memo(function JumpToLatestOverlayInner({
+  mark,
+  messages,
+  answeringInput,
+  extraPad,
+  hasActiveRun,
+  activityLabel,
+  onJumpLatest,
+  onHidden,
+}: {
+  mark?: { id?: string; size: number }
+  messages: Message[]
+  answeringInput: boolean
+  extraPad: number
+  hasActiveRun: boolean
+  activityLabel?: string
+  onJumpLatest: () => void
+  onHidden: () => void
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const keyboard = useKeyboardOpen(Boolean(mark))
+  const jumpPillVisible = Boolean(mark && !keyboard)
+  const jumpFabVisible = Boolean(mark && keyboard && !answeringInput)
+  const jumpPill = usePresence(jumpPillVisible, reduceMotion)
+  const jumpFab = usePresence(jumpFabVisible, reduceMotion)
+  const jumpPillSpring = useScalePress(reduceMotion, 0.97)
+
+  useEffect(() => {
+    if (!mark && !jumpPill.mounted && !jumpFab.mounted) onHidden()
+  }, [mark, jumpPill.mounted, jumpFab.mounted, onHidden])
+
+  const added = mark ? messages.findIndex((m) => m.id === mark.id) : 0
+  const grew = Boolean(mark && added === 0 && (messages[0]?.content.length ?? 0) > mark.size)
+  const jumpLabel = join(
+    t('回到最新', 'Jump to latest'),
+    added > 0 ? t(added + ' 条新消息', added + ' new') : grew && t('有新内容', 'Updated'),
+  )
+
+  const handlePress = useCallback(() => {
+    feedback('select')
+    onJumpLatest()
+  }, [feedback, onJumpLatest])
+
+  const fabTranslateY = useMemo(
+    () => jumpFab.progress.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+    [jumpFab.progress],
+  )
+  const fabScale = useMemo(
+    () => jumpFab.progress.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }),
+    [jumpFab.progress],
+  )
+  const pillTranslateY = useMemo(
+    () => jumpPill.progress.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+    [jumpPill.progress],
+  )
+  const pillScale = useMemo(
+    () =>
+      Animated.multiply(
+        jumpPill.progress.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1] }),
+        jumpPillSpring.scale,
+      ),
+    [jumpPill.progress, jumpPillSpring.scale],
+  )
+
+  return (
+    <>
+      {jumpFab.mounted && (
+        <Animated.View
+          pointerEvents={jumpFabVisible ? 'box-none' : 'none'}
+          style={{
+            position: 'absolute',
+            bottom: 6,
+            end: 16 + extraPad,
+            opacity: jumpFab.progress,
+            transform: [{ translateY: fabTranslateY }, { scale: fabScale }],
+          }}
+        >
+          <IconButton icon={ArrowDown} fill={c.surface} label={jumpLabel} onPress={handlePress} />
+        </Animated.View>
+      )}
+      {jumpPill.mounted && (
+        <Animated.View
+          pointerEvents={jumpPillVisible ? 'box-none' : 'none'}
+          style={{
+            position: 'absolute',
+            bottom: 10,
+            alignSelf: 'center',
+            maxWidth: '90%',
+            opacity: jumpPill.progress,
+            transform: [{ translateY: pillTranslateY }, { scale: pillScale }],
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={jumpLabel}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPressIn={jumpPillSpring.onPressIn}
+            onPressOut={jumpPillSpring.onPressOut}
+            onPress={handlePress}
+            style={({ pressed }) => [
+              styles.row,
+              {
+                height: 34,
+                paddingHorizontal: 13,
+                borderRadius: 17,
+                borderCurve: 'continuous',
+                gap: 6,
+                backgroundColor: pressed ? c.hover : c.card,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: c.border,
+                boxShadow: `0 2px 10px ${c.shadow}`,
+              },
+            ]}
+          >
+            {hasActiveRun && <ThinkingOrb size={12.5} color={c.accent} />}
+            <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontSize: 12.5, fontWeight: '600', flexShrink: 1 }}>
+              {hasActiveRun && activityLabel
+                ? join(activityLabel, added > 0 ? t(added + ' 条新消息', added + ' new') : t('回到最新', 'Latest'))
+                : jumpLabel}
+            </Txt>
+            <ArrowDown size={13.5} strokeWidth={2.1} color={c.text} />
+          </Pressable>
+        </Animated.View>
+      )}
+    </>
+  )
+})
+
+const JumpToLatestOverlay = memo(function JumpToLatestOverlay({
+  mark,
+  messages,
+  answeringInput,
+  extraPad,
+  hasActiveRun,
+  activityLabel,
+  onJumpLatest,
+}: {
+  mark?: { id?: string; size: number }
+  messages: Message[]
+  answeringInput: boolean
+  extraPad: number
+  hasActiveRun: boolean
+  activityLabel?: string
+  onJumpLatest: () => void
+}) {
+  const [active, setActive] = useState(Boolean(mark))
+  if (mark && !active) setActive(true)
+  const handleHidden = useCallback(() => setActive(false), [])
+  if (!active) return null
+  return (
+    <JumpToLatestOverlayInner
+      mark={mark}
+      messages={messages}
+      answeringInput={answeringInput}
+      extraPad={extraPad}
+      hasActiveRun={hasActiveRun}
+      activityLabel={activityLabel}
+      onJumpLatest={onJumpLatest}
+      onHidden={handleHidden}
+    />
+  )
+})
+
 export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) {
   const { t, c, dark, feedback, reduceMotion, notice } = useKit()
-  const { hosts } = useDirectory()
   const flow = useFlow()
   const { width, height, fontScale } = useWindowDimensions()
-  const extraPad = useReadingExtraPad()
+  const { detailWidth } = useLayoutMetrics()
+  const extraPad = detailWidth > READING_MAX_WIDTH + 40 ? Math.floor((detailWidth - (READING_MAX_WIDTH + 40)) / 2) : 0
+  const wideBubble = detailWidth > 620
   const [viewport, resize] = useState(height)
+  const viewportRef = useRef(viewport)
+  viewportRef.current = viewport
   const [controlHeight, measureControls] = useState(0)
   const [answered, acknowledge] = useState<string>()
   const [folded, remember] = useState<string>()
@@ -1473,8 +1858,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const botId = chat?.botId || thread?.botId
   const bot = useMemo(() => (botId ? h.bots.find((b) => b.id === botId) : undefined), [h.bots, botId])
   const tint = useMemo(
-    () => (bot ? botTint(resolveBotColor(bot, hosts), bot.avatar || bot.id, dark) : undefined),
-    [bot, hosts, dark],
+    () => (bot ? botTint(resolveBotColor(bot, routesOf(mobile.snapshot())), bot.avatar || bot.id, dark) : undefined),
+    [bot, dark],
   )
   const anchor = page.messageId
   const [error, fail] = useState('')
@@ -1490,12 +1875,14 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     subscribeLocalOutbox,
     useCallback(() => getLocalOutbox(outboxKey), [outboxKey]),
   )
-  // Memoize delivery issues ONLY on `[h.deliveries, id]` so 30fps `chat?.messages` token deltas
-  // never recreate `renderItem` (`item`) or re-render settled `<MessageRow>` cells.
-  const deliveryIssuesByMessageId = useMemo(
-    () => extractDeliveryIssues(h.deliveries, id),
-    [h.deliveries, id],
-  )
+  // Memoize & stabilize delivery issues ONLY on `[h.deliveries, id]` so 30fps `chat?.messages` token deltas
+  // and unrelated delivery churn never recreate `renderItem` (`item`) or re-render settled `<MessageRow>` cells.
+  const prevDeliveryIssuesRef = useRef<ReadonlyMap<string, MessageDeliveryIssue>>(new Map())
+  const deliveryIssuesByMessageId = useMemo(() => {
+    const next = stabilizeDeliveryIssues(prevDeliveryIssuesRef.current, extractDeliveryIssues(h.deliveries, id))
+    prevDeliveryIssuesRef.current = next
+    return next
+  }, [h.deliveries, id])
   const chatLoaded = Boolean(chat)
   const hasMore = Boolean(chat?.hasMore)
   const timelineProjection = useMemo(
@@ -1511,15 +1898,20 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [chat?.messages, h.deliveries, localSends, id, chatLoaded, hasMore],
   )
   const messages = timelineProjection.invertedMessages
-  const subagentPlacement = useMemo(
-    () =>
-      partitionTimelineSubagents({
-        subagents: chat?.subagents,
-        invertedMessages: messages,
-        activeRunId: chat?.runId,
-      }),
-    [chat?.subagents, messages, chat?.runId],
-  )
+  const prevSubagentsRef = useRef<{
+    byMessageId: ReadonlyMap<string, readonly Subagent[]>
+    headerSubagents: readonly Subagent[]
+  }>({ byMessageId: new Map(), headerSubagents: [] })
+  const subagentPlacement = useMemo(() => {
+    const raw = partitionTimelineSubagents({
+      subagents: chat?.subagents,
+      invertedMessages: messages,
+      activeRunId: chat?.runId,
+    })
+    const stable = stabilizeSubagentPlacement(prevSubagentsRef.current, raw)
+    prevSubagentsRef.current = stable
+    return stable
+  }, [chat?.subagents, messages, chat?.runId])
   const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Map<string, number> }>({
     scope,
     seeded: false,
@@ -1579,7 +1971,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [focused, loading, finished, t])
   const pending = useMemo(() => h.pending.filter((p) => p.conversationId === id), [h.pending, id])
   const relevant = useMemo(() => relevantQuestions(pending, page), [pending, page])
-  const requestVisible = !!page.interactionId && relevant.length > 0
+  const hasRelevant = relevant.length > 0
+  const hasRelevantRef = useRef(hasRelevant)
+  hasRelevantRef.current = hasRelevant
+  const requestVisible = !!page.interactionId && hasRelevant
   const keys = useMemo(() => relevant.map((p) => requestKey(h, p)), [h.key, h.environmentId, relevant])
   const forms = useMemo(() => relevant.map((p, i) => formKey(keys[i], p)), [keys, relevant])
   const timeline = useTimeline(
@@ -1590,14 +1985,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     loading,
   )
   const { ref, mark, missed, highlight, exists, resumeId } = timeline
-  const keyboard = useKeyboardOpen(Boolean(mark) || relevant.length > 0)
-  const added = mark ? messages.findIndex((m) => m.id === mark.id) : 0
-  const grew = mark && added === 0 && messages[0]?.content.length > mark.size
-  const jumpLabel = join(
-    t('回到最新', 'Jump to latest'),
-    added > 0 ? t(added + ' 条新消息', added + ' new') : grew && t('有新内容', 'Updated'),
-  )
-  const hasDraftContent = !!h.uploads[id]?.length || !!draftText(h, id).trim()
+  // Only subscribe Conversation itself to keyboard state when an interactive Question card needs it.
+  // Jump-to-latest manages its own keyboard subscription so tapping the composer never re-renders Conversation!
+  const keyboard = useKeyboardOpen(hasRelevant)
   const hasDraft = useCallback(() => !!h.uploads[id]?.length || !!draftText(h, id), [h, id])
   const seen = useRef(keys)
   const [activeRequest, activate] = useState<string | undefined>(() =>
@@ -1637,39 +2027,49 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     Keyboard.dismiss()
     show(true)
   }, [])
+  const autoLoadRef = useRef({
+    hasMore: false,
+    busy: false,
+    online: false,
+    loadOlder,
+  })
+  autoLoadRef.current = {
+    hasMore: !!chat?.hasMore,
+    busy: older.busy || loading || !!olderError,
+    online: h.status === 'online',
+    loadOlder,
+  }
   const checkAutoLoadOlder = useCallback(
     (offset: number, contentHeight: number, viewportHeight: number) => {
+      const s = autoLoadRef.current
       if (
         shouldLoadOlderHistory({
           offset,
           contentHeight: contentHeight || contentHeightRef.current,
           viewportHeight,
-          hasMore: !!chat?.hasMore,
-          loading: older.busy || loading || !!olderError,
-          online: h.status === 'online',
+          hasMore: s.hasMore,
+          loading: s.busy,
+          online: s.online,
         })
       ) {
-        loadOlder()
+        s.loadOlder()
       }
     },
-    [chat?.hasMore, older.busy, loading, olderError, h.status, loadOlder],
+    [],
   )
   const turn = useTurnControls(
     h,
     id,
     chat?.runId,
-    thread?.updatedAt || chat?.updatedAt,
     messages,
     pending,
-    hasDraftContent,
-    {
-      statusNote: chat?.statusNote,
-      retryStatus: chat?.retryStatus,
-      compacting: chat?.compacting,
-      cliConnectingAgent: chat?.cliConnectingAgent,
-    },
-    openMenu,
+    chat?.statusNote,
+    chat?.retryStatus,
+    chat?.compacting,
+    chat?.cliConnectingAgent,
   )
+  const turnRef = useRef(turn)
+  turnRef.current = turn
   const read = useCallback(async () => {
     const seq = ++readSeq.current
     fail('')
@@ -1731,28 +2131,31 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const narrowHeading = width < 360 || fontScale > 1.25
   const workspaceLabel = owner && owner !== title ? owner : h.label
   const sub = join(workspaceLabel, stale)
-  const tools = (initial: 'files' | 'diff' | 'terminal' | 'output' | 'preview') => {
-    show(false)
-    flow.open({ name: 'tools', hostId: h.key, id, initial })
-  }
-  const jumpPillVisible = Boolean(mark && !keyboard)
-  const jumpFabVisible = Boolean(mark && keyboard && !answeringInput)
-  const jumpPill = usePresence(jumpPillVisible, reduceMotion)
-  const jumpFab = usePresence(jumpFabVisible, reduceMotion)
-  const missedPill = usePresence(Boolean(missed), reduceMotion)
-  const jumpPillSpring = useScalePress(reduceMotion, 0.97)
-  const missedPillSpring = useScalePress(reduceMotion, 0.97)
-
-  const replyImageCtx = useMemo(
-    () => ({ hostId: h.key, conversationId: id, online: h.status === 'online' }),
-    [h.key, id, h.status],
+  const tools = useCallback(
+    (initial: 'files' | 'diff' | 'terminal' | 'output' | 'preview') => {
+      show(false)
+      flow.open({ name: 'tools', hostId: h.key, id, initial })
+    },
+    [flow, h.key, id],
   )
+  const handleOpenTools = useCallback(
+    (initial: 'files' | 'diff', diffId?: string) => {
+      flow.open({ name: 'tools', hostId: h.key, id, initial, diffId })
+    },
+    [flow, h.key, id],
+  )
+
+  const isOnline = h.status === 'online'
+  const hasActiveRun = Boolean(chat?.runId)
+  const replyImageCtx = useMemo(
+    () => ({ hostId: h.key, conversationId: id, online: isOnline }),
+    [h.key, id, isOnline],
+  )
+  const prevCompactionsRef = useRef<ReadonlyMap<string, CompactionMarker>>(EMPTY_COMPACTIONS_MAP)
   const compactionByMessageId = useMemo(() => {
-    const map = new Map<string, CompactionMarker>()
-    for (const marker of chat?.compactions ?? []) {
-      if (marker.afterMessageId) map.set(marker.afterMessageId, marker)
-    }
-    return map
+    const next = stabilizeCompactions(prevCompactionsRef.current, chat?.compactions)
+    prevCompactionsRef.current = next
+    return next
   }, [chat?.compactions])
   const hostRef = useRef(h)
   hostRef.current = h
@@ -1852,11 +2255,12 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [queuedItems.length, queueSheetOpen])
 
   const interruptForQueue = useCallback(() => {
-    if (!chat?.runId || !turn.canStop || turn.stopping) return
+    const cur = turnRef.current
+    if (!runIdRef.current || !cur.canStop || cur.stopping) return
     feedback('confirm')
     setInterruptingQueue(true)
-    turn.triggerStop?.()
-  }, [chat?.runId, turn, feedback])
+    cur.triggerStop?.()
+  }, [feedback])
 
   const handleQueueFollowUp = useCallback(
     (
@@ -1864,12 +2268,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       mode: ActiveTurnSendMode,
     ) => {
       enqueueFollowUp(queueKey, queued)
-      if (mode === 'interrupt' && runIdRef.current && turn.canStop && !turn.stopping) {
+      const cur = turnRef.current
+      if (mode === 'interrupt' && runIdRef.current && cur.canStop && !cur.stopping) {
         setInterruptingQueue(true)
-        turn.triggerStop?.()
+        cur.triggerStop?.()
       }
     },
-    [queueKey, turn],
+    [queueKey],
   )
 
   const editQueuedItem = useCallback(
@@ -1968,7 +2373,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [messages])
 
   const canSwitchRuntime =
-    !botId && !chat?.archived && h.status === 'online' && h.writable && Boolean(mobile.setRuntime)
+    !botId && !chat?.archived && isOnline && h.writable && Boolean(mobile.setRuntime)
   const openRuntimePicker = useCallback(() => {
     Keyboard.dismiss()
     setRuntimeOpen(true)
@@ -1983,19 +2388,21 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           m={m}
           gap={gapByIdRef.current.get(m.id) ?? 12}
           id={id}
-          online={h.status === 'online'}
+          online={isOnline}
           writable={h.writable}
           bot={bot}
           botInk={tint?.ink}
           isBot={!!botId}
+          wideBubble={wideBubble}
           hostId={h.key}
           hostLabel={h.label}
           highlight={highlight && anchor === m.id}
           deliveryIssue={m.role === 'user' ? deliveryIssuesByMessageId.get(m.id) : undefined}
           delegations={subagentPlacement.byMessageId.get(m.id)}
           compaction={compactionByMessageId.get(m.id)}
-          showProgress={!!m.streaming && !chat?.runId}
+          showProgress={!!m.streaming && !hasActiveRun}
           animateEntry={animateEntry}
+          onOpenTools={handleOpenTools}
           onOpenFile={setPreviewFile}
           onOpenMemoryAttachment={setMemoryAttachment}
           onSendPrompt={handleSendPrompt}
@@ -2009,43 +2416,49 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       id,
       h.key,
       h.label,
-      h.status,
+      isOnline,
       h.writable,
       anchor,
       highlight,
       bot,
       tint?.ink,
       botId,
+      wideBubble,
       deliveryIssuesByMessageId,
       subagentPlacement.byMessageId,
       compactionByMessageId,
-      chat?.runId,
+      hasActiveRun,
       chat?.archived,
+      handleOpenTools,
       handleSendPrompt,
       handleQuote,
     ],
   )
 
-  const headerLeading = bot ? (
-    <View
-      style={[
-        styles.centered,
-        {
-          width: 30,
-          height: 30,
-          borderRadius: 10,
-          borderCurve: 'continuous',
-          backgroundColor: tint?.halo ?? c.surface,
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: c.border,
-        },
-      ]}
-    >
-      <BotFace bot={bot} size={20} />
-    </View>
-  ) : owner && owner !== title ? (
-    <ProjectBadge name={owner} size={26} />
-  ) : undefined
+  const headerLeading = useMemo(
+    () =>
+      bot ? (
+        <View
+          style={[
+            styles.centered,
+            {
+              width: 30,
+              height: 30,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              backgroundColor: tint?.halo ?? c.surface,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: c.border,
+            },
+          ]}
+        >
+          <BotFace bot={bot} size={20} />
+        </View>
+      ) : owner && owner !== title ? (
+        <ProjectBadge name={owner} size={26} />
+      ) : undefined,
+    [bot, tint?.halo, c.surface, c.border, owner, title],
+  )
   const statusDot = !stale
     ? undefined
     : h.status === 'connecting' || h.status === 'approval'
@@ -2053,6 +2466,23 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       : h.status === 'offline'
         ? c.muted
         : c.danger
+  const handleHeaderTitle = useCallback(() => {
+    if (botId) flow.open({ name: 'bot', hostId: h.key, id: botId })
+    else openMenu()
+  }, [botId, flow, h.key, openMenu])
+  const actionHost = needsHostAction ? h : undefined
+  const headerRight = useMemo(
+    () =>
+      actionHost ? (
+        <HeaderActionPill>
+          <HostAction host={actionHost} compact />
+          <IconButton icon={Ellipsis} size={18} compact color={c.text} label={t('更多', 'More')} onPress={openMenu} />
+        </HeaderActionPill>
+      ) : (
+        <IconButton icon={Ellipsis} size={18} color={c.text} label={t('更多', 'More')} onPress={openMenu} />
+      ),
+    [actionHost, c.text, t, openMenu],
+  )
   const listContentContainerStyle = useMemo(
     () => ({
       flexGrow: 1,
@@ -2061,6 +2491,223 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       paddingHorizontal: extraPad,
     }),
     [extraPad],
+  )
+
+  const handleContainerLayout = useCallback(
+    (e: { nativeEvent: { layout: { height: number } } }) => {
+      const next = shouldUpdateViewportState(
+        viewportRef.current,
+        e.nativeEvent.layout.height,
+        hasRelevantRef.current,
+      )
+      if (next !== null) resize(next)
+    },
+    [],
+  )
+  const handleControlsLayout = useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
+    const nextH = Math.round(event.nativeEvent.layout.height)
+    measureControls((prev) => (nextH === 0 ? (prev === 0 ? prev : 0) : Math.abs(prev - nextH) >= 4 ? nextH : prev))
+  }, [])
+  const handleListLayout = useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
+    timelineRef.current.viewport.current = event.nativeEvent.layout.height
+  }, [])
+  const handleScrollEndDrag = useCallback(
+    ({
+      nativeEvent,
+    }: {
+      nativeEvent: {
+        contentOffset: { y: number }
+        contentSize: { height: number }
+        layoutMeasurement: { height: number }
+      }
+    }) => {
+      timelineRef.current.moving.current = false
+      checkAutoLoadOlder(
+        nativeEvent.contentOffset.y,
+        nativeEvent.contentSize.height,
+        nativeEvent.layoutMeasurement.height,
+      )
+    },
+    [checkAutoLoadOlder],
+  )
+  const handleMomentumScrollBegin = useCallback(() => {
+    timelineRef.current.moving.current = true
+  }, [])
+  const handleMomentumScrollEnd = useCallback(
+    ({
+      nativeEvent,
+    }: {
+      nativeEvent: {
+        contentOffset: { y: number }
+        contentSize: { height: number }
+        layoutMeasurement: { height: number }
+      }
+    }) => {
+      timelineRef.current.moving.current = false
+      checkAutoLoadOlder(
+        nativeEvent.contentOffset.y,
+        nativeEvent.contentSize.height,
+        nativeEvent.layoutMeasurement.height,
+      )
+    },
+    [checkAutoLoadOlder],
+  )
+  const handleContentSizeChange = useCallback((_: number, nextHeight: number) => {
+    contentHeightRef.current = nextHeight
+  }, [])
+  const handleScroll = useCallback(
+    ({
+      nativeEvent,
+    }: {
+      nativeEvent: {
+        contentOffset: { y: number }
+        contentSize: { height: number }
+        layoutMeasurement: { height: number }
+      }
+    }) => {
+      timelineRef.current.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
+      checkAutoLoadOlder(
+        nativeEvent.contentOffset.y,
+        nativeEvent.contentSize.height,
+        nativeEvent.layoutMeasurement.height,
+      )
+    },
+    [checkAutoLoadOlder],
+  )
+  const handleJumpLatest = useCallback(() => {
+    timelineRef.current.jumpLatest(!reduceMotion)
+  }, [reduceMotion])
+
+  const hasMessages = messages.length > 0
+  const hasPending = pending.length > 0
+  const headerIndicatorSince = turn.activity.needsHeaderIndicator
+    ? thread?.updatedAt || chat?.updatedAt
+    : undefined
+
+  const listFooter = useMemo(() => {
+    if (!chat?.warning && !older.busy && !chat?.hasMore) return undefined
+    return (
+      <>
+        {chat?.warning && (
+          <Txt style={{ color: c.danger, paddingHorizontal: 20, paddingVertical: 12 }}>
+            {chat.warning}
+          </Txt>
+        )}
+        {older.busy && <OlderHistorySkeleton />}
+        {!older.busy && chat?.hasMore && (
+          <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+            <Button
+              label={
+                olderError
+                  ? olderError + ' · ' + t('重试', 'Retry')
+                  : t('查看更早的消息', 'Load older messages')
+              }
+              variant={olderError ? 'secondary' : 'plain'}
+              disabled={!isOnline}
+              onPress={loadOlder}
+            />
+          </View>
+        )}
+      </>
+    )
+  }, [chat?.warning, older.busy, chat?.hasMore, olderError, isOnline, loadOlder, c.danger, t])
+
+  const isOffline = h.status === 'offline'
+  const showRequestNotice = (!!page.fromEvent || !!page.interactionId) && !hasRelevant
+  const requestNoticeHost = showRequestNotice ? h : undefined
+  const showMissingAnchor = !!anchor && !requestVisible && !loading && !exists
+  const listHeader = useMemo(() => {
+    const showSkeleton = loading && !chatLoaded && !hasMessages
+    const showOfflineEmpty = !loading && !chatLoaded && isOffline && !hasPending && !hasMessages
+    const showStartEmpty = chatLoaded && !hasMessages && !loading && !hasPending && !hasActiveRun
+    const hasHeaderSubagents = subagentPlacement.headerSubagents.length > 0
+    if (
+      !showSkeleton &&
+      !showOfflineEmpty &&
+      !showStartEmpty &&
+      !hasHeaderSubagents &&
+      !turn.activity.needsHeaderIndicator &&
+      !requestNoticeHost &&
+      !showMissingAnchor
+    ) {
+      return undefined
+    }
+    return (
+      <>
+        {showSkeleton && <ChatSkeleton />}
+        {showOfflineEmpty && (
+          <Empty
+            icon={MessageCircle}
+            title={t('本机暂无对话记录', 'No local history')}
+            body={t('可以先写草稿，重新连接后继续。', 'You can draft a message while offline.')}
+          />
+        )}
+        {showStartEmpty && <Empty icon={MessageCircle} title={t('开始对话', 'Start a conversation')} />}
+        {subagentPlacement.headerSubagents.map((x) => (
+          <Delegation
+            key={`${x.id}:${x.currentTaskId ?? ''}`}
+            hostKey={h.key}
+            hostLabel={h.label}
+            writable={h.writable}
+            id={id}
+            agent={x}
+          />
+        ))}
+        {turn.activity.needsHeaderIndicator && (
+          <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
+            <LiveTurnIndicator
+              label={turn.activity.label}
+              detail={turn.activity.detail}
+              since={headerIndicatorSince}
+              retryAtMs={turn.activity.retryAtMs}
+              color={
+                turn.activity.phase === 'retry'
+                  ? c.warning
+                  : turn.activity.phase === 'compacting' || turn.activity.phase === 'connecting'
+                    ? c.indigo
+                    : (tint?.ink ?? c.accent)
+              }
+            />
+          </View>
+        )}
+        {requestNoticeHost && <RequestNotice h={requestNoticeHost} page={page} answered={answered} />}
+        {showMissingAnchor && (
+          <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
+            {t(
+              '原消息已删除或不在当前窗口。',
+              'The original message was removed or is outside this window.',
+            )}
+          </Txt>
+        )}
+      </>
+    )
+  }, [
+    loading,
+    chatLoaded,
+    hasMessages,
+    hasPending,
+    hasActiveRun,
+    isOffline,
+    h.key,
+    h.label,
+    h.writable,
+    id,
+    subagentPlacement.headerSubagents,
+    turn.activity,
+    headerIndicatorSince,
+    c.warning,
+    c.indigo,
+    c.accent,
+    tint?.ink,
+    requestNoticeHost,
+    page,
+    answered,
+    showMissingAnchor,
+    t,
+  ])
+
+  const hasWorkProgress = Boolean(
+    chat?.todos?.length || chat?.plan?.plan?.trim() || (chat?.goal && (chat.goal.objective?.trim() || chat.goal.criteria.length > 0)),
   )
 
   return (
@@ -2072,335 +2719,64 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         subtitleEllipsizeMode={narrowHeading ? 'middle' : 'tail'}
         leading={headerLeading}
         onBack={flow.back}
-        onTitle={botId ? () => flow.open({ name: 'bot', hostId: h.key, id: botId }) : openMenu}
-        right={
-          needsHostAction ? (
-            <HeaderActionPill>
-              <HostAction host={h} compact />
-              <IconButton icon={Ellipsis} size={18} compact color={c.text} label={t('更多', 'More')} onPress={openMenu} />
-            </HeaderActionPill>
-          ) : (
-            <IconButton icon={Ellipsis} size={18} color={c.text} label={t('更多', 'More')} onPress={openMenu} />
-          )
-        }
+        onTitle={handleHeaderTitle}
+        right={headerRight}
       />
       {!!error && (
         <View style={{ paddingHorizontal: 20 + extraPad, paddingVertical: 6 }}>
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
         </View>
       )}
-      <View
-        style={{ flex: 1 }}
-        onLayout={(e) => {
-          const next = shouldUpdateViewportState(viewport, e.nativeEvent.layout.height, relevant.length > 0)
-          if (next !== null) resize(next)
-        }}
-      >
-        <View style={{ flex: 1 }}>
+      <View style={chatStyles.flex1} onLayout={handleContainerLayout}>
+        <View style={chatStyles.flex1}>
           <TopSyncBar visible={showSyncBar} />
-          {missedPill.mounted && (
-            <Animated.View
-              pointerEvents={missed ? 'box-none' : 'none'}
-              style={{
-                position: 'absolute',
-                top: 8,
-                left: 0,
-                right: 0,
-                zIndex: 14,
-                alignItems: 'center',
-                opacity: missedPill.progress,
-                transform: [
-                  {
-                    translateY: missedPill.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [-8, 0],
-                    }),
-                  },
-                  {
-                    scale: Animated.multiply(
-                      missedPill.progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.96, 1],
-                      }),
-                      missedPillSpring.scale,
-                    ),
-                  },
-                ],
-              }}
-            >
-              <Pressable
-                accessibilityRole="button"
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                accessibilityLabel={
-                  anchor
-                    ? t('重新定位原消息', 'Locate original message')
-                    : t('恢复上次阅读位置', 'Restore reading position')
-                }
-                onPressIn={missedPillSpring.onPressIn}
-                onPressOut={missedPillSpring.onPressOut}
-                onPress={() => {
-                  feedback('select')
-                  timeline.retry()
-                }}
-                style={({ pressed }) => [
-                  styles.row,
-                  {
-                    height: 34,
-                    paddingHorizontal: 14,
-                    borderRadius: 999,
-                    borderCurve: 'continuous',
-                    backgroundColor: pressed ? c.hover : c.elevated,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                    boxShadow: `0 6px 18px -6px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
-                  },
-                ]}
-              >
-                <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '600', color: c.accent }}>
-                  {anchor
-                    ? t('重新定位原消息', 'Locate original message')
-                    : t('恢复上次阅读位置', 'Restore reading position')}
-                </Txt>
-              </Pressable>
-            </Animated.View>
-          )}
+          <MissedAnchorBanner missed={missed} anchor={anchor} onRetry={timeline.retry} />
           <LiveTurnActivityContext.Provider value={turn.activity}>
             <ReplyFileHandlerContext.Provider value={setPreviewFile}>
               <ReplyImageContext.Provider value={replyImageCtx}>
                 <FlatList
                   ref={ref}
                   inverted
-                  style={{ flex: 1 }}
+                  style={chatStyles.flex1}
                   contentContainerStyle={listContentContainerStyle}
                   data={messages}
                   keyExtractor={messageKeyExtractor}
                   renderItem={item}
                   CellRendererComponent={timeline.Cell}
-                  maintainVisibleContentPosition={mark ? { minIndexForVisible: 0 } : undefined}
-            directionalLockEnabled
-            onLayout={(event) => {
-              timeline.viewport.current = event.nativeEvent.layout.height
-            }}
-            onScrollToIndexFailed={timeline.failed}
-            onScrollBeginDrag={timeline.drag}
-            onScrollEndDrag={({ nativeEvent }) => {
-              timeline.moving.current = false
-              checkAutoLoadOlder(
-                nativeEvent.contentOffset.y,
-                nativeEvent.contentSize.height,
-                nativeEvent.layoutMeasurement.height,
-              )
-            }}
-            onMomentumScrollBegin={() => {
-              timeline.moving.current = true
-            }}
-            onMomentumScrollEnd={({ nativeEvent }) => {
-              timeline.moving.current = false
-              checkAutoLoadOlder(
-                nativeEvent.contentOffset.y,
-                nativeEvent.contentSize.height,
-                nativeEvent.layoutMeasurement.height,
-              )
-            }}
-            maxToRenderPerBatch={6}
-            updateCellsBatchingPeriod={40}
-            initialNumToRender={10}
-            windowSize={7}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-            contentInsetAdjustmentBehavior="never"
-            automaticallyAdjustKeyboardInsets={false}
-            onContentSizeChange={(_, nextHeight) => {
-              contentHeightRef.current = nextHeight
-            }}
-            onScroll={({ nativeEvent }) => {
-              timeline.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
-              checkAutoLoadOlder(
-                nativeEvent.contentOffset.y,
-                nativeEvent.contentSize.height,
-                nativeEvent.layoutMeasurement.height,
-              )
-            }}
-            scrollEventThrottle={64}
-            ListFooterComponent={
-              <>
-                {chat?.warning && (
-                  <Txt style={{ color: c.danger, paddingHorizontal: 20, paddingVertical: 12 }}>
-                    {chat.warning}
-                  </Txt>
-                )}
-                {older.busy && <OlderHistorySkeleton />}
-                {!older.busy && chat?.hasMore && (
-                  <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
-                    <Button
-                      label={
-                        olderError
-                          ? olderError + ' · ' + t('重试', 'Retry')
-                          : t('查看更早的消息', 'Load older messages')
-                      }
-                      variant={olderError ? 'secondary' : 'plain'}
-                      disabled={h.status !== 'online'}
-                      onPress={loadOlder}
-                    />
-                  </View>
-                )}
-              </>
-            }
-            ListHeaderComponent={
-              <>
-                {loading && !chat && !messages.length && <ChatSkeleton />}
-                {!loading && !chat && h.status === 'offline' && !pending.length && !messages.length && (
-                  <Empty
-                    icon={MessageCircle}
-                    title={t('本机暂无对话记录', 'No local history')}
-                    body={t('可以先写草稿，重新连接后继续。', 'You can draft a message while offline.')}
-                  />
-                )}
-                {chat && !messages.length && !loading && !pending.length && !chat.runId && (
-                  <Empty icon={MessageCircle} title={t('开始对话', 'Start a conversation')} />
-                )}
-                {subagentPlacement.headerSubagents.map((x) => (
-                  <Delegation
-                    key={JSON.stringify([x.id, x.currentTaskId])}
-                    hostKey={h.key}
-                    hostLabel={h.label}
-                    writable={h.writable}
-                    id={id}
-                    agent={x}
-                  />
-                ))}
-                {turn.activity.needsHeaderIndicator && (
-                  <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 }}>
-                    <LiveTurnIndicator
-                      label={turn.activity.label}
-                      detail={turn.activity.detail}
-                      since={thread?.updatedAt || chat?.updatedAt}
-                      retryAtMs={turn.activity.retryAtMs}
-                      color={
-                        turn.activity.phase === 'retry'
-                          ? c.warning
-                          : turn.activity.phase === 'compacting' || turn.activity.phase === 'connecting'
-                            ? c.indigo
-                            : (tint?.ink ?? c.accent)
-                      }
-                    />
-                  </View>
-                )}
-                {(!!page.fromEvent || !!page.interactionId) && !relevant.length && (
-                  <RequestNotice h={h} page={page} answered={answered} />
-                )}
-                {!!anchor && !requestVisible && !loading && !exists && (
-                  <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 12 }}>
-                    {t(
-                      '原消息已删除或不在当前窗口。',
-                      'The original message was removed or is outside this window.',
-                    )}
-                  </Txt>
-                )}
-              </>
-            }
-            />
+                  maintainVisibleContentPosition={mark ? MAINTAIN_VISIBLE_POSITION : undefined}
+                  directionalLockEnabled
+                  onLayout={handleListLayout}
+                  onScrollToIndexFailed={timeline.failed}
+                  onScrollBeginDrag={timeline.drag}
+                  onScrollEndDrag={handleScrollEndDrag}
+                  onMomentumScrollBegin={handleMomentumScrollBegin}
+                  onMomentumScrollEnd={handleMomentumScrollEnd}
+                  maxToRenderPerBatch={4}
+                  updateCellsBatchingPeriod={32}
+                  initialNumToRender={7}
+                  windowSize={5}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                  contentInsetAdjustmentBehavior="never"
+                  automaticallyAdjustKeyboardInsets={false}
+                  onContentSizeChange={handleContentSizeChange}
+                  onScroll={handleScroll}
+                  scrollEventThrottle={64}
+                  ListFooterComponent={listFooter}
+                  ListHeaderComponent={listHeader}
+                />
               </ReplyImageContext.Provider>
             </ReplyFileHandlerContext.Provider>
           </LiveTurnActivityContext.Provider>
-          {jumpFab.mounted && (
-            <Animated.View
-              pointerEvents={jumpFabVisible ? 'box-none' : 'none'}
-              style={{
-                position: 'absolute',
-                bottom: 6,
-                end: 16 + extraPad,
-                opacity: jumpFab.progress,
-                transform: [
-                  {
-                    translateY: jumpFab.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [10, 0],
-                    }),
-                  },
-                  {
-                    scale: jumpFab.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.94, 1],
-                    }),
-                  },
-                ],
-              }}
-            >
-              <IconButton
-                icon={ArrowDown}
-                fill={c.surface}
-                label={jumpLabel}
-                onPress={() => {
-                  feedback('select')
-                  timeline.jumpLatest(!reduceMotion)
-                }}
-              />
-            </Animated.View>
-          )}
-          {jumpPill.mounted && (
-            <Animated.View
-              pointerEvents={jumpPillVisible ? 'box-none' : 'none'}
-              style={{
-                position: 'absolute',
-                bottom: 10,
-                alignSelf: 'center',
-                maxWidth: '90%',
-                opacity: jumpPill.progress,
-                transform: [
-                  {
-                    translateY: jumpPill.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [10, 0],
-                    }),
-                  },
-                  {
-                    scale: Animated.multiply(
-                      jumpPill.progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.95, 1],
-                      }),
-                      jumpPillSpring.scale,
-                    ),
-                  },
-                ],
-              }}
-            >
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={jumpLabel}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                onPressIn={jumpPillSpring.onPressIn}
-                onPressOut={jumpPillSpring.onPressOut}
-                onPress={() => {
-                  feedback('select')
-                  timeline.jumpLatest(!reduceMotion)
-                }}
-                style={({ pressed }) => [
-                  styles.row,
-                  {
-                    height: 34,
-                    paddingHorizontal: 13,
-                    borderRadius: 17,
-                    borderCurve: 'continuous',
-                    gap: 6,
-                    backgroundColor: pressed ? c.hover : c.card,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                    boxShadow: `0 8px 22px -8px ${c.shadowStrong}, 0 1px 4px ${c.shadow}`,
-                  },
-                ]}
-              >
-                {!!chat?.runId && <ThinkingOrb size={12.5} color={c.accent} />}
-                <Txt kind="meta" numberOfLines={1} style={{ color: c.text, fontSize: 12.5, fontWeight: '600', flexShrink: 1 }}>
-                  {chat?.runId && turn.activity.label
-                    ? join(turn.activity.label, added > 0 ? t(added + ' 条新消息', added + ' new') : t('回到最新', 'Latest'))
-                    : jumpLabel}
-                </Txt>
-                <ArrowDown size={13.5} strokeWidth={2.1} color={c.text} />
-              </Pressable>
-            </Animated.View>
-          )}
+          <JumpToLatestOverlay
+            mark={mark}
+            messages={messages}
+            answeringInput={answeringInput}
+            extraPad={extraPad}
+            hasActiveRun={hasActiveRun}
+            activityLabel={turn.activity.label}
+            onJumpLatest={handleJumpLatest}
+          />
           {composerPopover && (
             <View
               pointerEvents="box-none"
@@ -2416,10 +2792,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             </View>
           )}
         </View>
-        <View
-          style={{ paddingHorizontal: extraPad }}
-          onLayout={(event) => measureControls(event.nativeEvent.layout.height)}
-        >
+        <View style={{ paddingHorizontal: extraPad }} onLayout={handleControlsLayout}>
           {relevant.map((p, i) => (
             <Question
               key={forms[i]}
@@ -2438,16 +2811,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               complete={() => acknowledge(p.interactionId)}
             />
           ))}
-          {!relevant.length && (
+          {!hasRelevant && hasWorkProgress && (
             <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} />
           )}
           {queuedItems.length > 0 && (
             <QueuedFollowUpBar
               items={queuedItems}
-              running={Boolean(chat?.runId)}
-              waitingOnPrompt={pending.length > 0}
+              running={hasActiveRun}
+              waitingOnPrompt={hasPending}
               interrupting={interruptingQueue || Boolean(turn.stopping)}
-              canInterrupt={Boolean(chat?.runId && turn.canStop && !turn.stopping)}
+              canInterrupt={Boolean(hasActiveRun && turn.canStop && !turn.stopping)}
               onInterrupt={interruptForQueue}
               onEditFirst={() => {
                 if (queuedItems[0]) editQueuedItem(queuedItems[0].id)
@@ -2475,7 +2848,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               onOpenInfo={openMenu}
               onOpenRuntime={canSwitchRuntime ? openRuntimePicker : undefined}
               onQueueFollowUp={handleQueueFollowUp}
-              onSent={() => timeline.jumpLatest(!reduceMotion)}
+              onSent={handleJumpLatest}
             />
           </ComposerPopoverContext.Provider>
         </View>
@@ -2703,7 +3076,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   )
 }
 
-function QueuedFollowUpBar({
+const QueuedFollowUpBar = memo(function QueuedFollowUpBar({
   items,
   running,
   waitingOnPrompt,
@@ -2829,7 +3202,7 @@ function QueuedFollowUpBar({
       </Animated.View>
     </View>
   )
-}
+})
 
 function FollowUpQueueSheet({
   queueKey,

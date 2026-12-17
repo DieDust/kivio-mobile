@@ -1,5 +1,5 @@
 import { routesOf } from '../core/devices'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert,
   Animated,
@@ -70,7 +70,7 @@ const card = StyleSheet.create({
   pill: { borderRadius: 999, paddingHorizontal: 18, paddingVertical: 9, gap: 6 },
 })
 
-function Choice({
+const Choice = memo(function Choice({
   label,
   description,
   multiple,
@@ -158,9 +158,9 @@ function Choice({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
-export function Question({
+export const Question = memo(function Question({
   host: h,
   p,
   complete,
@@ -190,7 +190,24 @@ export function Question({
   stopping: boolean
 }) {
   const { t, c, feedback, reduceMotion } = useKit()
-  const enter = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current
+  const [enter] = useState(() => new Animated.Value(reduceMotion ? 1 : 0))
+  const enterTransform = useMemo(
+    () => [
+      {
+        translateY: enter.interpolate({
+          inputRange: [0, 1],
+          outputRange: [8, 0],
+        }),
+      },
+      {
+        scale: enter.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.985, 1],
+        }),
+      },
+    ],
+    [enter],
+  )
   useEffect(() => {
     if (!visible) return
     if (reduceMotion) {
@@ -386,23 +403,10 @@ export function Question({
         {
           backgroundColor: c.card,
           borderColor: c.border,
-          boxShadow: `0 10px 28px -14px ${c.shadowStrong}, 0 1px 3px ${c.shadow}`,
+          boxShadow: `0 4px 12px ${c.shadow}`,
           maxHeight: expanded ? requestHeight(viewport, fontScale, keyboard, touch) : undefined,
           opacity: enter,
-          transform: [
-            {
-              translateY: enter.interpolate({
-                inputRange: [0, 1],
-                outputRange: [8, 0],
-              }),
-            },
-            {
-              scale: enter.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.985, 1],
-              }),
-            },
-          ],
+          transform: enterTransform,
         },
       ]}
     >
@@ -481,7 +485,7 @@ export function Question({
             onScroll={(e) => {
               offset.current = e.nativeEvent.contentOffset.y
             }}
-            scrollEventThrottle={16}
+            scrollEventThrottle={64}
           >
             {!!error && (
               <Txt accessibilityRole="alert" style={{ color: c.danger }}>
@@ -769,4 +773,4 @@ export function Question({
       )}
     </Animated.View>
   )
-}
+})

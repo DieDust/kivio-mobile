@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Animated, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { ChevronRight, Sparkles } from 'lucide-react-native'
@@ -37,11 +37,22 @@ export function useMotionActive(enabled = true): boolean {
  * Precision rounded-cap arc spinner using 100% native-driver rotation.
  * Crisp from 12px inline labels up to 32px connection states.
  */
-export function ThinkingOrb({ size = 18, color }: { size?: number; color?: string }) {
+export const ThinkingOrb = memo(function ThinkingOrb({ size = 18, color }: { size?: number; color?: string }) {
   const { c } = useKit()
   const active = useMotionActive(true)
   const ink = color ?? c.accent
-  const spin = useRef(new Animated.Value(0)).current
+  const [spin] = useState(() => new Animated.Value(0))
+  const rotateStyle = useMemo(
+    () => [
+      {
+        rotate: spin.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['0deg', '360deg'],
+        }),
+      },
+    ],
+    [spin],
+  )
 
   useEffect(() => {
     if (!active) {
@@ -77,16 +88,7 @@ export function ThinkingOrb({ size = 18, color }: { size?: number; color?: strin
         style={{
           width: size,
           height: size,
-          transform: active
-            ? [
-                {
-                  rotate: spin.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: ['0deg', '360deg'],
-                  }),
-                },
-              ]
-            : undefined,
+          transform: active ? rotateStyle : undefined,
         }}
       >
         <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} accessible={false}>
@@ -113,14 +115,14 @@ export function ThinkingOrb({ size = 18, color }: { size?: number; color?: strin
       </Animated.View>
     </View>
   )
-}
+})
 
 /**
  * Soft native-driver shimmer label synchronized to T3 Code Mobile's
  * 1350ms sweep + 1450ms pause cadence. Preserves exact CJK/Latin kerning
  * and ellipsis without requiring native MaskedView.
  */
-export function ShimmerLabel({
+export const ShimmerLabel = memo(function ShimmerLabel({
   text,
   fontSize = 13.5,
   lineHeight = 19,
@@ -137,7 +139,15 @@ export function ShimmerLabel({
 }) {
   const { c } = useKit()
   const active = useMotionActive(true)
-  const sweep = useRef(new Animated.Value(0)).current
+  const [sweep] = useState(() => new Animated.Value(0))
+  const shimmerOpacity = useMemo(
+    () =>
+      sweep.interpolate({
+        inputRange: [0, 1],
+        outputRange: [0.16, 0.92],
+      }),
+    [sweep],
+  )
 
   useEffect(() => {
     if (!active) {
@@ -197,10 +207,7 @@ export function ShimmerLabel({
             textStyle,
             {
               color: brightInk,
-              opacity: sweep.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.16, 0.92],
-              }),
+              opacity: shimmerOpacity,
             },
           ]}
         >
@@ -209,21 +216,38 @@ export function ShimmerLabel({
       )}
     </View>
   )
-}
+})
 
-/**
- * Zero-height feathered hairline sweep overlaid along the top edge of a view
- * while refreshing or reconnecting. Never occupies layout height (even in
- * `inline` mode) so content below never jumps when syncing starts or finishes.
- */
-export function TopSyncBar({ visible, inline = false }: { visible: boolean; inline?: boolean }) {
+function TopSyncBarInner({
+  visible,
+  inline,
+  onHidden,
+}: {
+  visible: boolean
+  inline: boolean
+  onHidden: () => void
+}) {
   const { c, reduceMotion } = useKit()
   const { width } = useWindowDimensions()
   const uid = useId()
   const presence = usePresence(visible, reduceMotion)
   const active = useMotionActive(presence.mounted && visible)
-  const slide = useRef(new Animated.Value(0)).current
+  const [slide] = useState(() => new Animated.Value(0))
   const barWidth = Math.max(112, Math.min(180, Math.round(width * 0.38)))
+  const translateX = useMemo(
+    () =>
+      slide.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-barWidth, Math.max(width, 320)],
+      }),
+    [slide, barWidth, width],
+  )
+
+  useEffect(() => {
+    if (!visible && !presence.mounted) {
+      onHidden()
+    }
+  }, [visible, presence.mounted, onHidden])
 
   useEffect(() => {
     if (!active) {
@@ -272,14 +296,7 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
         style={{
           height: 2,
           width: barWidth,
-          transform: [
-            {
-              translateX: slide.interpolate({
-                inputRange: [0, 1],
-                outputRange: [-barWidth, Math.max(width, 320)],
-              }),
-            },
-          ],
+          transform: [{ translateX }],
         }}
       >
         <Svg width={barWidth} height={2} viewBox={`0 0 ${barWidth} 2`} accessible={false}>
@@ -310,9 +327,33 @@ export function TopSyncBar({ visible, inline = false }: { visible: boolean; inli
   )
 }
 
+/**
+ * Zero-height feathered hairline sweep overlaid along the top edge of a view
+ * while refreshing or reconnecting. Never occupies layout height (even in
+ * `inline` mode) so content below never jumps when syncing starts or finishes.
+ * Short-circuits with zero listeners/animations when hidden.
+ */
+export const TopSyncBar = memo(function TopSyncBar({
+  visible,
+  inline = false,
+}: {
+  visible: boolean
+  inline?: boolean
+}) {
+  const [mounted, setMounted] = useState(visible)
+  if (visible && !mounted) setMounted(true)
+  const handleHidden = useCallback(() => setMounted(false), [])
+  if (!mounted) return null
+  return <TopSyncBarInner visible={visible} inline={inline} onHidden={handleHidden} />
+})
+
 function useSkeletonPulse(enabled: boolean): Animated.AnimatedInterpolation<number> | number {
   const active = useMotionActive(enabled)
-  const pulse = useRef(new Animated.Value(0)).current
+  const [pulse] = useState(() => new Animated.Value(0))
+  const opacity = useMemo(
+    () => pulse.interpolate({ inputRange: [0, 1], outputRange: [0.34, 0.72] }),
+    [pulse],
+  )
 
   useEffect(() => {
     if (!active) {
@@ -341,9 +382,7 @@ function useSkeletonPulse(enabled: boolean): Animated.AnimatedInterpolation<numb
     return () => loop.stop()
   }, [active, pulse])
 
-  return active
-    ? pulse.interpolate({ inputRange: [0, 1], outputRange: [0.34, 0.72] })
-    : 0.52
+  return active ? opacity : 0.52
 }
 
 function SkeletonBar({
@@ -374,11 +413,11 @@ function SkeletonBar({
  * Cold-open chat skeleton: minimal, airy message silhouettes with a 110ms fade-in
  * so fast local cache hits never flash placeholders.
  */
-export function ChatSkeleton() {
+export const ChatSkeleton = memo(function ChatSkeleton() {
   const { c, reduceMotion } = useKit()
   const visible = useDelayed(true, 110)
   const opacity = useSkeletonPulse(visible)
-  const enter = useRef(new Animated.Value(0)).current
+  const [enter] = useState(() => new Animated.Value(0))
   const tone = c.hover
   const softTone = c.surface
 
@@ -457,13 +496,13 @@ export function ChatSkeleton() {
       </Animated.View>
     </Animated.View>
   )
-}
+})
 
 /**
  * Fixed-height (52px) older-history loader matching the exact slot height of
  * the "Load older messages" button so scrolling upward causes zero height jump.
  */
-export function OlderHistorySkeleton() {
+export const OlderHistorySkeleton = memo(function OlderHistorySkeleton() {
   const { c, t } = useKit()
 
   return (
@@ -484,13 +523,13 @@ export function OlderHistorySkeleton() {
       </Txt>
     </View>
   )
-}
+})
 
 /**
  * In-stream live activity indicator (ThinkingOrb + ShimmerLabel + elapsed time).
  * Shown seamlessly in the assistant's slot before the first text token arrives.
  */
-export function LiveTurnIndicator({
+export const LiveTurnIndicator = memo(function LiveTurnIndicator({
   label,
   detail,
   since,
@@ -557,14 +596,14 @@ export function LiveTurnIndicator({
       )}
     </View>
   )
-}
+})
 
 /**
  * dsh-Go inspired 3-line fixed-height live reasoning window that seamlessly
  * folds into a single-line summary pill once main answer text starts or the
  * turn completes. Tap anytime to inspect the full thought process.
  */
-export function ThinkingPill({
+export const ThinkingPill = memo(function ThinkingPill({
   reasoning,
   active,
   since,
@@ -698,7 +737,7 @@ export function ThinkingPill({
       )}
     </View>
   )
-}
+})
 
 function FirstTokenHandoffAnimated({ children }: { children: ReactNode }) {
   const [progress] = useState(() => new Animated.Value(0))
@@ -755,7 +794,7 @@ export function FirstTokenHandoff({
  * Tappable to expand full arguments/output; automatically transitions into
  * compact TurnFold when streaming ends.
  */
-export function ActiveToolCard({
+export const ActiveToolCard = memo(function ActiveToolCard({
   label,
   detail,
   countText,
@@ -839,16 +878,16 @@ export function ActiveToolCard({
       </Pressable>
     </Animated.View>
   )
-}
+})
 
 /**
  * Subtle breathing vertical streaming cursor attached to the trailing edge
  * of live assistant text while tokens are arriving.
  */
-export function StreamingCursor() {
+export const StreamingCursor = memo(function StreamingCursor() {
   const { c } = useKit()
   const active = useMotionActive(true)
-  const opacity = useRef(new Animated.Value(0.85)).current
+  const [opacity] = useState(() => new Animated.Value(0.85))
 
   useEffect(() => {
     if (!active) {
@@ -889,7 +928,7 @@ export function StreamingCursor() {
       }}
     />
   )
-}
+})
 
 function StreamEntryAnimated({
   fromUser,
@@ -969,7 +1008,7 @@ export function SectionSkeleton({
   const { c, t, reduceMotion } = useKit()
   const visible = useDelayed(true, 130)
   const opacity = useSkeletonPulse(visible)
-  const enter = useRef(new Animated.Value(0)).current
+  const [enter] = useState(() => new Animated.Value(0))
 
   useEffect(() => {
     if (!visible) {
@@ -1101,7 +1140,7 @@ export function SectionSkeleton({
 /**
  * Interactive card / image placeholder skeleton used inside RichMedia cards.
  */
-export function MediaTileSkeleton({
+export const MediaTileSkeleton = memo(function MediaTileSkeleton({
   height = 148,
   label,
   compact = false,
@@ -1150,7 +1189,7 @@ export function MediaTileSkeleton({
       )}
     </View>
   )
-}
+})
 
 /**
  * Quiet cold-launch splash shown only when initial storage/route restoration
@@ -1160,8 +1199,8 @@ export function LaunchSplash() {
   const { c, reduceMotion } = useKit()
   const visible = useDelayed(true, 160)
   const active = useMotionActive(visible)
-  const enter = useRef(new Animated.Value(0)).current
-  const breathe = useRef(new Animated.Value(0)).current
+  const [enter] = useState(() => new Animated.Value(0))
+  const [breathe] = useState(() => new Animated.Value(0))
 
   useEffect(() => {
     if (!visible) return

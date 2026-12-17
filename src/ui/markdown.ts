@@ -8,6 +8,46 @@ export type Block = {
   level?: number
 }
 
+const FENCE_OPEN_RE = /^[ \t]{0,3}(\x60{3,}|~{3,})[ \t]*([\w+#.\-]{0,32})/
+const FENCE_CLOSE_RE = /^(?:\x60+|~+)$/
+const HR_RE = /^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+/
+const HEADING_FLUSH_RE = /^\s{0,3}(#{1,6})\s+/
+const TABLE_SEP_RE = /^[^\n]*\n\s*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}/
+
+const COLD_PARSE_CACHE_LIMIT = 128
+const MAX_CACHED_SOURCE_LEN = 32000
+const coldParseCache = new Map<string, Block[]>()
+
+function readColdCached(source: string): Block[] {
+  if (!source) return []
+  if (source.length > MAX_CACHED_SOURCE_LEN) return read(source)
+  const hit = coldParseCache.get(source)
+  if (hit) {
+    coldParseCache.delete(source)
+    coldParseCache.set(source, hit)
+    return hit
+  }
+  const parsed = read(source)
+  if (coldParseCache.size >= COLD_PARSE_CACHE_LIMIT) {
+    const oldest = coldParseCache.keys().next().value
+    if (oldest !== undefined) coldParseCache.delete(oldest)
+  }
+  coldParseCache.set(source, parsed)
+  return parsed
+}
+
+function firstNonSpaceIndex(line: string): number {
+  let i = 0
+  const len = line.length
+  while (i < len) {
+    const ch = line.charCodeAt(i)
+    if (ch !== 32 && ch !== 9 && ch !== 13) return i
+    i++
+  }
+  return len
+}
+
 function read(source: string, offset = 0) {
   const blocks: Block[] = []
   let start = -1,
@@ -16,17 +56,26 @@ function read(source: string, offset = 0) {
   function flush(end: number) {
     if (start < 0) return
     const body = source.slice(start, end).trimEnd()
-    const header = body.match(/^\s{0,3}(#{1,6})\s+/)
-    const table = body.includes('|') && /^[^\n]*\n\s*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}/.test(body)
-    if (header)
+    if (!body) {
+      start = -1
+      return
+    }
+    const lead = firstNonSpaceIndex(body)
+    const leadChar = lead < body.length ? body.charCodeAt(lead) : 0
+    const header = lead <= 3 && leadChar === 35 ? body.match(HEADING_FLUSH_RE) : null
+    if (header) {
       blocks.push({
         start,
         kind: 'heading',
         level: header[1]!.length,
         body: body.slice(header[0].length),
       })
-    else if (body.startsWith('> ')) blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
-    else if (body) blocks.push({ start, kind: table ? 'table' : 'text', body })
+    } else if (body.startsWith('> ')) {
+      blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
+    } else {
+      const table = body.includes('|') && TABLE_SEP_RE.test(body)
+      blocks.push({ start, kind: table ? 'table' : 'text', body })
+    }
     start = -1
   }
   function code(end: number) {
@@ -44,22 +93,39 @@ function read(source: string, offset = 0) {
     const end = nl === -1 ? source.length : nl
     const line = source.slice(at, end)
     if (fence) {
-      const closing = line.trim()
-      if (closing.startsWith(fence.marker) && /^(?:\x60+|~+)$/.test(closing)) code(at)
+      const lead = firstNonSpaceIndex(line)
+      if (lead < line.length) {
+        const c0 = line.charCodeAt(lead)
+        if (c0 === 96 || c0 === 126) {
+          const closing = line.trim()
+          if (closing.startsWith(fence.marker) && FENCE_CLOSE_RE.test(closing)) code(at)
+        }
+      }
     } else {
-      const open = line.match(/^[ \t]{0,3}(\x60{3,}|~{3,})[ \t]*([\w+#.\-]{0,32})/)
-      if (open) {
+      const lead = firstNonSpaceIndex(line)
+      if (lead === line.length) {
         flush(at)
-        fence = { marker: open[1], start: at, body: end + 1, language: open[2] }
-      } else if (!line.trim()) flush(at)
-      else if (/^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/.test(line)) {
-        flush(at)
-        blocks.push({ start: at, kind: 'hr', body: '' })
-      } else if (/^[ \t]{0,3}#{1,6}[ \t]+/.test(line)) {
-        flush(at)
-        start = at
-        flush(end)
-      } else if (start < 0) start = at
+      } else {
+        const c0 = line.charCodeAt(lead)
+        if (lead <= 3 && (c0 === 96 || c0 === 126)) {
+          const open = line.match(FENCE_OPEN_RE)
+          if (open) {
+            flush(at)
+            fence = { marker: open[1]!, start: at, body: end + 1, language: open[2]! }
+          } else if (start < 0) {
+            start = at
+          }
+        } else if (lead <= 3 && (c0 === 45 || c0 === 42 || c0 === 95) && HR_RE.test(line)) {
+          flush(at)
+          blocks.push({ start: at, kind: 'hr', body: '' })
+        } else if (lead <= 3 && c0 === 35 && HEADING_LINE_RE.test(line)) {
+          flush(at)
+          start = at
+          flush(end)
+        } else if (start < 0) {
+          start = at
+        }
+      }
     }
     at = end + 1
   }
@@ -78,7 +144,7 @@ export function createReader() {
     const last = blocks.at(-1)
     if (last && source.startsWith(previous)) {
       blocks = blocks.slice(0, -1).concat(read(source, last.start))
-    } else blocks = read(source)
+    } else blocks = readColdCached(source)
     previous = source
     return blocks
   }

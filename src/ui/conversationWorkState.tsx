@@ -160,7 +160,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
   )
 })
 
-function ProgressStripPill({
+const ProgressStripPill = memo(function ProgressStripPill({
   label,
   borderColor,
   maxWidth,
@@ -204,7 +204,33 @@ function ProgressStripPill({
       </Pressable>
     </Animated.View>
   )
-}
+})
+
+const PlanCopyButton = memo(function PlanCopyButton({ planText }: { planText: string }) {
+  const { t, feedback, notice } = useKit()
+  const [copiedPlan, setCopiedPlan] = useState(false)
+  useEffect(() => {
+    if (!copiedPlan) return
+    const timer = setTimeout(() => setCopiedPlan(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copiedPlan])
+  return (
+    <Button
+      variant="secondary"
+      icon={copiedPlan ? Check : Copy}
+      label={copiedPlan ? t('已复制方案', 'Copied plan') : t('复制方案', 'Copy plan')}
+      onPress={() => {
+        Clipboard.setStringAsync(planText)
+          .then(() => {
+            setCopiedPlan(true)
+            feedback('confirm')
+            notice(t('已复制执行方案', 'Plan copied'))
+          })
+          .catch(() => notice(t('复制失败', 'Could not copy')))
+      }}
+    />
+  )
+})
 
 export const WorkProgressStrip = memo(function WorkProgressStrip({
   todos,
@@ -215,14 +241,8 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   plan?: PlanState
   goal?: GoalState
 }) {
-  const { c, t, feedback, notice } = useKit()
+  const { c, t, feedback } = useKit()
   const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
-  const [copiedPlan, setCopiedPlan] = useState(false)
-  useEffect(() => {
-    if (!copiedPlan) return
-    const timer = setTimeout(() => setCopiedPlan(false), 1600)
-    return () => clearTimeout(timer)
-  }, [copiedPlan])
   const hasTodos = Boolean(todos && todos.length > 0)
   const hasPlan = Boolean(plan?.plan?.trim())
   const hasGoal = Boolean(goal && (goal.objective?.trim() || goal.criteria.length > 0))
@@ -458,20 +478,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
         <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setSheet(null)}>
           <View style={[styles.pad, { gap: 12 }]}>
             <View style={[styles.row, { justifyContent: 'flex-end' }]}>
-              <Button
-                variant="secondary"
-                icon={copiedPlan ? Check : Copy}
-                label={copiedPlan ? t('已复制方案', 'Copied plan') : t('复制方案', 'Copy plan')}
-                onPress={() => {
-                  Clipboard.setStringAsync(plan.plan!)
-                    .then(() => {
-                      setCopiedPlan(true)
-                      feedback('confirm')
-                      notice(t('已复制执行方案', 'Plan copied'))
-                    })
-                    .catch(() => notice(t('复制失败', 'Could not copy')))
-                }}
-              />
+              <PlanCopyButton planText={plan.plan} />
             </View>
             <Reply body={plan.plan} />
           </View>

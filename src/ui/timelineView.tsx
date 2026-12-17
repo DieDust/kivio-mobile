@@ -57,9 +57,7 @@ export function useTimeline(
     attempts.current = 0
   }
 
-  useLayoutEffect(() => {
-    latest.current = messages
-  }, [messages])
+  latest.current = messages
 
   const stop = useCallback(() => clearTimeout(timer.current), [])
 
@@ -174,22 +172,26 @@ export function useTimeline(
     [stop],
   )
 
-  return {
-    ref,
-    offset,
-    viewport,
-    moving,
-    mark,
-    Cell: target ? Cell : undefined,
-    scroll,
-    drag,
-    failed,
-    retry,
-    jumpLatest,
-    missed,
-    highlight,
-    exists,
-    settling: false,
-    resumeId,
-  }
+  const cellRenderer = target ? Cell : undefined
+  return useMemo(
+    () => ({
+      ref,
+      offset,
+      viewport,
+      moving,
+      mark,
+      Cell: cellRenderer,
+      scroll,
+      drag,
+      failed,
+      retry,
+      jumpLatest,
+      missed,
+      highlight,
+      exists,
+      settling: false,
+      resumeId,
+    }),
+    [mark, cellRenderer, scroll, drag, failed, retry, jumpLatest, missed, highlight, exists, resumeId],
+  )
 }

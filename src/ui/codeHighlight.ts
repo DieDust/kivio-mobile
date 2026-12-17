@@ -143,6 +143,7 @@ const LITERALS = new Set(['true', 'false', 'null', 'undefined', 'nil', 'None', '
 const HASH_COMMENT_LANGS = new Set(['py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'rb'])
 
 const MAX_HIGHLIGHT_CHARS = 16000
+const HIGHLIGHT_CACHE_LIMIT = 64
 
 const TOKEN_RE_SLASH =
   /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g
@@ -150,69 +151,129 @@ const TOKEN_RE_SLASH =
 const TOKEN_RE_HASH =
   /(#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g
 
-/** Single-pass lightweight code tokenizer (zero external deps, O(N), safe for 60fps mobile lists). */
+// Bounded LRU cache so FlatList cell recycling and revisiting chats never re-tokenize
+// already-highlighted code blocks on the JS thread.
+const highlightCache = new Map<string, CodeToken[]>()
+
+function readHighlightCache(key: string): CodeToken[] | undefined {
+  const hit = highlightCache.get(key)
+  if (hit === undefined) return undefined
+  highlightCache.delete(key)
+  highlightCache.set(key, hit)
+  return hit
+}
+
+function writeHighlightCache(key: string, tokens: CodeToken[]) {
+  if (highlightCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+    const oldest = highlightCache.keys().next().value
+    if (oldest !== undefined) highlightCache.delete(oldest)
+  }
+  highlightCache.set(key, tokens)
+}
+
+/** Single-pass lightweight code tokenizer (zero external deps, O(N), LRU-cached for 120fps lists). */
 export function highlightCode(code: string, language?: string): CodeToken[] {
   if (!code || code.length > MAX_HIGHLIGHT_CHARS) return [{ kind: 'plain', text: code }]
   const lang = (language || '').trim().toLowerCase()
   if (lang === 'text' || lang === 'txt' || lang === 'plain') {
     return [{ kind: 'plain', text: code }]
   }
-  const re = HASH_COMMENT_LANGS.has(lang) ? TOKEN_RE_HASH : TOKEN_RE_SLASH
+  const useHash = HASH_COMMENT_LANGS.has(lang)
+  const cacheKey = `${useHash ? 'h' : 's'}\u0000${code}`
+  const cached = readHighlightCache(cacheKey)
+  if (cached) return cached
+
+  const re = useHash ? TOKEN_RE_HASH : TOKEN_RE_SLASH
   re.lastIndex = 0
   const tokens: CodeToken[] = []
   let last = 0
   let m: RegExpExecArray | null
   while ((m = re.exec(code)) !== null) {
     if (m.index > last) {
-      tokens.push({ kind: 'plain', text: code.slice(last, m.index) })
+      const gap = code.slice(last, m.index)
+      const prev = tokens[tokens.length - 1]
+      if (prev && prev.kind === 'plain') prev.text += gap
+      else tokens.push({ kind: 'plain', text: gap })
     }
     const word = m[0]
+    const c0 = word.charCodeAt(0)
     let kind: CodeTokenKind = 'plain'
-    if (word.startsWith('//') || word.startsWith('/*') || word.startsWith('#')) {
+    if (c0 === 47 || c0 === 35) {
+      // '/' (// or /*) or '#'
       kind = 'comment'
-    } else if (word.startsWith('"') || word.startsWith("'") || word.startsWith('`')) {
+    } else if (c0 === 34 || c0 === 39 || c0 === 96) {
+      // '"', "'", or '`'
       kind = 'string'
-    } else if (/^\d/.test(word)) {
+    } else if (c0 >= 48 && c0 <= 57) {
+      // '0'-'9'
       kind = 'number'
     } else if (KEYWORDS.has(word)) {
       kind = 'keyword'
     } else if (LITERALS.has(word)) {
       kind = 'literal'
-    } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word) && word.length >= 2) {
+    } else if (word.length >= 2 && c0 >= 65 && c0 <= 90 && !word.includes('$')) {
+      // PascalCase / SCREAMING_CASE type identifiers (TOKEN_RE already guarantees [A-Za-z0-9_$])
       kind = 'type'
     }
-    const prev = tokens.at(-1)
+    const prev = tokens[tokens.length - 1]
     if (prev && prev.kind === kind) prev.text += word
     else tokens.push({ kind, text: word })
     last = m.index + word.length
   }
   if (last < code.length) {
     const rest = code.slice(last)
-    const prev = tokens.at(-1)
+    const prev = tokens[tokens.length - 1]
     if (prev && prev.kind === 'plain') prev.text += rest
     else tokens.push({ kind: 'plain', text: rest })
   }
+  writeHighlightCache(cacheKey, tokens)
   return tokens
 }
 
+const DARK_SYNTAX_COLORS: Readonly<Record<CodeTokenKind, string | undefined>> = Object.freeze({
+  plain: undefined,
+  comment: '#8b91a1',
+  string: '#6fdca3',
+  keyword: '#7cb2ff',
+  literal: '#f5b856',
+  type: '#c69bff',
+  number: '#ff9f6e',
+})
+
+const LIGHT_SYNTAX_COLORS: Readonly<Record<CodeTokenKind, string | undefined>> = Object.freeze({
+  plain: undefined,
+  comment: '#787d8a',
+  string: '#0b7a53',
+  keyword: '#1d4ed8',
+  literal: '#b45309',
+  type: '#6d28d9',
+  number: '#c2410c',
+})
+
+const DARK_SYNTAX_STYLES: Readonly<Record<CodeTokenKind, { readonly color: string } | undefined>> = Object.freeze({
+  plain: undefined,
+  comment: Object.freeze({ color: '#8b91a1' }),
+  string: Object.freeze({ color: '#6fdca3' }),
+  keyword: Object.freeze({ color: '#7cb2ff' }),
+  literal: Object.freeze({ color: '#f5b856' }),
+  type: Object.freeze({ color: '#c69bff' }),
+  number: Object.freeze({ color: '#ff9f6e' }),
+})
+
+const LIGHT_SYNTAX_STYLES: Readonly<Record<CodeTokenKind, { readonly color: string } | undefined>> = Object.freeze({
+  plain: undefined,
+  comment: Object.freeze({ color: '#787d8a' }),
+  string: Object.freeze({ color: '#0b7a53' }),
+  keyword: Object.freeze({ color: '#1d4ed8' }),
+  literal: Object.freeze({ color: '#b45309' }),
+  type: Object.freeze({ color: '#6d28d9' }),
+  number: Object.freeze({ color: '#c2410c' }),
+})
+
 export function syntaxColors(dark: boolean): Record<CodeTokenKind, string | undefined> {
-  return dark
-    ? {
-        plain: undefined,
-        comment: '#8b91a1',
-        string: '#6fdca3',
-        keyword: '#7cb2ff',
-        literal: '#f5b856',
-        type: '#c69bff',
-        number: '#ff9f6e',
-      }
-    : {
-        plain: undefined,
-        comment: '#787d8a',
-        string: '#0b7a53',
-        keyword: '#1d4ed8',
-        literal: '#b45309',
-        type: '#6d28d9',
-        number: '#c2410c',
-      }
+  return dark ? DARK_SYNTAX_COLORS : LIGHT_SYNTAX_COLORS
+}
+
+export function syntaxTokenStyles(dark: boolean): Readonly<Record<CodeTokenKind, { readonly color: string } | undefined>> {
+  return dark ? DARK_SYNTAX_STYLES : LIGHT_SYNTAX_STYLES
 }

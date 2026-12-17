@@ -755,8 +755,16 @@ export const ArtifactStrip = memo(function ArtifactStrip({
   onOpenFile?: (link: FileLink) => void
 }) {
   const { c, t, feedback } = useKit()
-  const images = artifacts.filter((a) => isImageName(a.name, a.mimeType))
-  const files = artifacts.filter((a) => !isImageName(a.name, a.mimeType))
+  const { images, files } = useMemo(() => {
+    const imgs: Artifact[] = []
+    const fls: Artifact[] = []
+    for (let i = 0; i < artifacts.length; i++) {
+      const a = artifacts[i]!
+      if (isImageName(a.name, a.mimeType)) imgs.push(a)
+      else fls.push(a)
+    }
+    return { images: imgs, files: fls }
+  }, [artifacts])
   if (!images.length && !files.length) return null
 
   return (

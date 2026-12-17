@@ -50,7 +50,9 @@ function isToolFailed(tool: ToolItem): boolean {
   return s === 'error' || s === 'failed' || s === 'rejected' || s === 'denied'
 }
 
-function MiniCopyButton({ text, label }: { text: string; label: string }) {
+const EMPTY_TOOLS: ToolItem[] = []
+
+const MiniCopyButton = memo(function MiniCopyButton({ text, label }: { text: string; label: string }) {
   const { c, t, feedback, notice } = useKit()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -58,6 +60,15 @@ function MiniCopyButton({ text, label }: { text: string; label: string }) {
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
+  const onCopy = useCallback(() => {
+    Clipboard.setStringAsync(text)
+      .then(() => {
+        setCopied(true)
+        feedback('confirm')
+        notice(t('已复制', 'Copied'))
+      })
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }, [text, feedback, notice, t])
   return (
     <IconButton
       icon={copied ? Check : Copy}
@@ -65,18 +76,10 @@ function MiniCopyButton({ text, label }: { text: string; label: string }) {
       compact
       color={copied ? c.success : c.muted}
       label={label}
-      onPress={() => {
-        Clipboard.setStringAsync(text)
-          .then(() => {
-            setCopied(true)
-            feedback('confirm')
-            notice(t('已复制', 'Copied'))
-          })
-          .catch(() => notice(t('复制失败', 'Could not copy')))
-      }}
+      onPress={onCopy}
     />
   )
-}
+})
 
 const WorkLogToolRow = memo(function WorkLogToolRow({
   tool,
@@ -90,10 +93,14 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const chevronStyle = useRotation(open, reduceMotion, '0deg', '90deg')
   const failed = isToolFailed(tool)
   const active = isToolActive(tool)
-  const info = friendlyToolLabel(tool.name, t)
-  const Icon = toolGlyph(tool.name)
-  const verb = info.known ? t(info.zhVerb, info.enVerb) : info.noun
-  const detail = conciseToolDetail(tool)
+  const { Icon, verb, detail } = useMemo(() => {
+    const info = friendlyToolLabel(tool.name, t)
+    return {
+      Icon: toolGlyph(tool.name),
+      verb: info.known ? t(info.zhVerb, info.enVerb) : info.noun,
+      detail: conciseToolDetail(tool),
+    }
+  }, [tool.name, tool.arguments, t])
   const hasRawArgs = Boolean(tool.arguments?.trim())
   const hasPayload = Boolean(hasRawArgs || tool.output || tool.error)
   // Lazily parse & format full arguments only when the user actually expands this tool row.
@@ -102,11 +109,11 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
     [open, hasRawArgs, tool.arguments],
   )
 
-  const toggle = () => {
+  const toggle = useCallback(() => {
     if (!hasPayload) return
     feedback('select')
     setOpen((v) => !v)
-  }
+  }, [hasPayload, feedback])
 
   return (
     <View>
@@ -238,6 +245,88 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   )
 })
 
+const ExpandedReasoningRow = memo(function ExpandedReasoningRow({
+  trimmedReasoning,
+}: {
+  trimmedReasoning: string
+}) {
+  const { c, t, feedback, reduceMotion } = useKit()
+  const [reasoningOpen, setReasoningOpen] = useState(false)
+  const reasoningChevron = useRotation(reasoningOpen, reduceMotion, '0deg', '90deg')
+  const preview = useMemo(
+    () => trimmedReasoning.replace(/\s+/g, ' ').slice(0, 90),
+    [trimmedReasoning],
+  )
+  const toggleReasoning = useCallback(() => {
+    feedback('select')
+    setReasoningOpen((v) => !v)
+  }, [feedback])
+
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: reasoningOpen }}
+        hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
+        onPress={toggleReasoning}
+        style={({ pressed }) => ({
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 7,
+          minHeight: 28,
+          paddingVertical: 3,
+          paddingHorizontal: 6,
+          marginHorizontal: -6,
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          backgroundColor: pressed ? c.hover : 'transparent',
+        })}
+      >
+        <View style={[styles.centered, { width: 18, height: 18 }]}>
+          <Brain size={13.5} strokeWidth={1.75} color={c.muted} />
+        </View>
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          style={{ fontSize: 13.5, lineHeight: 19, color: c.secondary, flexShrink: 0 }}
+        >
+          {t('思考过程', 'Thinking')}
+        </Txt>
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          style={{ fontSize: 13, lineHeight: 18, color: c.muted, flex: 1, minWidth: 0 }}
+        >
+          {preview}
+        </Txt>
+        <Animated.View style={reasoningChevron}>
+          <ChevronRight size={12.5} strokeWidth={2} color={c.muted} />
+        </Animated.View>
+      </Pressable>
+      {reasoningOpen && (
+        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+          <View
+            style={{
+              marginLeft: 22,
+              marginTop: 4,
+              marginBottom: 6,
+              paddingLeft: 10,
+              borderLeftWidth: 1.5,
+              borderColor: c.border,
+            }}
+          >
+            <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
+              <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
+                {trimmedReasoning}
+              </Txt>
+            </ScrollView>
+          </View>
+        </RevealMotion>
+      )}
+    </View>
+  )
+})
+
 /**
  * T3 Code mobile style unified work-log disclosure:
  * - Whisper-quiet borderless fold row ("已思考 · 2 个步骤 ›") with delicate bottom rule
@@ -264,16 +353,23 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   onToggle: () => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
-  const [reasoningOpen, setReasoningOpen] = useState(false)
   const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
-  const reasoningChevron = useRotation(reasoningOpen, reduceMotion, '0deg', '90deg')
 
   const trimmedReasoning = reasoning?.trim() || ''
   const hasReasoning = trimmedReasoning.length > 0
-  const toolList = tools ?? []
+  const toolList = tools ?? EMPTY_TOOLS
   const totalTools = toolList.length
-  const activeTools = toolList.filter(isToolActive)
-  const failures = toolList.filter(isToolFailed).length
+  const { activeTools, failures } = useMemo(() => {
+    if (!toolList.length) return { activeTools: EMPTY_TOOLS, failures: 0 }
+    const active: ToolItem[] = []
+    let failedCount = 0
+    for (let i = 0; i < toolList.length; i++) {
+      const item = toolList[i]!
+      if (isToolActive(item)) active.push(item)
+      if (isToolFailed(item)) failedCount++
+    }
+    return { activeTools: active, failures: failedCount }
+  }, [toolList])
 
   const isLiveThinking = streaming && hasReasoning && !hasReplyBody && activeTools.length === 0
   const isLiveTool = streaming && activeTools.length > 0
@@ -458,70 +554,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
                 </ScrollView>
               </View>
             ) : (
-              <View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: reasoningOpen }}
-                  hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
-                  onPress={() => {
-                    feedback('select')
-                    setReasoningOpen((v) => !v)
-                  }}
-                  style={({ pressed }) => ({
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 7,
-                    minHeight: 28,
-                    paddingVertical: 3,
-                    paddingHorizontal: 6,
-                    marginHorizontal: -6,
-                    borderRadius: 10,
-                    borderCurve: 'continuous',
-                    backgroundColor: pressed ? c.hover : 'transparent',
-                  })}
-                >
-                  <View style={[styles.centered, { width: 18, height: 18 }]}>
-                    <Brain size={13.5} strokeWidth={1.75} color={c.muted} />
-                  </View>
-                  <Txt
-                    kind="meta"
-                    numberOfLines={1}
-                    style={{ fontSize: 13.5, lineHeight: 19, color: c.secondary, flexShrink: 0 }}
-                  >
-                    {t('思考过程', 'Thinking')}
-                  </Txt>
-                  <Txt
-                    kind="meta"
-                    numberOfLines={1}
-                    style={{ fontSize: 13, lineHeight: 18, color: c.muted, flex: 1, minWidth: 0 }}
-                  >
-                    {trimmedReasoning.replace(/\s+/g, ' ').slice(0, 90)}
-                  </Txt>
-                  <Animated.View style={reasoningChevron}>
-                    <ChevronRight size={12.5} strokeWidth={2} color={c.muted} />
-                  </Animated.View>
-                </Pressable>
-                {reasoningOpen && (
-                  <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-                    <View
-                      style={{
-                        marginLeft: 22,
-                        marginTop: 4,
-                        marginBottom: 6,
-                        paddingLeft: 10,
-                        borderLeftWidth: 1.5,
-                        borderColor: c.border,
-                      }}
-                    >
-                      <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }}>
-                        <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
-                          {trimmedReasoning}
-                        </Txt>
-                      </ScrollView>
-                    </View>
-                  </RevealMotion>
-                )}
-              </View>
+              <ExpandedReasoningRow trimmedReasoning={trimmedReasoning} />
             )
           )}
 
