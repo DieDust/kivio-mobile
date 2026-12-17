@@ -3,21 +3,44 @@ import test from 'node:test'
 import type { Pending } from '../core/types'
 import { keepAnswer, readAnswer } from './answerMemory'
 import {
+  TIMESTAMP_GROUP_GAP_MS,
   formKey,
   messageGap,
   requestHeight,
   requestKey,
   requestSelection,
   revealField,
+  shortModelLabel,
+  shouldShowTimestampDivider,
   toolLabel,
   toolSteps,
 } from './conversationLayout'
 
-test('new turns separate from replies and adjacent message parts', () => {
-  assert.equal(messageGap('user', 'assistant'), 20)
-  assert.equal(messageGap('assistant', 'user'), 12)
-  assert.equal(messageGap('assistant', 'assistant'), 8)
+test('new turns separate from replies and adjacent message parts with DSH Go 24/8/10 rhythm', () => {
+  assert.equal(messageGap('user', 'assistant'), 24)
+  assert.equal(messageGap('assistant', 'user'), 8)
+  assert.equal(messageGap('assistant', 'assistant'), 10)
+  assert.equal(messageGap('user', 'user'), 10)
   assert.equal(messageGap('user'), 8)
+  assert.equal(messageGap('assistant'), 8)
+})
+
+test('grouped timestamp dividers appear only on session start or >= 20 minute gaps', () => {
+  const base = 1_700_000_000_000
+  assert.equal(shouldShowTimestampDivider(0, undefined), false)
+  assert.equal(shouldShowTimestampDivider(base, undefined), true)
+  assert.equal(shouldShowTimestampDivider(base + TIMESTAMP_GROUP_GAP_MS - 1, base), false)
+  assert.equal(shouldShowTimestampDivider(base + TIMESTAMP_GROUP_GAP_MS, base), true)
+  assert.equal(shouldShowTimestampDivider(base - 60_000, base), false)
+})
+
+test('shortModelLabel formats provider-prefixed and Claude models concisely', () => {
+  assert.equal(shortModelLabel('anthropic/claude-sonnet-4-6-20250929', 'Claude Code'), 'Sonnet 4.6')
+  assert.equal(shortModelLabel('claude-opus-4-6', 'Claude Code'), 'Opus 4.6')
+  assert.equal(shortModelLabel('claude-3-5-sonnet-20241022'), 'Sonnet 3.5')
+  assert.equal(shortModelLabel('openai/gpt-5.4'), 'gpt-5.4')
+  assert.equal(shortModelLabel(undefined, 'Codex'), 'Codex')
+  assert.equal(shortModelLabel('', ''), undefined)
 })
 
 test('collapsed tools use host names and retain a late failure without exposing arguments or output', () => {

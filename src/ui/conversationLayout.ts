@@ -1,9 +1,48 @@
 import type { Host, Message, Pending } from '../core/types'
 
 // The timeline is inverted. The older neighbour is at index + 1.
+// DSH Go semantic turn rhythm: 24px between turns (assistant -> next user),
+// 8px within a turn (user -> assistant), 10px same-role consecutive.
 export function messageGap(role: Message['role'], older?: Message['role']) {
-  if (!older || older === role) return 8
-  return role === 'user' ? 20 : 12
+  if (!older) return 8
+  if (older === role) return 10
+  return role === 'user' ? 24 : 8
+}
+
+export const TIMESTAMP_GROUP_GAP_MS = 20 * 60 * 1000
+
+/**
+ * Show a quiet centered timestamp divider before the first chronological message
+ * or whenever the gap from the older message is at least 20 minutes.
+ */
+export function shouldShowTimestampDivider(currentAt?: number, olderAt?: number): boolean {
+  if (!currentAt || currentAt <= 0) return false
+  if (!olderAt || olderAt <= 0) return true
+  return currentAt - olderAt >= TIMESTAMP_GROUP_GAP_MS
+}
+
+/** Concise human-friendly model/runtime label for the chat header & empty state. */
+export function shortModelLabel(model?: string, agent?: string): string | undefined {
+  const raw = model?.trim()
+  if (raw) {
+    let clean = raw.replace(/^[a-z0-9_.-]+\//i, '').trim()
+    clean = clean.replace(/-(?:20\d{6}|20\d{2}-\d{2}-\d{2}|latest)$/i, '')
+    const claude = clean.match(/^claude-(opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?$/i)
+    if (claude) {
+      const family = claude[1]!.charAt(0).toUpperCase() + claude[1]!.slice(1).toLowerCase()
+      const version = claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]
+      return `${family} ${version}`
+    }
+    const claudeVerFirst = clean.match(/^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku)$/i)
+    if (claudeVerFirst) {
+      const family = claudeVerFirst[3]!.charAt(0).toUpperCase() + claudeVerFirst[3]!.slice(1).toLowerCase()
+      const version = claudeVerFirst[2] ? `${claudeVerFirst[1]}.${claudeVerFirst[2]}` : claudeVerFirst[1]
+      return `${family} ${version}`
+    }
+    return clean
+  }
+  const fallback = agent?.trim()
+  return fallback || undefined
 }
 
 export function toolSteps(tools: NonNullable<Message['tools']>) {

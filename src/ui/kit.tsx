@@ -485,10 +485,12 @@ const kitStyles = StyleSheet.create({
   headerActionPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 36,
     height: 36,
     borderRadius: 18,
     borderCurve: 'continuous',
-    paddingHorizontal: 3,
+    paddingHorizontal: 2,
     borderWidth: StyleSheet.hairlineWidth,
   },
   headerPillBtn: {
@@ -1357,6 +1359,7 @@ export function Header({
   leading,
   onTitle,
   compact,
+  borderless,
   search,
 }: {
   title: string
@@ -1369,6 +1372,7 @@ export function Header({
   leading?: ReactNode
   onTitle?: () => void
   compact?: boolean
+  borderless?: boolean
   search?: HeaderSearchConfig
 }) {
   const { c } = useKit()
@@ -1439,7 +1443,7 @@ export function Header({
         paddingTop: topInset + 6,
         paddingBottom: 6,
         backgroundColor: c.bg,
-        borderBottomWidth: detail ? StyleSheet.hairlineWidth : 0,
+        borderBottomWidth: detail && !borderless ? StyleSheet.hairlineWidth : 0,
         borderColor: c.border,
       }}
     >

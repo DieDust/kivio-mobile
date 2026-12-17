@@ -20,7 +20,7 @@ export const light = {
   // High-craft surfaces & actions
   card: '#ffffff',
   elevated: '#ffffff',
-  bubble: '#f1f0ec',
+  bubble: '#eeede8',
   prominent: '#1c1c1e',
   onProminent: '#fcfbf9',
   warning: '#b45309',
@@ -61,7 +61,7 @@ export const night: typeof light = {
   success: '#6fdca3',
   card: '#131317',
   elevated: '#141418',
-  bubble: '#191920',
+  bubble: '#1c1c24',
   prominent: '#f2f2f5',
   onProminent: '#0c0c0e',
   warning: '#f59e0b',
