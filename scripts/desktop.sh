@@ -15,7 +15,9 @@ cd "$source_path"
 if [[ -d .git || -f .git ]] && git cat-file -e "$baseline^{commit}" 2>/dev/null; then
   git merge-base --is-ancestor "$baseline" HEAD || { echo 'Checkout predates the mobile integration' >&2; exit 1; }
 fi
-if ! grep -q '"mobilePushLeaseSeconds"' src-tauri/src/kivio_link/environment.rs ||
+env_rs="crates/kivio-remote/src/kivio_link/environment.rs"
+[[ -f "$env_rs" ]] || env_rs="src-tauri/src/kivio_link/environment.rs"
+if ! grep -q '"mobilePushLeaseSeconds"' "$env_rs" ||
    ! grep -q '"maxLeaseSeconds"' crates/kivio-link-server/src/routes/mobile_push.rs; then
   echo 'Desktop checkout lacks the integrated mobile capabilities' >&2
   exit 1
