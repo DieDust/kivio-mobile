@@ -65,6 +65,34 @@
       }
       center.removeDeliveredNotifications(withIdentifiers: removed.map { $0.request.identifier })
     }
+
+    static func clearNotice(routes: Set<String>, notice: String) async {
+      guard !routes.isEmpty else { return }
+      let center = UNUserNotificationCenter.current()
+      let removed = await center.deliveredNotifications().filter {
+        guard let r = $0.request.content.userInfo["route"] as? String,
+          let n = $0.request.content.userInfo["notice"] as? String
+        else { return false }
+        return routes.contains(r) && n == notice
+      }
+      if !removed.isEmpty {
+        center.removeDeliveredNotifications(withIdentifiers: removed.map { $0.request.identifier })
+      }
+    }
+
+    static func syncNotices(routes: Set<String>, keepUnread: Set<String>) async {
+      guard !routes.isEmpty else { return }
+      let center = UNUserNotificationCenter.current()
+      let removed = await center.deliveredNotifications().filter {
+        guard let r = $0.request.content.userInfo["route"] as? String,
+          let n = $0.request.content.userInfo["notice"] as? String
+        else { return false }
+        return routes.contains(r) && !keepUnread.contains(n)
+      }
+      if !removed.isEmpty {
+        center.removeDeliveredNotifications(withIdentifiers: removed.map { $0.request.identifier })
+      }
+    }
   }
 
   public final class KivioPushDelegate: ExpoAppDelegateSubscriber, UNUserNotificationCenterDelegate
@@ -114,6 +142,24 @@
       _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
       AppleHooks.received(nil)
+    }
+
+    public func application(
+      _ application: UIApplication,
+      didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+      guard userInfo["kind"] as? String == "dismiss",
+        let route = userInfo["route"] as? String,
+        let notice = userInfo["notice"] as? String
+      else {
+        completionHandler(.noData)
+        return
+      }
+      Task {
+        await Hub.shared.dismissRemoteNotice(route: route, notice: notice)
+        completionHandler(.newData)
+      }
     }
 
     nonisolated public func userNotificationCenter(

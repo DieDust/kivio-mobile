@@ -228,7 +228,7 @@ actor Hub {
     case "connect": return try await connect(id, generation)
     case "disconnect":
       if sessions[id]?.generation == generation { close(id) }
-    case "ack", "subscribe", "workspaceWatch", "checkConnection", "shell", "rpc":
+    case "ack", "subscribe", "workspaceWatch", "reportView", "checkConnection", "shell", "rpc":
       guard let stream = sessions[id], stream.generation == generation, stream.ready else {
         throw Fault("STALE")
       }

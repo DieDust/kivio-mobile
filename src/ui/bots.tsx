@@ -942,7 +942,11 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
   useEffect(() => {
     if (!allowed) setManage(undefined)
   }, [allowed])
-  const jobs = useLoad(() => mobile.collaborations(h.key, id), [h.key, id], showPeers && online && focused)
+  const jobs = useLoad(
+    () => mobile.collaborations(h.key, id),
+    [h.key, id, h.collaborationSeq ?? 0],
+    showPeers && online && focused,
+  )
   if (!bot)
     return (
       <>

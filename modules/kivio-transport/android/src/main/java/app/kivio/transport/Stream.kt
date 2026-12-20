@@ -117,6 +117,12 @@ internal class Stream(
     send(json("type" to "shell_ack", "sequence" to sequence))
   }
 
+  fun reportView(conversationId: String?) {
+    val frame = json("type" to "report_view", "viewing" to (conversationId != null))
+    frame.put("conversationId", conversationId ?: JSONObject.NULL)
+    send(frame)
+  }
+
   fun watch(params: JSONObject) {
     checkCurrent()
     if (!workspaceWatch) fail("UPGRADE")

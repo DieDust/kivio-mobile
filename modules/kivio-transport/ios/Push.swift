@@ -14,6 +14,8 @@ struct PushPermission {
     static func permission() async -> PushPermission { PushPermission() }
     static func token(ask: Bool) async throws -> String { throw Fault("DENIED") }
     static func clear(_ route: String) async {}
+    static func clearNotice(routes: Set<String>, notice: String) async {}
+    static func syncNotices(routes: Set<String>, keepUnread: Set<String>) async {}
   }
 #endif
 
@@ -21,9 +23,29 @@ struct PushHooks {
   let permission: () async -> PushPermission
   let token: (Bool) async throws -> String
   let clear: (String) async -> Void
+  let clearNotice: (Set<String>, String) async -> Void
+  let syncNotices: (Set<String>, Set<String>) async -> Void
+
+  init(
+    permission: @escaping () async -> PushPermission,
+    token: @escaping (Bool) async throws -> String,
+    clear: @escaping (String) async -> Void,
+    clearNotice: @escaping (Set<String>, String) async -> Void = { _, _ in },
+    syncNotices: @escaping (Set<String>, Set<String>) async -> Void = { _, _ in }
+  ) {
+    self.permission = permission
+    self.token = token
+    self.clear = clear
+    self.clearNotice = clearNotice
+    self.syncNotices = syncNotices
+  }
+
   static let system = PushHooks(
     permission: { await AppleHooks.permission() },
-    token: { try await AppleHooks.token(ask: $0) }, clear: { await AppleHooks.clear($0) })
+    token: { try await AppleHooks.token(ask: $0) },
+    clear: { await AppleHooks.clear($0) },
+    clearNotice: { await AppleHooks.clearNotice(routes: $0, notice: $1) },
+    syncNotices: { await AppleHooks.syncNotices(routes: $0, keepUnread: $1) })
 }
 
 private func pushExpiry(_ host: Row, _ settings: Row) -> Int {
@@ -373,6 +395,29 @@ extension Hub {
     } catch { return }
   }
 
+  func dismissRemoteNotice(route: String, notice: String) async {
+    guard UUID(uuidString: notice) != nil else { return }
+    do {
+      try load()
+      guard
+        let (_, host) = devices.first(where: { item in
+          guard let current = item.value["push"] as? Row, current["status"] as? String == "enabled",
+            pushExpiry(item.value, current) > now()
+          else { return false }
+          let old = (current["previousRoutes"] as? [String: Int])?[route] ?? 0
+          return old > now() || current["route"] as? String == route
+        }), let settings = host["push"] as? Row
+      else { return }
+      var validRoutes = Set<String>()
+      if let activeRoute = settings["route"] as? String { validRoutes.insert(activeRoute) }
+      for (priorRoute, expiry) in (settings["previousRoutes"] as? [String: Int] ?? [:])
+      where expiry > now() {
+        validRoutes.insert(priorRoute)
+      }
+      await hooks.clearNotice(validRoutes, notice)
+    } catch { return }
+  }
+
   func pushAction(_ action: String, _ p: Row) async throws -> Any {
     switch action {
     case "pushState":
@@ -424,6 +469,18 @@ extension Hub {
         }
       }
       if action == "pendingPush" { return urls }
+      return NSNull()
+    case "syncPushNotices":
+      let id = try p.text("id")
+      guard let host = devices[id], let settings = host["push"] as? Row else { return NSNull() }
+      var routes = Set<String>()
+      if let activeRoute = settings["route"] as? String { routes.insert(activeRoute) }
+      for (priorRoute, expiry) in (settings["previousRoutes"] as? [String: Int] ?? [:])
+      where expiry > now() {
+        routes.insert(priorRoute)
+      }
+      let keep = Set((p["unreadNoticeIds"] as? [String]) ?? [])
+      await hooks.syncNotices(routes, keep)
       return NSNull()
     default: throw Fault("INVALID")
     }

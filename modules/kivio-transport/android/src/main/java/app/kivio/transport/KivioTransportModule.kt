@@ -115,7 +115,7 @@ class KivioTransportModule : Module() {
         "remove" -> { close(hostId); null }
         else -> sessions[hostId]?.takeIf { it.generation == generation }
       }
-      val queue = if (operation in listOf("read", "write", "removeFile", "catalog", "networkProxyGet", "networkProxySet", "ack", "subscribe", "workspaceWatch", "checkConnection")) storage else io
+      val queue = if (operation in listOf("read", "write", "removeFile", "catalog", "networkProxyGet", "networkProxySet", "ack", "subscribe", "workspaceWatch", "reportView", "syncPushNotices", "checkConnection")) storage else io
       queue.execute {
         val response = try {
           val value = execute(operation, params, stream)
@@ -197,6 +197,18 @@ class KivioTransportModule : Module() {
       }
       "disablePush" -> return push.disable(params.text("id"))
       "resolvePush" -> return push.resolve(params.text("ref"))
+      "syncPushNotices" -> {
+        val rawIds = params.optJSONArray("unreadNoticeIds")
+        val keep = buildSet {
+          if (rawIds != null) {
+            for (i in 0 until rawIds.length()) {
+              (rawIds.opt(i) as? String)?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+          }
+        }
+        push.syncNotices(params.text("id"), keep)
+        return Unit
+      }
       "refreshLink" -> return accounts.discover()
       "linkStatus" -> return accounts.status(base())
       "startDeviceAuth" -> return accounts.start(base())
@@ -216,6 +228,11 @@ class KivioTransportModule : Module() {
       "checkConnection" -> return stream.tick(checkRoute = true)
       "subscribe" -> return stream.subscribe(resume(), params.optBoolean("includeAll"))
       "workspaceWatch" -> return stream.watch(params)
+      "reportView" -> {
+        val cid = if (params.isNull("conversationId")) null else (params.opt("conversationId") as? String)?.takeIf { it.isNotEmpty() }
+        if (cid != null && cid.toByteArray().size > 256) fail("INVALID")
+        return stream.reportView(cid)
+      }
       "ack" -> return stream.ack(params.getLong("sequence"))
       "shell" -> {
         val query = listOfNotNull(resume()?.let { "resumeFrom=$it" },

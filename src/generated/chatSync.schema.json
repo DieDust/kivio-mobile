@@ -674,6 +674,23 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "archived": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "conversation_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "archived"
+          ],
+          "type": "object"
         }
       ]
     },

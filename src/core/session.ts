@@ -132,6 +132,7 @@ export class Session {
     result: Promise<Window | undefined>
   }
   private focus?: string
+  private viewing: string | null = null
   private storage = Promise.resolve()
   private jobs = new Set<string>()
   private lookups = new Map<string, Promise<void>>()
@@ -161,6 +162,7 @@ export class Session {
     private revoked: () => void,
     private consistent: (pin: string) => boolean = () => true,
     private otherRouteBusy: (job: string) => boolean = () => false,
+    private isPrimaryRoute: () => boolean = () => true,
   ) {
     this.state = blank(r)
     this.subjectId = r.subjectId
@@ -447,6 +449,9 @@ export class Session {
   }
   setActive(active: boolean, connected: boolean) {
     if (this.retired || (active === this.foreground && connected === this.connected)) return
+    if ((!active || !connected) && this.viewing && this.generation && this.state.status === 'online') {
+      void this.native.reportView?.(this.key, this.generation, null)?.catch(drop)
+    }
     this.foreground = active
     this.connected = connected
     if (active && connected) {
@@ -456,6 +461,37 @@ export class Session {
       if (!this.needsIntervention)
         this.patch({ status: 'offline', full: false, writable: false, canStop: false, inboxReady: false })
       if (active) void this.expire()
+    }
+  }
+  setViewing(cid: string | null) {
+    const next = cid ? id(cid) : null
+    if (this.viewing === next) return
+    this.viewing = next
+    if (next !== null) {
+      this.focus = next
+    } else {
+      clearTimeout(this.timers.get('viewLease'))
+      this.timers.delete('viewLease')
+      if (this.focus) this.focus = undefined
+    }
+    this.sendViewingLease()
+  }
+  private sendViewingLease() {
+    clearTimeout(this.timers.get('viewLease'))
+    this.timers.delete('viewLease')
+    const g = this.generation
+    if (!this.live(g) || this.state.status !== 'online') return
+    void this.native.reportView?.(this.key, g, this.viewing)?.catch(drop)
+    if (this.viewing) {
+      this.timer('viewLease', 45000, () => this.sendViewingLease(), true)
+    }
+  }
+  onPromotedToPrimary() {
+    if (this.retired || !this.foreground || this.state.status !== 'online') return
+    if (this.viewing) this.sendViewingLease()
+    if (Date.now() - (this.state.lastInboxSync ?? 0) > 15000) {
+      void this.inbox().catch(drop)
+      this.backgroundData(false)
     }
   }
   flushPendingCache() {
@@ -651,6 +687,7 @@ export class Session {
       this.timer('watch', 4500, () => void this.resync())
       await this.native.subscribe(this.key, g, cursor)
       if (!this.live(g)) return
+      if (this.viewing) this.sendViewingLease()
       this.lookupAttempt = 0
       const resume = this.focus ? this.open(this.focus).catch(drop) : undefined
       void this.inbox().catch(drop)
@@ -673,8 +710,13 @@ export class Session {
     }
   }
   private periodic = () => {
-    void this.inbox().catch(drop)
-    this.backgroundData(false)
+    const hasPendingJournal = this.journal.entries.some(
+      (e) => e.state === 'unknown' || e.state === 'sending' || e.state === 'queued',
+    )
+    if (this.isPrimaryRoute() || hasPendingJournal) {
+      void this.inbox().catch(drop)
+      this.backgroundData(false)
+    }
     this.timer('periodic', 45000, this.periodic)
   }
   private updateModels() {
@@ -712,11 +754,14 @@ export class Session {
     return result
   }
   private backgroundData(initial: boolean) {
-    const g = this.generation
-    const rpc = this.request()
     if (!initial || !this.models.length) void this.updateModels().catch(drop)
     void this.tasks().catch(drop)
-    void rpc('chat_get_conversation_pins')
+    this.refreshPins()
+  }
+  private refreshPins() {
+    if (this.state.status !== 'online') return
+    const g = this.generation
+    void this.request()('chat_get_conversation_pins')
       .then((raw) => {
         if (!this.live(g)) return
         this.positions = pins(raw)
@@ -950,11 +995,84 @@ export class Session {
       }
     }
   }
+  private inspectShellMutations(events: unknown[], frame?: Row) {
+    const deletedIds: string[] = []
+    let pinsTouched = false
+    const scanEvent = (item: unknown) => {
+      if (!record(item)) return
+      const kind = str(item.aggregateKind) ?? ''
+      if (kind !== 'conversation' && kind !== 'thread') return
+      const cid = str(item.aggregateId)
+      const eventType = (str(item.eventType) ?? '').toLowerCase()
+      const payload = item.payload
+      const payloadRec = record(payload) ? payload : undefined
+      const rowRec = payloadRec && record(payloadRec.row) ? payloadRec.row : payloadRec
+      if (
+        cid &&
+        (eventType.endsWith('deleted') ||
+          eventType.endsWith('removed') ||
+          eventType.includes('delete') ||
+          eventType.includes('remove') ||
+          payload === null ||
+          payloadRec?.deleted === true)
+      ) {
+        deletedIds.push(cid)
+        return
+      }
+      if (
+        rowRec &&
+        (rowRec.pinned !== undefined || rowRec.isPinned !== undefined || rowRec.is_pinned !== undefined)
+      ) {
+        pinsTouched = true
+      }
+    }
+    for (const ev of events) scanEvent(ev)
+    if (frame) {
+      const fType = frame.type ?? 'shell_' + String(frame.mode)
+      if (fType === 'shell_event') scanEvent(frame.event)
+      else if (fType === 'shell_events') {
+        const list = Array.isArray(frame.events) ? frame.events : Array.isArray(frame.items) ? frame.items : []
+        for (const ev of list) scanEvent(ev)
+      } else if (fType === 'shell_changes' && Array.isArray(frame.rows)) {
+        for (const r of frame.rows) {
+          if (!record(r)) continue
+          const kind = str(r.aggregateKind ?? r.entity) ?? ''
+          if (kind !== 'conversation' && kind !== 'thread') continue
+          const cid = str(r.aggregateId ?? r.id)
+          if (cid && (r.deleted === true || r.row === null)) {
+            deletedIds.push(cid)
+          } else if (record(r.row)) {
+            if (r.row.pinned !== undefined || r.row.isPinned !== undefined || r.row.is_pinned !== undefined) {
+              pinsTouched = true
+            }
+          }
+        }
+      }
+    }
+    return { deletedIds, pinsTouched }
+  }
+  private evictDeletedConversations(deletedIds: string[]) {
+    if (!deletedIds.length) return
+    let nextChats: Record<string, Chat> | undefined
+    for (const cid of deletedIds) {
+      this.windows.delete(cid)
+      if (this.preview?.cid === cid) this.preview = undefined
+      if (cid in this.state.chats) {
+        nextChats ??= { ...this.state.chats }
+        delete nextChats[cid]
+      }
+    }
+    if (nextChats) {
+      this.patch({ chats: nextChats })
+      this.persist()
+    }
+  }
   private flushDirectory(g: string, frame?: Row) {
     if (!this.live(g) || this.recovering) return
     const events = this.shellBatch
     this.shellBatch = []
     if (!events.length && !frame) return
+    const { deletedIds, pinsTouched } = this.inspectShellMutations(events, frame)
     try {
       let result = this.directory
       if (events.length) result = applyDirectory(result, { type: 'shell_events', events })
@@ -965,6 +1083,8 @@ export class Session {
       }
       check(result)
       if (!this.setDirectory(result)) return
+      if (deletedIds.length) this.evictDeletedConversations(deletedIds)
+      if (pinsTouched) this.timer('pins', 150, () => this.refreshPins())
       if (result.sequence > 0 && (events.length || frame?.type !== 'shell_ancestor_backfill'))
         void this.native.ack(this.key, g, result.sequence).catch(() => {
           if (this.live(g)) this.lost(failure('NETWORK'))
@@ -1014,7 +1134,16 @@ export class Session {
         if (this.focus) this.reload(this.focus, false)
         this.timer('inbox', 120, () => void this.inbox().catch(drop))
       }
-      if (frame.event === 'bots-changed') this.timer('bots', 300, () => void this.resync())
+      if (
+        frame.event === 'bots-changed' ||
+        frame.event === 'bot-peer-changed' ||
+        frame.event === 'bot-direct-message-changed'
+      ) {
+        if (frame.event !== 'bots-changed') {
+          this.patch({ collaborationSeq: (this.state.collaborationSeq ?? 0) + 1 })
+        }
+        this.timer('bots', 300, () => void this.resync())
+      }
       if (['scheduled-tasks-changed', 'automation-run', 'automation-changed'].includes(String(frame.event)))
         this.timer('tasks', 200, () => void this.tasks().catch(drop))
     }
@@ -1035,6 +1164,7 @@ export class Session {
             notices: this.state.notices.map((n) => (n.id === noticeId ? { ...n, read: true } : n)),
             unread: Math.max(0, this.state.unread - 1),
           })
+          this.syncDeliveredPushNotices()
           this.persist()
         }
         void this.inbox().catch(drop)
@@ -1066,12 +1196,14 @@ export class Session {
     const feed = this.full
       ? rpc('device_notifications')
           .then((raw) => {
-            if (seq === this.inboxSeq)
+            if (seq === this.inboxSeq) {
               this.patch({
                 ...noticeRows(raw, this.state.environmentId),
                 inboxReady: true,
                 lastInboxSync: Date.now(),
               })
+              this.syncDeliveredPushNotices()
+            }
           })
           .catch(() => {
             feedFailed = true
@@ -1104,6 +1236,48 @@ export class Session {
       check(!feedFailed, 'NETWORK')
     }
     this.persist()
+  }
+  private syncDeliveredPushNotices() {
+    if (!this.native.syncPushNotices || !this.state.inboxReady) return
+    const activeIds = new Set<string>()
+    for (const n of this.state.notices) {
+      if (!n.read && !this.pendingReads.has(n.id)) activeIds.add(n.id)
+    }
+    void this.native.syncPushNotices(this.key, [...activeIds]).catch(drop)
+  }
+  private markConversationViewedOptimistic(cid: string) {
+    let unread = this.state.unread
+    let noticesChanged = false
+    const notices = this.state.notices.map((n) => {
+      if (
+        !n.read &&
+        n.conversationId === cid &&
+        (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted')
+      ) {
+        noticesChanged = true
+        unread = Math.max(0, unread - 1)
+        return { ...n, read: true }
+      }
+      return n
+    })
+    const threadUnread = this.state.threads.some((t) => t.id === cid && t.unread)
+    const threads = threadUnread
+      ? this.state.threads.map((t) => (t.id === cid && t.unread ? { ...t, unread: false } : t))
+      : undefined
+    if (noticesChanged || threads) {
+      if (threads && this.directory) {
+        this.directory = {
+          ...this.directory,
+          threads: this.directory.threads.map((t) => (t.id === cid && t.unread ? { ...t, unread: false } : t)),
+        }
+      }
+      this.patch({
+        ...(noticesChanged ? { notices, unread } : {}),
+        ...(threads ? { threads } : {}),
+      })
+      if (noticesChanged) this.syncDeliveredPushNotices()
+      this.persist()
+    }
   }
   private enrich(details: Pending[]) {
     if (!details.length) return
@@ -1202,9 +1376,21 @@ export class Session {
       return
     }
     const w = this.windows.get(cid)
-    if (!w) return
+    if (!w) {
+      if (event.scope === 'conversation' && event.type === 'conversation_updated') {
+        const cached = this.state.chats[cid]
+        if (cached && event.revision > cached.revision) {
+          if (this.focus === cid) this.reload(cid, true)
+          else if (Boolean(cached.archived) !== event.archived) {
+            this.patch({ chats: { ...this.state.chats, [cid]: { ...cached, archived: event.archived } } })
+          }
+        }
+      }
+      return
+    }
     const state = applyEvent(w, event)
-    if (state === 'gap') this.reload(cid, event.type === 'stream_attempt_discarded')
+    if (state === 'gap')
+      this.reload(cid, event.type === 'stream_attempt_discarded' || event.type === 'conversation_updated')
     if (state === 'settled') {
       this.publishChat(w)
       this.reload(cid)
@@ -1215,12 +1401,12 @@ export class Session {
         if (current) this.publishChat(current)
       })
   }
-  private async readWindow(rpc: RPC, cid: string, anchor?: string) {
+  private async readWindow(rpc: RPC, cid: string, anchor?: string, markViewed = false) {
     const raw = await rpc('chat_get_conversation_window', {
       conversationId: cid,
       anchorMessageId: anchor,
       deferToolResults: true,
-      markViewed: false,
+      markViewed,
     })
     return readWindow(raw, cid)
   }
@@ -1299,10 +1485,13 @@ export class Session {
         if (recover(copy, result)) w = copy
         if (w && this.live(g)) this.enrich(requests(result))
       }
+      const viewingNow = focus && this.viewing === cid
+      let markedOnServer = false
       // A concurrent write may invalidate a window before sync. Retry the
       // read once, never show a partially applied recovery or loop forever.
       for (let attempt = 0; !w && attempt < 2; attempt++) {
-        const candidate = await this.readWindow(rpc, cid, anchor)
+        const candidate = await this.readWindow(rpc, cid, anchor, viewingNow)
+        if (viewingNow) markedOnServer = true
         const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, candidate)), cid)
         if (recover(candidate, result)) {
           w = candidate
@@ -1310,6 +1499,21 @@ export class Session {
         }
       }
       check(w && this.live(g), 'STALE')
+      if (viewingNow) {
+        const hasUnread =
+          this.state.threads.some((t) => t.id === cid && t.unread) ||
+          this.state.notices.some(
+            (n) =>
+              !n.read &&
+              n.conversationId === cid &&
+              (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted'),
+          )
+        if (!markedOnServer && hasUnread) {
+          void rpc('chat_mark_conversation_viewed', { conversationId: cid }).catch(drop)
+        }
+        this.markConversationViewedOptimistic(cid)
+        if (hasUnread) this.timer('inbox', 180, () => void this.inbox().catch(drop))
+      }
       this.windows.delete(cid)
       this.windows.set(cid, w)
       if (this.windows.size > 8) {

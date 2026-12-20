@@ -346,10 +346,14 @@ extension Hub {
     let resume: Int? = params["resumeFrom"] == nil ? nil : try params.int("resumeFrom")
     if let resume, resume < 0 { throw Fault("INVALID") }
     let all = params.flag("includeAll")
-    if action == "ack" || action == "subscribe" || action == "workspaceWatch" {
+    if action == "ack" || action == "subscribe" || action == "workspaceWatch" || action == "reportView" {
       var frame: Row
       if action == "workspaceWatch" {
         frame = try session.watch(params)
+      } else if action == "reportView" {
+        let cid = (params["conversationId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let cid, cid.utf8.count > 256 { throw Fault("INVALID") }
+        frame = ["type": "report_view", "conversationId": cid as Any? ?? NSNull(), "viewing": cid != nil]
       } else if action == "ack" {
         frame = try ["type": "shell_ack", "sequence": params.int("sequence")]
       } else {

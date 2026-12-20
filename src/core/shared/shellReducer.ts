@@ -347,10 +347,11 @@ export function applyShellStreamEventsWithStatus(
         const id = event.thread.id
         if (event.location === 'active') {
           threads.set(event.thread)
+          archivedThreads.remove(id)
         } else {
           threads.remove(id)
+          archivedThreads.set(event.thread.archived ? event.thread : { ...event.thread, archived: true })
         }
-        archivedThreads.remove(id)
         break
       }
       case 'thread.patched': {
@@ -358,15 +359,31 @@ export function applyShellStreamEventsWithStatus(
         if (event.location === 'active') {
           const prev = threads.get(id)
           if (!prev) {
+            const archivedPrev = archivedThreads.get(id)
+            if (archivedPrev) {
+              const patched = applyShellThreadPatch(archivedPrev, event.patch)
+              if (event.patch.archived === false) {
+                archivedThreads.remove(id)
+                threads.set(patched)
+              } else {
+                archivedThreads.set(patched)
+              }
+              break
+            }
             missingPatchTarget = true
             break
           }
           const patched = applyShellThreadPatch(prev, event.patch)
           if (patched !== prev) threads.set(patched)
+          archivedThreads.remove(id)
         } else {
+          const prev = archivedThreads.get(id) ?? threads.get(id)
           threads.remove(id)
+          if (prev) {
+            const patched = applyShellThreadPatch(prev, event.patch)
+            archivedThreads.set(patched.archived ? patched : { ...patched, archived: true })
+          }
         }
-        archivedThreads.remove(id)
         break
       }
       case 'thread.removed':
@@ -395,9 +412,12 @@ export function applyShellStreamEventsWithStatus(
               else bots.set(change.row)
               break
             case 'thread':
-              if (change.row === null || change.location === 'archived') {
+              if (change.row === null) {
                 threads.remove(change.id)
                 archivedThreads.remove(change.id)
+              } else if (change.location === 'archived') {
+                threads.remove(change.id)
+                archivedThreads.set(change.row.archived ? change.row : { ...change.row, archived: true })
               } else {
                 threads.set(change.row)
                 archivedThreads.remove(change.id)
@@ -749,7 +769,11 @@ export function normalizeShellStoredEvent(raw: unknown): ShellStreamDeltaEvent |
       if (isDeleted) {
         return { kind: 'thread.removed', sequence, threadId: aggregateId }
       }
-      const isUpsert = eventType === 'upserted' || eventType.endsWith('.upserted')
+      const isUpsert =
+        eventType === 'upserted' ||
+        eventType.endsWith('.upserted') ||
+        eventType === 'updated' ||
+        eventType.endsWith('.updated')
       const isFullThreadRow =
         rowRec !== null &&
         !eventType.includes('patch') &&
@@ -769,11 +793,22 @@ export function normalizeShellStoredEvent(raw: unknown): ShellStreamDeltaEvent |
             ? { pinned: patchSource.pinned }
             : {}),
           ...(rowRec.unread !== undefined ? { unread: Boolean(rowRec.unread) } : {}),
+          ...(typeof rowRec.archived === 'boolean' ? { archived: rowRec.archived } : {}),
           ...(rowRec.updatedAt !== undefined || rowRec.updated_at !== undefined
             ? { updatedAt: patchSource.updatedAt }
             : {}),
           ...(rowRec.preview !== undefined && typeof rowRec.preview === 'string'
             ? { preview: rowRec.preview }
+            : {}),
+          ...(typeof patchSource.model === 'string' && (rowRec.model !== undefined || rowRec.extra !== undefined)
+            ? { model: patchSource.model }
+            : {}),
+          ...(typeof patchSource.providerId === 'string' &&
+          (rowRec.providerId !== undefined || rowRec.extra !== undefined)
+            ? { providerId: patchSource.providerId }
+            : {}),
+          ...(typeof patchSource.externalAgentId === 'string'
+            ? { externalAgentId: patchSource.externalAgentId }
             : {}),
         }
         if (Object.keys(patch).length === 0) {

@@ -5,6 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import type { Transport, TransportEvent, Catalog, Descriptor } from '../../modules/kivio-transport'
 import { TransportError } from '../../modules/kivio-transport/error'
 import { createMobile } from './mobile'
+import { activeRouteFor, deviceIdentityKey, devices } from './devices'
 import { reason, retryAfterSeconds } from './decode'
 import { Journal, baseline, canResume, submit, isPlain } from './journal'
 import { applyDirectory, orderThreads } from './directory'
@@ -2959,4 +2960,336 @@ test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffer
   await refreshing
   assert.equal(host('A').threads[0]?.status, 'running')
   assert.equal(subscribeResumes.at(-1), 41)
+})
+
+test('logical device route failover, activeRouteFor handoff, and 60s flap cooldown prevent oscillation', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const catalog = await e.native.catalog!()
+  for (const h of catalog.hosts) {
+    Object.assign(h, { environmentId: 'same-env', hostKeyId: 'same-pin' })
+    Object.assign(e.descriptors.get(h.id)!, { environmentId: 'same-env', hostKeyId: 'same-pin' })
+  }
+  await e.start()
+  const snap1 = e.mobile.snapshot()
+  assert.equal(snap1.hosts[0]?.key, 'A')
+  assert.equal(activeRouteFor(snap1, 'A')?.key, 'A')
+  assert.equal(activeRouteFor(snap1, 'B')?.key, 'B')
+
+  // User prefers B explicitly
+  e.mobile.selectRoute('B')
+  assert.equal(e.mobile.snapshot().hosts[0]?.key, 'B')
+
+  // B drops while A is online -> fails over to A immediately, activeRouteFor('B') hands off to A,
+  // while exactOnly keeps 'B' for route-specific inspection.
+  e.frame('B', { type: 'disconnected' })
+  const snapAfterDrop = e.mobile.snapshot()
+  assert.equal(snapAfterDrop.hosts[0]?.key, 'A')
+  assert.equal(activeRouteFor(snapAfterDrop, 'B')?.key, 'A')
+  assert.equal(activeRouteFor(snapAfterDrop, 'B', true)?.key, 'B')
+
+  // B reconnects within the 60s flap cooldown -> must NOT preempt stable route A
+  await e.mobile.retry('B')
+  await wait(20)
+  const snapAfterFlapReconnect = e.mobile.snapshot()
+  assert.equal(snapAfterFlapReconnect.routes?.find((r) => r.key === 'B')?.status, 'online')
+  assert.equal(snapAfterFlapReconnect.hosts[0]?.key, 'A')
+
+  // After 60s cooldown expires, preferred route B wins tie cleanly in devices()
+  const routesNow = snapAfterFlapReconnect.routes!
+  const devId = deviceIdentityKey(routesNow[0]!)
+  const cooled = devices(routesNow, snapAfterFlapReconnect.hosts, {
+    preferredByDevice: new Map([[devId, 'B']]),
+    flapCooldownUntilByRoute: new Map([['B', Date.now() - 1]]),
+    now: Date.now(),
+  })
+  assert.equal(cooled[0]?.key, 'B')
+})
+
+test('viewing leases, markViewed read convergence, and native push notice reconciliation stay aligned', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const viewReports: { id: string; cid: string | null }[] = []
+  const syncedPushes: { id: string; unread: string[] }[] = []
+  e.native.reportView = async (id, _g, cid) => {
+    viewReports.push({ id, cid })
+  }
+  e.native.syncPushNotices = async (id, unread) => {
+    syncedPushes.push({ id, unread })
+  }
+  let markedViewedRpc = 0
+  const baseRpc = e.native.rpc!
+  let notifications = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      environmentId: 'A',
+      conversationId: 'conv',
+      kind: 'completed',
+      read: false,
+      createdAt: 100,
+      title: 'Done',
+    },
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      environmentId: 'A',
+      conversationId: 'conv',
+      kind: 'approval',
+      interactionId: 'int-1',
+      runId: 'run-1',
+      read: false,
+      createdAt: 101,
+      title: 'Approve tool',
+    },
+  ]
+  e.native.rpc = async (key, g, cmd, args, commandId) => {
+    if (cmd === 'device_notifications' && key === 'A') {
+      const unread = notifications.filter((n) => !n.read).length
+      return { items: notifications, unread, notificationsEnabled: true }
+    }
+    if (cmd === 'chat_mark_conversation_viewed') {
+      markedViewedRpc += 1
+      notifications = notifications.map((n) => (n.kind === 'completed' || n.kind === 'failed' ? { ...n, read: true } : n))
+      return null
+    }
+    if (cmd === 'chat_get_conversation_window' && args.markViewed === true) {
+      notifications = notifications.map((n) => (n.kind === 'completed' || n.kind === 'failed' ? { ...n, read: true } : n))
+    }
+    return baseRpc(key, g, cmd, args, commandId)
+  }
+
+  await e.start()
+  await wait(30)
+  // Both notifications initially unread -> syncPushNotices keeps both
+  assert.deepEqual(syncedPushes.filter((s) => s.id === 'A').at(-1)?.unread.sort(), [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+  ])
+
+  // Focusing conversation reports active viewing lease and passes markViewed: true on initial window open
+  e.mobile.setViewing?.('A', 'conv')
+  assert.deepEqual(viewReports.at(-1), { id: 'A', cid: 'conv' })
+  await e.mobile.open('A', 'conv')
+  const winCall = e.calls.filter((c) => c.key === 'A' && c.cmd === 'chat_get_conversation_window').at(-1)
+  assert.equal(winCall?.args.markViewed, true)
+
+  // Terminal completed notice marked read optimistically while interactive approval notice remains unread!
+  const noticesAfterOpen = e.host('A').notices
+  assert.equal(noticesAfterOpen.find((n) => n.id === '11111111-1111-4111-8111-111111111111')?.read, true)
+  assert.equal(noticesAfterOpen.find((n) => n.id === '22222222-2222-4222-8222-222222222222')?.read, false)
+  assert.deepEqual(syncedPushes.filter((s) => s.id === 'A').at(-1)?.unread, ['22222222-2222-4222-8222-222222222222'])
+
+  // Re-opening an already-cached window when a new terminal notice arrives calls chat_mark_conversation_viewed
+  notifications.push({
+    id: '33333333-3333-4333-8333-333333333333',
+    environmentId: 'A',
+    conversationId: 'conv',
+    kind: 'failed',
+    read: false,
+    createdAt: 105,
+    title: 'Failed',
+  })
+  await e.mobile.refreshInbox('A')
+  assert.equal(e.host('A').notices.find((n) => n.id === '33333333-3333-4333-8333-333333333333')?.read, false)
+  await e.mobile.open('A', 'conv')
+  await wait(20)
+  assert.equal(markedViewedRpc, 1)
+  assert.equal(e.host('A').notices.find((n) => n.id === '33333333-3333-4333-8333-333333333333')?.read, true)
+
+  // Backgrounding app releases viewing lease immediately before socket teardown
+  e.mobile.setActive(false, true)
+  assert.deepEqual(viewReports.at(-1), { id: 'A', cid: null })
+})
+
+test('applyDirectory prevents archived or deleted resurrection across scoped olderSettled groups and 25-row cutoffs', () => {
+  const mkSettled = (idx: number, projectId: string, updatedAt: number) => ({
+    id: `${projectId}_t_${idx}`,
+    title: `Thread ${idx}`,
+    projectId,
+    createdAt: 1,
+    updatedAt,
+    isRunning: false,
+  })
+  const baseThreads = [
+    ...Array.from({ length: 26 }, (_, i) => mkSettled(i + 1, 'p_trimmed', 100 + i)), // updatedAt 100..125
+    mkSettled(99, 'p_trimmed', 200), // Newer thread archived/deleted offline
+    mkSettled(1, 'p_untrimmed', 50), // Thread in an untrimmed project archived/deleted offline
+  ]
+  const base = applyDirectory(undefined, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 10,
+      sets: [],
+      projects: [
+        { id: 'p_trimmed', name: 'Trimmed', root_path: '/a' },
+        { id: 'p_untrimmed', name: 'Untrimmed', root_path: '/b' },
+      ],
+      bots: [],
+      threads: baseThreads,
+    },
+  })
+  assert.equal(base.threads.length, 28)
+
+  // Reconnect trimmed snapshot: p_trimmed keeps 25 rows (101..125), omits 1 older row (100),
+  // and p_trimmed_t_99 (updatedAt 200) + p_untrimmed_t_1 were archived/deleted offline.
+  const next = applyDirectory(base, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 30,
+      sets: [],
+      projects: [
+        { id: 'p_trimmed', name: 'Trimmed', root_path: '/a' },
+        { id: 'p_untrimmed', name: 'Untrimmed', root_path: '/b' },
+      ],
+      bots: [],
+      threads: Array.from({ length: 25 }, (_, i) => mkSettled(i + 2, 'p_trimmed', 101 + i)),
+      archivedThreads: [],
+      olderSettled: {
+        before: 101,
+        counts: [{ groupKey: 'project:p_trimmed', projectId: 'p_trimmed', count: 1 }],
+      },
+    },
+  })
+  const ids = new Set(next.threads.map((t) => t.id))
+  assert.equal(ids.has('p_trimmed_t_1'), true, 'genuinely older settled row below cutoff is retained')
+  assert.equal(ids.has('p_trimmed_t_99'), false, 'newer missing row above 25-row cutoff must not resurrect')
+  assert.equal(ids.has('p_untrimmed_t_1'), false, 'missing row in untrimmed project must not resurrect')
+})
+
+test('idle conversation_updated reloads window, conversation.deleted evicts chat, pin patch refreshes order, and bot peer events bump collaborationSeq', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  let pinOrder: { id: string; row: number }[] = [
+    { id: 'conv', row: 0 },
+    { id: 'conv2', row: 1 },
+  ]
+  let bodyContent = 'First'
+  let bodyRevision = 2
+  const baseRpc = e.native.rpc!
+  e.native.rpc = async (key, g, cmd, args, commandId) => {
+    if (cmd === 'chat_get_conversation_pins') {
+      return { pins: { same: pinOrder } }
+    }
+    if (cmd === 'chat_get_conversation_window' && args.conversationId === 'conv') {
+      return {
+        success: true,
+        history_source: 'abcdef',
+        history_total: 1,
+        history_start: 0,
+        conversation: {
+          id: 'conv',
+          revision: bodyRevision,
+          title: 'shared',
+          agent_runtime: { kind: 'builtin' },
+          messages: [{ id: 'before', content: bodyContent, role: 'user', timestamp: 1 }],
+        },
+      }
+    }
+    if (cmd === 'chat_sync_state' && (args.request as { conversationId?: string })?.conversationId === 'conv') {
+      return {
+        protocolVersion: 1,
+        runs: [],
+        conversationRevision: bodyRevision,
+        missingRunIds: [],
+      }
+    }
+    return baseRpc(key, g, cmd, args, commandId)
+  }
+
+  await e.start()
+  // Add second pinned conversation
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 11,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv2',
+      eventType: 'conversation.updated',
+      payload: {
+        id: 'conv2',
+        title: '第二会话',
+        projectId: 'same',
+        createdAt: 2,
+        updatedAt: 5,
+        isPinned: true,
+        isRunning: false,
+      },
+    },
+  })
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 12,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv',
+      eventType: 'patched',
+      payload: { isPinned: true },
+    },
+  })
+  await wait(220)
+  assert.deepEqual(
+    e.host('A').threads.map((th) => th.id),
+    ['conv', 'conv2'],
+  )
+
+  // Reorder pins on Desktop -> shell_event triggers reactive chat_get_conversation_pins fetch
+  pinOrder = [
+    { id: 'conv2', row: 0 },
+    { id: 'conv', row: 1 },
+  ]
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 13,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv2',
+      eventType: 'patched',
+      payload: { isPinned: true, updatedAt: 6 },
+    },
+  })
+  await wait(220)
+  assert.deepEqual(
+    e.host('A').threads.map((th) => th.id),
+    ['conv2', 'conv'],
+  )
+
+  // Open conv, then mutate body externally while idle -> conversation_updated triggers window reload
+  await e.mobile.open('A', 'conv')
+  assert.equal(e.host('A').chats.conv?.messages[0]?.content, 'First')
+  bodyContent = 'Edited externally while idle'
+  bodyRevision = 4
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      conversationId: 'conv',
+      scope: 'conversation',
+      type: 'conversation_updated',
+      revision: 4,
+      archived: false,
+    },
+  })
+  await wait(220)
+  assert.equal(e.host('A').chats.conv?.messages[0]?.content, 'Edited externally while idle')
+  assert.equal(e.host('A').chats.conv?.revision, 4)
+
+  // Bot peer / DM events bump collaborationSeq
+  const beforeCollab = e.host('A').collaborationSeq ?? 0
+  e.frame('A', { type: 'tauri_event', event: 'bot-peer-changed', payload: null })
+  e.frame('A', { type: 'tauri_event', event: 'bot-direct-message-changed', payload: null })
+  assert.equal(e.host('A').collaborationSeq, beforeCollab + 2)
+
+  // Permanent deletion evicts cached chat and removes thread from directory
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 14,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv',
+      eventType: 'conversation.deleted',
+      payload: null,
+    },
+  })
+  await wait(40)
+  assert.equal(e.host('A').chats.conv, undefined)
+  assert.equal(e.host('A').threads.find((th) => th.id === 'conv'), undefined)
 })

@@ -38,6 +38,7 @@ export interface Host {
   inboxReady?: boolean
   taskListChecked?: boolean
   lastInboxSync?: number
+  collaborationSeq?: number
   hasOlder?: boolean
   pending: Pending[]
   chats: Record<string, Chat>
@@ -430,6 +431,7 @@ export interface Mobile {
   logout(): Promise<void>
   remove(key: string, revoke: boolean): Promise<boolean>
   prefetch(key: string, id: string): void
+  setViewing?(key: string, conversationId: string | null): void
   open(key: string, id: string, anchorMessageId?: string): Promise<void>
   older(key: string, id: string): Promise<void>
   draft(key: string, id: string, text: string): Promise<void>

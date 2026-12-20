@@ -83,6 +83,8 @@ export function useDraft(host: Host, id: string) {
   const { notice, t } = useKit()
   const hostKey = host.key
   const environmentId = host.environmentId
+  const hostKeyId = host.hostKeyId
+  const hostStatus = host.status
   const getExternalDraft = useCallback(
     () => draftTextByScope(hostKey, environmentId, id),
     [hostKey, environmentId, id],
@@ -93,7 +95,7 @@ export function useDraft(host: Host, id: string) {
   const [text, setText] = useState(() => externalText)
   const latestRef = useRef(text)
   const dirtyRef = useRef(false)
-  const scopeStateRef = useRef({ scope, hostKey, environmentId, id })
+  const scopeStateRef = useRef({ scope, hostKey, environmentId, hostKeyId, hostStatus, id })
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const writeChainRef = useRef<Promise<void>>(Promise.resolve())
 
@@ -133,10 +135,26 @@ export function useDraft(host: Host, id: string) {
     if (dirtyRef.current) {
       void persistNow(prev.hostKey, prev.id, latestRef.current)
     }
-    scopeStateRef.current = { scope, hostKey, environmentId, id }
+    const isSameDeviceFailover =
+      prev.id === id &&
+      prev.environmentId === environmentId &&
+      Boolean(prev.hostKeyId) &&
+      prev.hostKeyId === hostKeyId &&
+      prev.hostStatus !== 'mismatch' &&
+      hostStatus !== 'mismatch'
+    const carryText = isSameDeviceFailover && latestRef.current && !externalText ? latestRef.current : externalText
+    scopeStateRef.current = { scope, hostKey, environmentId, hostKeyId, hostStatus, id }
     dirtyRef.current = false
-    latestRef.current = externalText
-    if (text !== externalText) setText(externalText)
+    latestRef.current = carryText
+    if (text !== carryText) setText(carryText)
+    if (carryText && carryText !== externalText) {
+      void persistNow(hostKey, id, carryText)
+    }
+  } else if (
+    scopeStateRef.current.hostKeyId !== hostKeyId ||
+    scopeStateRef.current.hostStatus !== hostStatus
+  ) {
+    scopeStateRef.current = { scope, hostKey, environmentId, hostKeyId, hostStatus, id }
   }
 
   // Adopt authoritative external draft updates (send cleared draft, cancelled delivery

@@ -163,9 +163,9 @@ import {
   type MessageDeliveryIssue,
 } from './optimisticTimeline'
 import {
+  deviceFollowUpScope,
   enqueueFollowUp,
   extractQuotablePassages,
-  followUpScope,
   getQueuedFollowUps,
   moveQueuedFollowUp,
   removeQueuedFollowUp,
@@ -3020,15 +3020,24 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       await mobile.open(h.key, id, anchor || reading)
       if (seq !== readSeq.current) return
       const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
-      const n = current?.notices.find(
-        (n) =>
-          n.id === page.notificationId &&
-          n.conversationId === id &&
-          n.runId === page.runId &&
-          n.interactionId === page.interactionId &&
-          n.messageId === page.messageId,
-      )
-      if (n && !n.read && current?.writable) void mobile.markRead(h.key, n.id).catch(() => {})
+      if (current?.writable) {
+        const unreadMatches = current.notices.filter(
+          (item) =>
+            !item.read &&
+            item.conversationId === id &&
+            ((page.notificationId &&
+              item.id === page.notificationId &&
+              item.runId === page.runId &&
+              item.interactionId === page.interactionId &&
+              item.messageId === page.messageId) ||
+              item.kind === 'completed' ||
+              item.kind === 'failed' ||
+              item.kind === 'interrupted'),
+        )
+        for (const item of unreadMatches) {
+          void mobile.markRead(h.key, item.id).catch(() => {})
+        }
+      }
     } catch (e) {
       if (seq !== readSeq.current) return
       const hasCachedChat = Boolean(
@@ -3045,6 +3054,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [id, h.key, anchor, page.notificationId, page.runId, page.interactionId, page.messageId, resumeId, t])
   useFocusEffect(
     useCallback(() => {
+      mobile.setViewing?.(h.key, id)
       if (h.status === 'online') void read()
       else {
         fail('')
@@ -3052,12 +3062,36 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       }
       return () => {
         ++readSeq.current
+        mobile.setViewing?.(h.key, null)
       }
-    }, [read, h.status]),
+    }, [read, h.key, h.status, id]),
   )
+  const loadedScopeKey = `${h.key}:${id}`
+  const hadLoadedRef = useRef<{ key: string; hadChat: boolean }>({ key: loadedScopeKey, hadChat: false })
+  if (hadLoadedRef.current.key !== loadedScopeKey) {
+    hadLoadedRef.current = { key: loadedScopeKey, hadChat: Boolean(rawChat) }
+  } else if (rawChat && !hadLoadedRef.current.hadChat) {
+    hadLoadedRef.current.hadChat = true
+  }
+  useEffect(() => {
+    if (
+      hadLoadedRef.current.key === loadedScopeKey &&
+      hadLoadedRef.current.hadChat &&
+      !rawChat &&
+      !thread &&
+      !bot &&
+      h.status === 'online' &&
+      h.directoryReady &&
+      !loading
+    ) {
+      hadLoadedRef.current.hadChat = false
+      notice(t('该对话已被删除。', 'This conversation was deleted.'))
+      flow.back()
+    }
+  }, [loadedScopeKey, rawChat, thread, bot, h.status, h.directoryReady, loading, notice, t, flow])
   const title = bot?.name || chat?.title || thread?.title || t('对话', 'Conversation')
   const owner = bot ? chat?.title : thread && source(h, thread)
-  const agent = chat?.agent || thread?.agent
+  const agent = thread?.agent || chat?.agent
   const runtimeLabel = shortModelLabel(chat?.model, bot ? bot.agent || agent : agent)
   const showSyncBar = useDelayedFlag(loading && !!chat, 900)
   const showOfflineMeta = useDelayedFlag(h.status === 'offline' || h.status === 'connecting', 2000)
@@ -3114,7 +3148,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
 
   // Active-turn follow-up queue (T3 Code Mobile pattern): messages sent while a turn runs
   // wait in an ordered per-thread queue and dispatch automatically once the turn settles.
-  const queueKey = useMemo(() => followUpScope(h.key, h.environmentId, id), [h.key, h.environmentId, id])
+  const queueKey = useMemo(
+    () => deviceFollowUpScope(h, id),
+    [h.key, h.environmentId, h.hostKeyId, h.status, id],
+  )
   const queuedItems = useSyncExternalStore(
     subscribeFollowUpQueue,
     useCallback(() => getQueuedFollowUps(queueKey), [queueKey]),
