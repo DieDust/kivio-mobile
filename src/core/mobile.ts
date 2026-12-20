@@ -1,4 +1,4 @@
-import { devices, sameDevice } from './devices'
+import { deviceIdentityKey, devices, sameDevice } from './devices'
 import type { Catalog, Transport, Host as Registration } from '../../modules/kivio-transport'
 import { check, errorCode, id, integer, object, record, rows, str, time, unique } from './decode'
 import type { Mobile, State, Task } from './types'
@@ -71,10 +71,37 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   const hosts = new Map<string, Session>()
   const closing = new Map<string, Promise<void>>()
   const listeners = new Set<() => void>()
+  const preferredByDevice = new Map<string, string>()
+  const flapCooldownUntilByRoute = new Map<string, number>()
+  const wasOnlineByRoute = new Map<string, boolean>()
+  let primaryRouteKeys = new Set<string>()
+  const ROUTE_FLAP_COOLDOWN_MS = 60_000
   function update(patch: Partial<State> = {}) {
+    const now = Date.now()
     const routes = Array.from(hosts.values(), (s) => s.view())
-    state = { ...state, ...patch, routes, hosts: devices(routes, state.hosts) }
+    for (const r of routes) {
+      const prevOnline = wasOnlineByRoute.get(r.key) === true
+      const nowOnline = r.status === 'online'
+      wasOnlineByRoute.set(r.key, nowOnline)
+      if (
+        prevOnline &&
+        !nowOnline &&
+        routes.some((peer) => peer.key !== r.key && sameDevice(r, peer) && peer.status === 'online')
+      ) {
+        flapCooldownUntilByRoute.set(r.key, now + ROUTE_FLAP_COOLDOWN_MS)
+      }
+    }
+    const nextHosts = devices(routes, state.hosts, {
+      preferredByDevice,
+      flapCooldownUntilByRoute,
+      now,
+    })
+    const nextPrimaryKeys = new Set(nextHosts.map((h) => h.key))
+    const promoted = [...nextPrimaryKeys].filter((k) => !primaryRouteKeys.has(k))
+    primaryRouteKeys = nextPrimaryKeys
+    state = { ...state, ...patch, routes, hosts: nextHosts }
     for (const listener of listeners) listener()
+    for (const k of promoted) hosts.get(k)?.onPromotedToPrimary()
   }
   function session(key: string) {
     const current = hosts.get(key)
@@ -102,6 +129,11 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   async function drop(key: string) {
     const s = hosts.get(key)
     if (!s) return
+    const devKey = deviceIdentityKey(s.state)
+    if (preferredByDevice.get(devKey) === key) preferredByDevice.delete(devKey)
+    flapCooldownUntilByRoute.delete(key)
+    wasOnlineByRoute.delete(key)
+    primaryRouteKeys.delete(key)
     hosts.delete(key)
     update()
     await retire(s, true)
@@ -127,6 +159,12 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         ),
       (job) =>
         [...hosts.values()].some((peer) => peer !== s && sameDevice(s.state, peer.state) && peer.blocks(job)),
+      () =>
+        primaryRouteKeys.size === 0 ||
+        primaryRouteKeys.has(r.id) ||
+        ![...hosts.values()].some(
+          (peer) => peer !== s && sameDevice(s.state, peer.state) && peer.state.status === 'online',
+        ),
     )
     hosts.set(r.id, s)
     if (!foreground || !connected) s.setActive(foreground, connected)
@@ -198,6 +236,10 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       detach = undefined
       for (const s of hosts.values()) void retire(s, false)
       hosts.clear()
+      preferredByDevice.clear()
+      flapCooldownUntilByRoute.clear()
+      wasOnlineByRoute.clear()
+      primaryRouteKeys.clear()
       update({ ready: false, account: null })
     },
     setActive(active, reachable = true, networkType) {
@@ -227,6 +269,8 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     selectRoute(key) {
       const next = session(key).view()
       check(next.hostKeyId && next.status === 'online' && next.directoryReady, 'OFFLINE')
+      flapCooldownUntilByRoute.delete(key)
+      preferredByDevice.set(deviceIdentityKey(next), key)
       // Change only the directory preference. Existing pages and operations keep their handles.
       state = { ...state, hosts: state.hosts.map((h) => (sameDevice(h, next) ? next : h)) }
       update()
@@ -247,6 +291,21 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     },
     prefetch(key, cid) {
       hosts.get(key)?.prefetch(cid)
+    },
+    setViewing(key, cid) {
+      const target = hosts.get(key)
+      if (!target) return
+      if (cid !== null) {
+        for (const peer of hosts.values()) {
+          if (peer !== target && sameDevice(peer.state, target.state)) peer.setViewing(null)
+        }
+        target.setViewing(cid)
+      } else {
+        target.setViewing(null)
+        for (const peer of hosts.values()) {
+          if (peer !== target && sameDevice(peer.state, target.state)) peer.setViewing(null)
+        }
+      }
     },
     async open(key, cid, anchor) {
       await session(key).open(id(cid), anchor)

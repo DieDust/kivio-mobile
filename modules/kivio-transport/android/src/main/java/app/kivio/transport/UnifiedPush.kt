@@ -207,12 +207,35 @@ internal class UnifiedPush(private val context: Context, private val files: Priv
       val references = host.optJSONObject("push")?.getJSONObject("references") ?: continue
       for (notice in references.keys()) {
         val entry = references.getJSONObject(notice)
-        if (entry.text("ref") == ref && entry.getLong("time") + TimeUnit.DAYS.toMillis(7) > System.currentTimeMillis()) {
+        if (!entry.optBoolean("dismissed") && entry.text("ref") == ref &&
+          entry.getLong("time") + TimeUnit.DAYS.toMillis(7) > System.currentTimeMillis()) {
           return json("hostId" to host.text("id"), "notificationId" to notice)
         }
       }
     }
     return null
+  }
+
+  fun syncNotices(hostId: String, activeNotices: Set<String>) {
+    val cancelled = synchronized(files) {
+      files.update { latest ->
+        val host = latest.hosts().optJSONObject(hostId) ?: return@update emptyList()
+        val refs = host.optJSONObject("push")?.optJSONObject("references") ?: return@update emptyList()
+        val due = mutableListOf<String>()
+        for (notice in refs.keys().asSequence().toList()) {
+          if (notice in activeNotices) continue
+          val entry = refs.optJSONObject(notice) ?: continue
+          if (entry.optBoolean("dismissed")) continue
+          entry.put("dismissed", true)
+          entry.optString("ref").takeIf { it.isNotEmpty() }?.let(due::add)
+        }
+        due
+      }
+    }
+    if (cancelled.isNotEmpty()) {
+      val manager = context.manager()
+      cancelled.forEach { manager.cancel(it, 1) }
+    }
   }
 
   fun verify(host: JSONObject) {
@@ -312,9 +335,25 @@ internal class UnifiedPush(private val context: Context, private val files: Priv
         val bytes = intent.getByteArrayExtra("bytesMessage") ?: return
         if (bytes.size !in 103..4096) return
         if (ack != null) context.signal("MESSAGE_ACK", push, ack)
-        if (foreground || !context.permitted()) return
         val payload = JSONObject(String(PushCrypto.open(bytes, push.getJSONObject("keys")), Charsets.UTF_8))
+        val isDismiss = payload.optString("kind") == "dismiss"
+        if (!isDismiss && (foreground || !context.permitted())) return
         synchronized(files) {
+          if (isDismiss) {
+            val cancelledRef = files.update { latest ->
+              val target = latest.host(hostId)
+              val active = target.getJSONObject("push")
+              val grant = target.getJSONObject("grant")
+              if (active.text("token") != token || active.text("status") != "enabled" ||
+                pushExpiry(target, active) <= System.currentTimeMillis()) fail("STALE")
+              val control = grant.text("sessionId") == active.text("session") &&
+                grant.getLong("expires") > System.currentTimeMillis()
+              if (!control && !active.optBoolean("independent")) fail("STALE")
+              dismissLocator(payload, target)
+            } ?: return
+            context.manager().cancel(cancelledRef, 1)
+            return
+          }
           // A notification must always have a durable route before Android can launch it.
           val (ref, kind) = files.update { latest ->
             val target = latest.host(hostId)

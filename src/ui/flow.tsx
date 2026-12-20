@@ -1,4 +1,4 @@
-import { routeFor } from '../core/devices'
+import { activeRouteFor, routeFor } from '../core/devices'
 import { retryAfterSeconds } from '../core/decode'
 import React, {
   createContext,
@@ -75,12 +75,16 @@ const hasMultipleHostsSnapshot = () => currentDirectory().hosts.length > 1
 export const useStateView = () => useSyncExternalStore(mobile.subscribe, snapshot)
 export const useDirectory = () => useSyncExternalStore(mobile.subscribe, currentDirectory)
 export const useHasMultipleHosts = () => useSyncExternalStore(mobile.subscribe, hasMultipleHostsSnapshot)
-export function useHost(key?: string, timeline = false) {
+export function useHost(key?: string, timeline = false, exactRoute = false) {
   const [project] = useState(makeTimelineSnapshot)
   const getSnapshot = useCallback(() => {
-    const host = key ? routeFor(snapshot(), key) : undefined
+    const host = key
+      ? exactRoute
+        ? routeFor(snapshot(), key)
+        : activeRouteFor(snapshot(), key)
+      : undefined
     return timeline ? project(host) : host
-  }, [key, timeline, project])
+  }, [key, timeline, exactRoute, project])
   return useSyncExternalStore(
     key ? mobile.subscribe : noopSubscribe,
     key ? getSnapshot : alwaysUndefined,

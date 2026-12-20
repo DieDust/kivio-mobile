@@ -120,7 +120,7 @@ export function Team({
   const focused = useIsFocused()
   const rooms = useLoad(
     () => mobile.groups(h.key, botId),
-    [h.key, botId],
+    [h.key, botId, h.collaborationSeq ?? 0],
     focused && allowed && (mode === 'groups' || mode === 'room'),
   )
   const room = rooms.data?.find((r) => r.id === id)

@@ -61,6 +61,21 @@ export function followUpScope(hostKey: string, environmentId: string, conversati
   return JSON.stringify([hostKey, environmentId, conversationId])
 }
 
+export function deviceFollowUpHostKey(host: {
+  key: string
+  hostKeyId?: string
+  status?: string
+}): string {
+  return host.hostKeyId && host.status !== 'mismatch' ? `device:${host.hostKeyId}` : host.key
+}
+
+export function deviceFollowUpScope(
+  host: { key: string; environmentId: string; hostKeyId?: string; status?: string },
+  conversationId: string,
+) {
+  return followUpScope(deviceFollowUpHostKey(host), host.environmentId, conversationId)
+}
+
 const MAX_SCOPES = 24
 const MAX_ITEMS_PER_SCOPE = 12
 const EMPTY_QUEUE: readonly QueuedFollowUp[] = Object.freeze([])

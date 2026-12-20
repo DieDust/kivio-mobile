@@ -37,4 +37,20 @@ class PushLeaseTest {
     assertEquals(now + 7200000L, route.confirm(json("registered" to true, "leaseUntil" to now + 86400000L)))
     assertEquals(now + 6000000L, route.confirm(json("registered" to true, "leaseUntil" to now + 6000000L)))
   }
+
+  @Test fun dismissLocatorCancelsShownNoticeAndSuppressesOutOfOrderAlerts() {
+    val host = json(
+      "environmentId" to "env-1",
+      "push" to json("completed" to true, "references" to org.json.JSONObject())
+    )
+    val notice1 = "11111111-1111-4111-8111-111111111111"
+    val ref1 = pushLocator(json("environmentId" to "env-1", "kind" to "approval", "id" to notice1), host)
+    assertNotNull(ref1)
+    assertEquals(ref1, dismissLocator(json("environmentId" to "env-1", "kind" to "dismiss", "id" to notice1), host))
+    assertNull(dismissLocator(json("environmentId" to "env-1", "kind" to "dismiss", "id" to notice1), host))
+
+    val notice2 = "22222222-2222-4222-8222-222222222222"
+    assertNull(dismissLocator(json("environmentId" to "env-1", "kind" to "dismiss", "id" to notice2), host))
+    assertNull(pushLocator(json("environmentId" to "env-1", "kind" to "approval", "id" to notice2), host))
+  }
 }

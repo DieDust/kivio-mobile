@@ -99,7 +99,7 @@ import { Usage } from './usage'
 import { Receipts } from './recovery'
 import { Team } from './collaboration'
 import { Conversation } from './conversation'
-import { pruneFollowUpScopes } from './followUpQueue'
+import { deviceFollowUpHostKey, pruneFollowUpScopes } from './followUpQueue'
 import { pruneLocalOutboxScopes } from './optimisticTimeline'
 import { pruneLocalStabilityCaches, usePrewarmAgentCatalogs } from './useLocalStability'
 import { LaunchSplash } from './chatLoading'
@@ -210,12 +210,16 @@ const DirectoryEffects = memo(function DirectoryEffects({
         seenHostsRef.current.add(k)
       }
     }
-    const validHostPairs = new Set(
-      routes
-        .filter((r) => r.status !== 'revoked' && r.status !== 'login' && r.status !== 'mismatch')
-        .map((r) => `${r.key}\u0000${r.environmentId}`),
-    )
-    pruneFollowUpScopes(validHostPairs)
+    const validHostPairs = new Set<string>()
+    const validFollowUpPairs = new Set<string>()
+    for (const r of routes) {
+      if (r.status === 'revoked' || r.status === 'login' || r.status === 'mismatch') continue
+      const routePair = `${r.key}\u0000${r.environmentId}`
+      validHostPairs.add(routePair)
+      validFollowUpPairs.add(routePair)
+      validFollowUpPairs.add(`${deviceFollowUpHostKey(r)}\u0000${r.environmentId}`)
+    }
+    pruneFollowUpScopes(validFollowUpPairs)
     pruneLocalOutboxScopes(validHostPairs)
     pruneLocalStabilityCaches(validHostPairs)
     if (!routes.length) purgeMediaCache()
@@ -1346,7 +1350,11 @@ function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Deta
 const Detail = memo(function Detail({ page: p }: { page: Page }) {
   const flow = useFlow(),
     { t, notice } = useKit()
-  const h = useHost('hostId' in p ? p.hostId : undefined, p.name === 'chat')
+  const h = useHost(
+    'hostId' in p ? p.hostId : undefined,
+    p.name === 'chat',
+    p.name === 'device' || p.name === 'reminder',
+  )
   const quoting = useRef(false)
   switch (p.name) {
     case 'settings':

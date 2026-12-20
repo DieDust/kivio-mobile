@@ -591,6 +591,11 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
   check(event.conversationId === chat.id && event.protocolVersion === 1)
   if (event.scope === 'conversation') {
     if (event.revision < chat.revision) return 'ignored'
+    if (event.type === 'conversation_updated') {
+      if (event.revision === chat.revision && Boolean(chat.archived) === event.archived) return 'ignored'
+      w.chat = { ...chat, archived: event.archived }
+      return 'gap'
+    }
     if (event.revision > chat.revision + 1) return 'gap'
     let nextChat: Chat = { ...chat, revision: event.revision }
     if (event.type === 'title_updated') nextChat = { ...nextChat, title: event.title }
@@ -747,6 +752,7 @@ export function recover(current: Window, result: ChatSyncResult) {
       if (patch.revision < w.chat.revision) continue
       let nextChat: Chat = { ...w.chat, revision: patch.revision, updatedAt: time(patch.updatedAt) }
       for (const e of patch.events) {
+        if (e.type === 'conversation_updated') return false
         if (e.type === 'title_updated') nextChat = { ...nextChat, title: e.title }
         else if (e.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(e.todoState) }
         else if (e.type === 'plan_updated') nextChat = { ...nextChat, plan: parsePlan(e.planState) }

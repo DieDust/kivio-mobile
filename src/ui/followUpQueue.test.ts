@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   clearFollowUpScope,
+  deviceFollowUpHostKey,
+  deviceFollowUpScope,
   enqueueFollowUp,
   extractQuotablePassages,
   followUpScope,
@@ -124,4 +126,35 @@ test('extractQuotablePassages separates prose paragraphs and fenced code blocks 
     formatQuotedMarkdown('第一行\n第二行'),
     '> 第一行\n> 第二行',
   )
+})
+
+test('deviceFollowUpScope shares active-turn queue across verified Direct/Link routes of the same device and isolates mismatched or unverified routes', () => {
+  const directRoute = { key: 'direct-1', environmentId: 'env-shared', hostKeyId: 'pin-abc', status: 'online' }
+  const linkRoute = { key: 'link-1', environmentId: 'env-shared', hostKeyId: 'pin-abc', status: 'online' }
+  const mismatchedRoute = { key: 'link-bad', environmentId: 'env-shared', hostKeyId: 'pin-abc', status: 'mismatch' }
+
+  const directScope = deviceFollowUpScope(directRoute, 'chat-42')
+  const linkScope = deviceFollowUpScope(linkRoute, 'chat-42')
+  const mismatchScope = deviceFollowUpScope(mismatchedRoute, 'chat-42')
+  clearFollowUpScope(directScope)
+  clearFollowUpScope(mismatchScope)
+
+  assert.equal(directScope, linkScope)
+  assert.notEqual(directScope, mismatchScope)
+
+  enqueueFollowUp(directScope, { id: 'q_failover', text: 'Wi-Fi 切蜂窝后继续发送' })
+  assert.equal(getQueuedFollowUps(linkScope)[0]?.text, 'Wi-Fi 切蜂窝后继续发送')
+
+  // Removing directRoute while linkRoute remains keeps the logical device queue alive
+  pruneFollowUpScopes(
+    new Set([
+      `${linkRoute.key}\u0000${linkRoute.environmentId}`,
+      `${deviceFollowUpHostKey(linkRoute)}\u0000${linkRoute.environmentId}`,
+    ]),
+  )
+  assert.equal(getQueuedFollowUps(linkScope).length, 1)
+
+  // Once all routes of the logical device are removed, pruning clears the queue
+  pruneFollowUpScopes(new Set())
+  assert.equal(getQueuedFollowUps(linkScope).length, 0)
 })

@@ -86,3 +86,21 @@ internal fun pushLocator(payload: JSONObject, host: JSONObject): String? {
   }
   return ref
 }
+
+internal fun dismissLocator(payload: JSONObject, host: JSONObject): String? {
+  if (payload.optString("environmentId") != host.text("environmentId")) return null
+  if (payload.optString("kind") != "dismiss") return null
+  val setting = host.optJSONObject("push") ?: return null
+  val notice = payload.optString("id")
+  if (!notice.matches(Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"))) return null
+  val refs = setting.getJSONObject("references")
+  val existing = refs.optJSONObject(notice)
+  val activeRef = existing?.takeIf { !it.optBoolean("dismissed") }?.optString("ref")?.takeIf { it.isNotEmpty() }
+  val storedRef = existing?.optString("ref")?.takeIf { it.isNotEmpty() } ?: id()
+  refs.put(notice, json("ref" to storedRef, "time" to System.currentTimeMillis(), "dismissed" to true))
+  if (refs.length() > 128) {
+    val oldest = refs.keys().asSequence().minByOrNull { refs.getJSONObject(it).getLong("time") }
+    if (oldest != null) refs.remove(oldest)
+  }
+  return activeRef
+}

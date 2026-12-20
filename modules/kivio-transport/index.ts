@@ -75,6 +75,8 @@ export interface Transport {
   checkConnection?(id: string, generation: string): Promise<void>
   subscribe(id: string, generation: string, resumeFrom?: number, includeAll?: boolean): Promise<void>
   workspaceWatch?(id: string, generation: string, watchId: number, workdir: string, paths: string[]): Promise<void>
+  reportView?(id: string, generation: string, conversationId: string | null): Promise<void>
+  syncPushNotices?(id: string, unreadNoticeIds: string[]): Promise<void>
   ack(id: string, generation: string, sequence: number): Promise<void>
   onEvent(listener: (event: TransportEvent) => void): () => void
   shell(id: string, generation: string, resumeFrom?: number, includeAll?: boolean): Promise<unknown>
@@ -143,6 +145,10 @@ export const transport: Transport = {
   subscribe: (id, generation, resumeFrom, includeAll) => call('subscribe', { id, generation, resumeFrom, includeAll }),
   workspaceWatch: (id, generation, watchId, workdir, paths) =>
     call('workspaceWatch', { id, generation, watchId, workdir, paths }),
+  reportView: (id, generation, conversationId) =>
+    call('reportView', { id, generation, conversationId }),
+  syncPushNotices: (id, unreadNoticeIds) =>
+    call('syncPushNotices', { id, unreadNoticeIds }),
   ack: (id, generation, sequence) => call('ack', { id, generation, sequence }),
   shell: (id, generation, resumeFrom, includeAll) => call('shell', { id, generation, resumeFrom, includeAll }),
   rpc: (id, generation, cmd, args, commandId) => call('rpc', { id, generation, cmd, args, commandId }),

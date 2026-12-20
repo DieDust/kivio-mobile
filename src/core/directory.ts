@@ -161,6 +161,27 @@ function fromDelta(base: Shell, events: ShellStreamDeltaEvent[], through?: numbe
   }
 }
 
+const NEWEST_SETTLED_PER_GROUP = 25
+
+function threadGroupKey(t: Pick<Thread, 'botId' | 'projectId' | 'setId'>): string {
+  if (t.botId) return 'bot:' + t.botId
+  if (t.projectId) return 'project:' + t.projectId
+  if (t.setId) return 'set:' + t.setId
+  return 'unassigned'
+}
+
+function countRowGroupKey(r: Row): string | undefined {
+  const explicit = str(r.groupKey ?? r.group_key)
+  if (explicit) return explicit
+  const botId = str(r.botId ?? r.bot_id)
+  if (botId) return 'bot:' + botId
+  const projectId = str(r.projectId ?? r.project_id)
+  if (projectId) return 'project:' + projectId
+  const setId = str(r.setId ?? r.set_id)
+  if (setId) return 'set:' + setId
+  return undefined
+}
+
 /** Only gap-free, normalized projections may advance the cursor. HTTP and WS use the same reducer. */
 export function applyDirectory(base: Shell | undefined, input: unknown): Shell {
   const frame = object(input)
@@ -172,9 +193,28 @@ export function applyDirectory(base: Shell | undefined, input: unknown): Shell {
     const normalized = normalizeShellSnapshot(raw)
     const decoded = project(normalized)
     const hiddenThreads = collectHiddenThreads(normalized)
-    const hasOlder =
-      record(raw.olderSettled) && rows(raw.olderSettled.counts ?? []).some((r) => integer(r.count) > 0)
+    const countRows = record(raw.olderSettled) ? rows(raw.olderSettled.counts ?? []) : []
+    const positiveCounts = countRows.filter((r) => integer(r.count) > 0)
+    const hasOlder = positiveCounts.length > 0
     if (base && hasOlder) {
+      const trimmedGroups = new Set<string>()
+      for (const r of positiveCounts) {
+        const gkey = countRowGroupKey(r)
+        if (gkey) trimmedGroups.add(gkey)
+      }
+      const hasScopedGroups = trimmedGroups.size > 0
+      const settledByGroup = new Map<string, { count: number; minUpdatedAt: number }>()
+      for (const t of decoded.threads) {
+        if (t.status === 'running' || t.pinned || t.unread) continue
+        const gkey = threadGroupKey(t)
+        const cur = settledByGroup.get(gkey)
+        if (cur) {
+          cur.count += 1
+          if (t.updatedAt < cur.minUpdatedAt) cur.minUpdatedAt = t.updatedAt
+        } else {
+          settledByGroup.set(gkey, { count: 1, minUpdatedAt: t.updatedAt })
+        }
+      }
       const present = new Set(decoded.threads.map((t) => t.id))
       const excluded = new Set(hiddenThreads.map((t) => t.id))
       const projectIds = new Set(decoded.projects.map((p) => p.id))
@@ -183,6 +223,10 @@ export function applyDirectory(base: Shell | undefined, input: unknown): Shell {
         if (present.has(t.id) || excluded.has(t.id)) continue
         if (t.projectId && !projectIds.has(t.projectId)) continue
         if (t.setId && !setIds.has(t.setId)) continue
+        const gkey = threadGroupKey(t)
+        if (hasScopedGroups && !trimmedGroups.has(gkey)) continue
+        const kept = settledByGroup.get(gkey)
+        if (kept && kept.count >= NEWEST_SETTLED_PER_GROUP && t.updatedAt > kept.minUpdatedAt) continue
         // Active running conversations are always included in snapshot.threads;
         // any retained olderSettled row from a prior snapshot has already settled.
         decoded.threads.push(t.status === 'running' ? { ...t, status: 'idle' } : t)
