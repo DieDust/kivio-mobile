@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${LOCALAPPDATA:-}" ] && [ -d "$LOCALAPPDATA/Android/Sdk" ]; then
+  export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
+fi
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-export PATH="$ANDROID_HOME/build-tools/37.0.0:$ANDROID_HOME/platform-tools:$PATH"
+ANDROID_SDK_POSIX="$ANDROID_HOME"
+if command -v cygpath >/dev/null 2>&1; then ANDROID_SDK_POSIX="$(cygpath -u "$ANDROID_HOME")"; fi
+export PATH="$ANDROID_SDK_POSIX/build-tools/37.0.0:$ANDROID_SDK_POSIX/platform-tools:/usr/bin/core_perl:$PATH"
+if ! command -v apksigner >/dev/null 2>&1 && [ -f "$ANDROID_HOME/build-tools/37.0.0/lib/apksigner.jar" ]; then
+  apksigner() { "${JAVA_HOME:+$JAVA_HOME/bin/}java" -jar "$ANDROID_HOME/build-tools/37.0.0/lib/apksigner.jar" "$@"; }
+fi
+if ! command -v shasum >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+  shasum() { shift 2; sha256sum "$@"; }
+fi
 export NODE_ENV=production CI=1 EXPO_NO_TELEMETRY=1 KIVIO_BUILD=$(node -p 'require("./app.config").android.versionCode')
 if [ -z "${JAVA_HOME:-}" ]; then
   for home in "$HOME"/.local/share/kivio-mobile/zulu21*/Contents/Home; do

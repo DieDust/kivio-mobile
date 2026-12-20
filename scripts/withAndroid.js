@@ -182,6 +182,10 @@ tasks.matching { it.name == 'createBundleReleaseJsAndAssets' }.configureEach {
 android.defaultConfig.externalNativeBuild.cmake.arguments.addAll([
     "-DCMAKE_JOB_POOLS=kivio_compile_pool=4", "-DCMAKE_JOB_POOL_COMPILE=kivio_compile_pool"
 ])
+if (System.getProperty("os.name").toLowerCase().contains("win")) {
+    android.externalNativeBuild.cmake.buildStagingDirectory = new File(rootDir.toPath().root.toFile(), ".kcx")
+    android.defaultConfig.externalNativeBuild.cmake.arguments.add("-DCMAKE_OBJECT_PATH_MAX=210")
+}
 `
     return c
   })

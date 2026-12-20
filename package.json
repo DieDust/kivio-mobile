@@ -11,7 +11,8 @@
     "protocol:check": "node scripts/protocol.mjs --check",
     "android:apk": "bash scripts/apk.sh",
     "ios:generate": "expo prebuild -p ios --no-install",
-    "ios:simulator": "bash scripts/ios.sh simulator"
+    "ios:simulator": "bash scripts/ios.sh simulator",
+    "ios:ipa": "node scripts/ios-cloud-ipa.mjs"
   },
   "dependencies": {
     "@react-native-community/netinfo": "12.0.1",
