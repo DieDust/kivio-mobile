@@ -3809,7 +3809,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             />
           ))}
           {!hasRelevant && hasWorkProgress && (
-            <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} />
+            <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} running={hasActiveRun} />
           )}
           {queuedItems.length > 0 && (
             <QueuedFollowUpBar

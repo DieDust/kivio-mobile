@@ -3,6 +3,7 @@ import Foundation
 private let events = [
   "device-notifications-changed", "bots-changed", "scheduled-tasks-changed",
   "automation-run", "automation-changed", "bot-peer-changed", "bot-direct-message-changed",
+  "chat-protocol-channel-reset",
 ]
 private let shell = Set([
   "chat_protocol", "shell_snapshot", "shell_events", "shell_changes", "shell_ancestor_backfill",

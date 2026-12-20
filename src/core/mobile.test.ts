@@ -2675,3 +2675,288 @@ test('attachment uploads route supported pasted image MIME types to chat_save_pa
     { cmd: 'chat_save_pasted_attachment', name: 'notes.pdf', mimeType: undefined },
   ])
 })
+
+test('applyDirectory reconciles waiting statuses, demotes omitted olderSettled running threads, and handles subagent/archived patches', () => {
+  const snap1 = applyDirectory(undefined, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 20,
+      sets: [],
+      projects: [
+        { id: 'same', name: '主项目', root_path: '/repo' },
+        { id: 'gone', name: '旧项目', root_path: '/old' },
+      ],
+      bots: [],
+      threads: [
+        { id: 'wait_old', title: '审批中', projectId: 'same', createdAt: 1, updatedAt: 5, status: 'waiting_for_approval' },
+        { id: 'snake_run', title: '运行中', projectId: 'same', createdAt: 1, updatedAt: 4, is_running: true },
+        { id: 'zombie_old', title: '已结束老会话', projectId: 'same', createdAt: 1, updatedAt: 3, isRunning: true },
+        { id: 'to_archive', title: '待归档会话', projectId: 'same', createdAt: 1, updatedAt: 2, isRunning: true },
+        { id: 'orphan_proj', title: '已删项目会话', projectId: 'gone', createdAt: 1, updatedAt: 1, isRunning: false },
+        { id: 'sub_child', title: '子代理', projectId: 'same', parentConversationId: 'wait_old', createdAt: 1, updatedAt: 6, isRunning: true },
+      ],
+      archivedThreads: [
+        { id: 'arch_1', title: '历史归档', projectId: 'same', createdAt: 1, updatedAt: 1, archived: true },
+      ],
+    },
+  })
+
+  assert.equal(snap1.threads.find((t) => t.id === 'wait_old')?.status, 'running')
+  assert.equal(snap1.threads.find((t) => t.id === 'snake_run')?.status, 'running')
+  assert.equal(snap1.threads.find((t) => t.id === 'sub_child'), undefined)
+
+  // Subagent and archived patches advance sequence without throwing missingPatchTarget
+  const patchedSub = applyDirectory(snap1, {
+    type: 'shell_event',
+    event: {
+      sequence: 21,
+      aggregateKind: 'conversation',
+      aggregateId: 'sub_child',
+      eventType: 'patched',
+      payload: { title: '子代理进度更新', is_running: false },
+    },
+  })
+  assert.equal(patchedSub.sequence, 21)
+  assert.equal(patchedSub.threads.find((t) => t.id === 'sub_child'), undefined)
+
+  const patchedArch = applyDirectory(patchedSub, {
+    type: 'shell_event',
+    event: {
+      sequence: 22,
+      aggregateKind: 'conversation',
+      aggregateId: 'arch_1',
+      eventType: 'patched',
+      payload: { title: '归档改名' },
+    },
+  })
+  assert.equal(patchedArch.sequence, 22)
+  assert.equal(patchedArch.threads.find((t) => t.id === 'arch_1'), undefined)
+
+  // Trimmed snapshot omitting olderSettled threads must demote zombie_old to idle and drop archived / deleted-project rows
+  const trimmed = applyDirectory(patchedArch, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 30,
+      sets: [],
+      projects: [{ id: 'same', name: '主项目', root_path: '/repo' }],
+      bots: [],
+      threads: [
+        { id: 'snake_run', title: '运行中', projectId: 'same', createdAt: 1, updatedAt: 10, status: 'running', waitKind: 'consent' },
+      ],
+      archivedThreads: [
+        { id: 'arch_1', title: '归档改名', projectId: 'same', createdAt: 1, updatedAt: 1, archived: true },
+        { id: 'to_archive', title: '待归档会话', projectId: 'same', createdAt: 1, updatedAt: 9, archived: true },
+      ],
+      olderSettled: { counts: [{ count: 2 }] },
+    },
+  })
+
+  assert.equal(trimmed.threads.find((t) => t.id === 'snake_run')?.status, 'running')
+  assert.equal(trimmed.threads.find((t) => t.id === 'zombie_old')?.status, 'idle')
+  assert.equal(trimmed.threads.find((t) => t.id === 'wait_old')?.status, 'idle')
+  assert.equal(trimmed.threads.find((t) => t.id === 'to_archive'), undefined)
+  assert.equal(trimmed.threads.find((t) => t.id === 'orphan_proj'), undefined)
+})
+
+test('cold cache restore and flushCache strip transient runId and streaming flags so offline chats never freeze', async (t) => {
+  const env = environment(2)
+  const { mobile, start, host, frame, store, failures } = env
+  t.after(() => mobile.stop())
+  await start()
+  await mobile.open('A', 'conv')
+
+  frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_live',
+      messageId: 'm_stream',
+      seq: 1,
+      baseRevision: 2,
+      type: 'run_started',
+      recovery: null,
+    },
+  })
+  frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_live',
+      messageId: 'm_stream',
+      seq: 2,
+      baseRevision: 2,
+      type: 'text_delta',
+      delta: 'Streaming partial...',
+      segment: null,
+    },
+  })
+  await wait(60)
+  assert.equal(host('A').chats.conv.runId, 'run_live')
+  assert.equal(host('A').chats.conv.messages.at(-1)?.streaming, true)
+
+  mobile.prepareBackground?.()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const savedAfterFlush = JSON.parse(store.saved.get('mobile.1.A.cache')!)
+  assert.equal(savedAfterFlush.chats.conv.runId, undefined)
+  assert.equal(savedAfterFlush.chats.conv.messages.at(-1)?.streaming, undefined)
+
+  // Simulate upgrading from a pre-existing 1.0.11 cache that had persisted runId + streaming: true on disk
+  savedAfterFlush.chats.conv.runId = 'legacy_frozen_run'
+  savedAfterFlush.chats.conv.messages.at(-1).streaming = true
+  store.saved.set('mobile.1.A.cache', JSON.stringify(savedAfterFlush))
+
+  mobile.stop()
+  failures.add('A')
+  await start()
+  assert.equal(host('A').status, 'offline')
+  assert.equal(host('A').chats.conv.runId, undefined)
+  assert.equal(host('A').chats.conv.messages.every((m) => !m.streaming), true)
+
+  // Reconnect once to establish priorWrite, drop connection while background chat was cached, and queue offline
+  failures.delete('A')
+  await mobile.retry('A')
+  assert.equal(host('A').status, 'online')
+  frame('A', { type: 'disconnected' })
+  assert.equal(host('A').status, 'offline')
+  await mobile.send('A', 'conv', 'offline queued message')
+  assert.equal(host('A').deliveries.at(-1)?.state, 'queued')
+})
+
+test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffering, and directory-chat run reconciliation', async (t) => {
+  const { mobile, start, host, frame, native, pending } = environment()
+  t.after(() => mobile.stop())
+  pending.push({ conversationId: 'conv', interactionId: 'consent_1', runId: 'run_c', kind: 'consent' })
+
+  const makeSnapshot = (
+    runId: string,
+    messageId: string,
+    lastSeq: number,
+    content: string,
+    pendingInteractions: Record<string, unknown>[] = [],
+  ) => ({
+    protocolVersion: 1,
+    conversationId: 'conv',
+    runId,
+    messageId,
+    lastSeq,
+    baseRevision: 2,
+    recovery: null,
+    status: 'running',
+    content,
+    reasoning: '',
+    segments: [],
+    tools: [],
+    contextUsage: null,
+    subagents: [],
+    compaction: null,
+    todoState: null,
+    planState: null,
+    pendingInteractions,
+    warnings: [],
+    statusNote: null,
+    terminal: null,
+  })
+
+  let activeRunSnapshot: Record<string, unknown> | null = makeSnapshot(
+    'run_c',
+    'm_c',
+    1,
+    'Waiting consent',
+    [{ type: 'session_consent_requested' }],
+  )
+  const baseRpc = native.rpc!
+  native.rpc = async (...p) => {
+    if (p[0] === 'A' && p[2] === 'chat_sync_state') {
+      return {
+        protocolVersion: 1,
+        runs: activeRunSnapshot ? [{ kind: 'snapshot', snapshot: activeRunSnapshot }] : [],
+        conversationRevision: 2,
+        missingRunIds: [],
+      }
+    }
+    return baseRpc(...p)
+  }
+
+  await start()
+  await mobile.open('A', 'conv')
+  assert.equal(host('A').chats.conv.runId, 'run_c')
+  assert.equal(host('A').pending.length, 1)
+
+  // 1. session_consent_resolved validates against compiled AJV schema, advances seq, and refreshes inbox
+  pending.length = 0
+  frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_c',
+      messageId: 'm_c',
+      seq: 2,
+      baseRevision: 2,
+      type: 'session_consent_resolved',
+    },
+  })
+  await wait(120)
+  assert.equal(host('A').pending.length, 0)
+
+  // 2. Missed WS run_completed is healed when shell directory transitions conv to idle
+  activeRunSnapshot = null
+  frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 11,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv',
+      eventType: 'patched',
+      payload: { status: 'idle', is_running: false },
+    },
+  })
+  await wait(430)
+  assert.equal(host('A').chats.conv.runId, undefined)
+
+  // 3. chat-protocol-channel-reset reloads focused chat and catches up active run
+  activeRunSnapshot = makeSnapshot('run_after_lag', 'm_lag', 3, 'Recovered after WS lag')
+  frame('A', { type: 'tauri_event', event: 'chat-protocol-channel-reset', payload: null })
+  await wait(180)
+  assert.equal(host('A').chats.conv.runId, 'run_after_lag')
+
+  // 4. resync() buffers live shell_event arriving while HTTP shell snapshot is in flight
+  const shellHold = gate()
+  const subscribeResumes: (number | undefined)[] = []
+  native.shell = async (k) => {
+    if (k === 'A') await shellHold.wait
+    return {
+      type: 'shell_snapshot',
+      snapshot: {
+        ...initial.snapshot,
+        snapshotSequence: 40,
+        threads: [{ ...initial.snapshot.threads[0], isRunning: false }],
+      },
+    }
+  }
+  native.subscribe = async (k, _g, resumeFrom) => {
+    if (k === 'A') subscribeResumes.push(resumeFrom)
+  }
+
+  const refreshing = mobile.loadAll('A')
+  await wait(15)
+  frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 41,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv',
+      eventType: 'patched',
+      payload: { status: 'running', is_running: true },
+    },
+  })
+  shellHold.open()
+  await refreshing
+  assert.equal(host('A').threads[0]?.status, 'running')
+  assert.equal(subscribeResumes.at(-1), 41)
+})
