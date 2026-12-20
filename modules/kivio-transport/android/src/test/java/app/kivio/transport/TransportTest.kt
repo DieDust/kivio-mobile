@@ -410,4 +410,23 @@ class TransportTest {
     val failure = Failure("RATE_LIMITED", 429, 18)
     assertEquals(18, failure.retryAfter)
   }
+
+  @Test fun learnedDirectBasesAcceptsOnlyVerifiedNonLoopbackHttpsEndpoints() {
+    val relay = "https://link.kivio-desktop.xyz"
+    val descriptor = json(
+      "directEndpoints" to JSONArray()
+        .put(json("httpBaseUrl" to "http://192.168.1.10:3773", "wsBaseUrl" to "ws://192.168.1.10:3773"))
+        .put(json("httpBaseUrl" to "https://127.0.0.1:3773", "wsBaseUrl" to "wss://127.0.0.1:3773"))
+        .put(json("httpBaseUrl" to "$relay/t/env-1", "wsBaseUrl" to "wss://link.kivio-desktop.xyz/t/env-1"))
+        .put(json("httpBaseUrl" to "https://mac.tail123.ts.net/", "wsBaseUrl" to "wss://evil.example/"))
+        .put(json("httpBaseUrl" to "https://mac.tail123.ts.net/", "wsBaseUrl" to "wss://mac.tail123.ts.net/"))
+        .put(json("httpBaseUrl" to "https://mac.tail123.ts.net"))
+        .put(json("httpBaseUrl" to "https://home.kivio.example:8443/"))
+        .put(json("httpBaseUrl" to "https://third.kivio.example"))
+    )
+    assertEquals(
+      listOf("https://mac.tail123.ts.net", "https://home.kivio.example:8443"),
+      learnedDirectBases(descriptor, relay)
+    )
+  }
 }

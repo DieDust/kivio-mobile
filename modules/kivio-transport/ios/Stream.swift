@@ -3,7 +3,7 @@ import Foundation
 private let events = [
   "device-notifications-changed", "bots-changed", "scheduled-tasks-changed",
   "automation-run", "automation-changed", "bot-peer-changed", "bot-direct-message-changed",
-  "chat-protocol-channel-reset",
+  "chat-protocol-channel-reset", "subagent-irc",
 ]
 private let shell = Set([
   "chat_protocol", "shell_snapshot", "shell_events", "shell_changes", "shell_ancestor_backfill",
@@ -167,23 +167,23 @@ extension Hub {
       return try device(id)
     }
     let tag = identifier()
-    let link = host["kind"] as? String == "link"
+    let cloudManaged = isCloudManaged(host)
     let task = Task { () throws -> Row in
       let next: Row
       do {
-        if link {
+        if cloudManaged {
           next = try await issueLink(host, session)
         } else {
           next = try await wire.issue(host, host.row("grant").text("access"), renew: true)
         }
-      } catch let issue as Fault where issue.code == "REVOKED" || !link && issue.code == "SESSION" {
+      } catch let issue as Fault where issue.code == "REVOKED" || !cloudManaged && issue.code == "SESSION" {
         ended(session, revoked: true)
         throw Fault("REVOKED", issue.status)
       }
       guard devices[id]?["proof"] as? String == host["proof"] as? String else {
         throw Fault("STALE")
       }
-      if !link && previous?["sessionId"] as? String != next["sessionId"] as? String {
+      if !cloudManaged && previous?["sessionId"] as? String != next["sessionId"] as? String {
         throw Fault("MISMATCH")
       }
       try update { hosts, _ in hosts[id]?["grant"] = next }
@@ -254,7 +254,7 @@ extension Hub {
         try bindIdentity(hosts, env, pin)
         hosts[id]?["hostKeyId"] = pin
         hosts[id]?["platform"] = descriptor["platform"]
-        if initial["kind"] as? String != "link" { hosts[id]?["label"] = descriptor["label"] }
+        if !isCloudManaged(initial) { hosts[id]?["label"] = descriptor["label"] }
       }
       session.started(hello, link: initial["kind"] as? String == "link")
       descriptor["workspaceWatch"] = session.workspaceWatch

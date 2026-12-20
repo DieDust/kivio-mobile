@@ -1718,18 +1718,18 @@ export const Composer = memo(function Composer({
                 ? t('正在请求停止', 'Stopping')
                 : t('停止本轮', 'Stop turn')
               : presentation.role === 'queue'
-                ? t('排队发送（长按可立即打断发送）', 'Queue after turn (long-press to interrupt & send)')
+                ? t('排队发送（长按选择引导或打断）', 'Queue after turn (long-press to steer or interrupt)')
                 : queued && eligible
                   ? t('加入离线待发队列', 'Queue offline message')
                   : t('发送', 'Send')
           }
           hint={
-            presentation.canInterruptAndSend
-              ? t('长按选择立即打断并发送', 'Long-press to interrupt current turn and send now')
+            presentation.role === 'queue' && presentation.enabled
+              ? t('长按可选择不中断实时引导或立即打断发送', 'Long-press to steer active turn or interrupt and send')
               : undefined
           }
           onPress={handleSendPress}
-          onLongPress={presentation.canInterruptAndSend ? handleSendLongPress : undefined}
+          onLongPress={presentation.role === 'queue' && presentation.enabled ? handleSendLongPress : undefined}
         />
       </Animated.View>
     </View>
@@ -2086,9 +2086,15 @@ export const Composer = memo(function Composer({
           {menu === 'sendMode' ? (
             <>
               <Row
+                icon={ArrowUp}
+                title={t('立即引导（不中断）', 'Steer active turn')}
+                subtitle={t('不停止当前执行，在下一步边界直接注入新指令', 'Inject into the running turn at the next step boundary without stopping')}
+                onPress={() => submitFollowUp('steer')}
+              />
+              <Row
                 icon={ListPlus}
                 title={t('排队待发（默认）', 'Queue after current turn')}
-                subtitle={t('本轮回复完成后自动按序发出', 'Automatically sends right after the active turn finishes')}
+                subtitle={t('本轮回复完成后由宿主自动按序接力发出', 'Automatically sends right after the active turn finishes')}
                 onPress={() => submitFollowUp('queue')}
               />
               {presentation.canInterruptAndSend && (

@@ -260,6 +260,8 @@ export class Session {
           retryStatus: _retryStatus,
           compacting: _compacting,
           cliConnectingAgent: _cliConnectingAgent,
+          hookWarning: _hookWarning,
+          restoredQueuedTexts: _restoredQueuedTexts,
           subagents,
           todos,
           plan,
@@ -313,7 +315,7 @@ export class Session {
                   })),
                 }
               : {}),
-            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, streaming: _streaming, ...m }) => ({
+            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, streaming: _streaming, segments: _segments, ...m }) => ({
               ...m,
               ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
               tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
@@ -1067,6 +1069,65 @@ export class Session {
       this.persist()
     }
   }
+  drainRestoredQueuedTexts(cid: string): string[] {
+    const chat = this.state.chats[cid]
+    const texts = chat?.restoredQueuedTexts
+    if (!texts?.length) return []
+    const win = this.windows.get(cid)
+    if (win?.chat.restoredQueuedTexts?.length) {
+      win.chat = { ...win.chat, restoredQueuedTexts: undefined }
+    }
+    this.patch({
+      chats: {
+        ...this.state.chats,
+        [cid]: { ...chat, restoredQueuedTexts: undefined },
+      },
+    })
+    return texts.slice()
+  }
+  patchLocalConversation(cid: string, patch: { title?: string; pinned?: boolean; archived?: boolean }) {
+    const nextThreads = this.state.threads.some((t) => t.id === cid)
+      ? this.state.threads.map((t) =>
+          t.id === cid
+            ? {
+                ...t,
+                ...(patch.title !== undefined ? { title: patch.title } : {}),
+                ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+                ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+              }
+            : t,
+        )
+      : this.state.threads
+    const existingChat = this.state.chats[cid]
+    const nextChats = existingChat
+      ? {
+          ...this.state.chats,
+          [cid]: {
+            ...existingChat,
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+          },
+        }
+      : this.state.chats
+    const win = this.windows.get(cid)
+    if (win) {
+      win.chat = {
+        ...win.chat,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      }
+    }
+    this.patch({ threads: nextThreads, chats: nextChats })
+    if (patch.pinned !== undefined) this.timer('pins', 80, () => this.refreshPins())
+    this.persist()
+  }
+  removeLocalConversation(cid: string) {
+    this.evictDeletedConversations([cid])
+    if (this.state.threads.some((t) => t.id === cid)) {
+      this.patch({ threads: this.state.threads.filter((t) => t.id !== cid) })
+      this.persist()
+    }
+  }
   private flushDirectory(g: string, frame?: Row) {
     if (!this.live(g) || this.recovering) return
     const events = this.shellBatch
@@ -1146,6 +1207,11 @@ export class Session {
       }
       if (['scheduled-tasks-changed', 'automation-run', 'automation-changed'].includes(String(frame.event)))
         this.timer('tasks', 200, () => void this.tasks().catch(drop))
+      if (frame.event === 'subagent-irc') {
+        const cid = record(frame.payload) ? str(frame.payload.conversationId ?? frame.payload.conversation_id) : undefined
+        const target = cid && cid in this.state.chats ? cid : this.focus
+        if (target) this.timer('irc:' + target, 180, () => this.reload(target, false))
+      }
     }
   }
   async markRead(noticeId: string) {

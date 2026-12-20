@@ -216,6 +216,6 @@ internal class Stream(
   companion object {
     private val EVENTS = listOf("device-notifications-changed", "bots-changed", "scheduled-tasks-changed",
       "automation-run", "automation-changed", "bot-peer-changed", "bot-direct-message-changed",
-      "chat-protocol-channel-reset")
+      "chat-protocol-channel-reset", "subagent-irc")
   }
 }

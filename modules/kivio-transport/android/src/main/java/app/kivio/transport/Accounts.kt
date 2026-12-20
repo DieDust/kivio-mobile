@@ -6,6 +6,8 @@ import org.json.JSONObject
 internal fun JSONObject.hosts() = getJSONObject("hosts")
 internal fun JSONObject.host(hostId: String) = hosts().optJSONObject(hostId) ?: fail("STALE")
 internal fun JSONObject.isLink() = optString("kind") == "link"
+internal fun JSONObject.isLearned() = optBoolean("learned")
+internal fun JSONObject.isCloudManaged() = isLink() || isLearned()
 internal fun JSONObject.key() = ProofKey(getJSONObject("proof"))
 internal fun JSONObject.publicHost() = json(
   "id" to text("id"), "kind" to text("kind"), "base" to text("base"),
@@ -55,6 +57,26 @@ private fun validateEndpoint(row: JSONObject, expected: String) {
   val managed = row.getJSONObject("endpoint")
   if (secureBase(managed.text("httpBaseUrl")) != expected ||
     managed.text("wsBaseUrl").trimEnd('/') != expected.replaceFirst("https://", "wss://")) fail("MISMATCH")
+}
+
+internal fun learnedDirectBases(descriptor: JSONObject?, relay: String): List<String> {
+  val entries = descriptor?.optJSONArray("directEndpoints") ?: return emptyList()
+  val cleanRelay = relay.trimEnd('/')
+  val out = ArrayList<String>(2)
+  for (i in 0 until entries.length()) {
+    if (out.size >= 2) break
+    val item = entries.optJSONObject(i) ?: continue
+    val rawHttp = (item.opt("httpBaseUrl") as? String)?.trim().orEmpty()
+    if (rawHttp.isEmpty()) continue
+    val base = runCatching { secureBase(rawHttp) }.getOrNull() ?: continue
+    val host = runCatching { endpoint(base, "/api/v1/descriptor").host }.getOrNull() ?: continue
+    if (isLoopbackHost(host)) continue
+    if (base == cleanRelay || base.startsWith("$cleanRelay/")) continue
+    val rawWs = (item.opt("wsBaseUrl") as? String)?.trim().orEmpty()
+    if (rawWs.isNotEmpty() && rawWs.trimEnd('/') != base.replaceFirst("https://", "wss://")) continue
+    if (base !in out) out.add(base)
+  }
+  return out
 }
 
 /** Discovery is authoritative only after the full response has been validated. */
@@ -178,7 +200,7 @@ internal class Accounts(
   }
 
   private fun clearLink(vault: JSONObject) {
-    vault.hosts().records().filter { it.isLink() }.forEach {
+    vault.hosts().records().filter { it.isCloudManaged() }.forEach {
       val hostId = it.text("id")
       close(hostId)
       unregister(it)
@@ -206,7 +228,7 @@ internal class Accounts(
           clearLink(vault)
         } else {
           // A manual sign-in resets local exclusions, without changing active proof keys.
-          vault.hosts().records().filter { it.isLink() }.forEach { close(it.text("id")) }
+          vault.hosts().records().filter { it.isCloudManaged() }.forEach { close(it.text("id")) }
         }
         vault.put("link", account)
       }
@@ -248,14 +270,35 @@ internal class Accounts(
       val active = latest.optJSONObject("link") ?: fail("STALE")
       if (active.text("id") != link.text("id")) fail("STALE")
       val ignored = active.getJSONObject("ignored")
-      val known = latest.hosts().records().filter { it.isLink() }.associateBy { it.text("environmentId") }
+      val allHosts = latest.hosts().records()
+      val knownLink = allHosts.filter { it.isLink() }.associateBy { it.text("environmentId") }
+      val knownLearned = allHosts.filter { it.isLearned() }.associateBy { "${it.text("environmentId")}|${it.text("base")}" }
+      val manualDirectKeys = allHosts.filter { !it.isCloudManaged() }
+        .mapTo(HashSet()) { "${it.text("environmentId")}|${it.text("base")}" }
+      val activeLearnedKeys = HashSet<String>()
       for ((env, row) in rows) {
         if (ignored.has(env)) continue
-        val host = known[env] ?: latest.newHost("link", linkRoute(relay, env), env, row.text("label"))
-        host.put("label", row.text("label"))
-        row.optJSONObject("descriptor")?.let { optPlatform(it)?.let { p -> host.put("platform", p) } }
+        val label = row.text("label")
+        val descriptor = row.optJSONObject("descriptor")
+        val platform = descriptor?.let(::optPlatform)
+        val host = knownLink[env] ?: latest.newHost("link", linkRoute(relay, env), env, label)
+        host.put("label", label)
+        if (platform != null) host.put("platform", platform)
+        for (directBase in learnedDirectBases(descriptor, relay)) {
+          val composite = "$env|$directBase"
+          if (composite in manualDirectKeys) continue
+          activeLearnedKeys.add(composite)
+          val learned = knownLearned[composite] ?: latest.newHost("direct", directBase, env, label).put("learned", true)
+          learned.put("label", label)
+          if (platform != null) learned.put("platform", JSONObject(platform.toString()))
+        }
       }
-      for ((env, host) in known) if (!rows.containsKey(env)) {
+      for ((env, host) in knownLink) if (!rows.containsKey(env) || ignored.has(env)) {
+        close(host.text("id"))
+        unregister(host)
+        latest.hosts().remove(host.text("id"))
+      }
+      for ((composite, host) in knownLearned) if (composite !in activeLearnedKeys) {
         close(host.text("id"))
         unregister(host)
         latest.hosts().remove(host.text("id"))
@@ -269,14 +312,23 @@ internal class Accounts(
     val env = host.text("environmentId")
     val relay = link.text("relay")
     val key = host.key()
-    val base = linkRoute(relay, env)
-    if (host.text("base") != base) fail("MISMATCH")
+    val tunnelBase = linkRoute(relay, env)
+    val targetBase = host.text("base")
+    if (host.isLink()) {
+      if (targetBase != tunnelBase) fail("MISMATCH")
+    } else if (host.isLearned()) {
+      val clean = secureBase(targetBase)
+      val cleanRelay = relay.trimEnd('/')
+      if (clean != targetBase || clean == cleanRelay || clean.startsWith("$cleanRelay/")) fail("MISMATCH")
+    } else {
+      fail("MISMATCH")
+    }
     current()
     val response = JSONObject(wire.request(relay, "/api/v1/environments/$env/connect",
       json("clientProofKeyThumbprint" to key.thumbprint), key, link.text("access"), link = true, current = current).text)
     if (response.text("environmentId") != env) fail("MISMATCH")
-    validateEndpoint(response, base)
+    validateEndpoint(response, tunnelBase)
     current()
-    return wire.issue(base, key, response.text("credential"))
+    return wire.issue(targetBase, key, response.text("credential"))
   }
 }

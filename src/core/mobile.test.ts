@@ -3293,3 +3293,350 @@ test('idle conversation_updated reloads window, conversation.deleted evicts chat
   assert.equal(e.host('A').chats.conv, undefined)
   assert.equal(e.host('A').threads.find((th) => th.id === 'conv'), undefined)
 })
+
+test('mobile steer, followUp, protocol segments, lifecycle actions, and Plan/Goal/Subagent controls', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = []
+  let planMode: 'act' | 'plan' = 'act'
+  let goalObj = ''
+  let goalStatus = 'active'
+  let convTitle = 'Initial'
+  let convArchived = false
+  let convPinned = false
+
+  const baseRpc = e.native.rpc!
+  e.native.rpc = async (key, g, cmd, args, commandId) => {
+    calls.push({ cmd, args })
+    if (cmd === 'chat_get_conversation_window' && args.conversationId === 'conv') {
+      return {
+        success: true,
+        history_total: 1,
+        history_start: 0,
+        history_source: 'sqlite:conv',
+        conversation: {
+          id: 'conv',
+          title: convTitle,
+          project_id: 'same',
+          archived: convArchived,
+          revision: 1,
+          updated_at: 2,
+          agent_runtime: { kind: 'builtin' },
+          agent_plan_state: {
+            mode: planMode,
+            status: planMode === 'plan' ? 'draft' : 'empty',
+            plan: planMode === 'plan' ? '# Test Plan' : null,
+            updated_at: 2,
+          },
+          ...(goalObj
+            ? {
+                goal_state: {
+                  id: 'g1',
+                  objective: goalObj,
+                  status: goalStatus,
+                  criteria: [{ id: 'c1', text: 'Pass checks', verified: false }],
+                  updated_at: 2,
+                },
+              }
+            : {}),
+          messages: [{ id: 'm1', role: 'user', content: 'Hello', timestamp: 2 }],
+        },
+      }
+    }
+    if (cmd === 'chat_sync_state' && (args.request as { conversationId?: string })?.conversationId === 'conv') {
+      return { protocolVersion: 1, runs: [], conversationRevision: 1, missingRunIds: [] }
+    }
+    if (cmd === 'chat_steer_message') return true
+    if (cmd === 'chat_follow_up_message') return true
+    if (cmd === 'chat_update_conversation') {
+      if (typeof args.title === 'string') convTitle = args.title
+      if (typeof args.archived === 'boolean') convArchived = args.archived
+      if (typeof args.pinned === 'boolean') convPinned = args.pinned
+      return { success: true }
+    }
+    if (cmd === 'chat_delete_conversation') return { success: true }
+    if (cmd === 'chat_set_agent_plan_mode') {
+      planMode = args.mode === 'plan' ? 'plan' : 'act'
+      return { success: true }
+    }
+    if (cmd === 'chat_execute_agent_plan') return { success: true }
+    if (cmd === 'chat_start_goal' || cmd === 'chat_edit_goal') {
+      goalObj = String(args.objective ?? '')
+      goalStatus = 'active'
+      return { id: 'conv' }
+    }
+    if (cmd === 'chat_pause_goal') {
+      goalStatus = 'paused'
+      return { id: 'conv' }
+    }
+    if (cmd === 'chat_resume_goal') {
+      goalStatus = 'active'
+      return { id: 'conv' }
+    }
+    if (cmd === 'chat_cancel_goal') {
+      goalStatus = 'cancelled'
+      return { id: 'conv' }
+    }
+    if (cmd === 'chat_subagent_snapshot') {
+      return {
+        agents: [
+          {
+            id: 'worker_1',
+            parentId: 'main',
+            generation: 3,
+            displayName: 'Research Worker',
+            agentType: 'research',
+            status: 'running',
+            depth: 1,
+            lastActivity: 2,
+            activity: 'Inspecting files',
+            model: 'claude-sonnet-4-5',
+            progress: null,
+            revivable: true,
+            reviveError: null,
+          },
+        ],
+        runningCount: 1,
+      }
+    }
+    if (cmd === 'chat_subagent_send') return { id: 'rcpt_1', recipient: 'worker_1', status: 'accepted' }
+    if (cmd === 'chat_subagent_kill') return { id: 'worker_1', status: 'aborted' }
+    return baseRpc(key, g, cmd, args, commandId)
+  }
+
+  await e.start()
+  await e.mobile.open('A', 'conv')
+
+  // Stream interleaved text -> tool -> text, hook_failed, queued_texts_restored, and turn_model_updated
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 1,
+      baseRevision: 1,
+      type: 'run_started',
+      recovery: null,
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 2,
+      baseRevision: 1,
+      type: 'text_delta',
+      delta: 'Checking files first.',
+      segment: {
+        id: 'seg_1',
+        kind: 'text',
+        phase: 'tool_loop',
+        order: 1,
+        stepNumber: 1,
+        round: 1,
+        text: 'Checking files first.',
+        toolCallId: null,
+      },
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 3,
+      baseRevision: 1,
+      type: 'tool_updated',
+      tool: {
+        id: 'tool_1',
+        name: 'read_file',
+        source: 'native',
+        serverId: null,
+        status: 'completed',
+        argumentsPreview: '{"path":"a.ts"}',
+        resultPreview: 'ok',
+        error: null,
+        startedAt: 1,
+        completedAt: 2,
+        durationMs: 10,
+        round: 1,
+        sensitive: false,
+        artifacts: [],
+        traceId: null,
+        spanId: null,
+        structuredContent: null,
+      },
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 4,
+      baseRevision: 1,
+      type: 'text_delta',
+      delta: ' All done!',
+      segment: {
+        id: 'seg_2',
+        kind: 'text',
+        phase: 'answer',
+        order: 3,
+        stepNumber: 2,
+        round: 2,
+        text: ' All done!',
+        toolCallId: null,
+      },
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 5,
+      baseRevision: 1,
+      type: 'hook_failed',
+      hookName: 'post-edit',
+      event: 'turn_end',
+      message: 'lint warning',
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 6,
+      baseRevision: 1,
+      type: 'queued_texts_restored',
+      texts: ['restored follow-up 1'],
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'conversation',
+      conversationId: 'conv',
+      revision: 2,
+      type: 'turn_model_updated',
+      messageId: 'msg_seg',
+      turnModel: {
+        current: {
+          provider: 'anthropic',
+          provider_name: 'Anthropic',
+          model_name: 'Claude Sonnet 4.5',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+        },
+      },
+    },
+  })
+  e.frame('A', {
+    type: 'chat_protocol',
+    event: {
+      protocolVersion: 1,
+      scope: 'run',
+      conversationId: 'conv',
+      runId: 'run_seg',
+      messageId: 'msg_seg',
+      seq: 7,
+      baseRevision: 1,
+      type: 'run_completed',
+      full: 'Checking files first. All done!',
+      conversationRevision: 2,
+    },
+  })
+
+  const streamedMsg = e.host('A').chats.conv?.messages.find((m) => m.id === 'msg_seg')
+  assert.equal(streamedMsg?.turnModel, 'Claude Sonnet 4.5 (high)')
+  assert.deepEqual(
+    streamedMsg?.segments?.map((s) => s.kind),
+    ['text', 'tool', 'text'],
+  )
+  assert.equal(e.host('A').chats.conv?.hookWarning, 'post-edit: lint warning')
+  assert.deepEqual(e.mobile.drainRestoredQueuedTexts?.('A', 'conv'), ['restored follow-up 1'])
+  assert.deepEqual(e.mobile.drainRestoredQueuedTexts?.('A', 'conv'), [])
+
+  // Steer and followUp
+  assert.equal(await e.mobile.steer?.('A', 'conv', 'Focus on security'), true)
+  assert.equal(await e.mobile.followUp?.('A', 'conv', 'Then add tests'), true)
+  assert(calls.some((c) => c.cmd === 'chat_steer_message' && c.args.content === 'Focus on security'))
+  assert(calls.some((c) => c.cmd === 'chat_follow_up_message' && c.args.content === 'Then add tests'))
+
+  // Plan & Goal & Subagent controls
+  await e.mobile.setPlanMode?.('A', 'conv', 'plan')
+  assert.equal(e.host('A').chats.conv?.plan?.mode, 'plan')
+  await e.mobile.executePlan?.('A', 'conv')
+  assert(calls.some((c) => c.cmd === 'chat_execute_agent_plan'))
+
+  await e.mobile.goalControl?.('A', 'conv', { kind: 'start', objective: 'Ship unified parity' })
+  assert.equal(e.host('A').chats.conv?.goal?.objective, 'Ship unified parity')
+  await e.mobile.goalControl?.('A', 'conv', { kind: 'pause' })
+  assert.equal(e.host('A').chats.conv?.goal?.status, 'paused')
+  await e.mobile.goalControl?.('A', 'conv', { kind: 'resume' })
+  assert.equal(e.host('A').chats.conv?.goal?.status, 'active')
+  await e.mobile.goalControl?.('A', 'conv', { kind: 'cancel' })
+  assert.equal(e.host('A').chats.conv?.goal?.status, 'cancelled')
+
+  const roster = await e.mobile.subagentRoster?.('A', 'conv')
+  assert.equal(roster?.agents[0]?.displayName, 'Research Worker')
+  await e.mobile.sendSubagent?.('A', 'conv', 'worker_1', 'Check edge cases')
+  assert(
+    calls.some(
+      (c) =>
+        c.cmd === 'chat_subagent_send' &&
+        c.args.agentId === 'worker_1' &&
+        c.args.expectedGeneration === 3 &&
+        c.args.content === 'Check edge cases',
+    ),
+  )
+  await e.mobile.killSubagent?.('A', 'conv', 'worker_1', 3)
+  assert(calls.some((c) => c.cmd === 'chat_subagent_kill' && c.args.expectedGeneration === 3))
+
+  // Lifecycle actions: rename, pin, archive, delete (plus Bot Home protection)
+  await e.mobile.renameConversation?.('A', 'conv', 'Unified Thread')
+  assert.equal(e.host('A').chats.conv?.title, 'Unified Thread')
+  await e.mobile.pinConversation?.('A', 'conv', true)
+  assert.equal(convPinned, true)
+  await e.mobile.archiveConversation?.('A', 'conv', true)
+  assert.equal(e.host('A').chats.conv?.archived, true)
+
+  // Bot home conversation cannot be archived or deleted
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 11,
+      aggregateKind: 'bot',
+      aggregateId: 'bot_1',
+      eventType: 'bot.updated',
+      payload: { id: 'bot_1', name: 'Guard Bot', homeConversationId: 'bot_home', updatedAt: 5 },
+    },
+  })
+  await wait(30)
+  await assert.rejects(() => e.mobile.archiveConversation!('A', 'bot_home', true))
+  await assert.rejects(() => e.mobile.deleteConversation!('A', 'bot_home'))
+
+  await e.mobile.deleteConversation?.('A', 'conv')
+  assert.equal(e.host('A').chats.conv, undefined)
+})

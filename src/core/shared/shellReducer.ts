@@ -69,7 +69,11 @@ export interface ShellThreadRow {
   readonly preview?: string
   readonly status?: 'idle' | 'running' | 'preparing' | 'settled' | 'completed' | 'failed' | string
   readonly waitKind?: 'approval' | 'consent' | 'input' | null
+  readonly runtimeKind?: 'builtin' | 'chat' | 'external'
   readonly externalAgentId?: string
+  readonly externalModel?: string
+  readonly externalReasoning?: string
+  readonly externalServiceTier?: string
   readonly providerId?: string
   readonly model?: string
   readonly pinned?: boolean
@@ -563,9 +567,20 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
         : ''
   // Full shell rows carry the list item in extra. Embedded summaries expose just the CLI hint.
   const source = isPlainRecord(rec.extra) ? rec.extra : rec
-  const runtime = source.agent_runtime ?? source.agentRuntime
-  const agentId = isPlainRecord(runtime) && runtime.kind === 'external'
+  const rawRuntime = source.agent_runtime ?? source.agentRuntime
+  const runtime = isPlainRecord(rawRuntime) ? rawRuntime : null
+  const runtimeKind = runtime
+    && (runtime.kind === 'builtin' || runtime.kind === 'chat' || runtime.kind === 'external')
+    ? runtime.kind
+    : undefined
+  const agentId = runtime && runtimeKind === 'external'
     ? runtime.externalAgentId ?? runtime.external_agent_id : undefined
+  const externalModel = runtime && runtimeKind === 'external'
+    ? runtime.externalModel ?? runtime.external_model : undefined
+  const externalReasoning = runtime && runtimeKind === 'external'
+    ? runtime.externalReasoning ?? runtime.external_reasoning : undefined
+  const externalServiceTier = runtime && runtimeKind === 'external'
+    ? runtime.externalServiceTier ?? runtime.external_service_tier : undefined
   // Rust also sets isPinned to keep manually positioned rows in a
   // trimmed snapshot. Only the underlying list item knows actual pinning.
   const pinned = typeof source.pinned === 'boolean' ? source.pinned
@@ -631,7 +646,11 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
     title: typeof rec.title === 'string' ? rec.title : '',
     createdAt,
     updatedAt,
+    ...(runtimeKind ? { runtimeKind } : {}),
     ...(typeof agentId === 'string' && agentId ? { externalAgentId: agentId } : {}),
+    ...(typeof externalModel === 'string' && externalModel ? { externalModel } : {}),
+    ...(typeof externalReasoning === 'string' && externalReasoning ? { externalReasoning } : {}),
+    ...(typeof externalServiceTier === 'string' && externalServiceTier ? { externalServiceTier } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(status !== undefined ? { status } : {}),
     ...(waitKind !== undefined ? { waitKind } : {}),

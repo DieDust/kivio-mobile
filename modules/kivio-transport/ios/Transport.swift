@@ -127,13 +127,23 @@ actor Hub {
     let host = try device(id)
     let owner = account
     close(id)
+    var siblingGone: Directory = [:]
     try update { hosts, link in
-      if host["kind"] as? String == "link" {
+      if isCloudManaged(host) {
+        let env = try host.text("environmentId")
         var ignored = link?["ignored"] as? [String] ?? []
-        ignored.append(try host.text("environmentId"))
+        if !ignored.contains(env) { ignored.append(env) }
         link?["ignored"] = ignored
+        for (oid, other) in hosts where oid != id && isCloudManaged(other) && other["environmentId"] as? String == env {
+          siblingGone[oid] = other
+          hosts.removeValue(forKey: oid)
+        }
       }
       hosts.removeValue(forKey: id)
+    }
+    for (oid, other) in siblingGone {
+      close(oid)
+      retirePush(other, owner)
     }
     retirePush(host, owner)
     return host

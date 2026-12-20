@@ -15,6 +15,7 @@ import type {
   GoalState,
   HtmlRenderRef,
   Message,
+  MessageSegment,
   Notice,
   Pending,
   PlanState,
@@ -247,11 +248,110 @@ function isCompactingPhase(phase?: string | null): boolean {
   return Boolean(phase && !/^(completed|done|failed|idle|cancelled)$/i.test(phase.trim()))
 }
 
+function parseTurnModelLabel(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return raw.trim() || undefined
+  if (!record(raw)) return undefined
+  const cur = record(raw.current) ? raw.current : raw
+  const name = str(cur.model_name ?? cur.modelName ?? cur.model ?? cur.provider_name ?? cur.providerName)?.trim()
+  if (!name) return undefined
+  const effort = str(cur.effort)?.trim()
+  return effort ? `${name} (${effort})` : name
+}
+
+function parseSegment(raw: unknown): MessageSegment | undefined {
+  if (!record(raw)) return undefined
+  const segId = safeTokenId(raw.id)
+  const kind = raw.kind
+  if (!segId || (kind !== 'text' && kind !== 'reasoning' && kind !== 'tool')) return undefined
+  const phase = str(raw.phase) ?? 'plain'
+  const order = typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : 0
+  const rawStep = raw.stepNumber ?? raw.step_number
+  const stepNumber = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : undefined
+  const round = typeof raw.round === 'number' && Number.isFinite(raw.round) ? raw.round : undefined
+  const text = typeof raw.text === 'string' ? raw.text : undefined
+  const toolCallId = str(raw.toolCallId ?? raw.tool_call_id)
+  return {
+    id: segId,
+    kind,
+    phase,
+    order,
+    ...(stepNumber !== undefined ? { stepNumber } : {}),
+    ...(round !== undefined ? { round } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+  }
+}
+
+function parseSegments(raw: unknown): MessageSegment[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const list = raw.map(parseSegment).filter((item): item is MessageSegment => !!item)
+  if (!list.length) return undefined
+  return list.sort((a, b) => a.order - b.order)
+}
+
+function nextSegmentOrder(segments: MessageSegment[] | undefined): number {
+  if (!segments?.length) return 1
+  return segments.reduce((max, seg) => Math.max(max, seg.order), 0) + 1
+}
+
+function upsertSegment(
+  segments: MessageSegment[] | undefined,
+  incoming: MessageSegment,
+  delta = '',
+): MessageSegment[] {
+  const list = segments ? segments.slice() : []
+  let idx = -1
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const s = list[i]!
+    if (
+      s.id === incoming.id ||
+      (incoming.kind === 'tool' && s.kind === 'tool' && !!incoming.toolCallId && s.toolCallId === incoming.toolCallId)
+    ) {
+      idx = i
+      break
+    }
+  }
+  const existing = idx >= 0 ? list[idx] : undefined
+  const nextText =
+    incoming.kind === 'tool'
+      ? incoming.text ?? existing?.text
+      : (() => {
+          const base = existing?.text ?? incoming.text ?? ''
+          const append = !existing && incoming.text && incoming.text === delta ? '' : delta
+          return `${base}${append}`
+        })()
+  const merged: MessageSegment = {
+    ...existing,
+    ...incoming,
+    ...(nextText !== undefined ? { text: nextText } : {}),
+  }
+  if (idx >= 0) {
+    list[idx] = merged
+  } else {
+    list.push(merged)
+  }
+  return list.sort((a, b) => a.order - b.order)
+}
+
+function upsertToolSegment(segments: MessageSegment[] | undefined, toolId: string, round?: number): MessageSegment[] {
+  if (segments?.some((s) => s.kind === 'tool' && s.toolCallId === toolId)) return segments
+  return upsertSegment(segments, {
+    id: `seg_tool_${toolId}`,
+    kind: 'tool',
+    phase: 'tool_loop',
+    order: nextSegmentOrder(segments),
+    ...(round !== undefined ? { round } : {}),
+    toolCallId: toolId,
+  })
+}
+
 function messages(raw: unknown) {
   return unique(
     rows(raw).map((m): Message => {
       check(typeof m.content === 'string')
       const reasoning = str(m.reasoning ?? m.thinking)
+      const turnModel = parseTurnModelLabel(m.turn_model ?? m.turnModel)
+      const segments = parseSegments(m.segments)
       const artifacts = parseArtifacts(m.artifacts)
       const delegationTaskId = str(m.delegation_task_id ?? m.delegationTaskId)
       const rawIrc = m.irc_message ?? m.ircMessage
@@ -269,6 +369,8 @@ function messages(raw: unknown) {
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
         content: m.content,
         ...(reasoning ? { reasoning } : {}),
+        ...(turnModel ? { turnModel } : {}),
+        ...(segments ? { segments } : {}),
         createdAt: time(m.timestamp),
         tools: rows(m.tool_calls ?? []).map(tool),
         attachments: rows(m.attachments ?? []).map((a) => ({
@@ -533,6 +635,9 @@ function restore(window: Window, s: ChatRunSnapshot) {
   if (terminal && !chat.messages.some((m) => m.id === s.messageId && m.streaming)) return
   const existing = chat.messages.find((m) => m.id === s.messageId)
   const reasoning = s.reasoning || existing?.reasoning
+  const segments = parseSegments(s.segments) ?? existing?.segments
+  const lastWarning = s.warnings.at(-1)
+  const hookWarning = lastWarning ? `${lastWarning.hookName}: ${lastWarning.message}` : chat.hookWarning
   const message: Message = {
     id: s.messageId,
     role: 'assistant',
@@ -540,6 +645,8 @@ function restore(window: Window, s: ChatRunSnapshot) {
     createdAt: existing?.createdAt ?? chat.updatedAt,
     content: s.terminal?.full ?? s.content,
     ...(reasoning ? { reasoning } : {}),
+    ...(existing?.turnModel ? { turnModel: existing.turnModel } : {}),
+    ...(segments ? { segments } : {}),
     ...(existing?.attachments ? { attachments: existing.attachments } : {}),
     ...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
     error: s.terminal?.type === 'run_failed' ? s.terminal.error : undefined,
@@ -568,6 +675,7 @@ function restore(window: Window, s: ChatRunSnapshot) {
       : runId
         ? chat.cliConnectingAgent
         : undefined,
+    ...(hookWarning ? { hookWarning } : {}),
     ...(todos ? { todos } : {}),
     ...(plan ? { plan } : {}),
     ...(contextUsage ? { contextUsage } : {}),
@@ -599,7 +707,15 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     if (event.revision > chat.revision + 1) return 'gap'
     let nextChat: Chat = { ...chat, revision: event.revision }
     if (event.type === 'title_updated') nextChat = { ...nextChat, title: event.title }
-    else if (event.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(event.todoState) }
+    else if (event.type === 'turn_model_updated') {
+      const label = parseTurnModelLabel(event.turnModel)
+      if (label && nextChat.messages.some((m) => m.id === event.messageId)) {
+        nextChat = {
+          ...nextChat,
+          messages: nextChat.messages.map((m) => (m.id === event.messageId ? { ...m, turnModel: label } : m)),
+        }
+      }
+    } else if (event.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(event.todoState) }
     else if (event.type === 'plan_updated') nextChat = { ...nextChat, plan: parsePlan(event.planState) }
     else if (event.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(event.goalState) }
     else if (event.type === 'context_updated') {
@@ -630,6 +746,8 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     retryStatus = chat.retryStatus,
     compacting = chat.compacting,
     cliConnectingAgent = chat.cliConnectingAgent,
+    hookWarning = chat.hookWarning,
+    restoredQueuedTexts = chat.restoredQueuedTexts,
     todos = chat.todos,
     plan = chat.plan,
     contextUsage = chat.contextUsage,
@@ -641,22 +759,67 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
       retryStatus = undefined
       compacting = false
       cliConnectingAgent = undefined
+      hookWarning = undefined
       break
-    case 'text_delta':
-      next = { ...message, content: message.content + event.delta }
+    case 'text_delta': {
+      const seg = parseSegment(event.segment)
+      let nextSegments = message.segments
+      if (seg) {
+        nextSegments = upsertSegment(nextSegments, seg, event.delta)
+      } else if (event.delta) {
+        const tail = nextSegments?.at(-1)
+        if (tail?.kind === 'text') {
+          nextSegments = upsertSegment(nextSegments, { ...tail, text: tail.text ?? '' }, event.delta)
+        } else {
+          const order = nextSegmentOrder(nextSegments)
+          nextSegments = upsertSegment(
+            nextSegments,
+            { id: `seg_text_${order}`, kind: 'text', phase: 'answer', order, text: '' },
+            event.delta,
+          )
+        }
+      }
+      next = {
+        ...message,
+        content: message.content + event.delta,
+        ...(nextSegments ? { segments: nextSegments } : {}),
+      }
       cliConnectingAgent = undefined
       break
-    case 'text_segment_replaced':
-      next = { ...message, content: event.content }
+    }
+    case 'text_segment_replaced': {
+      const nextSegments = message.segments?.some((s) => s.id === event.segmentId)
+        ? message.segments.map((s) => (s.id === event.segmentId ? { ...s, text: event.text } : s))
+        : message.segments
+      next = {
+        ...message,
+        content: event.content,
+        ...(nextSegments ? { segments: nextSegments } : {}),
+      }
       break
-    case 'reasoning_delta':
-      next = { ...message, reasoning: (message.reasoning ?? '') + event.delta }
+    }
+    case 'reasoning_delta': {
+      const seg = parseSegment(event.segment)
+      const nextSegments = seg ? upsertSegment(message.segments, seg, event.delta) : message.segments
+      next = {
+        ...message,
+        reasoning: (message.reasoning ?? '') + event.delta,
+        ...(nextSegments ? { segments: nextSegments } : {}),
+      }
       cliConnectingAgent = undefined
       break
-    case 'tool_updated':
-      next = { ...message, tools: update(message.tools ?? [], tool(event.tool)) }
+    }
+    case 'tool_updated': {
+      const parsedTool = tool(event.tool)
+      const seededSegments =
+        !message.segments?.length && message.content
+          ? [{ id: 'seg_text_1', kind: 'text' as const, phase: 'tool_loop', order: 1, text: message.content }]
+          : message.segments
+      const nextSegments = upsertToolSegment(seededSegments, parsedTool.id, event.tool.round)
+      next = { ...message, tools: update(message.tools ?? [], parsedTool), segments: nextSegments }
       cliConnectingAgent = undefined
       break
+    }
     case 'stream_attempt_discarded':
       return 'gap'
     case 'subagent_updated':
@@ -684,6 +847,16 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     case 'cli_connection_updated':
       cliConnectingAgent = event.agent ?? undefined
       break
+    case 'hook_failed':
+      hookWarning = `${event.hookName}: ${event.message}`
+      break
+    case 'queued_texts_restored': {
+      const clean = event.texts.filter((s) => typeof s === 'string' && s.trim().length > 0)
+      if (clean.length) {
+        restoredQueuedTexts = [...(restoredQueuedTexts ?? []), ...clean]
+      }
+      break
+    }
     case 'run_completed':
     case 'run_cancelled':
     case 'run_failed':
@@ -713,6 +886,8 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     chat.retryStatus === retryStatus &&
     chat.compacting === compacting &&
     chat.cliConnectingAgent === cliConnectingAgent &&
+    chat.hookWarning === hookWarning &&
+    chat.restoredQueuedTexts === restoredQueuedTexts &&
     chat.todos === todos &&
     chat.plan === plan &&
     chat.contextUsage === contextUsage &&
@@ -729,6 +904,8 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     retryStatus,
     compacting,
     cliConnectingAgent,
+    ...(hookWarning ? { hookWarning } : { hookWarning: undefined }),
+    ...(restoredQueuedTexts?.length ? { restoredQueuedTexts } : {}),
     todos,
     plan,
     contextUsage,
@@ -754,7 +931,15 @@ export function recover(current: Window, result: ChatSyncResult) {
       for (const e of patch.events) {
         if (e.type === 'conversation_updated') return false
         if (e.type === 'title_updated') nextChat = { ...nextChat, title: e.title }
-        else if (e.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(e.todoState) }
+        else if (e.type === 'turn_model_updated') {
+          const label = parseTurnModelLabel(e.turnModel)
+          if (label && nextChat.messages.some((m) => m.id === e.messageId)) {
+            nextChat = {
+              ...nextChat,
+              messages: nextChat.messages.map((m) => (m.id === e.messageId ? { ...m, turnModel: label } : m)),
+            }
+          }
+        } else if (e.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(e.todoState) }
         else if (e.type === 'plan_updated') nextChat = { ...nextChat, plan: parsePlan(e.planState) }
         else if (e.type === 'goal_updated') nextChat = { ...nextChat, goal: parseGoal(e.goalState) }
         else if (e.type === 'context_updated') {

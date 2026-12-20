@@ -1,7 +1,7 @@
 import { deviceIdentityKey, devices, sameDevice } from './devices'
 import type { Catalog, Transport, Host as Registration } from '../../modules/kivio-transport'
 import { check, errorCode, id, integer, object, record, rows, str, time, unique } from './decode'
-import type { Mobile, State, Task } from './types'
+import type { Mobile, State, Task, Upload } from './types'
 import { pendingRows, sameRequest } from './chat'
 import { isPlain } from './journal'
 import { Session } from './session'
@@ -219,6 +219,34 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       throw error
     }
   }
+  const uploadAttachments = async (
+    s: Session,
+    rpc: ReturnType<Session['request']>,
+    uploads: Upload[],
+    onUploaded?: (count: number) => void,
+  ): Promise<string[]> => {
+    const attachments: string[] = []
+    for (const file of uploads) {
+      check(
+        stage >= 2 &&
+          s.state.capabilities.attachmentUploads === true &&
+          file.base64.length > 0 &&
+          file.base64.length + file.name.length * 4 + 4096 <= 16 * 1024 * 1024,
+        'INVALID',
+      )
+      const args = { name: file.name, dataBase64: file.base64 }
+      const uploaded = object(
+        isSupportedPastedImageMime(file.mimeType)
+          ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
+          : await rpc('chat_save_pasted_attachment', args, uuid()),
+      )
+      check(uploaded.success === true, 'REJECTED')
+      attachments.push(id(uploaded.path))
+      onUploaded?.(attachments.length)
+    }
+    return attachments
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener)
@@ -352,25 +380,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         const rpc = s.request(true)
         const draftVersion = s.journal.draftVersion(cid)
         const uploadVersion = s.journal.uploadVersion(cid, uploads)
-        const attachments: string[] = []
-        for (const file of uploads) {
-          check(
-            stage >= 2 &&
-              host.capabilities.attachmentUploads === true &&
-              file.base64.length > 0 &&
-              file.base64.length + file.name.length * 4 + 4096 <= 16 * 1024 * 1024,
-            'INVALID',
-          )
-          const args = { name: file.name, dataBase64: file.base64 }
-          const uploaded = object(
-            isSupportedPastedImageMime(file.mimeType)
-              ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
-              : await rpc('chat_save_pasted_attachment', args, uuid()),
-          )
-          check(uploaded.success === true, 'REJECTED')
-          attachments.push(id(uploaded.path))
-          onUploaded?.(attachments.length)
-        }
+        const attachments = await uploadAttachments(s, rpc, uploads, onUploaded)
         if (uploads.length) check(s.ensureSendable(cid) === context, 'STALE')
         const args = {
           conversationId: cid,
@@ -642,7 +652,35 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         await session(key).request()('bots_read_home_doc', { botId, fileName: 'MEMORY.md' }),
       )
       check(typeof result.content === 'string' && typeof result.signature === 'string')
-      return { content: result.content, signature: result.signature }
+      const uploadAttachments = async (
+    s: Session,
+    rpc: ReturnType<Session['request']>,
+    uploads: Upload[],
+    onUploaded?: (count: number) => void,
+  ): Promise<string[]> => {
+    const attachments: string[] = []
+    for (const file of uploads) {
+      check(
+        stage >= 2 &&
+          s.state.capabilities.attachmentUploads === true &&
+          file.base64.length > 0 &&
+          file.base64.length + file.name.length * 4 + 4096 <= 16 * 1024 * 1024,
+        'INVALID',
+      )
+      const args = { name: file.name, dataBase64: file.base64 }
+      const uploaded = object(
+        isSupportedPastedImageMime(file.mimeType)
+          ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
+          : await rpc('chat_save_pasted_attachment', args, uuid()),
+      )
+      check(uploaded.success === true, 'REJECTED')
+      attachments.push(id(uploaded.path))
+      onUploaded?.(attachments.length)
+    }
+    return attachments
+  }
+
+  return { content: result.content, signature: result.signature }
     },
     async saveMemory(key, botId, { content, signature }) {
       await session(key).request(true)(
@@ -682,7 +720,35 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       check(s.state.full, 'DENIED')
       const result = object(await s.request()('usage_get_stats', { query: { range, limit: 0 } }))
       const summary = object(result.summary)
-      return {
+      const uploadAttachments = async (
+    s: Session,
+    rpc: ReturnType<Session['request']>,
+    uploads: Upload[],
+    onUploaded?: (count: number) => void,
+  ): Promise<string[]> => {
+    const attachments: string[] = []
+    for (const file of uploads) {
+      check(
+        stage >= 2 &&
+          s.state.capabilities.attachmentUploads === true &&
+          file.base64.length > 0 &&
+          file.base64.length + file.name.length * 4 + 4096 <= 16 * 1024 * 1024,
+        'INVALID',
+      )
+      const args = { name: file.name, dataBase64: file.base64 }
+      const uploaded = object(
+        isSupportedPastedImageMime(file.mimeType)
+          ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
+          : await rpc('chat_save_pasted_attachment', args, uuid()),
+      )
+      check(uploaded.success === true, 'REJECTED')
+      attachments.push(id(uploaded.path))
+      onUploaded?.(attachments.length)
+    }
+    return attachments
+  }
+
+  return {
         sampledAt: time(result.sampledAt),
         totalRequests: integer(summary.totalRequests),
         failedRequests: integer(summary.failedRequests),
@@ -814,7 +880,35 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         }),
       )
       check(body.success === true && typeof body.data === 'string')
-      return { data: body.data, ...(str(body.path) ? { path: str(body.path) } : {}) }
+      const uploadAttachments = async (
+    s: Session,
+    rpc: ReturnType<Session['request']>,
+    uploads: Upload[],
+    onUploaded?: (count: number) => void,
+  ): Promise<string[]> => {
+    const attachments: string[] = []
+    for (const file of uploads) {
+      check(
+        stage >= 2 &&
+          s.state.capabilities.attachmentUploads === true &&
+          file.base64.length > 0 &&
+          file.base64.length + file.name.length * 4 + 4096 <= 16 * 1024 * 1024,
+        'INVALID',
+      )
+      const args = { name: file.name, dataBase64: file.base64 }
+      const uploaded = object(
+        isSupportedPastedImageMime(file.mimeType)
+          ? await rpc('chat_save_pasted_image', { ...args, mimeType: file.mimeType }, uuid())
+          : await rpc('chat_save_pasted_attachment', args, uuid()),
+      )
+      check(uploaded.success === true, 'REJECTED')
+      attachments.push(id(uploaded.path))
+      onUploaded?.(attachments.length)
+    }
+    return attachments
+  }
+
+  return { data: body.data, ...(str(body.path) ? { path: str(body.path) } : {}) }
     },
     async botPages(key, botId) {
       const raw = await session(key).request()('bots_list_pages', { botId })
@@ -898,6 +992,220 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         await s.open(cid)
         void s.resync()
       })
+    },
+    async steer(key, cid, text, uploads = [], steerId) {
+      const s = session(key)
+      id(cid)
+      check(text.trim() || uploads.length, 'INVALID')
+      if (s.state.status !== 'online' || !s.state.writable) return false
+      const rpc = s.request(true)
+      const attachments = await uploadAttachments(s, rpc, uploads)
+      const accepted = await rpc(
+        'chat_steer_message',
+        {
+          conversationId: cid,
+          steerId: steerId ? id(steerId) : 'steer_' + uuid(),
+          content: text,
+          attachments,
+        },
+        uuid(),
+      )
+      if (accepted === true) {
+        void s.open(cid, undefined, true, false).catch(ignored)
+        return true
+      }
+      return false
+    },
+    async followUp(key, cid, text, uploads = [], followUpId) {
+      const s = session(key)
+      id(cid)
+      check(text.trim() || uploads.length, 'INVALID')
+      if (s.state.status !== 'online' || !s.state.writable) return false
+      const rpc = s.request(true)
+      const attachments = await uploadAttachments(s, rpc, uploads)
+      const accepted = await rpc(
+        'chat_follow_up_message',
+        {
+          conversationId: cid,
+          followUpId: followUpId ? id(followUpId) : 'fup_' + uuid(),
+          content: text,
+          attachments,
+        },
+        uuid(),
+      )
+      if (accepted === true) {
+        void s.open(cid, undefined, true, false).catch(ignored)
+        return true
+      }
+      return false
+    },
+    drainRestoredQueuedTexts(key, cid) {
+      const s = hosts.get(key)
+      return s ? s.drainRestoredQueuedTexts(id(cid)) : []
+    },
+    async renameConversation(key, cid, title) {
+      const s = session(key)
+      id(cid)
+      const clean = title.trim()
+      check(clean.length > 0 && clean.length <= 240, 'INVALID')
+      check(s.state.writable, 'DENIED')
+      const res = object(
+        await s.request(true)('chat_update_conversation', { conversationId: cid, title: clean }, uuid()),
+      )
+      check(res.success === true, 'REJECTED')
+      s.patchLocalConversation(cid, { title: clean })
+      void s.resync()
+    },
+    async archiveConversation(key, cid, archived) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      check(!s.state.bots.some((b) => b.homeConversationId === cid), 'DENIED')
+      const res = object(
+        await s.request(true)('chat_update_conversation', { conversationId: cid, archived }, uuid()),
+      )
+      check(res.success === true, 'REJECTED')
+      s.patchLocalConversation(cid, { archived })
+      void s.resync()
+    },
+    async pinConversation(key, cid, pinned) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      const th = s.state.threads.find((t) => t.id === cid)
+      const ch = s.state.chats[cid]
+      check(Boolean(th?.projectId || th?.setId || ch?.projectId || ch?.setId), 'DENIED')
+      const res = object(
+        await s.request(true)('chat_update_conversation', { conversationId: cid, pinned }, uuid()),
+      )
+      check(res.success === true, 'REJECTED')
+      s.patchLocalConversation(cid, { pinned })
+      void s.resync()
+    },
+    async deleteConversation(key, cid) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      check(!s.state.bots.some((b) => b.homeConversationId === cid), 'DENIED')
+      const res = object(
+        await s.request(true)('chat_delete_conversation', { conversationId: cid }, uuid()),
+      )
+      check(res.success === true, 'REJECTED')
+      s.removeLocalConversation(cid)
+      void s.resync()
+    },
+    async setPlanMode(key, cid, mode) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      const cleanMode = mode === 'plan' ? 'plan' : 'act'
+      const res = object(
+        await s.request(true)('chat_set_agent_plan_mode', { conversationId: cid, mode: cleanMode }, uuid()),
+      )
+      check(res.success === true, 'REJECTED')
+      await s.open(cid, undefined, true, false)
+    },
+    async executePlan(key, cid, messageId) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      const res = object(
+        await s.request(true)(
+          'chat_execute_agent_plan',
+          { conversationId: cid, ...(messageId ? { messageId: id(messageId) } : {}) },
+          uuid(),
+        ),
+      )
+      check(res.success === true, 'REJECTED')
+      void s.open(cid, undefined, true, false).catch(ignored)
+      void s.resync()
+    },
+    async goalControl(key, cid, action) {
+      const s = session(key)
+      id(cid)
+      check(s.state.writable, 'DENIED')
+      let cmd: string
+      let args: Record<string, unknown> = { conversationId: cid }
+      switch (action.kind) {
+        case 'start':
+        case 'edit': {
+          const objective = action.objective.trim()
+          check(objective.length > 0 && objective.length <= 4000, 'INVALID')
+          cmd = action.kind === 'start' ? 'chat_start_goal' : 'chat_edit_goal'
+          args = { conversationId: cid, objective }
+          break
+        }
+        case 'pause':
+          cmd = 'chat_pause_goal'
+          break
+        case 'resume':
+          cmd = 'chat_resume_goal'
+          break
+        case 'cancel':
+          cmd = 'chat_cancel_goal'
+          break
+      }
+      await s.request(true)(cmd, args, uuid())
+      await s.open(cid, undefined, true, false)
+      void s.resync()
+    },
+    async subagentRoster(key, cid) {
+      const s = session(key)
+      id(cid)
+      const res = object(await s.request()('chat_subagent_snapshot', { conversationId: cid }))
+      return {
+        agents: rows(res.agents).flatMap((r) => {
+          const agentId = str(r.id)?.trim()
+          if (!agentId) return []
+          return [
+            {
+              id: agentId,
+              displayName: str(r.displayName ?? r.display_name)?.trim() || agentId,
+              status: str(r.status) ?? 'idle',
+              generation: typeof r.generation === 'number' && Number.isFinite(r.generation) ? r.generation : 0,
+              ...(str(r.activity) ? { activity: str(r.activity) } : {}),
+              ...(str(r.model) ? { model: str(r.model) } : {}),
+              ...(typeof r.revivable === 'boolean' ? { revivable: r.revivable } : {}),
+            },
+          ]
+        }),
+      }
+    },
+    async sendSubagent(key, cid, agentId, content) {
+      const s = session(key)
+      id(cid)
+      id(agentId)
+      const clean = content.trim()
+      check(clean.length > 0 && clean.length <= 8000, 'INVALID')
+      check(s.state.writable, 'DENIED')
+      const rpc = s.request(true)
+      const snap = object(await rpc('chat_subagent_snapshot', { conversationId: cid }))
+      const target = rows(snap.agents).find((a) => str(a.id) === agentId)
+      const expectedGeneration =
+        target && typeof target.generation === 'number' && Number.isFinite(target.generation)
+          ? target.generation
+          : 0
+      await rpc(
+        'chat_subagent_send',
+        { conversationId: cid, agentId, expectedGeneration, content: clean },
+        uuid(),
+      )
+      void s.open(cid, undefined, true, false).catch(ignored)
+    },
+    async killSubagent(key, cid, agentId, expectedGeneration) {
+      const s = session(key)
+      id(cid)
+      id(agentId)
+      check(s.state.writable, 'DENIED')
+      const rpc = s.request(true)
+      let gen = expectedGeneration
+      if (gen === undefined) {
+        const snap = object(await rpc('chat_subagent_snapshot', { conversationId: cid }))
+        const target = rows(snap.agents).find((a) => str(a.id) === agentId)
+        gen = target && typeof target.generation === 'number' && Number.isFinite(target.generation) ? target.generation : 0
+      }
+      await rpc('chat_subagent_kill', { conversationId: cid, agentId, expectedGeneration: gen }, uuid())
+      void s.open(cid, undefined, true, false).catch(ignored)
     },
   }
 }

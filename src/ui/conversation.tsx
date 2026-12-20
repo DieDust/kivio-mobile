@@ -54,7 +54,9 @@ import {
   RotateCcw,
   ScanText,
   Square,
+  Target,
   Terminal,
+  Users,
   X,
   Zap,
   type LucideIcon,
@@ -68,6 +70,7 @@ import {
   type Host,
   type HtmlRenderRef,
   type Message,
+  type MessageSegment,
   type Pending,
   type Subagent,
 } from '../core'
@@ -132,7 +135,16 @@ import { useElapsed } from './motionClock'
 import { Reply, ReplyFileHandlerContext, ReplyImageContext } from './reply'
 import { FilePreviewSheet } from './filePreviewSheet'
 import { ArtifactStrip, AttachmentImageTile, InlineHtmlRenderCard, isImageName } from './richMedia'
-import { CompactionDivider, ContextUsageCard, RuntimePickerSheet, WorkProgressStrip } from './conversationWorkState'
+import {
+  CompactionDivider,
+  ContextUsageCard,
+  ConversationLifecycleRows,
+  ConversationRenameSheet,
+  GoalSetupSheet,
+  RuntimePickerSheet,
+  SubagentHubSheet,
+  WorkProgressStrip,
+} from './conversationWorkState'
 import type { FileLink } from './markdown'
 import { Question } from './interaction'
 import {
@@ -197,6 +209,76 @@ import { isTransientSyncError } from './localStability'
 import { useOptimisticChatRuntime } from './useLocalStability'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
+
+type InterleavedTurnBlock =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'work'; id: string; tools: NonNullable<Message['tools']>; reasoning?: string }
+
+export function buildInterleavedTurnBlocks(
+  segments: readonly MessageSegment[] | undefined,
+  tools: Message['tools'],
+  reasoning: string | undefined,
+): InterleavedTurnBlock[] | null {
+  if (!segments?.length || !tools?.length) return null
+  const toolById = new Map(tools.map((t) => [t.id, t]))
+  const placedTools = new Set<string>()
+  const blocks: InterleavedTurnBlock[] = []
+  let reasoningAttached = !reasoning?.trim()
+
+  for (const seg of segments) {
+    if (seg.kind === 'text') {
+      const txt = seg.text ?? ''
+      if (!txt.trim()) continue
+      const prev = blocks.at(-1)
+      if (prev?.kind === 'text') {
+        prev.text = `${prev.text}${txt}`
+      } else {
+        blocks.push({ kind: 'text', id: seg.id, text: txt })
+      }
+    } else if (seg.kind === 'tool' && seg.toolCallId) {
+      const matched = toolById.get(seg.toolCallId)
+      if (!matched || placedTools.has(matched.id)) continue
+      placedTools.add(matched.id)
+      const attachReasoning = !reasoningAttached ? reasoning : undefined
+      reasoningAttached = true
+      const prev = blocks.at(-1)
+      if (prev?.kind === 'work') {
+        prev.tools.push(matched)
+      } else {
+        blocks.push({
+          kind: 'work',
+          id: seg.id,
+          tools: [matched],
+          ...(attachReasoning ? { reasoning: attachReasoning } : {}),
+        })
+      }
+    } else if (seg.kind === 'reasoning' && !reasoningAttached) {
+      const text = seg.text?.trim() ? seg.text : reasoning
+      if (text?.trim()) {
+        reasoningAttached = true
+        const prev = blocks.at(-1)
+        if (prev?.kind === 'work' && !prev.reasoning) {
+          prev.reasoning = text
+        } else {
+          blocks.push({ kind: 'work', id: seg.id, tools: [], reasoning: text })
+        }
+      }
+    }
+  }
+
+  // Only switch to interleaved layout when text genuinely precedes a tool/work block.
+  const firstWorkIdx = blocks.findIndex((b) => b.kind === 'work')
+  const firstTextIdx = blocks.findIndex((b) => b.kind === 'text')
+  if (firstWorkIdx <= 0 || firstTextIdx < 0 || firstTextIdx > firstWorkIdx) return null
+
+  const leftover = tools.filter((t) => !placedTools.has(t.id))
+  if (leftover.length) {
+    const lastWork = [...blocks].reverse().find((b): b is Extract<InterleavedTurnBlock, { kind: 'work' }> => b.kind === 'work')
+    if (lastWork) lastWork.tools.push(...leftover)
+    else blocks.push({ kind: 'work', id: 'seg_work_tail', tools: leftover })
+  }
+  return blocks
+}
 
 function useDelayedFlag(active: boolean, delayMs: number): boolean {
   const [shown, setShown] = useState(false)
@@ -1513,6 +1595,10 @@ const MessageRow = memo(function MessageRow({
     !user && !m.streaming && Boolean(m.content) && (isLatestSettledAssistant || actionsRevealed)
   const showFallbackRunStatus =
     !user && !!m.streaming && showProgress && !m.content && !hasWorkLogLive && !waitingForFirstToken && !waitingAfterTools
+  const interleavedBlocks = useMemo(
+    () => (user ? null : buildInterleavedTurnBlocks(m.segments, m.tools, m.reasoning)),
+    [user, m.segments, m.tools, m.reasoning],
+  )
 
   const bubbleBody = (
     <View
@@ -1527,17 +1613,41 @@ const MessageRow = memo(function MessageRow({
         },
       ]}
     >
-      {(hasReasoning || totalTools > 0) && (
-        <TurnWorkLog
-          reasoning={user ? undefined : m.reasoning}
-          tools={m.tools}
-          streaming={!!m.streaming}
-          hasReplyBody={Boolean(m.content)}
-          createdAt={m.createdAt}
-          color={botInk ?? c.accent}
-          expanded={expanded}
-          onToggle={toggleTools}
-        />
+      {interleavedBlocks ? (
+        interleavedBlocks.map((block, idx) =>
+          block.kind === 'text' ? (
+            <PacedReply
+              key={block.id}
+              content={block.text}
+              streaming={!!m.streaming && idx === interleavedBlocks.length - 1}
+            />
+          ) : (
+            <TurnWorkLog
+              key={block.id}
+              reasoning={block.reasoning}
+              tools={block.tools}
+              streaming={!!m.streaming && idx >= interleavedBlocks.length - 2}
+              hasReplyBody={Boolean(m.content)}
+              createdAt={m.createdAt}
+              color={botInk ?? c.accent}
+              expanded={expanded}
+              onToggle={toggleTools}
+            />
+          ),
+        )
+      ) : (
+        (hasReasoning || totalTools > 0) && (
+          <TurnWorkLog
+            reasoning={user ? undefined : m.reasoning}
+            tools={m.tools}
+            streaming={!!m.streaming}
+            hasReplyBody={Boolean(m.content)}
+            createdAt={m.createdAt}
+            color={botInk ?? c.accent}
+            expanded={expanded}
+            onToggle={toggleTools}
+          />
+        )
       )}
       {hasDelegations && delegations && (
         <View style={chatStyles.delegationList}>
@@ -1563,7 +1673,8 @@ const MessageRow = memo(function MessageRow({
           hasReasoning={hasReasoning}
         />
       )}
-      {!!displayUserContent &&
+      {!interleavedBlocks &&
+        !!displayUserContent &&
         (user ? (
           <UserMessageBody
             content={displayUserContent}
@@ -1575,6 +1686,11 @@ const MessageRow = memo(function MessageRow({
             <PacedReply content={m.content} streaming={!!m.streaming} />
           </FirstTokenHandoff>
         ))}
+      {!user && !!m.turnModel && !m.streaming && (
+        <Txt kind="meta" style={{ fontSize: 11, color: c.muted, paddingTop: 2 }}>
+          {m.turnModel}
+        </Txt>
+      )}
       {!user &&
         htmlRenders.map((hr) => (
           <InlineHtmlRenderCard
@@ -2780,6 +2896,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [previewFile, setPreviewFile] = useState<FileLink | null>(null)
   const [memoryAttachment, setMemoryAttachment] = useState<{ name: string; content: string } | null>(null)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [goalSetupOpen, setGoalSetupOpen] = useState(false)
+  const [subagentHubOpen, setSubagentHubOpen] = useState(false)
   const [queueSheetOpen, setQueueSheetOpen] = useState(false)
   const [actionMessage, setActionMessage] = useState<Message | null>(null)
   const [selectMessage, setSelectMessage] = useState<Message | null>(null)
@@ -3245,19 +3364,77 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     cur.triggerStop?.()
   }, [feedback])
 
+  useEffect(() => {
+    if (!chat?.restoredQueuedTexts?.length || !mobile.drainRestoredQueuedTexts) return
+    const restored = mobile.drainRestoredQueuedTexts(h.key, id)
+    if (!restored.length) return
+    const currentHost = hostRef.current
+    const existingText = draftText(currentHost, id)
+    const block = restored.join('\n\n')
+    const merged = existingText.trim() ? `${block}\n\n${existingText.trimStart()}` : block
+    replaceLiveDraft(currentHost, id, merged, true)
+  }, [chat?.restoredQueuedTexts, h.key, id])
+
   const handleQueueFollowUp = useCallback(
     (
       queued: { text: string; uploads: Host['uploads'][string]; skillId?: string; skillName?: string },
       mode: ActiveTurnSendMode,
     ) => {
-      enqueueFollowUp(queueKey, queued)
-      const cur = turnRef.current
-      if (mode === 'interrupt' && runIdRef.current && cur.canStop && !cur.stopping) {
-        setInterruptingQueue(true)
-        cur.triggerStop?.()
+      if (mode === 'interrupt') {
+        enqueueFollowUp(queueKey, queued)
+        const cur = turnRef.current
+        if (runIdRef.current && cur.canStop && !cur.stopping) {
+          setInterruptingQueue(true)
+          cur.triggerStop?.()
+        }
+        return
       }
+      const currentHost = hostRef.current
+      const canInjectOnServer =
+        currentHost.status === 'online' &&
+        currentHost.writable &&
+        !queued.skillId &&
+        pending.length === 0 &&
+        Boolean(runIdRef.current)
+      if (mode === 'steer' && canInjectOnServer && mobile.steer) {
+        void mobile
+          .steer(currentHost.key, id, queued.text, queued.uploads)
+          .then((accepted) => {
+            if (accepted) {
+              notice(t('已引导当前运行轮次', 'Steered into active turn'))
+              timelineRef.current.jumpLatest(!reduceMotion)
+            } else {
+              enqueueFollowUp(queueKey, queued)
+            }
+          })
+          .catch(() => {
+            enqueueFollowUp(queueKey, queued)
+          })
+        return
+      }
+      if (
+        mode === 'queue' &&
+        canInjectOnServer &&
+        mobile.followUp &&
+        getQueuedFollowUps(queueKey).length === 0
+      ) {
+        void mobile
+          .followUp(currentHost.key, id, queued.text, queued.uploads)
+          .then((accepted) => {
+            if (accepted) {
+              notice(t('已加入宿主待发队列', 'Queued on host for next turn'))
+            } else {
+              enqueueFollowUp(queueKey, queued)
+            }
+          })
+          .catch(() => {
+            enqueueFollowUp(queueKey, queued)
+          })
+        return
+      }
+      enqueueFollowUp(queueKey, queued)
     },
-    [queueKey],
+    [queueKey, pending.length, id, notice, t, reduceMotion],
   )
 
   const editQueuedItem = useCallback(
@@ -3716,7 +3893,10 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   ])
 
   const hasWorkProgress = Boolean(
-    chat?.todos?.length || chat?.plan?.plan?.trim() || (chat?.goal && (chat.goal.objective?.trim() || chat.goal.criteria.length > 0)),
+    chat?.todos?.length ||
+      chat?.plan?.plan?.trim() ||
+      chat?.plan?.mode === 'plan' ||
+      (chat?.goal && (chat.goal.objective?.trim() || chat.goal.criteria.length > 0)),
   )
 
   return (
@@ -3845,8 +4025,22 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               complete={() => acknowledge(p.interactionId)}
             />
           ))}
+          {!!chat?.hookWarning && (
+            <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 16, paddingBottom: 4 }}>
+              {t(`Hook 警告：${chat.hookWarning}`, `Hook warning: ${chat.hookWarning}`)}
+            </Txt>
+          )}
           {!hasRelevant && hasWorkProgress && (
-            <WorkProgressStrip todos={chat?.todos} plan={chat?.plan} goal={chat?.goal} running={hasActiveRun} />
+            <WorkProgressStrip
+              hostKey={h.key}
+              conversationId={id}
+              writable={h.writable}
+              online={isOnline}
+              todos={chat?.todos}
+              plan={chat?.plan}
+              goal={chat?.goal}
+              running={hasActiveRun}
+            />
           )}
           {queuedItems.length > 0 && (
             <QueuedFollowUpBar
@@ -3966,6 +4160,81 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               }}
             />
           )}
+          {!chat?.archived && h.status === 'online' && h.writable && !hasActiveRun && !!mobile.setPlanMode && (
+            <Row
+              icon={FileText}
+              title={
+                chat?.plan?.mode === 'plan'
+                  ? t('切回执行模式 (Act)', 'Switch to Act mode')
+                  : t('开启规划模式 (Plan)', 'Switch to Plan mode')
+              }
+              subtitle={
+                chat?.plan?.mode === 'plan'
+                  ? t('当前先拟定方案供你审批，再开始修改', 'Drafts an execution plan for approval first')
+                  : t('发送需求前先让代理拟定可审批的执行方案', 'Ask the agent to draft an execution plan before acting')
+              }
+              onPress={() => {
+                if (!mobile.setPlanMode) return
+                const nextMode = chat?.plan?.mode === 'plan' ? 'act' : 'plan'
+                show(false)
+                feedback('confirm')
+                void mobile
+                  .setPlanMode(h.key, id, nextMode)
+                  .then(() =>
+                    notice(
+                      nextMode === 'plan'
+                        ? t('已开启规划模式', 'Plan mode enabled')
+                        : t('已切回执行模式', 'Act mode enabled'),
+                    ),
+                  )
+                  .catch((err) => notice(problem(err, t)))
+              }}
+            />
+          )}
+          {!chat?.archived && h.status === 'online' && h.writable && !!mobile.goalControl && (
+            <Row
+              icon={Target}
+              title={
+                chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled'
+                  ? t('编辑持久目标 (/goal)', 'Edit active goal (/goal)')
+                  : t('启动持久目标 (/goal)', 'Start persistent goal (/goal)')
+              }
+              subtitle={
+                chat?.goal?.objective ||
+                t('设定终态目标与验收标准，代理持续迭代直至达成', 'Run autonomously against verified acceptance criteria')
+              }
+              onPress={() => {
+                show(false)
+                setGoalSetupOpen(true)
+              }}
+            />
+          )}
+          {h.status === 'online' && !!mobile.subagentRoster && (
+            <Row
+              icon={Users}
+              title={t('子代理协作', 'Subagents')}
+              subtitle={
+                chat?.subagents?.length
+                  ? t(`${chat.subagents.length} 个协作子代理`, `${chat.subagents.length} subagents`)
+                  : t('查看、唤醒或向子代理发送消息', 'Inspect, message, or stop subagents')
+              }
+              onPress={() => {
+                show(false)
+                setSubagentHubOpen(true)
+              }}
+            />
+          )}
+          <ConversationLifecycleRows
+            host={h}
+            conversationId={id}
+            title={title}
+            pinned={Boolean(thread?.pinned)}
+            archived={Boolean(chat?.archived ?? thread?.archived)}
+            canPin={Boolean(chat?.projectId || chat?.setId || thread?.projectId || thread?.setId)}
+            onRequestRename={() => setRenameOpen(true)}
+            onDone={() => show(false)}
+            onDeleted={() => flow.back()}
+          />
           <Row
             icon={RefreshCw}
             title={t('刷新对话', 'Refresh conversation')}
@@ -3975,6 +4244,36 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             }}
           />
         </Sheet>
+      )}
+      {renameOpen && (
+        <ConversationRenameSheet
+          hostKey={h.key}
+          conversationId={id}
+          initialTitle={title}
+          close={() => setRenameOpen(false)}
+        />
+      )}
+      {goalSetupOpen && (
+        <GoalSetupSheet
+          hostKey={h.key}
+          conversationId={id}
+          initialObjective={
+            chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled'
+              ? chat.goal.objective
+              : ''
+          }
+          isEdit={Boolean(chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled')}
+          close={() => setGoalSetupOpen(false)}
+        />
+      )}
+      {subagentHubOpen && (
+        <SubagentHubSheet
+          hostKey={h.key}
+          conversationId={id}
+          writable={h.writable}
+          online={isOnline}
+          close={() => setSubagentHubOpen(false)}
+        />
       )}
       {runtimeOpen && (
         <RuntimePickerSheet

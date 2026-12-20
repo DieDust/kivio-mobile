@@ -1,7 +1,9 @@
-import { type ReactNode, memo, useEffect, useMemo, useState } from 'react'
-import { Animated, ScrollView, StyleSheet, View } from 'react-native'
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { Alert, Animated, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
+  Archive,
+  ArchiveRestore,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -11,8 +13,18 @@ import {
   Eraser,
   FileText,
   ListTodo,
+  Pause,
+  Pencil,
+  Pin,
+  PinOff,
+  Play,
+  Send,
   Sparkles,
+  Square,
   Target,
+  Trash2,
+  Users,
+  XCircle,
 } from 'lucide-react-native'
 import {
   mobile,
@@ -26,7 +38,7 @@ import {
 } from '../core'
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, RevealMotion, Sheet, SurfaceCard, Txt, styles, useKit, useRotation, useScalePress } from './kit'
+import { Button, RevealMotion, Row, Sheet, SurfaceCard, Txt, styles, useKit, useRotation, useScalePress } from './kit'
 import { Loading, join, problem } from './flow'
 import { clearOptimisticRuntime, setOptimisticRuntime } from './localStability'
 import { localOutboxScope } from './optimisticTimeline'
@@ -233,22 +245,32 @@ const PlanCopyButton = memo(function PlanCopyButton({ planText }: { planText: st
 })
 
 export const WorkProgressStrip = memo(function WorkProgressStrip({
+  hostKey,
+  conversationId,
+  writable = false,
+  online = false,
   todos,
   plan,
   goal,
   running = false,
 }: {
+  hostKey?: string
+  conversationId?: string
+  writable?: boolean
+  online?: boolean
   todos?: TodoItem[]
   plan?: PlanState
   goal?: GoalState
   running?: boolean
 }) {
-  const { c, t, feedback } = useKit()
+  const { c, t, feedback, notice } = useKit()
   const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
+  const [controlBusy, setControlBusy] = useState(false)
+  const canMutate = Boolean(hostKey && conversationId && writable && online && !controlBusy)
   const hasIncompleteTodos = Boolean(
     todos?.some((x) => x.status !== 'completed' && x.status !== 'cancelled'),
   )
-  const hasPlan = Boolean(plan?.plan?.trim())
+  const hasPlan = Boolean(plan?.plan?.trim() || plan?.mode === 'plan')
   const hasGoal = Boolean(goal && (goal.objective?.trim() || goal.criteria.length > 0))
   const showStrip = hasIncompleteTodos || hasPlan || hasGoal
   if (!showStrip && !sheet) return null
@@ -349,15 +371,15 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
           {hasPlan && plan && (
             <ProgressStripPill
               label={t('查看执行方案', 'View plan')}
-              borderColor={c.border}
+              borderColor={plan?.mode === 'plan' ? c.accent : c.border}
               onPress={() => {
                 feedback('select')
                 setSheet('plan')
               }}
             >
-              <FileText size={13} strokeWidth={1.85} color={c.secondary} />
-              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: c.text }}>
-                {t('执行方案', 'Plan')}
+              <FileText size={13} strokeWidth={1.85} color={plan?.mode === 'plan' ? c.accent : c.secondary} />
+              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: plan?.mode === 'plan' ? c.accent : c.text }}>
+                {plan?.mode === 'plan' ? t('规划模式', 'Plan mode') : t('执行方案', 'Plan')}
               </Txt>
               <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
             </ProgressStripPill>
@@ -441,6 +463,70 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 )}
               </SurfaceCard>
             )}
+            {canMutate && !!mobile.goalControl && (
+              <View style={[styles.row, { flexWrap: 'wrap', gap: 8 }]}>
+                {(goal.status === 'active' || goal.status === 'verifying' || goal.status === 'waiting') && (
+                  <Button
+                    variant="secondary"
+                    icon={Pause}
+                    disabled={controlBusy}
+                    label={t('暂停目标', 'Pause')}
+                    onPress={() => {
+                      if (!hostKey || !conversationId || !mobile.goalControl) return
+                      setControlBusy(true)
+                      feedback('confirm')
+                      void mobile
+                        .goalControl(hostKey, conversationId, { kind: 'pause' })
+                        .then(() => notice(t('已暂停持久目标', 'Goal paused')))
+                        .catch((err) => notice(problem(err, t)))
+                        .finally(() => setControlBusy(false))
+                    }}
+                  />
+                )}
+                {(goal.status === 'paused' || goal.status === 'blocked') && (
+                  <Button
+                    variant="primary"
+                    icon={Play}
+                    disabled={controlBusy}
+                    label={t('恢复执行', 'Resume')}
+                    onPress={() => {
+                      if (!hostKey || !conversationId || !mobile.goalControl) return
+                      setControlBusy(true)
+                      feedback('confirm')
+                      void mobile
+                        .goalControl(hostKey, conversationId, { kind: 'resume' })
+                        .then(() => {
+                          notice(t('已恢复持久目标', 'Goal resumed'))
+                          setSheet(null)
+                        })
+                        .catch((err) => notice(problem(err, t)))
+                        .finally(() => setControlBusy(false))
+                    }}
+                  />
+                )}
+                {goal.status !== 'completed' && goal.status !== 'cancelled' && (
+                  <Button
+                    variant="secondary"
+                    icon={XCircle}
+                    disabled={controlBusy}
+                    label={t('取消目标', 'Cancel goal')}
+                    onPress={() => {
+                      if (!hostKey || !conversationId || !mobile.goalControl) return
+                      setControlBusy(true)
+                      feedback('confirm')
+                      void mobile
+                        .goalControl(hostKey, conversationId, { kind: 'cancel' })
+                        .then(() => {
+                          notice(t('已取消持久目标', 'Goal cancelled'))
+                          setSheet(null)
+                        })
+                        .catch((err) => notice(problem(err, t)))
+                        .finally(() => setControlBusy(false))
+                    }}
+                  />
+                )}
+              </View>
+            )}
             {goal.criteria.map((cr) => (
               <View
                 key={cr.id}
@@ -481,13 +567,58 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
         </Sheet>
       )}
 
-      {sheet === 'plan' && plan?.plan && (
+      {sheet === 'plan' && plan && (
         <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setSheet(null)}>
           <View style={[styles.pad, { gap: 12 }]}>
-            <View style={[styles.row, { justifyContent: 'flex-end' }]}>
-              <PlanCopyButton planText={plan.plan} />
+            <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
+              {canMutate && !running && !!mobile.setPlanMode && (
+                <Button
+                  variant="secondary"
+                  disabled={controlBusy}
+                  label={plan.mode === 'plan' ? t('切回执行模式 (Act)', 'Switch to Act mode') : t('切到规划模式 (Plan)', 'Switch to Plan mode')}
+                  onPress={() => {
+                    if (!hostKey || !conversationId || !mobile.setPlanMode) return
+                    const nextMode = plan.mode === 'plan' ? 'act' : 'plan'
+                    setControlBusy(true)
+                    feedback('confirm')
+                    void mobile
+                      .setPlanMode(hostKey, conversationId, nextMode)
+                      .then(() => notice(nextMode === 'plan' ? t('已开启规划模式', 'Plan mode enabled') : t('已切换为执行模式', 'Act mode enabled')))
+                      .catch((err) => notice(problem(err, t)))
+                      .finally(() => setControlBusy(false))
+                  }}
+                />
+              )}
+              {!!plan.plan && <PlanCopyButton planText={plan.plan} />}
             </View>
-            <Reply body={plan.plan} />
+            {canMutate && !running && !!plan.plan?.trim() && !!mobile.executePlan && (
+              <Button
+                variant="primary"
+                icon={Play}
+                disabled={controlBusy}
+                label={t('批准并开始执行方案', 'Approve & execute plan')}
+                onPress={() => {
+                  if (!hostKey || !conversationId || !mobile.executePlan) return
+                  setControlBusy(true)
+                  feedback('confirm')
+                  void mobile
+                    .executePlan(hostKey, conversationId)
+                    .then(() => {
+                      notice(t('已批准并开始执行方案', 'Plan approved and executing'))
+                      setSheet(null)
+                    })
+                    .catch((err) => notice(problem(err, t)))
+                    .finally(() => setControlBusy(false))
+                }}
+              />
+            )}
+            {plan.plan ? (
+              <Reply body={plan.plan} />
+            ) : (
+              <Txt kind="meta" style={{ color: c.muted }}>
+                {t('当前处于规划模式，发送需求后代理将在此生成执行方案供你审批。', 'Plan mode is active. Send your request and the agent will draft an execution plan here for approval.')}
+              </Txt>
+            )}
           </View>
         </Sheet>
       )}
@@ -698,5 +829,413 @@ export function RuntimePickerSheet({
         />
       </View>
     </Sheet>
+  )
+}
+
+export function ConversationRenameSheet({
+  hostKey,
+  conversationId,
+  initialTitle,
+  close,
+}: {
+  hostKey: string
+  conversationId: string
+  initialTitle: string
+  close: () => void
+}) {
+  const { c, dark, t, feedback, notice } = useKit()
+  const [value, setValue] = useState(initialTitle)
+  const [busy, setBusy] = useState(false)
+  const clean = value.trim()
+  const canSave = !busy && clean.length > 0 && clean !== initialTitle.trim()
+
+  const save = () => {
+    if (!canSave || !mobile.renameConversation) return
+    setBusy(true)
+    feedback('confirm')
+    void mobile
+      .renameConversation(hostKey, conversationId, clean)
+      .then(() => {
+        notice(t('已更新对话标题', 'Conversation renamed'))
+        close()
+      })
+      .catch((err) => {
+        setBusy(false)
+        notice(problem(err, t))
+      })
+  }
+
+  return (
+    <Sheet title={t('重命名对话', 'Rename conversation')} close={close}>
+      <View style={[styles.pad, { gap: 12 }]}>
+        <SurfaceCard style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
+          <TextInput
+            autoFocus
+            value={value}
+            onChangeText={setValue}
+            maxLength={240}
+            placeholder={t('输入对话标题…', 'Conversation title…')}
+            placeholderTextColor={c.muted}
+            keyboardAppearance={dark ? 'dark' : 'light'}
+            returnKeyType="done"
+            onSubmitEditing={save}
+            style={[styles.body, { color: c.text, fontSize: 15.5, padding: 0 }]}
+          />
+        </SurfaceCard>
+        <Button
+          variant="primary"
+          label={busy ? t('保存中…', 'Saving…') : t('保存标题', 'Save title')}
+          disabled={!canSave}
+          onPress={save}
+        />
+      </View>
+    </Sheet>
+  )
+}
+
+export function GoalSetupSheet({
+  hostKey,
+  conversationId,
+  initialObjective = '',
+  isEdit = false,
+  close,
+}: {
+  hostKey: string
+  conversationId: string
+  initialObjective?: string
+  isEdit?: boolean
+  close: () => void
+}) {
+  const { c, dark, t, feedback, notice } = useKit()
+  const [objective, setObjective] = useState(initialObjective)
+  const [busy, setBusy] = useState(false)
+  const clean = objective.trim()
+  const canSubmit = !busy && clean.length > 0
+
+  const submit = () => {
+    if (!canSubmit || !mobile.goalControl) return
+    setBusy(true)
+    feedback('confirm')
+    void mobile
+      .goalControl(hostKey, conversationId, { kind: isEdit ? 'edit' : 'start', objective: clean })
+      .then(() => {
+        notice(isEdit ? t('已更新持久目标', 'Goal updated') : t('已启动持久目标', 'Goal started'))
+        close()
+      })
+      .catch((err) => {
+        setBusy(false)
+        notice(problem(err, t))
+      })
+  }
+
+  return (
+    <Sheet title={isEdit ? t('编辑持久目标', 'Edit goal') : t('启动持久目标 (/goal)', 'Start goal (/goal)')} close={close}>
+      <View style={[styles.pad, { gap: 12 }]}>
+        <Txt kind="meta" style={{ color: c.secondary }}>
+          {t(
+            '设定明确的终态验收目标后，代理将持续推进并逐项核验标准，直到目标全部达成。',
+            'Define a clear end-state objective; the agent will keep iterating and verifying criteria until fully achieved.',
+          )}
+        </Txt>
+        <SurfaceCard style={{ padding: 12 }}>
+          <TextInput
+            autoFocus
+            multiline
+            value={objective}
+            onChangeText={setObjective}
+            maxLength={4000}
+            placeholder={t('描述需要彻底完成的任务与验收要求…', 'Describe the goal and acceptance requirements…')}
+            placeholderTextColor={c.muted}
+            keyboardAppearance={dark ? 'dark' : 'light'}
+            style={[styles.body, { color: c.text, fontSize: 15, minHeight: 88, textAlignVertical: 'top', padding: 0 }]}
+          />
+        </SurfaceCard>
+        <Button
+          variant="primary"
+          icon={Target}
+          label={busy ? t('提交中…', 'Submitting…') : isEdit ? t('更新目标', 'Update goal') : t('启动目标', 'Start goal')}
+          disabled={!canSubmit}
+          onPress={submit}
+        />
+      </View>
+    </Sheet>
+  )
+}
+
+export function SubagentHubSheet({
+  hostKey,
+  conversationId,
+  writable,
+  online,
+  close,
+}: {
+  hostKey: string
+  conversationId: string
+  writable: boolean
+  online: boolean
+  close: () => void
+}) {
+  const { c, dark, t, feedback, notice } = useKit()
+  const [agents, setAgents] = useState<
+    { id: string; displayName: string; status: string; generation: number; activity?: string; model?: string }[]
+  >([])
+  const [loading, setLoading] = useState(true)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [message, setMessage] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const refresh = useCallback(() => {
+    if (!mobile.subagentRoster || !online) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    void mobile
+      .subagentRoster(hostKey, conversationId)
+      .then((res) => {
+        setAgents(res.agents)
+        setSelectedId((prev) => (prev && res.agents.some((a) => a.id === prev) ? prev : res.agents[0]?.id ?? null))
+      })
+      .catch((err) => notice(problem(err, t)))
+      .finally(() => setLoading(false))
+  }, [hostKey, conversationId, online, notice, t])
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  const sendIrc = () => {
+    if (!selectedId || !message.trim() || !mobile.sendSubagent || busyId) return
+    setBusyId(selectedId)
+    feedback('confirm')
+    void mobile
+      .sendSubagent(hostKey, conversationId, selectedId, message.trim())
+      .then(() => {
+        setMessage('')
+        notice(t('已向子代理发送消息', 'Message sent to subagent'))
+        refresh()
+      })
+      .catch((err) => notice(problem(err, t)))
+      .finally(() => setBusyId(null))
+  }
+
+  return (
+    <Sheet title={t('子代理协作', 'Subagents')} close={close} tall>
+      <View style={[styles.pad, { gap: 12 }]}>
+        {loading ? (
+          <Txt kind="meta" style={{ color: c.muted }}>
+            {t('正在同步子代理状态…', 'Loading subagents…')}
+          </Txt>
+        ) : agents.length === 0 ? (
+          <Txt kind="meta" style={{ color: c.muted }}>
+            {t('当前对话暂无活跃或可唤醒的子代理。', 'No subagents have been spawned in this conversation yet.')}
+          </Txt>
+        ) : (
+          <>
+            {agents.map((ag) => {
+              const selected = ag.id === selectedId
+              const isRunning = ag.status === 'running'
+              return (
+                <SurfaceCard
+                  key={ag.id}
+                  style={{
+                    padding: 12,
+                    gap: 6,
+                    borderColor: selected ? c.accent : c.border,
+                    borderWidth: selected ? 1 : StyleSheet.hairlineWidth,
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      feedback('select')
+                      setSelectedId(ag.id)
+                    }}
+                    style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}
+                  >
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Txt kind="label" numberOfLines={1}>
+                        {ag.displayName}
+                      </Txt>
+                      <Txt kind="meta" numberOfLines={2} style={{ color: c.secondary }}>
+                        {join(ag.status, ag.model, ag.activity)}
+                      </Txt>
+                    </View>
+                    {isRunning && writable && online && !!mobile.killSubagent && (
+                      <Button
+                        variant="secondary"
+                        icon={Square}
+                        disabled={busyId === ag.id}
+                        label={t('停止', 'Kill')}
+                        onPress={() => {
+                          if (!mobile.killSubagent) return
+                          setBusyId(ag.id)
+                          feedback('confirm')
+                          void mobile
+                            .killSubagent(hostKey, conversationId, ag.id, ag.generation)
+                            .then(() => {
+                              notice(t('已中止子代理当前回合', 'Subagent stopped'))
+                              refresh()
+                            })
+                            .catch((err) => notice(problem(err, t)))
+                            .finally(() => setBusyId(null))
+                        }}
+                      />
+                    )}
+                  </Pressable>
+                </SurfaceCard>
+              )
+            })}
+            {writable && online && selectedId && !!mobile.sendSubagent && (
+              <View style={{ gap: 8, paddingTop: 4 }}>
+                <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+                  {t(`发送代理消息 (agent://${selectedId})`, `Message subagent (agent://${selectedId})`)}
+                </Txt>
+                <SurfaceCard style={{ padding: 10 }}>
+                  <TextInput
+                    multiline
+                    value={message}
+                    onChangeText={setMessage}
+                    maxLength={8000}
+                    placeholder={t('向选中的子代理发送补充指令或唤醒它…', 'Send instructions or wake the selected subagent…')}
+                    placeholderTextColor={c.muted}
+                    keyboardAppearance={dark ? 'dark' : 'light'}
+                    style={[styles.body, { color: c.text, fontSize: 14.5, minHeight: 60, textAlignVertical: 'top', padding: 0 }]}
+                  />
+                </SurfaceCard>
+                <Button
+                  variant="primary"
+                  icon={Send}
+                  disabled={!message.trim() || Boolean(busyId)}
+                  label={t('发送给子代理', 'Send to subagent')}
+                  onPress={sendIrc}
+                />
+              </View>
+            )}
+          </>
+        )}
+      </View>
+    </Sheet>
+  )
+}
+
+export function ConversationLifecycleRows({
+  host: h,
+  conversationId,
+  title,
+  pinned = false,
+  archived = false,
+  canPin = false,
+  onRequestRename,
+  onDone,
+  onDeleted,
+}: {
+  host: Host
+  conversationId: string
+  title: string
+  pinned?: boolean
+  archived?: boolean
+  canPin?: boolean
+  onRequestRename: () => void
+  onDone?: () => void
+  onDeleted?: () => void
+}) {
+  const { c, t, feedback, notice } = useKit()
+  const [busy, setBusy] = useState(false)
+  const isBotHome = useMemo(
+    () => h.bots.some((b) => b.homeConversationId === conversationId),
+    [h.bots, conversationId],
+  )
+  if (h.status !== 'online' || !h.writable) return null
+
+  return (
+    <>
+      {!!mobile.renameConversation && (
+        <Row
+          icon={Pencil}
+          disabled={busy}
+          title={t('重命名对话', 'Rename conversation')}
+          onPress={() => {
+            onDone?.()
+            onRequestRename()
+          }}
+        />
+      )}
+      {canPin && !archived && !!mobile.pinConversation && (
+        <Row
+          icon={pinned ? PinOff : Pin}
+          disabled={busy}
+          title={pinned ? t('取消钉住', 'Unpin conversation') : t('钉住对话', 'Pin conversation')}
+          onPress={() => {
+            if (!mobile.pinConversation) return
+            setBusy(true)
+            feedback('confirm')
+            void mobile
+              .pinConversation(h.key, conversationId, !pinned)
+              .then(() => {
+                notice(pinned ? t('已取消钉住', 'Unpinned') : t('已钉住对话', 'Pinned'))
+                onDone?.()
+              })
+              .catch((err) => notice(problem(err, t)))
+              .finally(() => setBusy(false))
+          }}
+        />
+      )}
+      {!isBotHome && !!mobile.archiveConversation && (
+        <Row
+          icon={archived ? ArchiveRestore : Archive}
+          disabled={busy}
+          title={archived ? t('恢复归档对话', 'Unarchive conversation') : t('归档对话', 'Archive conversation')}
+          onPress={() => {
+            if (!mobile.archiveConversation) return
+            setBusy(true)
+            feedback('confirm')
+            void mobile
+              .archiveConversation(h.key, conversationId, !archived)
+              .then(() => {
+                notice(archived ? t('已恢复对话', 'Conversation restored') : t('已归档对话', 'Conversation archived'))
+                onDone?.()
+              })
+              .catch((err) => notice(problem(err, t)))
+              .finally(() => setBusy(false))
+          }}
+        />
+      )}
+      {!isBotHome && !!mobile.deleteConversation && (
+        <Row
+          icon={Trash2}
+          iconColor={c.danger}
+          disabled={busy}
+          title={t('删除对话', 'Delete conversation')}
+          onPress={() => {
+            Alert.alert(
+              t('删除对话', 'Delete conversation'),
+              t(`确定要永久删除「${title}」吗？此操作不可撤销。`, `Permanently delete "${title}"? This cannot be undone.`),
+              [
+                { text: t('取消', 'Cancel'), style: 'cancel' },
+                {
+                  text: t('删除', 'Delete'),
+                  style: 'destructive',
+                  onPress: () => {
+                    if (!mobile.deleteConversation) return
+                    setBusy(true)
+                    feedback('confirm')
+                    void mobile
+                      .deleteConversation(h.key, conversationId)
+                      .then(() => {
+                        notice(t('已删除对话', 'Conversation deleted'))
+                        onDone?.()
+                        onDeleted?.()
+                      })
+                      .catch((err) => notice(problem(err, t)))
+                      .finally(() => setBusy(false))
+                  },
+                },
+              ],
+            )
+          }}
+        />
+      )}
+    </>
   )
 }

@@ -4,8 +4,8 @@ import { once } from 'node:events'
 import { createServer as http, request } from 'node:http'
 import { createServer as https } from 'node:https'
 import { createServer, connect } from 'node:net'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync, renameSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync, renameSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -15,8 +15,27 @@ import assert from 'node:assert/strict'
 process.umask(0o077)
 const binary = resolve(process.argv[2])
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'kivio-lab-')))
+const winEnv =
+  process.platform === 'win32'
+    ? {
+        SystemRoot: process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+        WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+        COMSPEC: process.env.COMSPEC || 'C:\\Windows\\System32\\cmd.exe',
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+        USERPROFILE: home,
+        APPDATA: join(home, 'AppData', 'Roaming'),
+        LOCALAPPDATA: join(home, 'AppData', 'Local'),
+        TEMP: home,
+        TMP: home,
+      }
+    : {}
+if (process.platform === 'win32') {
+  mkdirSync(winEnv.APPDATA, { recursive: true })
+  mkdirSync(winEnv.LOCALAPPDATA, { recursive: true })
+}
 const clean = {
   PATH: process.env.PATH,
+  ...winEnv,
   HOME: home,
   CFFIXED_USER_HOME: home,
   TMPDIR: home,
@@ -29,9 +48,19 @@ const clean = {
 const servers = [],
   children = new Set()
 export const cleanup = () => {
-  for (const c of children) c.kill('SIGKILL')
-  for (const s of servers) s.close()
-  rmSync(home, { recursive: true, force: true })
+  for (const c of children) {
+    try {
+      c.kill('SIGKILL')
+    } catch {}
+  }
+  for (const s of servers) {
+    try {
+      s.close()
+    } catch {}
+  }
+  try {
+    rmSync(home, { recursive: true, force: true })
+  } catch {}
 }
 process.on('exit', cleanup)
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit())
@@ -45,8 +74,12 @@ const certOptions = () => {
   // Test-only self-signed leaf scoped to the loopback proxy in the instrumented build.
   const cert = join(home, 'cert.pem'),
     key = join(home, 'tls.key')
+  const opensslBin =
+    process.platform === 'win32' && existsSync('C:\\Program Files\\Git\\usr\\bin\\openssl.exe')
+      ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe'
+      : 'openssl'
   exec(
-    'openssl',
+    opensslBin,
     [
       'req',
       '-x509',
@@ -66,7 +99,7 @@ const certOptions = () => {
       '-addext',
       'extendedKeyUsage=serverAuth',
     ],
-    { stdio: 'ignore' },
+    { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } },
   )
   const result = { cert: readFileSync(cert), key: readFileSync(key) }
   rmSync(key)
@@ -333,6 +366,7 @@ export async function setup(label, securePort, options = {}) {
     autoCheckUpdate: false,
     launchAtStartup: false,
     onboardingStatus: 'completed',
+    networkProxy: { mode: 'none' },
     providers: [
       {
         id: providerId,
@@ -343,6 +377,7 @@ export async function setup(label, securePort, options = {}) {
         baseUrl: 'http://127.0.0.1:' + provider + '/v1',
         availableModels: [model],
         enabledModels: [model],
+        request: { proxyMode: 'direct' },
       },
     ],
     defaultModels: { chat: { providerId, model } },
@@ -354,6 +389,7 @@ export async function setup(label, securePort, options = {}) {
   }
   if (options.relay) settings.chatCompletionNotifications = true
   writeFileSync(join(data, 'settings.json'), JSON.stringify({ settings }))
+  writeFileSync(join(data, 'settings.dev.json'), JSON.stringify({ settings }))
   mkdirSync(join(data, 'conversations'), { recursive: true })
   writeFileSync(
     join(data, 'conversations/projects.json'),
@@ -494,7 +530,7 @@ export async function setup(label, securePort, options = {}) {
     // Exercise the real signed renewal endpoint after a simulated long sleep.
     // Only adjust this helper's stopped, temporary Host. Never change system time.
     async expireTestBearer() {
-      assert.ok(process.env.KIVIO_CORE_LAB === '1' && !options.relay && root.startsWith(home + '/'))
+      assert.ok(process.env.KIVIO_CORE_LAB === '1' && !options.relay && root.startsWith(home + sep))
       await stop()
       const file = join(data, 'kivio_link/auth_state.json')
       assert.equal(realpathSync(file), file)

@@ -1592,6 +1592,7 @@ export const Row = memo(function Row({
   iconColor,
   chevron,
   onPress,
+  onLongPress,
   onIntent,
   right,
   leading,
@@ -1618,6 +1619,7 @@ export const Row = memo(function Row({
   iconColor?: string
   chevron?: boolean
   onPress?: () => void
+  onLongPress?: () => void
   onIntent?: () => void
   right?: ReactNode
   leading?: ReactNode
@@ -1690,8 +1692,10 @@ export const Row = memo(function Row({
           accessibilityLabel={accessibilityLabel}
           accessibilityRole={onPress ? 'button' : undefined}
           accessibilityState={{ disabled, selected }}
-          android_ripple={disabled || !onPress ? undefined : androidRipple(c.hover)}
-          disabled={disabled || !onPress}
+          android_ripple={disabled || (!onPress && !onLongPress) ? undefined : androidRipple(c.hover)}
+          disabled={disabled || (!onPress && !onLongPress)}
+          delayLongPress={360}
+          onLongPress={onLongPress}
           {...press}
           style={({ pressed }) => [
             styles.row,

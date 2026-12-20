@@ -1,5 +1,35 @@
 import Foundation
 
+func isCloudManaged(_ host: Row) -> Bool {
+  host["kind"] as? String == "link" || host.flag("learned")
+}
+
+func learnedDirectBases(_ descriptor: Row?, relay: String) -> [String] {
+  guard let entries = descriptor?["directEndpoints"] as? [Row] else { return [] }
+  var cleanRelay = relay
+  while cleanRelay.hasSuffix("/") { cleanRelay.removeLast() }
+  var out = [String]()
+  for item in entries {
+    if out.count >= 2 { break }
+    guard let rawHttp = (item["httpBaseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawHttp.isEmpty,
+      let base = try? secureBase(rawHttp),
+      let host = URLComponents(string: base)?.host,
+      !isLoopbackHost(host),
+      base != cleanRelay,
+      !base.hasPrefix(cleanRelay + "/")
+    else { continue }
+    if let rawWs = (item["wsBaseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawWs.isEmpty
+    {
+      let expectedWs = "wss://" + base.dropFirst(8)
+      if ![expectedWs, expectedWs + "/"].contains(rawWs) { continue }
+    }
+    if !out.contains(base) { out.append(base) }
+  }
+  return out
+}
+
 func linkRoute(_ base: String, _ env: String) throws -> String {
   guard env.range(of: "^[a-zA-Z0-9_-]{1,128}$", options: .regularExpression) != nil else {
     throw Fault("INVALID")
@@ -126,7 +156,7 @@ extension Hub {
 
   private func replaceAccount(_ next: Row?, retain: Bool) throws {
     let previous = account
-    let old = devices.filter { $0.value["kind"] as? String == "link" }
+    let old = devices.filter { isCloudManaged($0.value) }
     try update { hosts, owner in
       if !retain { for id in old.keys { hosts.removeValue(forKey: id) } }
       owner = next
@@ -175,11 +205,21 @@ extension Hub {
       !result.flag("hasMore"),
       (result["nextCursor"] as? String ?? "").isEmpty, result["ok"] as? Bool != false
     else { throw Fault("INVALID") }
-    var known: Directory = [:]
-    for row in devices.values where row["kind"] as? String == "link" {
-      known[try row.text("environmentId")] = row
+    var knownLink: Directory = [:]
+    var knownLearned: Directory = [:]
+    var manualDirectKeys = Set<String>()
+    for row in devices.values {
+      let env = try row.text("environmentId")
+      if row["kind"] as? String == "link" {
+        knownLink[env] = row
+      } else if row.flag("learned") {
+        knownLearned[env + "|" + (try row.text("base"))] = row
+      } else {
+        manualDirectKeys.insert(env + "|" + (try row.text("base")))
+      }
     }
     var visible = Set<String>()
+    var activeLearnedKeys = Set<String>()
     let ignored = Set(account?["ignored"] as? [String] ?? [])
     var gone: Directory = [:]
     try update { hosts, _ in
@@ -194,16 +234,34 @@ extension Hub {
         let descriptor = entry["descriptor"] as? Row
         if let descriptor, try descriptor.text("environmentId") != env { throw Fault("MISMATCH") }
         if ignored.contains(env) { continue }
-        var host = try known[env] ?? create(kind: "link", base: route, env: env, label: label)
-        host["label"] = label
-        if let platform = descriptor?["platform"] as? Row {
-          host["platform"] = platform.filter {
-            ["os", "arch", "machine"].contains($0.key) && $0.value is String
-          }
+        let cleanPlatform = (descriptor?["platform"] as? Row)?.filter {
+          ["os", "arch", "machine"].contains($0.key) && $0.value is String
         }
+        var host = try knownLink[env] ?? create(kind: "link", base: route, env: env, label: label)
+        host["label"] = label
+        if let cleanPlatform { host["platform"] = cleanPlatform }
         hosts[try host.text("id")] = host
+
+        for directBase in learnedDirectBases(descriptor, relay: base) {
+          let composite = env + "|" + directBase
+          if manualDirectKeys.contains(composite) { continue }
+          activeLearnedKeys.insert(composite)
+          var learned = try knownLearned[composite] ?? {
+            var created = try create(kind: "direct", base: directBase, env: env, label: label)
+            created["learned"] = true
+            return created
+          }()
+          learned["label"] = label
+          if let cleanPlatform { learned["platform"] = cleanPlatform }
+          hosts[try learned.text("id")] = learned
+        }
       }
-      for (env, row) in known where !visible.contains(env) {
+      for (env, row) in knownLink where !visible.contains(env) || ignored.contains(env) {
+        let key = try row.text("id")
+        gone[key] = row
+        hosts.removeValue(forKey: key)
+      }
+      for (composite, row) in knownLearned where !activeLearnedKeys.contains(composite) {
         let key = try row.text("id")
         gone[key] = row
         hosts.removeValue(forKey: key)
@@ -222,7 +280,19 @@ extension Hub {
     let environment = try host.text("environmentId")
     let key = try Proof(stored: host.text("proof"))
     let expected = try linkRoute(base, environment)
-    guard try host.text("base") == expected else { throw Fault("MISMATCH") }
+    let targetBase = try host.text("base")
+    if host["kind"] as? String == "link" {
+      guard targetBase == expected else { throw Fault("MISMATCH") }
+    } else if host.flag("learned") {
+      var cleanRelay = base
+      while cleanRelay.hasSuffix("/") { cleanRelay.removeLast() }
+      let cleanTarget = try secureBase(targetBase)
+      guard cleanTarget == targetBase, cleanTarget != cleanRelay,
+        !cleanTarget.hasPrefix(cleanRelay + "/")
+      else { throw Fault("MISMATCH") }
+    } else {
+      throw Fault("MISMATCH")
+    }
     try check(stream)
     let response = try await wire.json(
       base, "/api/v1/environments/" + environment + "/connect",

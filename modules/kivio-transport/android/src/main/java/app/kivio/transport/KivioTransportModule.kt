@@ -297,15 +297,27 @@ class KivioTransportModule : Module() {
 
   private fun forget(hostId: String): JSONObject {
     close(hostId)
-    return files.update { vault ->
+    val siblingIds = mutableListOf<String>()
+    val removed = files.update { vault ->
       val host = vault.host(hostId)
-      if (host.isLink()) {
-        vault.getJSONObject("link").getJSONObject("ignored").put(host.text("environmentId"), true)
+      if (host.isCloudManaged()) {
+        val env = host.text("environmentId")
+        vault.optJSONObject("link")?.optJSONObject("ignored")?.put(env, true)
+        for (other in vault.hosts().records()) {
+          val oid = other.text("id")
+          if (oid != hostId && other.isCloudManaged() && other.text("environmentId") == env) {
+            siblingIds.add(oid)
+            vault.hosts().remove(oid)
+            detach(other)
+          }
+        }
       }
       vault.hosts().remove(hostId)
       detach(host)
       host
     }
+    siblingIds.forEach(::close)
+    return removed
   }
 
   private fun remove(hostId: String, revoke: Boolean): Boolean {
@@ -324,18 +336,19 @@ class KivioTransportModule : Module() {
       stream.checkCurrent()
       val old = host.optJSONObject("grant")
       if (!force && old != null && old.getLong("expires") > System.currentTimeMillis() + 120000) return host
+      val cloudManaged = host.isCloudManaged()
       val next = try {
-        if (host.isLink()) accounts.grant(host, stream::checkCurrent)
+        if (cloudManaged) accounts.grant(host, stream::checkCurrent)
         else wire.issue(host.text("base"), host.key(), host.getJSONObject("grant").text("access"), renew = true)
       } catch (e: Failure) {
         stream.checkCurrent()
-        if (e.code == "REVOKED" || e.code == "SESSION" && !host.isLink()) {
+        if (e.code == "REVOKED" || e.code == "SESSION" && !cloudManaged) {
           if (stream.active) stream.stop(revoked = true) else forget(stream.hostId)
           fail("REVOKED", e.status)
         }
         throw e
       }
-      if (!host.isLink() && old?.text("sessionId") != next.text("sessionId")) fail("MISMATCH")
+      if (!cloudManaged && old?.text("sessionId") != next.text("sessionId")) fail("MISMATCH")
       // A direct renewal can rotate the bearer even if the caller leaves the
       // screen. Keep the rotation only in the matching authorization record.
       val updated = files.update { latest ->
@@ -378,7 +391,7 @@ class KivioTransportModule : Module() {
         entry.getJSONObject("grant").text("sessionId") != grant.text("sessionId")) fail("STALE")
       latest.bindIdentity(entry, pin)
       entry.put("platform", descriptor.getJSONObject("platform"))
-      if (!entry.isLink()) entry.put("label", descriptor.text("label"))
+      if (!entry.isCloudManaged()) entry.put("label", descriptor.text("label"))
       Unit
     }
     if (pin != null) descriptor.put("hostKeyId", pin)

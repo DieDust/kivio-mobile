@@ -251,17 +251,31 @@ export interface Chat {
   retryStatus?: RetryStatus
   compacting?: boolean
   cliConnectingAgent?: string
+  hookWarning?: string
+  restoredQueuedTexts?: string[]
   todos?: TodoItem[]
   plan?: PlanState
   goal?: GoalState
   contextUsage?: ContextUsage
   compactions?: CompactionMarker[]
 }
+export interface MessageSegment {
+  id: string
+  kind: 'text' | 'reasoning' | 'tool'
+  phase: string
+  order: number
+  stepNumber?: number
+  round?: number
+  text?: string
+  toolCallId?: string
+}
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
   reasoning?: string
+  turnModel?: string
+  segments?: MessageSegment[]
   createdAt: number
   tools?: {
     id: string
@@ -524,5 +538,52 @@ export interface Mobile {
     key: string,
     conversationId: string,
     input: { agentId: string; model?: string; providerId?: string; reasoning?: string },
+  ): Promise<void>
+  steer?(
+    key: string,
+    conversationId: string,
+    text: string,
+    uploads?: Upload[],
+    steerId?: string,
+  ): Promise<boolean>
+  followUp?(
+    key: string,
+    conversationId: string,
+    text: string,
+    uploads?: Upload[],
+    followUpId?: string,
+  ): Promise<boolean>
+  drainRestoredQueuedTexts?(key: string, conversationId: string): string[]
+  renameConversation?(key: string, conversationId: string, title: string): Promise<void>
+  archiveConversation?(key: string, conversationId: string, archived: boolean): Promise<void>
+  pinConversation?(key: string, conversationId: string, pinned: boolean): Promise<void>
+  deleteConversation?(key: string, conversationId: string): Promise<void>
+  setPlanMode?(key: string, conversationId: string, mode: 'act' | 'plan'): Promise<void>
+  executePlan?(key: string, conversationId: string, messageId?: string): Promise<void>
+  goalControl?(
+    key: string,
+    conversationId: string,
+    action: { kind: 'start' | 'edit'; objective: string } | { kind: 'pause' | 'resume' | 'cancel' },
+  ): Promise<void>
+  subagentRoster?(
+    key: string,
+    conversationId: string,
+  ): Promise<{
+    agents: {
+      id: string
+      displayName: string
+      status: string
+      generation: number
+      activity?: string
+      model?: string
+      revivable?: boolean
+    }[]
+  }>
+  sendSubagent?(key: string, conversationId: string, agentId: string, content: string): Promise<void>
+  killSubagent?(
+    key: string,
+    conversationId: string,
+    agentId: string,
+    expectedGeneration?: number,
   ): Promise<void>
 }

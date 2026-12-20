@@ -9,7 +9,7 @@ export type QueuedFollowUp = {
   createdAt: number
 }
 
-export type ActiveTurnSendMode = 'queue' | 'interrupt'
+export type ActiveTurnSendMode = 'queue' | 'steer' | 'interrupt'
 
 export type SendButtonPresentation = {
   role: 'stop' | 'send' | 'queue'
@@ -17,9 +17,9 @@ export type SendButtonPresentation = {
   canInterruptAndSend: boolean
 }
 
-// T3 Code mobile sendPresentation: while a turn is active, typing a follow-up keeps the
-// primary button actionable (queue for next turn by default, with one-gesture interrupt-and-send
-// when stopping is permitted) instead of stranding the user on a disabled send button.
+// While a turn is active, typing a follow-up keeps the primary button actionable
+// (queue for next turn by default, with long-press steer or interrupt-and-send)
+// instead of stranding the user on a disabled send button.
 export function resolveSendPresentation(input: {
   running: boolean
   canStop: boolean

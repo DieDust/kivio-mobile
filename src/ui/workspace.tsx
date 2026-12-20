@@ -93,6 +93,7 @@ import { needsAuth } from './feed'
 import { matchesTerms, searchTerms, type WorkspaceFilter } from './filters'
 import { statusNames, WorkspaceFilters, type Facets } from './workspaceFilter'
 import { BotFace, resolveEntryBot, useRefresh } from './home'
+import { ConversationLifecycleRows, ConversationRenameSheet } from './conversationWorkState'
 import { useAgentCatalog, useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
 
 export const ThreadRow = memo(function ThreadRow({
@@ -115,7 +116,9 @@ export const ThreadRow = memo(function ThreadRow({
   reveal?: boolean
 }) {
   const { open, selection } = useFlow()
-  const { t, c, reduceMotion } = useKit()
+  const { t, c, feedback, reduceMotion } = useKit()
+  const [manageOpen, setManageOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
   const title = x.title || t('新对话', 'New conversation')
   const pending = pendingByConversation(h.pending).get(x.id)
   const preview = threadPreview(x, pending, query)
@@ -141,6 +144,12 @@ export const ThreadRow = memo(function ThreadRow({
     () => open({ name: 'chat', hostId: h.key, conversationId: x.id }),
     [open, h.key, x.id],
   )
+  const canManage = h.status === 'online' && h.writable
+  const handleLongPress = useCallback(() => {
+    if (!canManage) return
+    feedback('confirm')
+    setManageOpen(true)
+  }, [canManage, feedback])
   const rowContent = (
     <View style={{ paddingStart: indent ? 34 : 0 }}>
       {indent && (
@@ -214,7 +223,30 @@ export const ThreadRow = memo(function ThreadRow({
         }
         onIntent={handleIntent}
         onPress={handlePress}
+        onLongPress={canManage ? handleLongPress : undefined}
       />
+      {manageOpen && (
+        <Sheet title={title} close={() => setManageOpen(false)}>
+          <ConversationLifecycleRows
+            host={h}
+            conversationId={x.id}
+            title={title}
+            pinned={Boolean(x.pinned)}
+            archived={Boolean(x.archived)}
+            canPin={Boolean(x.projectId || x.setId)}
+            onRequestRename={() => setRenameOpen(true)}
+            onDone={() => setManageOpen(false)}
+          />
+        </Sheet>
+      )}
+      {renameOpen && (
+        <ConversationRenameSheet
+          hostKey={h.key}
+          conversationId={x.id}
+          initialTitle={title}
+          close={() => setRenameOpen(false)}
+        />
+      )}
     </View>
   )
   return reveal ? (
