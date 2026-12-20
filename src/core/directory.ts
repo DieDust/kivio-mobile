@@ -9,6 +9,7 @@ import {
   normalizeShellThreadRow,
   type ShellSnapshot,
   type ShellStreamDeltaEvent,
+  type ShellThreadRow,
 } from './shared/shellReducer'
 
 export type Directory = Pick<Host, 'projects' | 'sets' | 'bots' | 'threads'>
@@ -48,6 +49,17 @@ function decodeBot(value: unknown): Bot {
 function decodeThread(value: unknown): Thread {
   const r = object(value)
   const extra = record(r.extra) ? r.extra : {}
+  const rawStatus = str(r.status)
+  const runningFlag =
+    typeof r.isRunning === 'boolean'
+      ? r.isRunning
+      : typeof r.is_running === 'boolean'
+        ? r.is_running
+        : undefined
+  const isRunning =
+    rawStatus === 'running' ||
+    (rawStatus !== undefined && rawStatus.startsWith('waiting_for_')) ||
+    (rawStatus === undefined && runningFlag === true)
   return {
     id: id(r.id),
     title: str(r.title) ?? '',
@@ -56,7 +68,7 @@ function decodeThread(value: unknown): Thread {
     botId: str(r.botId ?? r.bot_id),
     preview: str(r.preview ?? extra.preview),
     agent: agent(r.agent_runtime ?? extra.agent_runtime) ?? str(r.model ?? r.agent),
-    status: r.status === 'running' || (r.status === undefined && r.isRunning === true) ? 'running' : 'idle',
+    status: isRunning ? 'running' : 'idle',
     updatedAt: time(r.updatedAt ?? r.updated_at),
     createdAt: time(r.createdAt ?? r.created_at),
     pinned: (r.pinned ?? r.isPinned) === true,
@@ -109,10 +121,18 @@ export function orderThreads(threads: Thread[], positions: Pins): Thread[] {
 export interface Shell extends Directory {
   sequence: number
   hasOlder?: boolean
+  hiddenThreads?: ShellThreadRow[]
+}
+function isHiddenThread(t: ShellThreadRow): boolean {
+  return Boolean(t.archived || t.lineage?.parentThreadId)
+}
+function collectHiddenThreads(s: ShellSnapshot): ShellThreadRow[] {
+  return unique([...s.threads.filter(isHiddenThread), ...s.archivedThreads.map((t) => (t.archived ? t : { ...t, archived: true }))])
 }
 function baseSnapshot(value: Shell): ShellSnapshot {
   return {
     ...value,
+    threads: value.hiddenThreads?.length ? [...value.threads, ...value.hiddenThreads] : value.threads,
     snapshotSequence: value.sequence,
     archivedThreads: [],
     projects: value.projects.map((p) => ({ ...p, workspaceRoot: p.workspaceRoot ?? '' })),
@@ -123,15 +143,19 @@ function fromDelta(base: Shell, events: ShellStreamDeltaEvent[], through?: numbe
   check(!result.missingPatchTarget && !result.sequenceGap)
   const sequence = result.snapshot.snapshotSequence
   check(through === undefined || sequence >= through)
+  const prevThreads = new Map(base.threads.map((t) => [t.id, t]))
+  const prevBots = new Map(base.bots.map((b) => [b.id, b]))
   const threads = result.snapshot.threads
-    .filter((t) => !t.archived && !t.lineage?.parentThreadId)
-    .map((t, i) => (t === base.threads[i] ? base.threads[i] : decodeThread(t)))
-  const bots = result.snapshot.bots.map((b, i) => (b === base.bots[i] ? base.bots[i] : decodeBot(b)))
+    .filter((t) => !isHiddenThread(t))
+    .map((t) => (prevThreads.get(t.id) === t ? (t as Thread) : decodeThread(t)))
+  const hiddenThreads = collectHiddenThreads(result.snapshot)
+  const bots = result.snapshot.bots.map((b) => (prevBots.get(b.id) === b ? (b as Bot) : decodeBot(b)))
   const groups = project({ ...result.snapshot, threads: [], bots: [] })
   return {
     ...groups,
     sequence,
     hasOlder: base.hasOlder,
+    ...(hiddenThreads.length ? { hiddenThreads } : {}),
     threads: unique(threads),
     bots: recentBots(unique(bots), threads),
   }
@@ -145,14 +169,32 @@ export function applyDirectory(base: Shell | undefined, input: unknown): Shell {
     const raw = object(frame.snapshot ?? frame)
     const sequence = integer(raw.snapshotSequence)
     for (const k of ['projects', 'sets', 'threads', 'bots']) rows(raw[k])
-    const decoded = project(normalizeShellSnapshot(raw))
+    const normalized = normalizeShellSnapshot(raw)
+    const decoded = project(normalized)
+    const hiddenThreads = collectHiddenThreads(normalized)
     const hasOlder =
       record(raw.olderSettled) && rows(raw.olderSettled.counts ?? []).some((r) => integer(r.count) > 0)
     if (base && hasOlder) {
       const present = new Set(decoded.threads.map((t) => t.id))
-      decoded.threads.push(...base.threads.filter((t) => !present.has(t.id)))
+      const excluded = new Set(hiddenThreads.map((t) => t.id))
+      const projectIds = new Set(decoded.projects.map((p) => p.id))
+      const setIds = new Set(decoded.sets.map((s) => s.id))
+      for (const t of base.threads) {
+        if (present.has(t.id) || excluded.has(t.id)) continue
+        if (t.projectId && !projectIds.has(t.projectId)) continue
+        if (t.setId && !setIds.has(t.setId)) continue
+        // Active running conversations are always included in snapshot.threads;
+        // any retained olderSettled row from a prior snapshot has already settled.
+        decoded.threads.push(t.status === 'running' ? { ...t, status: 'idle' } : t)
+      }
     }
-    return { ...decoded, bots: recentBots(decoded.bots, decoded.threads), sequence, hasOlder }
+    return {
+      ...decoded,
+      ...(hiddenThreads.length ? { hiddenThreads } : {}),
+      bots: recentBots(decoded.bots, decoded.threads),
+      sequence,
+      hasOlder,
+    }
   }
   check(base)
   const through = frame.throughSequence == null ? undefined : integer(frame.throughSequence)

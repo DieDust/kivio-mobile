@@ -83,6 +83,7 @@ async function main() {
               'automation-changed',
               'bot-peer-changed',
               'bot-direct-message-changed',
+              'chat-protocol-channel-reset',
             ])
               socket.send(JSON.stringify({ type: 'listen', event }))
             resolve()

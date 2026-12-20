@@ -39,6 +39,38 @@ const drop = () => {}
 const failure = (code: string) => Object.assign(new Error(code), { code })
 const snapshotKey = (key: string) => 'mobile.1.' + key + '.cache'
 const previewLifetime = 3000
+function settleCachedChat(c: Chat): Chat {
+  const hasStreaming = c.messages.some((m) => m.streaming)
+  const hasCancellable = c.subagents.some((a) => a.cancellable)
+  if (
+    !c.runId &&
+    !c.statusNote &&
+    !c.retryStatus &&
+    !c.compacting &&
+    !c.cliConnectingAgent &&
+    !hasStreaming &&
+    !hasCancellable
+  ) {
+    return c
+  }
+  const {
+    runId: _runId,
+    statusNote: _statusNote,
+    retryStatus: _retryStatus,
+    compacting: _compacting,
+    cliConnectingAgent: _cliConnectingAgent,
+    ...rest
+  } = c
+  return {
+    ...rest,
+    subagents: hasCancellable
+      ? c.subagents.map((a) => (a.cancellable ? { ...a, cancellable: false } : a))
+      : c.subagents,
+    messages: hasStreaming
+      ? c.messages.map(({ streaming: _streaming, ...m }) => m)
+      : c.messages,
+  }
+}
 function blank(r: Registration): Host {
   return {
     key: r.id,
@@ -108,6 +140,7 @@ export class Session {
   private taskSeq = 0
   private restoring = true
   private recovering = false
+  private recoveringEvents: unknown[] = []
   private refreshJob?: { all: boolean; promise: Promise<void> }
   private shellBatch: unknown[] = []
   private lookupAttempt = 0
@@ -220,10 +253,12 @@ export class Session {
     const compact = Object.fromEntries(
       recent.map((c) => {
         const {
+          runId: _runId,
           statusNote: _statusNote,
           retryStatus: _retryStatus,
           compacting: _compacting,
           cliConnectingAgent: _cliConnectingAgent,
+          subagents,
           todos,
           plan,
           goal,
@@ -235,6 +270,7 @@ export class Session {
           c.id,
           {
             ...persisted,
+            subagents: subagents.map((a) => (a.cancellable ? { ...a, cancellable: false } : a)),
             ...(todos?.length ? { todos: todos.slice(0, 40) } : {}),
             ...(plan
               ? {
@@ -275,7 +311,7 @@ export class Session {
                   })),
                 }
               : {}),
-            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, ...m }) => ({
+            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, streaming: _streaming, ...m }) => ({
               ...m,
               ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
               tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
@@ -345,6 +381,9 @@ export class Session {
         this.key,
         this.state.environmentId,
       )
+      const settledChats = Object.fromEntries(
+        Object.entries(chats).map(([cid, chat]) => [cid, settleCachedChat(chat)]),
+      )
       this.access = str(cached.access)
       this.directory = shell
       this.cachedAt = lastSync
@@ -358,7 +397,7 @@ export class Session {
         notices,
         unread,
         pending,
-        chats,
+        chats: settledChats,
         lastSync,
       })
     } catch {
@@ -397,6 +436,7 @@ export class Session {
     this.watchWrites = Promise.resolve()
     this.dockFlags.clear()
     this.shellBatch = []
+    this.recoveringEvents = []
     this.timers.forEach(clearTimeout)
     this.timers.clear()
     this.recovering = false
@@ -773,15 +813,72 @@ export class Session {
       if (this.directory?.threads.find((t) => t.id === cid) !== shell.threads.find((t) => t.id === cid))
         this.preview.stale = true
     }
+    const prevThreads = new Map(this.directory?.threads.map((t) => [t.id, t]))
+    const nextThreads = new Map(shell.threads.map((t) => [t.id, t]))
     // Directory recovery may be our only signal when the run event was missed.
     for (const entry of this.journal.entries) {
       if (entry.state !== 'unknown' || entry.command !== 'chat_send_message') continue
       const cid = entry.conversationId
-      if (
-        this.directory?.threads.some((t) => t.id === cid && t.status === 'running') &&
-        shell.threads.some((t) => t.id === cid && t.status === 'idle')
-      )
+      if (prevThreads.get(cid)?.status === 'running' && nextThreads.get(cid)?.status === 'idle')
         this.lookupAfterRun(entry.id)
+    }
+    let nextChats: Record<string, Chat> | undefined
+    for (const [cid, chat] of Object.entries(this.state.chats)) {
+      const nextThread = nextThreads.get(cid)
+      const prevThread = prevThreads.get(cid)
+      const chatActive = Boolean(chat.runId) || chat.messages.some((m) => m.streaming)
+      if (chatActive && nextThread?.status !== 'running') {
+        if (!this.windows.has(cid) && !this.opening.has(cid) && this.focus !== cid) {
+          const settled = settleCachedChat(chat)
+          if (settled !== chat) {
+            nextChats ??= { ...this.state.chats }
+            nextChats[cid] = settled
+          }
+        } else {
+          this.timer('reconcile-chat:' + cid, 250, () => {
+            const curThread = this.directory?.threads.find((t) => t.id === cid)
+            if (curThread?.status === 'running' || this.opening.has(cid)) return
+            const curChat = this.state.chats[cid]
+            const w = this.windows.get(cid)
+            const stillActive =
+              Boolean(w?.chat.runId || curChat?.runId) ||
+              Boolean(w?.chat.messages.some((m) => m.streaming) || curChat?.messages.some((m) => m.streaming))
+            if (!stillActive) return
+            if (this.focus === cid && this.state.status === 'online') {
+              this.reload(cid, true)
+            } else {
+              this.windows.delete(cid)
+              if (curChat) {
+                const settled = settleCachedChat(curChat)
+                if (settled !== curChat) {
+                  this.patch({ chats: { ...this.state.chats, [cid]: settled } })
+                  this.persist()
+                }
+              }
+            }
+          })
+        }
+      } else if (
+        this.focus === cid &&
+        prevThread?.status !== 'running' &&
+        nextThread?.status === 'running' &&
+        !chat.runId &&
+        !this.opening.has(cid)
+      ) {
+        this.timer('reconcile-chat:' + cid, 250, () => {
+          const curThread = this.directory?.threads.find((t) => t.id === cid)
+          if (
+            this.focus === cid &&
+            this.state.status === 'online' &&
+            curThread?.status === 'running' &&
+            !this.windows.get(cid)?.chat.runId &&
+            !this.state.chats[cid]?.runId &&
+            !this.opening.has(cid)
+          ) {
+            this.reload(cid, false)
+          }
+        })
+      }
     }
     // Sending subscribe does not prove that the host can sustain a connection.
     // A disconnect cancels this timer together with all work of this generation.
@@ -795,6 +892,7 @@ export class Session {
       sets: shell.sets,
       bots: shell.bots,
       threads: orderThreads(shell.threads, this.positions),
+      ...(nextChats ? { chats: nextChats } : {}),
       lastSync: this.cachedAt,
       directoryReady: true,
     })
@@ -824,10 +922,20 @@ export class Session {
   private async readDirectory(g: string, includeAll: boolean) {
     this.recovering = true
     this.shellBatch = []
+    this.recoveringEvents = []
     try {
       const value = await this.native.shell(this.key, g, undefined, includeAll)
       if (!this.live(g)) return
-      const next = applyDirectory(this.directory, value)
+      let next = applyDirectory(this.directory, value)
+      if (this.recoveringEvents.length) {
+        const buffered = this.recoveringEvents
+        this.recoveringEvents = []
+        try {
+          next = applyDirectory(next, { type: 'shell_events', events: buffered })
+        } catch {
+          // If buffered WS frames had a gap above the HTTP snapshot, subscribe below replays from next.sequence.
+        }
+      }
       this.setDirectory(next)
       if (!this.live(g)) return
       // A transport can synchronously deliver frames while subscribing.
@@ -836,7 +944,10 @@ export class Session {
     } catch (error) {
       if (this.live(g)) this.lost(error)
     } finally {
-      if (this.live(g)) this.recovering = false
+      if (this.live(g)) {
+        this.recovering = false
+        this.recoveringEvents = []
+      }
     }
   }
   private flushDirectory(g: string, frame?: Row) {
@@ -870,7 +981,12 @@ export class Session {
     } else if (type === 'workspace_activity') {
       this.fileView?.receive(frame.id, frame.state)
     } else if (type?.startsWith('shell_')) {
-      if (this.recovering) return
+      if (this.recovering) {
+        if (type === 'shell_event' && this.recoveringEvents.length < 64) {
+          this.recoveringEvents.push(frame.event)
+        }
+        return
+      }
       if (type === 'shell_event') {
         this.shellBatch.push(frame.event)
         // One reducer pass and high-water ACK per negotiated window, bounded by one frame.
@@ -894,6 +1010,10 @@ export class Session {
     } else if (type === 'tauri_event') {
       if (frame.event === 'device-notifications-changed')
         this.timer('inbox', 120, () => void this.inbox().catch(drop))
+      if (frame.event === 'chat-protocol-channel-reset') {
+        if (this.focus) this.reload(this.focus, false)
+        this.timer('inbox', 120, () => void this.inbox().catch(drop))
+      }
       if (frame.event === 'bots-changed') this.timer('bots', 300, () => void this.resync())
       if (['scheduled-tasks-changed', 'automation-run', 'automation-changed'].includes(String(frame.event)))
         this.timer('tasks', 200, () => void this.tasks().catch(drop))
@@ -1063,6 +1183,7 @@ export class Session {
         'user_prompt_requested',
         'user_prompt_resolved',
         'session_consent_requested',
+        'session_consent_resolved',
         'tool_approval_requested',
         'tool_approval_withdrawn',
         'run_completed',

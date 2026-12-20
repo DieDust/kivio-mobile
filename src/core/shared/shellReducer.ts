@@ -68,6 +68,8 @@ export interface ShellThreadRow {
   readonly title: string
   readonly preview?: string
   readonly status?: 'idle' | 'running' | 'preparing' | 'settled' | 'completed' | 'failed' | string
+  readonly waitKind?: 'approval' | 'consent' | 'input' | null
+  readonly externalAgentId?: string
   readonly providerId?: string
   readonly model?: string
   readonly pinned?: boolean
@@ -539,20 +541,41 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
       : typeof rec.conversationId === 'string'
         ? rec.conversationId
         : ''
-  const pinned =
-    typeof rec.pinned === 'boolean'
-      ? rec.pinned
-      : typeof rec.isPinned === 'boolean'
-        ? rec.isPinned
+  // Full shell rows carry the list item in extra. Embedded summaries expose just the CLI hint.
+  const source = isPlainRecord(rec.extra) ? rec.extra : rec
+  const runtime = source.agent_runtime ?? source.agentRuntime
+  const agentId = isPlainRecord(runtime) && runtime.kind === 'external'
+    ? runtime.externalAgentId ?? runtime.external_agent_id : undefined
+  // Rust also sets isPinned to keep manually positioned rows in a
+  // trimmed snapshot. Only the underlying list item knows actual pinning.
+  const pinned = typeof source.pinned === 'boolean' ? source.pinned
+    : typeof rec.pinned === 'boolean' ? rec.pinned
+      : typeof rec.isPinned === 'boolean' ? rec.isPinned : undefined
+  const isRunning =
+    typeof rec.isRunning === 'boolean'
+      ? rec.isRunning
+      : typeof rec.is_running === 'boolean'
+        ? rec.is_running
         : undefined
   const status =
     typeof rec.status === 'string'
       ? rec.status
-      : typeof rec.isRunning === 'boolean'
-        ? rec.isRunning
+      : isRunning !== undefined
+        ? isRunning
           ? 'running'
           : 'idle'
         : undefined
+  const rawWaitKind = rec.waitKind ?? rec.wait_kind
+  const waitKind =
+    rawWaitKind === 'approval' || rawWaitKind === 'consent' || rawWaitKind === 'input'
+      ? rawWaitKind
+      : rawWaitKind === null || status === 'idle'
+        ? null
+        : status === 'waiting_for_approval'
+          ? 'approval'
+          : status === 'waiting_for_input'
+            ? 'input'
+            : undefined
   const parentId =
     typeof rec.parentConversationId === 'string'
       ? rec.parentConversationId
@@ -588,8 +611,10 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
     title: typeof rec.title === 'string' ? rec.title : '',
     createdAt,
     updatedAt,
+    ...(typeof agentId === 'string' && agentId ? { externalAgentId: agentId } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(status !== undefined ? { status } : {}),
+    ...(waitKind !== undefined ? { waitKind } : {}),
     ...(lineage !== undefined ? { lineage } : {}),
   }
 }
@@ -736,6 +761,9 @@ export function normalizeShellStoredEvent(raw: unknown): ShellStreamDeltaEvent |
           ...(typeof rowRec.title === 'string' ? { title: patchSource.title } : {}),
           ...(rowRec.status !== undefined || rowRec.isRunning !== undefined || rowRec.is_running !== undefined
             ? { status: patchSource.status }
+            : {}),
+          ...(rowRec.waitKind !== undefined || rowRec.wait_kind !== undefined || patchSource.status === 'idle'
+            ? { waitKind: patchSource.waitKind ?? null }
             : {}),
           ...(rowRec.pinned !== undefined || rowRec.isPinned !== undefined || rowRec.is_pinned !== undefined
             ? { pinned: patchSource.pinned }

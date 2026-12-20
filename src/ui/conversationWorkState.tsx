@@ -236,10 +236,12 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   todos,
   plan,
   goal,
+  running = false,
 }: {
   todos?: TodoItem[]
   plan?: PlanState
   goal?: GoalState
+  running?: boolean
 }) {
   const { c, t, feedback } = useKit()
   const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
@@ -292,7 +294,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 setSheet('todos')
               }}
             >
-              {activeTodo ? (
+              {activeTodo && running ? (
                 <ThinkingOrb size={13} color={c.accent} />
               ) : (
                 <ListTodo size={13} strokeWidth={1.85} color={c.secondary} />
