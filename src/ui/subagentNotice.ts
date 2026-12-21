@@ -34,6 +34,8 @@ export type ParsedSubagentNotice =
   | {
       kind: 'delegation_wake'
       taskId?: string
+      threadId?: string
+      waitingForAnswer?: boolean
       body: string
     }
   | {
@@ -60,6 +62,8 @@ const MULTI_BG_HEADER_RE =
   /^\d+\s+background jobs?\s+ha(?:ve|s)\s+(?:completed|failed|finished|ended)\.(?:\s*Resume your work using the results? below\.)?\s*/i
 const DELEGATION_WAKE_HEADER_RE =
   /^Kivio task completion notification\.\s*Delegated tasks?\s+([^\n.]+?)\s+(?:has|have) ended\.(?:[ \t]*([^\n]*))?/i
+const DELEGATION_QUESTION_RE =
+  /^Delegated task\s+(\S+)\s+is blocked on a question and cannot continue until it is answered\b/i
 const DELEGATION_INLINE_FOOTER_RE =
   /\n*\(Full result delivered inline above;\s*Read task_status only if you need raw task metadata\.\)\s*$/i
 const DELEGATION_BLOCK_HEADER_RE =
@@ -744,6 +748,23 @@ export function parseSubagentNotice(
   if (!raw) return undefined
   const allowTruncated = opts.allowTruncated === true
 
+  // 1b. Child question wakeup notice (`Delegated task <id> is blocked on a question...`)
+  const questionWakeMatch = raw.match(DELEGATION_QUESTION_RE)
+  if (questionWakeMatch) {
+    const taskId = questionWakeMatch[1]!.trim()
+    const threadId =
+      raw.match(/\bthread_id\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() ||
+      raw.match(/\bin child thread\s+([^\s.,;)]+)/i)?.[1]?.trim() ||
+      undefined
+    return {
+      kind: 'delegation_wake',
+      taskId,
+      ...(threadId ? { threadId } : {}),
+      waitingForAnswer: true,
+      body: raw,
+    }
+  }
+
   // 1. Delegation completion wake prompt (structured metadata, multiline/inline `<delegated_task_result>`, or non-user wake notice)
   if (opts.delegationTaskId) {
     return parseDelegatedTaskWake(raw, allowTruncated, opts.delegationTaskId)
@@ -931,7 +952,8 @@ export function isSystemOrSubagentNotice(
   if (
     raw[0] !== '<' &&
     raw[0] !== '[' &&
-    !raw.startsWith('Kivio task completion notification.')
+    !raw.startsWith('Kivio task completion notification.') &&
+    !raw.startsWith('Delegated task ')
   ) {
     return false
   }
@@ -962,7 +984,8 @@ export function summarizeSubagentNotice(input: string | undefined | null, zh = t
   const startsEnvelope =
     trimmed[0] === '<' ||
     trimmed.startsWith('[Sub-agent report') ||
-    trimmed.startsWith('Kivio task completion notification.')
+    trimmed.startsWith('Kivio task completion notification.') ||
+    trimmed.startsWith('Delegated task ')
   if (!startsEnvelope) return undefined
 
   const parsed = parseSubagentNotice(trimmed, { allowTruncated: true })
@@ -991,6 +1014,9 @@ export function summarizeSubagentNotice(input: string | undefined | null, zh = t
       return body ? `${head}: ${body}` : head
     }
     if (parsed.kind === 'delegation_wake') {
+      if (parsed.waitingForAnswer) {
+        return zh ? '子代理等待回答提问' : 'Subagent waiting for answer'
+      }
       return zh ? '委派任务已结束' : 'Delegated task ended'
     }
     if (parsed.kind === 'system_notice') {

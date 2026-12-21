@@ -3054,7 +3054,7 @@ test('viewing leases, markViewed read convergence, and native push notice reconc
     if (cmd === 'chat_get_conversation_window' && args.markViewed === true) {
       notifications = notifications.map((n) => (n.kind === 'completed' || n.kind === 'failed' ? { ...n, read: true } : n))
     }
-    return baseRpc(key, g, cmd, args, commandId)
+    return baseRpc!(key, g, cmd, args, commandId)
   }
 
   await e.start()
@@ -3192,7 +3192,7 @@ test('idle conversation_updated reloads window, conversation.deleted evicts chat
         missingRunIds: [],
       }
     }
-    return baseRpc(key, g, cmd, args, commandId)
+    return baseRpc!(key, g, cmd, args, commandId)
   }
 
   await e.start()
@@ -3401,7 +3401,7 @@ test('mobile steer, followUp, protocol segments, lifecycle actions, and Plan/Goa
     }
     if (cmd === 'chat_subagent_send') return { id: 'rcpt_1', recipient: 'worker_1', status: 'accepted' }
     if (cmd === 'chat_subagent_kill') return { id: 'worker_1', status: 'aborted' }
-    return baseRpc(key, g, cmd, args, commandId)
+    return baseRpc!(key, g, cmd, args, commandId)
   }
 
   await e.start()
@@ -3569,7 +3569,7 @@ test('mobile steer, followUp, protocol segments, lifecycle actions, and Plan/Goa
   })
 
   const streamedMsg = e.host('A').chats.conv?.messages.find((m) => m.id === 'msg_seg')
-  assert.equal(streamedMsg?.turnModel, 'Claude Sonnet 4.5 (high)')
+  assert.equal(streamedMsg?.turnModel, 'Claude Sonnet 4.5 · high')
   assert.deepEqual(
     streamedMsg?.segments?.map((s) => s.kind),
     ['text', 'tool', 'text'],
@@ -3639,4 +3639,250 @@ test('mobile steer, followUp, protocol segments, lifecycle actions, and Plan/Goa
 
   await e.mobile.deleteConversation?.('A', 'conv')
   assert.equal(e.host('A').chats.conv, undefined)
+})
+
+test('delegationParent survives cache round-trip, offline delegations settle cleanly, and subagentTranscript + retryDirectMessage RPCs work', async (t) => {
+  const calls: { cmd: string; args: Record<string, unknown> }[] = []
+  const e = environment(2)
+  const baseRpc = e.native.rpc
+  e.native.rpc = async (key, g, cmd, args, commandId) => {
+    calls.push({ cmd, args: args ?? {} })
+    if (cmd === 'chat_get_delegation_projection') {
+      return {
+        parent: {
+          threadId: 'conv_root',
+          title: 'Root Plan Thread',
+          agentId: 'codex',
+          agentName: 'Codex',
+        },
+        children: [
+          {
+            taskId: 'task_live_1',
+            currentTaskId: 'task_live_1',
+            threadId: 'conv_leaf_1',
+            title: 'Run benchmarks',
+            status: 'running',
+            waitingForInput: true,
+            createdAt: 1700000000,
+          },
+        ],
+      }
+    }
+    if (cmd === 'chat_subagent_transcript') {
+      return {
+        id: 'worker_1',
+        generation: 2,
+        cursor: { fileId: 'f1', offset: 120 },
+        reset: false,
+        hasMore: false,
+        entries: [
+          { id: 'tr_1', kind: 'message', role: 'assistant', content: 'Finished audit.', timestamp: 1700000100 },
+        ],
+      }
+    }
+    if (cmd === 'bot_dm_retry') {
+      return { ok: true }
+    }
+    return baseRpc!(key, g, cmd, args, commandId)
+  }
+  t.after(() => e.mobile.stop())
+  await e.start()
+  await e.mobile.open('A', 'conv')
+  await wait(40)
+
+  // Live online projection preserves parent AND live child delegation
+  assert.deepEqual(e.host('A').chats.conv?.delegationParent, {
+    conversationId: 'conv_root',
+    title: 'Root Plan Thread',
+    agentId: 'codex',
+    agentName: 'Codex',
+  })
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.status, 'running')
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.cancellable, true)
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.waitingForInput, true)
+
+  // subagentTranscript + retryDirectMessage RPCs
+  const transcript = await e.mobile.subagentTranscript?.('A', 'conv', 'worker_1', 2)
+  assert.equal(transcript?.entries.length, 1)
+  assert.equal(transcript?.entries[0]?.content, 'Finished audit.')
+  assert(
+    calls.some(
+      (c) =>
+        c.cmd === 'chat_subagent_transcript' &&
+        c.args.agentId === 'worker_1' &&
+        c.args.expectedGeneration === 2,
+    ),
+  )
+
+  await e.mobile.retryDirectMessage?.('A', 'bot_1', 'msg_dm_failed_1')
+  assert(
+    calls.some(
+      (c) => c.cmd === 'bot_dm_retry' && c.args.botId === 'bot_1' && c.args.messageId === 'msg_dm_failed_1',
+    ),
+  )
+
+  // Flush to cache, go offline, restart -> delegationParent survives while in-flight child settles cleanly!
+  e.mobile.prepareBackground?.()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  e.mobile.stop()
+  e.failures.add('A')
+  await e.start()
+  assert.equal(e.host('A').status, 'offline')
+  assert.equal(e.host('A').chats.conv?.delegationParent?.conversationId, 'conv_root')
+  assert.equal(e.host('A').chats.conv?.delegationParent?.title, 'Root Plan Thread')
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.status, 'unknown')
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.cancellable, false)
+  assert.equal(e.host('A').chats.conv?.subagents[0]?.waitingForInput, false)
+})
+
+test('live conversation.run_started / thread.patched / bot.updated deltas toggle running state and persist runningCount in cache', async (t) => {
+  const base = applyDirectory(undefined, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 20,
+      projects: [{ id: 'p1', name: 'Proj', workspaceRoot: '/repo' }],
+      sets: [],
+      bots: [
+        {
+          id: 'bot_radar',
+          name: '产品增长与竞品雷达',
+          homeConversationId: 'conv_bot_home',
+          needsYouCount: 1,
+          runningCount: 0,
+          updatedAt: 100,
+        },
+      ],
+      threads: [
+        {
+          id: 'conv_bot_home',
+          title: '产品增长与竞品雷达',
+          botId: 'bot_radar',
+          status: 'idle',
+          isRunning: false,
+          createdAt: 50,
+          updatedAt: 100,
+        },
+      ],
+    },
+  })
+  assert.equal(base.bots[0]?.runningCount, 0)
+  assert.equal(base.bots[0]?.needsYouCount, 1)
+  assert.equal(base.threads[0]?.status, 'idle')
+
+  // 1. Live `conversation.run_started` + `bot.updated (runningCount: 1)` transitions both thread & bot to running
+  const started = applyDirectory(base, {
+    type: 'shell_events',
+    events: [
+      {
+        sequence: 21,
+        aggregateKind: 'conversation',
+        aggregateId: 'conv_bot_home',
+        eventType: 'conversation.run_started',
+        payload: { id: 'conv_bot_home', isRunning: true, updatedAt: 110 },
+      },
+      {
+        sequence: 22,
+        aggregateKind: 'bot',
+        aggregateId: 'bot_radar',
+        eventType: 'bot.updated',
+        payload: {
+          id: 'bot_radar',
+          name: '产品增长与竞品雷达',
+          homeConversationId: 'conv_bot_home',
+          needsYouCount: 1,
+          runningCount: 1,
+          updatedAt: 110,
+        },
+      },
+    ],
+  })
+  assert.equal(started.threads[0]?.status, 'running')
+  assert.equal(started.bots[0]?.runningCount, 1)
+  assert.equal(started.bots[0]?.needsYouCount, 1)
+
+  // 2. Direct `thread.patched` with `{ isRunning: false }` overrides existing `status: 'running'` cleanly
+  const patchedIdle = applyDirectory(started, {
+    type: 'shell_event',
+    event: {
+      kind: 'thread.patched',
+      sequence: 23,
+      location: 'active',
+      threadId: 'conv_bot_home',
+      patch: { isRunning: false } as unknown as Record<string, unknown>,
+    },
+  })
+  assert.equal(patchedIdle.threads[0]?.status, 'idle')
+
+  // 3. Direct `thread.patched` with `{ isRunning: true }` overrides existing `status: 'idle'` cleanly
+  const patchedRunning = applyDirectory(patchedIdle, {
+    type: 'shell_event',
+    event: {
+      kind: 'thread.patched',
+      sequence: 24,
+      location: 'active',
+      threadId: 'conv_bot_home',
+      patch: { isRunning: true } as unknown as Record<string, unknown>,
+    },
+  })
+  assert.equal(patchedRunning.threads[0]?.status, 'running')
+
+  // 4. `conversation.run_completed` + `bot.updated (runningCount: 0)` transitions both back to idle
+  const finished = applyDirectory(patchedRunning, {
+    type: 'shell_events',
+    events: [
+      {
+        sequence: 25,
+        aggregateKind: 'conversation',
+        aggregateId: 'conv_bot_home',
+        eventType: 'conversation.run_completed',
+        payload: { id: 'conv_bot_home', isRunning: false, status: 'idle', updatedAt: 120 },
+      },
+      {
+        sequence: 26,
+        aggregateKind: 'bot',
+        aggregateId: 'bot_radar',
+        eventType: 'bot.updated',
+        payload: {
+          id: 'bot_radar',
+          name: '产品增长与竞品雷达',
+          homeConversationId: 'conv_bot_home',
+          needsYouCount: 1,
+          runningCount: 0,
+          updatedAt: 120,
+        },
+      },
+    ],
+  })
+  assert.equal(finished.threads[0]?.status, 'idle')
+  assert.equal(finished.bots[0]?.runningCount, 0)
+
+  // 5. `runningCount` survives cache persistence & restore through Session
+  const e = environment(2)
+  t.after(() => e.mobile.stop())
+  await e.start()
+  e.frame('A', {
+    type: 'shell_event',
+    event: {
+      sequence: 11,
+      aggregateKind: 'bot',
+      aggregateId: 'bot_radar',
+      eventType: 'bot.updated',
+      payload: {
+        id: 'bot_radar',
+        name: '产品增长与竞品雷达',
+        homeConversationId: 'bot_home',
+        needsYouCount: 1,
+        runningCount: 2,
+        updatedAt: 500,
+      },
+    },
+  })
+  await wait(30)
+  assert.equal(e.host('A').bots.find((b) => b.id === 'bot_radar')?.runningCount, 2)
+  e.mobile.prepareBackground?.()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  e.mobile.stop()
+  e.failures.add('A')
+  await e.start()
+  assert.equal(e.host('A').bots.find((b) => b.id === 'bot_radar')?.runningCount, 2)
 })

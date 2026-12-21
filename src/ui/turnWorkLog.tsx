@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
@@ -95,10 +95,16 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const active = isToolActive(tool)
   const { Icon, verb, detail } = useMemo(() => {
     const info = friendlyToolLabel(tool.name, t)
+    const nextVerb = info.known ? t(info.zhVerb, info.enVerb) : info.noun
+    const rawDetail = conciseToolDetail(tool)
+    const nextDetail =
+      rawDetail && rawDetail.trim().toLowerCase() !== nextVerb.trim().toLowerCase()
+        ? rawDetail
+        : undefined
     return {
       Icon: toolGlyph(tool.name),
-      verb: info.known ? t(info.zhVerb, info.enVerb) : info.noun,
-      detail: conciseToolDetail(tool),
+      verb: nextVerb,
+      detail: nextDetail,
     }
   }, [tool.name, tool.arguments, t])
   const hasRawArgs = Boolean(tool.arguments?.trim())
@@ -340,6 +346,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   hasReplyBody,
   createdAt,
   color,
+  leading,
+  divider = false,
   expanded,
   onToggle,
 }: {
@@ -349,6 +357,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   hasReplyBody: boolean
   createdAt: number
   color?: string
+  leading?: ReactNode
+  divider?: boolean
   expanded: boolean
   onToggle: () => void
 }) {
@@ -371,9 +381,10 @@ export const TurnWorkLog = memo(function TurnWorkLog({
     return { activeTools: active, failures: failedCount }
   }, [toolList])
 
-  const isLiveThinking = streaming && hasReasoning && !hasReplyBody && activeTools.length === 0
+  const isLiveInitialThinking = streaming && hasReasoning && !hasReplyBody && totalTools === 0
+  const isLiveBetweenTools = streaming && !hasReplyBody && totalTools > 0 && activeTools.length === 0
   const isLiveTool = streaming && activeTools.length > 0
-  const isLive = isLiveThinking || isLiveTool
+  const isLive = isLiveInitialThinking || isLiveBetweenTools || isLiveTool
 
   const elapsed = useElapsed(createdAt, isLive)
   const ink = color || c.accent
@@ -391,26 +402,26 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   const latestInfo = latestActive ? friendlyToolLabel(latestActive.name, t) : undefined
   const liveToolVerb = latestInfo
     ? activeTools.length > 1
-      ? t(`${latestInfo.zhVerb} 等 ${activeTools.length} 项`, `${latestInfo.enVerb} (+${activeTools.length - 1})`)
+      ? t(`${latestInfo.zhVerb} · +${activeTools.length - 1}`, `${latestInfo.enVerb} · +${activeTools.length - 1}`)
       : t(latestInfo.zhVerb, latestInfo.enVerb)
     : undefined
   const liveToolDetail = latestActive ? conciseToolDetail(latestActive) : undefined
   const finishedCount = Math.max(0, totalTools - activeTools.length)
   const liveStepCounter = totalTools > 1 ? `${Math.min(totalTools, finishedCount + 1)}/${totalTools}` : undefined
-  const liveTail = isLiveThinking ? reasoningTail(trimmedReasoning, 3) : ''
+  const liveTail = isLiveInitialThinking ? reasoningTail(trimmedReasoning, 1) : ''
 
-  // Build concise T3-style settled fold label.
+  // Build concise single-line settled fold label.
   const settledLabel =
     hasReasoning && totalTools > 0
-      ? t(`已思考 · ${totalTools} 个步骤`, `Thought · ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
+      ? t(`已思考 · ${totalTools} 步`, `Thought · ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
       : hasReasoning
-        ? t('思考过程', 'Thought process')
-        : t(`已执行 ${totalTools} 个步骤`, `Ran ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
+        ? t('思考过程', 'Thought')
+        : t(`已执行 ${totalTools} 步`, `Ran ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
 
   return (
     <View
       style={{
-        marginBottom: hasReplyBody ? 4 : 0,
+        marginBottom: divider ? 2 : hasReplyBody ? 4 : 0,
       }}
     >
       <Pressable
@@ -421,7 +432,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         style={({ pressed }) => ({
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 6,
+          gap: leading ? 7 : 6,
           minHeight: 30,
           paddingVertical: 3,
           paddingHorizontal: 6,
@@ -431,7 +442,12 @@ export const TurnWorkLog = memo(function TurnWorkLog({
           backgroundColor: pressed ? c.hover : 'transparent',
         })}
       >
-        {isLiveThinking ? (
+        {leading && (
+          <View style={[styles.centered, { flexShrink: 0 }]}>
+            {leading}
+          </View>
+        )}
+        {isLiveInitialThinking ? (
           <>
             <View style={[styles.centered, { width: 18, height: 18 }]}>
               <ThinkingOrb size={14} color={ink} />
@@ -444,7 +460,28 @@ export const TurnWorkLog = memo(function TurnWorkLog({
               highlightColor={c.text}
             />
             {!!elapsed && (
-              <Txt kind="meta" style={{ fontSize: 12, color: c.muted, fontVariant: ['tabular-nums'] }}>
+              <Txt kind="meta" numberOfLines={1} style={{ fontSize: 12, color: c.muted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
+                {elapsed}
+              </Txt>
+            )}
+          </>
+        ) : isLiveBetweenTools ? (
+          <>
+            <View style={[styles.centered, { width: 18, height: 18 }]}>
+              <ThinkingOrb size={14} color={ink} />
+            </View>
+            <ShimmerLabel
+              text={hasReasoning ? t('正在思考', 'Thinking') : t('正在整理回复', 'Composing reply')}
+              fontSize={13.5}
+              lineHeight={19}
+              color={c.secondary}
+              highlightColor={c.text}
+            />
+            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, color: c.muted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
+              {t(`${totalTools} 步`, `${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)}
+            </Txt>
+            {!!elapsed && (
+              <Txt kind="meta" numberOfLines={1} style={{ fontSize: 12, color: c.muted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
                 {elapsed}
               </Txt>
             )}
@@ -462,12 +499,12 @@ export const TurnWorkLog = memo(function TurnWorkLog({
               highlightColor={c.text}
             />
             {!!liveToolDetail && (
-              <Txt kind="meta" numberOfLines={1} style={{ fontSize: 12.5, color: c.muted, flexShrink: 1 }}>
+              <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 12.5, color: c.muted, flexShrink: 1, minWidth: 0 }}>
                 {liveToolDetail}
               </Txt>
             )}
             {!!liveStepCounter && (
-              <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, fontVariant: ['tabular-nums'] }}>
+              <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, color: c.muted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
                 {liveStepCounter}
               </Txt>
             )}
@@ -477,12 +514,14 @@ export const TurnWorkLog = memo(function TurnWorkLog({
             <Txt
               kind="meta"
               numberOfLines={1}
+              ellipsizeMode="tail"
               style={{
                 fontSize: 13.5,
                 lineHeight: 19,
                 fontWeight: '500',
                 color: c.muted,
                 flexShrink: 1,
+                minWidth: 0,
                 fontVariant: ['tabular-nums'],
               }}
             >
@@ -491,12 +530,14 @@ export const TurnWorkLog = memo(function TurnWorkLog({
             {failures > 0 && (
               <Txt
                 kind="meta"
+                numberOfLines={1}
                 style={{
                   fontSize: 12.5,
                   lineHeight: 18,
                   fontWeight: '500',
                   color: c.danger,
                   opacity: 0.85,
+                  flexShrink: 0,
                 }}
               >
                 {t(`· ${failures} 失败`, `· ${failures} failed`)}
@@ -509,16 +550,17 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         </Animated.View>
       </Pressable>
 
-      {/* Subtle muted live thought preview while streaming */}
-      {isLiveThinking && !!liveTail && !expanded && (
+      {/* Single-line muted thought preview during initial pre-tool thinking */}
+      {isLiveInitialThinking && !!liveTail && !expanded && (
         <Txt
           kind="meta"
-          numberOfLines={3}
+          numberOfLines={1}
+          ellipsizeMode="tail"
           style={{
             fontSize: 12.5,
-            lineHeight: 18,
+            lineHeight: 17,
             color: c.muted,
-            paddingLeft: 24,
+            paddingLeft: leading ? 27 : 24,
             paddingTop: 1,
             paddingBottom: 2,
           }}
@@ -558,6 +600,16 @@ export const TurnWorkLog = memo(function TurnWorkLog({
           ))}
           </View>
         </RevealMotion>
+      )}
+      {divider && (
+        <View
+          pointerEvents="none"
+          style={{
+            height: 1,
+            backgroundColor: c.border,
+            marginTop: expanded ? 4 : 5,
+          }}
+        />
       )}
     </View>
   )

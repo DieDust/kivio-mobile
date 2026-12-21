@@ -152,6 +152,7 @@ export function AgentSelectorRow({
 }) {
   const { c, t } = useKit()
   if (!agents.length) return null
+  const availableCount = agents.filter((a) => !a.unavailable).length
 
   return (
     <View style={{ paddingTop: 10 }}>
@@ -169,7 +170,7 @@ export function AgentSelectorRow({
           {t('代理', 'Agent')}
         </Txt>
         <Txt kind="meta" style={{ fontSize: 11.5 }}>
-          {t(`${agents.length} 个可用`, `${agents.length} available`)}
+          {t(`${availableCount} 个可用`, `${availableCount} available`)}
         </Txt>
       </View>
       <ScrollView
@@ -500,7 +501,7 @@ export function ModelGroupList<T extends ModelLike>({
       {totalFiltered > limit && (
         <View style={{ paddingHorizontal: 20, paddingTop: 10 }}>
           <Button
-            label={t(`展开更多模型（剩余 ${totalFiltered - limit} 个）`, `Show more (${totalFiltered - limit} left)`)}
+            label={t(`展开更多模型 · 剩余 ${totalFiltered - limit}`, `Show more · ${totalFiltered - limit} left`)}
             variant="plain"
             onPress={() => setLimit(limit + 40)}
           />

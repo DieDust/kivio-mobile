@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createReader, fileLink, imageLink, relativePathInRoot, tableRows, webLink } from './markdown'
+import {
+  artifactLink,
+  createReader,
+  fileLink,
+  imageLink,
+  isErrorDetailsFence,
+  parseBoldInlineSegments,
+  relativePathInRoot,
+  streamingTableRows,
+  tableRows,
+  webLink,
+} from './markdown'
 import { cleanPreviewText } from './catalog'
 import { formatCodeLanguage, highlightCode } from './codeHighlight'
 import {
@@ -299,4 +310,69 @@ test('MediaLruCache enforces byte and entry limits, refreshes LRU order, and pur
   cache.purge()
   assert.equal(cache.size, 0)
   assert.equal(cache.bytes, 0)
+})
+
+test('streamingTableRows pads incomplete streaming rows without falling back to code blocks and artifactLink parses artifact: URIs', () => {
+  const fullTable = [
+    '| 项目 | 结果 | 阈值 |',
+    '| --- | --- | --- |',
+    '| 反向隧道 | link-server 运行中 | < 10 |',
+    '| SQLite WAL | 4.2 MB | < 64 MB |',
+  ].join('\n')
+
+  // Once the separator row has at least one `---`, every character prefix of rows 3 & 4 stays a valid streaming table!
+  const sepEnd = fullTable.indexOf('\n| 反向隧道')
+  for (let i = sepEnd; i <= fullTable.length; i++) {
+    const prefix = fullTable.slice(0, i)
+    const rows = streamingTableRows(prefix)
+    assert.ok(rows, `expected valid streaming table at prefix length ${i}: ${JSON.stringify(prefix)}`)
+    assert.equal(rows[0]?.length, 3)
+    assert.ok(rows.every((r) => r.length === 3))
+  }
+
+  assert.deepEqual(artifactLink('[inspections.md](artifact:art_b275c8ee3ede43c78c9522ffa4e50ea6)'), {
+    label: 'inspections.md',
+    artifactId: 'art_b275c8ee3ede43c78c9522ffa4e50ea6',
+    rawTarget: 'artifact:art_b275c8ee3ede43c78c9522ffa4e50ea6',
+  })
+  assert.equal(artifactLink('[Docs](https://example.org/docs)'), undefined)
+  assert.equal(
+    cleanPreviewText('三项检查均无异常，已静默记录到 [inspections.md](artifact:art_b275c8ee3ede43c78c9522ffa4e50ea6)'),
+    '三项检查均无异常，已静默记录到 inspections.md',
+  )
+})
+
+test('kivio-error-details fence detection, bold nested inline code, and cleanPreviewText table/synthetic stripping', () => {
+  assert.equal(isErrorDetailsFence('kivio-error-details'), true)
+  assert.equal(isErrorDetailsFence(' KIVIO-ERROR-DETAILS '), true)
+  assert.equal(isErrorDetailsFence('typescript'), false)
+
+  assert.deepEqual(parseBoldInlineSegments('`main` 分支'), [
+    { kind: 'code', value: 'main' },
+    { kind: 'text', value: ' 分支' },
+  ])
+  assert.deepEqual(parseBoldInlineSegments('(`#5`)'), [
+    { kind: 'text', value: '(' },
+    { kind: 'code', value: '#5' },
+    { kind: 'text', value: ')' },
+  ])
+
+  const tableInput = [
+    '<!-- internal comment -->',
+    '| 检查项 | 状态 |',
+    '| --- | --- |',
+    '| 反向隧道 | 正常 |',
+  ].join('\n')
+  assert.equal(cleanPreviewText(tableInput), '检查项 · 状态 反向隧道 · 正常')
+
+  assert.equal(
+    cleanPreviewText(
+      '<send_user_message_question_reply>[{"question":"继续部署？","answer":"立即执行"}]</send_user_message_question_reply>',
+    ),
+    '继续部署？ 立即执行',
+  )
+  assert.equal(
+    cleanPreviewText('[静默巡检模式：无异常请回复 NO_CHANGE]\n\n检查 relay 连接数'),
+    '检查 relay 连接数',
+  )
 })

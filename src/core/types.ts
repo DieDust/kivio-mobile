@@ -62,6 +62,7 @@ export interface Bot {
   preview?: string
   updatedAt: number
   needsYouCount?: number
+  runningCount?: number
 }
 export interface Thread {
   id: string
@@ -106,6 +107,8 @@ export interface TaskRun {
   error?: string
   conversationId?: string
   messageId?: string
+  userMessageId?: string
+  assistantMessageId?: string
   steps?: { name: string; status: string; output?: string; error?: string; handoff?: string }[]
 }
 export interface Notice {
@@ -136,6 +139,12 @@ export interface Pending {
   sensitivity?: string
 }
 export type Answers = Record<string, { selectedOptionIds?: string[]; customText?: string }>
+export interface DelegationParent {
+  conversationId: string
+  title: string
+  agentId?: string
+  agentName?: string
+}
 export interface Subagent {
   id: string
   name: string
@@ -226,6 +235,70 @@ export interface BotPage {
   sourceConversationId?: string
   updatedAt: number
 }
+export interface BotDirectMessageRef {
+  messageId: string
+  threadId: string
+  senderBotId: string
+  recipientBotId: string
+}
+export interface TurnModelSelection {
+  provider?: string
+  providerName?: string
+  model?: string
+  modelName?: string
+  effort?: string
+}
+export interface TurnModelTransition {
+  current: TurnModelSelection
+  previous?: TurnModelSelection
+}
+export interface AgentIdentity {
+  kind: 'builtin' | 'chat' | 'external'
+  id?: string
+  name?: string
+  model?: string
+}
+export interface AgentHandoff {
+  afterMessageId: string
+  from: AgentIdentity
+  to: AgentIdentity
+}
+export interface ForkOrigin {
+  conversationId: string
+  messageId?: string
+  title?: string
+}
+export interface ConversationMovedTo {
+  handoffId?: string
+  movedToEnvironmentId?: string
+  movedToLabel?: string
+  movedToThreadId?: string
+}
+export interface ConversationLinkOrigin {
+  linkId?: string
+  environmentId?: string
+  label?: string
+  access?: string
+  fenced?: boolean
+}
+export interface ScheduledRunRef {
+  taskId?: string
+  taskName?: string
+  runId?: string
+  trigger?: string
+}
+export interface DegradedAnswer {
+  kind: string
+  reason: string
+  detail?: string
+  text?: string
+}
+export interface SubagentSegmentInfo {
+  agentId: string
+  name: string
+  status: string
+  parentToolCallId?: string
+}
 export interface Chat {
   id: string
   title: string
@@ -244,6 +317,7 @@ export interface Chat {
   setId?: string
   providerId?: string
   subagents: Subagent[]
+  delegationParent?: DelegationParent
   revision: number
   updatedAt: number
   archived?: boolean
@@ -258,16 +332,22 @@ export interface Chat {
   goal?: GoalState
   contextUsage?: ContextUsage
   compactions?: CompactionMarker[]
+  historyArtifacts?: Artifact[]
+  agentHandoffs?: AgentHandoff[]
+  forkedFrom?: ForkOrigin
+  movedTo?: ConversationMovedTo
+  linkOrigin?: ConversationLinkOrigin
 }
 export interface MessageSegment {
   id: string
-  kind: 'text' | 'reasoning' | 'tool'
+  kind: 'text' | 'reasoning' | 'tool' | 'subagent'
   phase: string
   order: number
   stepNumber?: number
   round?: number
   text?: string
   toolCallId?: string
+  subagent?: SubagentSegmentInfo
 }
 export interface Message {
   id: string
@@ -275,23 +355,33 @@ export interface Message {
   content: string
   reasoning?: string
   turnModel?: string
+  turnModelTransition?: TurnModelTransition
   segments?: MessageSegment[]
   createdAt: number
   tools?: {
     id: string
     name: string
     status: string
+    source?: string
+    serverId?: string
+    serverName?: string
     output?: string
     error?: string
     arguments?: string
     artifacts?: Artifact[]
     htmlRender?: HtmlRenderRef
+    structured?: Record<string, unknown>
   }[]
   attachments?: { name: string; path?: string; mimeType?: string; content?: string }[]
   artifacts?: Artifact[]
   diffId?: string
   streaming?: boolean
   error?: string
+  streamOutcome?: string
+  degraded?: DegradedAnswer
+  botDirectMessage?: BotDirectMessageRef
+  botDirectReplyTo?: string
+  scheduledRun?: ScheduledRunRef
   delegationTaskId?: string
   ircMessage?: { fromAgent: string; toAgent: string; content: string; progress?: boolean }
 }
@@ -348,9 +438,13 @@ export interface Collaboration {
   subject: string
   body: string
   status: string
+  purpose?: string
   sender: string
   recipient: string
+  senderName?: string
+  recipientName?: string
   targetEnvironmentId?: string
+  targetConversationId?: string
   sourceConversationId?: string
   replyMessageId?: string
   conversationId?: string
@@ -486,6 +580,11 @@ export interface Mobile {
   channelEnabled(key: string, botId: string, channelId: string, enabled: boolean): Promise<void>
   usage(key: string, range: 'today' | '7d' | '30d'): Promise<Usage>
   collaborations(key: string, botId: string): Promise<Collaboration[]>
+  directMessages?(
+    key: string,
+    input: { botId: string; peerBotId: string; messageId?: string; limit?: number },
+  ): Promise<Collaboration[]>
+  retryDirectMessage?(key: string, botId: string, messageId: string): Promise<void>
   groups(key: string, botId: string): Promise<BotGroup[]>
   postGroup(key: string, botId: string, input: GroupInput): Promise<void>
   transferable(key: string, botId: string, targetKey: string, targetBotId: string): Promise<boolean>
@@ -578,6 +677,21 @@ export interface Mobile {
       model?: string
       revivable?: boolean
     }[]
+  }>
+  subagentTranscript?(
+    key: string,
+    conversationId: string,
+    agentId: string,
+    expectedGeneration: number,
+  ): Promise<{
+    entries: {
+      id: string
+      kind: string
+      role: string
+      content: string
+      timestamp?: number
+    }[]
+    hasMore: boolean
   }>
   sendSubagent?(key: string, conversationId: string, agentId: string, content: string): Promise<void>
   killSubagent?(

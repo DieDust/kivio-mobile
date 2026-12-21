@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react'
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
-import { Check, MessageCircle, Plus, Send, Users } from 'lucide-react-native'
+import { ArrowLeftRight, ArrowUpRight, Check, MessageCircle, Plus, RotateCcw, Send, Users } from 'lucide-react-native'
 import { mobile, type Bot, type BotGroup, type Collaboration, type Host } from '../core'
+import {
+  formatCollaborationPurpose,
+  isRawCollaborationPurpose,
+  resolveHostByEnvironmentId,
+} from './delegationUi'
 import { stage } from '../stage'
 import { pluralEn } from './motion'
 import {
@@ -24,6 +29,7 @@ import {
   RunStatus,
   deviceStatus,
   join,
+  problem,
   stamp,
   useAction,
   useDirectory,
@@ -41,19 +47,59 @@ function cleanFallbackName(raw: string | undefined, fallback: string) {
   return raw
 }
 
-export function Exchange({ host: h, job }: { host: Host; job: Collaboration }) {
+export function Exchange({
+  host: h,
+  job,
+  botId,
+  onRetried,
+}: {
+  host: Host
+  job: Collaboration
+  botId?: string
+  onRetried?: () => void
+}) {
   const { open } = useFlow()
   const { hosts } = useDirectory()
-  const { c, t } = useKit()
-  const remote = job.targetEnvironmentId ? hosts.find((x) => x.environmentId === job.targetEnvironmentId) : h
+  const { c, t, zh, feedback, notice } = useKit()
+  const { busy: retrying, run: runRetry } = useAction()
+  const remote = job.targetEnvironmentId
+    ? resolveHostByEnvironmentId(hosts, job.targetEnvironmentId, h)
+    : h
+  const senderBot = h.bots.find((b) => b.id === job.sender)
   const sender =
-    h.bots.find((b) => b.id === job.sender)?.name || cleanFallbackName(job.sender, t('来源 Bot', 'Source Bot'))
+    senderBot?.name || job.senderName || cleanFallbackName(job.sender, t('来源 Bot', 'Source Bot'))
+  const remoteBot = remote?.bots.find((b) => b.id === job.recipient)
   const recipient =
-    remote?.bots.find((b) => b.id === job.recipient)?.name ||
-    cleanFallbackName(job.recipient, t('协作 Bot', 'Peer Bot'))
+    remoteBot?.name || job.recipientName || cleanFallbackName(job.recipient, t('协作 Bot', 'Peer Bot'))
   const remoteLabel =
     remote?.label || (job.targetEnvironmentId ? t('其他电脑', 'Another computer') : undefined)
   const source = job.sourceConversationId || job.conversationId
+  const rawPurpose = job.purpose || (isRawCollaborationPurpose(job.subject) ? job.subject : undefined)
+  const purposeLabel = formatCollaborationPurpose(rawPurpose, zh)
+  const displaySubject = !isRawCollaborationPurpose(job.subject) ? job.subject.trim() : ''
+  const displayBody =
+    job.body.trim() ||
+    (job.targetEnvironmentId && !displaySubject
+      ? t(
+          `跨设备${purposeLabel || '协作'}：${sender} → ${recipient}`,
+          `Cross-device ${purposeLabel || 'collaboration'}: ${sender} → ${recipient}`,
+        )
+      : '')
+  const remoteTargetCid =
+    job.targetEnvironmentId && remote
+      ? job.targetConversationId || remoteBot?.homeConversationId
+      : !job.targetEnvironmentId && job.conversationId && job.conversationId !== source
+        ? job.conversationId
+        : undefined
+  const canOpenRemoteChat = Boolean(remote && remoteTargetCid)
+  const canOpenRemoteBot = Boolean(job.targetEnvironmentId && remote && remoteBot && !remoteTargetCid)
+  const isLocalFailed =
+    !job.targetEnvironmentId &&
+    ['failed', 'error', 'undelivered'].includes(job.status.trim().toLowerCase())
+  const canRetry = Boolean(
+    isLocalFailed && h.status === 'online' && h.writable && mobile.retryDirectMessage,
+  )
+
   return (
     <View
       style={{
@@ -64,26 +110,98 @@ export function Exchange({ host: h, job }: { host: Host; job: Collaboration }) {
         gap: 6,
       }}
     >
-      <View style={[styles.row, { justifyContent: 'space-between' }]}>
-        <Txt kind="label" style={{ flex: 1 }}>
-          {sender + ' → ' + recipient}
-        </Txt>
+      <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+        <View style={[styles.row, { flex: 1, minWidth: 0, gap: 5 }]}>
+          {senderBot && <BotFace bot={senderBot} size={18} />}
+          <Txt kind="label" numberOfLines={1} ellipsizeMode="tail" style={{ flexShrink: 1, minWidth: 0 }}>
+            {sender}
+          </Txt>
+          <ArrowLeftRight size={12} strokeWidth={1.9} color={c.muted} style={{ flexShrink: 0 }} />
+          {remoteBot && <BotFace bot={remoteBot} size={18} />}
+          <Txt kind="label" numberOfLines={1} ellipsizeMode="tail" style={{ flexShrink: 1, minWidth: 0 }}>
+            {recipient}
+          </Txt>
+        </View>
         <RunStatus value={job.status} />
       </View>
-      <Txt kind="meta">{join(stamp(job.createdAt, true), remoteLabel)}</Txt>
-      {!!job.subject && <Txt style={{ fontWeight: '500' }}>{job.subject}</Txt>}
-      {!!job.body && <Txt selectable style={{ color: c.secondary }}>{job.body}</Txt>}
+      <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail">
+        {join(purposeLabel, stamp(job.createdAt, true), remoteLabel)}
+      </Txt>
+      {(!!displaySubject || !!displayBody) && (
+        <View
+          style={{
+            backgroundColor: c.surface,
+            borderRadius: 12,
+            borderCurve: 'continuous',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            gap: 4,
+          }}
+        >
+          {!!displaySubject && <Txt style={{ fontWeight: '600', color: c.text }}>{displaySubject}</Txt>}
+          {!!displayBody && (
+            <Txt selectable style={{ color: c.secondary, lineHeight: 20 }}>
+              {displayBody}
+            </Txt>
+          )}
+        </View>
+      )}
       {!!job.error && <Txt style={{ color: c.danger }}>{job.error}</Txt>}
-      {source && (
-        <View style={{ alignSelf: 'flex-start' }}>
-          <Button
-            variant="secondary"
-            icon={MessageCircle}
-            label={job.replyMessageId ? t('查看回传结果', 'View reply') : t('回到来源话题', 'Source topic')}
-            onPress={() =>
-              open({ name: 'chat', hostId: h.key, conversationId: source, messageId: job.replyMessageId })
-            }
-          />
+      {(source || canOpenRemoteChat || canOpenRemoteBot || canRetry) && (
+        <View style={[styles.row, { flexWrap: 'wrap', gap: 8, paddingTop: 2 }]}>
+          {source && (
+            <Button
+              variant="secondary"
+              icon={MessageCircle}
+              label={job.replyMessageId ? t('查看回传结果', 'View reply') : t('回到来源话题', 'Source topic')}
+              onPress={() =>
+                open({ name: 'chat', hostId: h.key, conversationId: source, messageId: job.replyMessageId })
+              }
+            />
+          )}
+          {canOpenRemoteChat && remote && remoteTargetCid && (
+            <Button
+              variant="secondary"
+              icon={ArrowUpRight}
+              label={
+                job.targetEnvironmentId
+                  ? t('打开对端会话', 'Open remote chat')
+                  : t('打开目标会话', 'Open target chat')
+              }
+              onPress={() =>
+                open({ name: 'chat', hostId: remote.key, conversationId: remoteTargetCid })
+              }
+            />
+          )}
+          {canOpenRemoteBot && remote && remoteBot && (
+            <Button
+              variant="secondary"
+              icon={ArrowUpRight}
+              label={t('打开对端 Bot', 'Open remote Bot')}
+              onPress={() => open({ name: 'bot', hostId: remote.key, id: remoteBot.id })}
+            />
+          )}
+          {canRetry && (
+            <Button
+              variant="secondary"
+              icon={RotateCcw}
+              busy={retrying}
+              label={t('重试', 'Retry')}
+              onPress={() =>
+                runRetry(
+                  async () => {
+                    feedback('confirm')
+                    await mobile.retryDirectMessage?.(h.key, botId || job.sender, job.id)
+                    notice(t('已重新发送私聊', 'Retry dispatched'))
+                    onRetried?.()
+                  },
+                  (msg) => notice(msg || problem(new Error('NETWORK'), t)),
+                )
+              }
+            />
+          )}
         </View>
       )}
     </View>
@@ -221,7 +339,7 @@ export function Team({
                         <Txt kind="meta">{stamp(post.createdAt, true)}</Txt>
                       </SurfaceCard>
                       {post.deliveries.map((d) => (
-                        <Exchange host={h} key={d.id} job={d} />
+                        <Exchange host={h} key={d.id} job={d} botId={botId} onRetried={rooms.reload} />
                       ))}
                     </View>
                   ))}

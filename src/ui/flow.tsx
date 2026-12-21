@@ -495,7 +495,7 @@ export function ConnectionStatus({
           weight="500"
         />
       ) : (
-        <Txt kind="meta" style={{ color, fontWeight: '500', flexShrink: 1 }}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ color, fontWeight: '500', flexShrink: 1, minWidth: 0 }}>
           {label}
         </Txt>
       )}
@@ -544,11 +544,13 @@ export const RunStatus = memo(function RunStatus({
   const elapsed = useElapsed(since, live)
   const text = live && elapsed ? (showLabel ? `${label} · ${elapsed}` : elapsed) : label
   return (
-    <View style={[styles.row, { gap: 5, flexShrink: 1 }]}>
+    <View style={[styles.row, { gap: 5, flexShrink: 1, minWidth: 0 }]}>
       <StatusDot color={color} live={live} />
       <Txt
         kind="meta"
-        style={{ fontWeight: '500', color, flexShrink: 1, fontVariant: ['tabular-nums'] }}
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        style={{ fontWeight: '500', color, flexShrink: 1, minWidth: 0, fontVariant: ['tabular-nums'] }}
       >
         {text}
       </Txt>

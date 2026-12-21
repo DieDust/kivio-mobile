@@ -99,7 +99,7 @@ function Window<T>({
   const isEmptyCenter = !props.data.length && !props.ListHeaderComponent
   const baseContentStyle = useMemo(
     () => ({
-      paddingBottom: (rail ? 24 : 96) + insets.bottom,
+      paddingBottom: (rail ? 28 : 112) + insets.bottom,
       flexGrow: 1,
       justifyContent: isEmptyCenter ? ('center' as const) : undefined,
     }),

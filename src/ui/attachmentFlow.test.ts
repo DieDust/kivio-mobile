@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ATTACHMENT_ENCODED_CAP,
+  clipboardImageToUpload,
   createDismissWaiter,
   encodePickedFiles,
   encodedUploadsBytes,
   extensionForImageMime,
+  extractBase64FromImageDataUrl,
   formatAttachmentError,
   inferImageMimeFromUri,
   isCacheUri,
@@ -285,5 +287,28 @@ test('formatAttachmentError provides actionable messages for every failure mode'
       stubProblem,
     ),
     /busy/i,
+  )
+  assert.match(formatAttachmentError(new Error('NO_CLIPBOARD_IMAGE'), 'clipboard', zhT, stubProblem), /剪贴板/)
+  assert.match(formatAttachmentError(new Error('NO_CLIPBOARD_IMAGE'), 'clipboard', enT, stubProblem), /No image in clipboard/i)
+  assert.match(formatAttachmentError(new Error('UNREADABLE'), 'clipboard', zhT, stubProblem), /剪贴板图片/)
+})
+
+test('clipboardImageToUpload and extractBase64FromImageDataUrl strip newlines and enforce size cap', () => {
+  const raw = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII='
+  const withNewlines = `data:image/png;base64,${raw.slice(0, 20)}\n${raw.slice(20)}\r\n`
+  assert.equal(extractBase64FromImageDataUrl(withNewlines), raw)
+  assert.equal(extractBase64FromImageDataUrl('https://example.com/a.png'), null)
+
+  const upload = clipboardImageToUpload(withNewlines)
+  assert.deepEqual(upload, {
+    name: 'pasted-image.png',
+    mimeType: 'image/png',
+    base64: raw,
+  })
+  assert.equal(clipboardImageToUpload('data:image/jpeg;base64,/9j/4AAQ', { index: 2 }).name, 'pasted-image-3.jpg')
+  assert.throws(() => clipboardImageToUpload('not-a-data-url'), /NO_CLIPBOARD_IMAGE/)
+  assert.throws(
+    () => clipboardImageToUpload(withNewlines, { existingEncodedBytes: ATTACHMENT_ENCODED_CAP - 10 }),
+    /SIZE/,
   )
 })

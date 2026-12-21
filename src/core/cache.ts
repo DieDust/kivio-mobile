@@ -34,7 +34,7 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
     shape(
       r,
       'workspaceRoot homeConversationId avatar color agent preview',
-      'updatedAt needsYouCount',
+      'updatedAt needsYouCount runningCount',
       'paused',
     )
   }
@@ -141,20 +141,95 @@ function validate(value: unknown, key: string, environmentId: string): asserts v
         shape(cm, 'afterMessageId summary')
       }
     }
+    const checkArtifactRow = (ar: Row) => {
+      id(ar.name)
+      check(typeof ar.mimeType === 'string')
+      shape(ar, 'id path', 'sizeBytes')
+      check(!('dataUrl' in ar))
+    }
+    if (r.historyArtifacts !== undefined) {
+      for (const ar of rows(r.historyArtifacts)) checkArtifactRow(ar)
+    }
+    if (r.agentHandoffs !== undefined) {
+      for (const ho of rows(r.agentHandoffs)) {
+        id(ho.afterMessageId)
+        for (const side of [object(ho.from), object(ho.to)]) {
+          check(['builtin', 'chat', 'external'].includes(id(side.kind)))
+          shape(side, 'id name model')
+        }
+      }
+    }
+    if (r.forkedFrom !== undefined) {
+      const ff = object(r.forkedFrom)
+      id(ff.conversationId)
+      shape(ff, 'messageId title')
+    }
+    if (r.movedTo !== undefined) {
+      shape(object(r.movedTo), 'handoffId movedToEnvironmentId movedToLabel movedToThreadId')
+    }
+    if (r.linkOrigin !== undefined) {
+      shape(object(r.linkOrigin), 'linkId environmentId label access', '', 'fenced')
+    }
+    if (r.delegationParent !== undefined) {
+      const dp = object(r.delegationParent)
+      id(dp.conversationId)
+      check(typeof dp.title === 'string')
+      shape(dp, 'agentId agentName')
+    }
     for (const a of rows(r.subagents)) {
       id(a.id)
       id(a.name)
       id(a.status)
-      shape(a, 'activity threadId currentTaskId parentMessageId runtime model', 'createdAt', 'waitingForInput cancellable')
+      shape(
+        a,
+        'activity result error threadId currentTaskId parentMessageId runtime model',
+        'createdAt startedAt finishedAt',
+        'waitingForInput cancellable',
+      )
     }
     for (const m of items(r.messages)) {
       check(typeof m.content === 'string' && Number.isFinite(m.createdAt))
       check(['user', 'assistant', 'system'].includes(id(m.role)))
-      shape(m, 'diffId error reasoning turnModel', '', 'streaming')
+      shape(m, 'diffId error reasoning turnModel streamOutcome botDirectReplyTo delegationTaskId', '', 'streaming')
+      if (m.turnModelTransition !== undefined) {
+        const tm = object(m.turnModelTransition)
+        shape(object(tm.current), 'provider providerName model modelName effort')
+        if (tm.previous !== undefined) shape(object(tm.previous), 'provider providerName model modelName effort')
+      }
+      if (m.botDirectMessage !== undefined) {
+        const dm = object(m.botDirectMessage)
+        id(dm.messageId)
+        id(dm.threadId)
+        id(dm.senderBotId)
+        id(dm.recipientBotId)
+      }
+      if (m.scheduledRun !== undefined) {
+        shape(object(m.scheduledRun), 'taskId taskName runId trigger')
+      }
+      if (m.degraded !== undefined) {
+        const dg = object(m.degraded)
+        check(typeof dg.kind === 'string' && typeof dg.reason === 'string')
+        shape(dg, 'detail text')
+      }
+      if (m.artifacts !== undefined) {
+        for (const ar of rows(m.artifacts)) checkArtifactRow(ar)
+      }
       for (const tool of rows(m.tools ?? [])) {
         id(tool.id)
         id(tool.name)
         id(tool.status)
+        shape(tool, 'source serverId serverName arguments')
+        if (tool.htmlRender !== undefined) {
+          const hr = object(tool.htmlRender)
+          id(hr.attachmentId)
+          check(typeof hr.title === 'string' && Number.isFinite(hr.height))
+        }
+        if (tool.structured !== undefined) {
+          check(record(tool.structured))
+        }
+        if (tool.artifacts !== undefined) {
+          for (const ar of rows(tool.artifacts)) checkArtifactRow(ar)
+        }
       }
       for (const f of rows(m.attachments ?? [])) {
         id(f.name)

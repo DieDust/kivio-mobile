@@ -1,9 +1,10 @@
 import { devices, resourceKey } from '../core/devices'
 import type { Host, Thread, Bot, Notice, Pending, TaskRun } from '../core/types'
+import { cleanPreviewText } from './previewText'
 
 // One vocabulary for the status label, its colour, and task search. Unknown
 // values from a newer host must not be mistaken for a successful run.
-type Tone = 'muted' | 'accent' | 'danger' | 'success'
+type Tone = 'muted' | 'accent' | 'warning' | 'danger' | 'success'
 const runStates: Record<string, [string, string, Tone]> = {
   running: ['运行中', 'Running', 'accent'],
   working: ['工作中', 'Working', 'accent'],
@@ -15,8 +16,8 @@ const runStates: Record<string, [string, string, Tone]> = {
   steering: ['调整中', 'Steering', 'accent'],
   waiting: ['等待中', 'Waiting', 'muted'],
   waiting_for_children: ['等待子任务', 'Waiting for subtasks', 'muted'],
-  waiting_for_input: ['等待输入', 'Awaiting input', 'accent'],
-  needs_you: ['待答复', 'Needs you', 'accent'],
+  waiting_for_input: ['等待输入', 'Awaiting input', 'warning'],
+  needs_you: ['待答复', 'Needs you', 'warning'],
   paused: ['已暂停', 'Paused', 'muted'],
   idle: ['空闲', 'Idle', 'muted'],
   done: ['已完成', 'Done', 'success'],
@@ -63,17 +64,29 @@ const triggers: Record<string, [string, string]> = {
   cron: ['Cron', 'Cron'],
   retry: ['重试', 'Retry'],
 }
+function formatIntervalMinutes(minutes: number, zh: boolean): string {
+  if (minutes > 0 && minutes % 1440 === 0) {
+    const days = minutes / 1440
+    return zh ? `每 ${days} 天` : days === 1 ? 'Every 1 day' : `Every ${days} days`
+  }
+  if (minutes > 0 && minutes % 60 === 0) {
+    const hours = minutes / 60
+    return zh ? `每 ${hours} 小时` : `Every ${hours} hr`
+  }
+  return zh ? `每 ${minutes} 分钟` : `Every ${minutes} min`
+}
+
 export function formatTrigger(value: string, zh: boolean) {
   const key = value
     .trim()
     .toLowerCase()
     .replace(/^trigger\./, '')
   if (Object.hasOwn(triggers, key)) return triggers[key][zh ? 0 : 1]
+  const interval = /^每 (\d+) 分钟$/.exec(value) ?? /^every (\d+) min(?:utes?)?$/i.exec(value)
+  if (interval) return formatIntervalMinutes(Number(interval[1]), zh)
   // Schedules are decoded as a Chinese prefix followed by days and time.
   // Avoid translating parts of a user-defined automation description.
   if (zh) return value
-  const interval = /^每 (\d+) 分钟$/.exec(value)
-  if (interval) return 'Every ' + interval[1] + ' min'
   for (const [name, label] of Object.values(triggers)) {
     if (value === name || (value.startsWith(name + ' ') && /^[\d,: ]+$/.test(value.slice(name.length))))
       return label + value.slice(name.length)
@@ -97,7 +110,8 @@ export function runOutcome(run: TaskRun) {
 // view keeps the original text and line breaks for reading and copying.
 export function runExcerpt(run: TaskRun, large: boolean) {
   const { error, output } = runOutcome(run)
-  const text = (error || output)?.trim().replace(/\s+/g, ' ')
+  const raw = error || output
+  const text = raw ? cleanPreviewText(raw) : ''
   if (!text) return
   const max = large ? 32 : 100
   return text.length > max ? text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
@@ -181,26 +195,221 @@ export type PreviewOrder = Record<(typeof previewSections)[number], string[]>
 export type SectionName = 'pending' | 'inbox' | 'running' | 'results'
 export const needsAuth = (h: Host) => ['login', 'approval', 'revoked', 'mismatch'].includes(h.status)
 
+export function isBotWorking(
+  bot: Pick<Bot, 'paused' | 'runningCount'>,
+  runningThread?: Pick<Thread, 'status'>,
+): boolean {
+  return !bot.paused && ((bot.runningCount ?? 0) > 0 || runningThread?.status === 'running')
+}
+
+export type TabAttentionCounts = { chats: number; bots: number }
+
+const tabAttentionCounts = new WeakMap<Host[], TabAttentionCounts>()
+
+export function countTabAttention(hosts: Host[]): TabAttentionCounts {
+  const cached = tabAttentionCounts.get(hosts)
+  if (cached) return cached
+  let chats = 0
+  let bots = 0
+  for (const h of hosts) {
+    if (needsAuth(h)) {
+      chats++
+      continue
+    }
+    const botThreads = new Set<string>()
+    for (const b of h.bots) {
+      if (b.homeConversationId) botThreads.add(b.homeConversationId)
+      bots += b.needsYouCount || 0
+    }
+    for (const thread of h.threads) {
+      if (thread.botId) botThreads.add(thread.id)
+    }
+    if (h.pending.length) {
+      const seen = new Set<string>()
+      for (const p of h.pending) {
+        if (seen.has(p.interactionId)) continue
+        seen.add(p.interactionId)
+        if (botThreads.has(p.conversationId)) bots++
+        else chats++
+      }
+    }
+  }
+  const value = { chats, bots }
+  tabAttentionCounts.set(hosts, value)
+  return value
+}
+
 const pendingCounts = new WeakMap<Host[], number>()
 
 export function countPending(hosts: Host[]) {
   const cached = pendingCounts.get(hosts)
   if (cached !== undefined) return cached
-  let count = 0
-  for (const h of hosts) {
-    if (needsAuth(h)) {
-      count++
-      continue
-    }
-    if (h.pending.length) {
-      const seen = new Set<string>()
-      for (const p of h.pending) seen.add(p.interactionId)
-      count += seen.size
-    }
-    for (const b of h.bots) count += b.needsYouCount || 0
-  }
+  const { chats, bots } = countTabAttention(hosts)
+  const count = chats + bots
   pendingCounts.set(hosts, count)
   return count
+}
+
+export type HomeChatItem = {
+  key: string
+  host: Host
+  conversationId: string
+  thread?: Thread
+  request?: Pending
+  latestNotice?: Notice
+  time: number
+  running: boolean
+  failed: boolean
+  unread: boolean
+  pinned: boolean
+}
+
+export type HomeChatFeed = {
+  deviceAlerts: Host[]
+  needsReply: HomeChatItem[]
+  pinned: HomeChatItem[]
+  recent: HomeChatItem[]
+}
+
+export function homeChats(hosts: Host[]): HomeChatFeed {
+  const deviceAlerts: Host[] = []
+  const needsReply: HomeChatItem[] = []
+  const pinned: HomeChatItem[] = []
+  const recent: HomeChatItem[] = []
+
+  for (const host of hosts) {
+    if (needsAuth(host)) {
+      deviceAlerts.push(host)
+      continue
+    }
+    const botThreads = new Set<string>()
+    for (const b of host.bots) {
+      if (b.homeConversationId) botThreads.add(b.homeConversationId)
+    }
+    for (const thread of host.threads) {
+      if (thread.botId) botThreads.add(thread.id)
+    }
+
+    const pendingByConversation = new Map<string, Pending>()
+    const seenInteractions = new Set<string>()
+    for (const request of host.pending) {
+      if (seenInteractions.has(request.interactionId)) continue
+      seenInteractions.add(request.interactionId)
+      if (botThreads.has(request.conversationId)) continue
+      const existing = pendingByConversation.get(request.conversationId)
+      if (!existing || request.createdAt > existing.createdAt) {
+        pendingByConversation.set(request.conversationId, request)
+      }
+    }
+
+    const latestNoticeByConversation = new Map<string, Notice>()
+    for (const notice of host.notices) {
+      if (botThreads.has(notice.conversationId)) continue
+      const existing = latestNoticeByConversation.get(notice.conversationId)
+      if (!existing || notice.createdAt > existing.createdAt) {
+        latestNoticeByConversation.set(notice.conversationId, notice)
+      }
+    }
+
+    const seenThreads = new Set<string>()
+    for (const thread of host.threads) {
+      if (thread.botId || botThreads.has(thread.id) || thread.archived) continue
+      if (seenThreads.has(thread.id)) continue
+      seenThreads.add(thread.id)
+
+      const request = pendingByConversation.get(thread.id)
+      const latestNotice = latestNoticeByConversation.get(thread.id)
+      const running = !request && thread.status === 'running'
+      const failed =
+        !request &&
+        !running &&
+        latestNotice?.kind === 'failed' &&
+        (!thread.updatedAt || latestNotice.createdAt >= thread.updatedAt - 120_000)
+      const unread = Boolean(thread.unread || (latestNotice && !latestNotice.read && !request))
+      const time = Math.max(thread.updatedAt || 0, request?.createdAt || 0, latestNotice?.createdAt || 0)
+      const item: HomeChatItem = {
+        key: resourceKey(host, 'thread', thread.id),
+        host,
+        conversationId: thread.id,
+        thread,
+        request,
+        latestNotice,
+        time,
+        running,
+        failed,
+        unread,
+        pinned: Boolean(thread.pinned),
+      }
+      if (request) needsReply.push(item)
+      else if (thread.pinned) pinned.push(item)
+      else recent.push(item)
+    }
+
+    for (const [conversationId, request] of pendingByConversation) {
+      if (seenThreads.has(conversationId)) continue
+      seenThreads.add(conversationId)
+      const latestNotice = latestNoticeByConversation.get(conversationId)
+      needsReply.push({
+        key: resourceKey(host, 'thread', conversationId),
+        host,
+        conversationId,
+        request,
+        latestNotice,
+        time: Math.max(request.createdAt || 0, latestNotice?.createdAt || 0),
+        running: false,
+        failed: false,
+        unread: true,
+        pinned: false,
+      })
+    }
+  }
+
+  const latest = (a: HomeChatItem, b: HomeChatItem) => b.time - a.time
+  return {
+    deviceAlerts,
+    needsReply: needsReply.sort(latest),
+    pinned: pinned.sort(latest),
+    recent: recent.sort(latest),
+  }
+}
+
+const homeChatProjections = new WeakMap<Host[], HomeChatFeed>()
+export function directoryHomeChats(hosts: Host[]) {
+  let value = homeChatProjections.get(hosts)
+  if (!value) {
+    value = homeChats(hosts)
+    homeChatProjections.set(hosts, value)
+  }
+  return value
+}
+
+export type HomeChatOrder = {
+  needsReply: string[]
+  pinned: string[]
+  recent: string[]
+}
+
+export function homeChatOrder(data: HomeChatFeed): HomeChatOrder {
+  return {
+    needsReply: data.needsReply.map((e) => e.key),
+    pinned: data.pinned.map((e) => e.key),
+    recent: data.recent.map((e) => e.key),
+  }
+}
+
+export function arrangeHomeChats(live: HomeChatFeed, held?: HomeChatOrder) {
+  if (!held) return { data: live, changed: false }
+  const next: HomeChatFeed = { ...live }
+  let changed = false
+  for (const section of ['needsReply', 'pinned', 'recent'] as const) {
+    const entries = live[section]
+    const order = held[section]
+    if (entries.length === order.length && entries.every((e, i) => e.key === order[i])) continue
+    changed = true
+    const byKey = new Map(entries.map((e) => [e.key, e]))
+    next[section] = order.map((k) => byKey.get(k)).filter((e): e is HomeChatItem => !!e)
+  }
+  return { data: next, changed }
 }
 
 export function feed(hosts: Host[]) {

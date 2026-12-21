@@ -1,5 +1,5 @@
 import { routesOf } from '../core/devices'
-import { errorCode } from '../core/decode'
+import { errorCode, formatAgentName } from '../core/decode'
 import {
   createContext,
   memo,
@@ -37,6 +37,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  CornerUpLeft,
   Cpu,
   Ellipsis,
   FileDiff,
@@ -59,18 +60,16 @@ import {
   Users,
   X,
   Zap,
-  type LucideIcon,
 } from 'lucide-react-native'
-import { BotGlyph as BotIcon } from './glyphs'
 import {
   mobile,
+  type AgentHandoff,
   type Artifact,
   type Bot,
   type CompactionMarker,
   type Host,
   type HtmlRenderRef,
   type Message,
-  type MessageSegment,
   type Pending,
   type Subagent,
 } from '../core'
@@ -112,13 +111,44 @@ import {
   source,
   stamp,
   useAction,
+  useDirectory,
   useFlow,
   useLoad,
   type Page,
 } from './flow'
 import { relevantQuestions } from './routes'
 import { useTimeline } from './timelineView'
-import { botTurn } from './botTurn'
+import { parseBotTurn, unwrapCodexQuestionReply } from './botTurn'
+import {
+  extractInlineArtifactIds,
+  extractWorkRequestTarget,
+  partitionTurnTools,
+  synthesizeAutoWorkReply,
+  type McpActionReceiptData,
+} from './mcpReceipts'
+import {
+  buildDelegationTaskIndex,
+  dedupeInlineSubagentSegments,
+  dedupeTurnReceipts,
+  formatDelegationSummaryCounts,
+  hasNativeSubagentMessages,
+  isDelegationLive,
+  summarizeDelegations,
+} from './delegationUi'
+import {
+  AgentHandoffDivider,
+  BotTurnTimelineItem,
+  BotWorkReplyReceiptPill,
+  CenteredSubagentNoticePill,
+  DegradedWarningBanner,
+  ForkOriginDivider,
+  HandoffNoticeBanner,
+  InlineSubagentSegmentPill,
+  InlineUserSteerBubble,
+  InterruptionDivider,
+  McpActionReceiptRow,
+  TurnModelDivider,
+} from './centeredTimeline'
 import { stripPreviewMarkdown } from './catalog'
 import {
   formatDurationMs,
@@ -132,7 +162,7 @@ import {
   type SubagentTaskStatus,
 } from './subagentNotice'
 import { useElapsed } from './motionClock'
-import { Reply, ReplyFileHandlerContext, ReplyImageContext } from './reply'
+import { Reply, ReplyArtifactsContext, ReplyFileHandlerContext, ReplyImageContext } from './reply'
 import { FilePreviewSheet } from './filePreviewSheet'
 import { ArtifactStrip, AttachmentImageTile, InlineHtmlRenderCard, isImageName } from './richMedia'
 import {
@@ -144,16 +174,24 @@ import {
   RuntimePickerSheet,
   SubagentHubSheet,
   WorkProgressStrip,
+  type NativeSubagentEntry,
 } from './conversationWorkState'
 import type { FileLink } from './markdown'
 import { Question } from './interaction'
 import {
+  EMPTY_COMPACTIONS_MAP,
+  EMPTY_HANDOFFS_MAP,
+  computeInvertedRowLayouts,
+  formatEffortLabel,
   formKey,
-  messageGap,
+  groupCompactionsByMessageId,
+  groupHandoffsByMessageId,
   requestKey,
   requestSelection,
+  resolveBotTurnHeaderMode,
+  resolveConversationBot,
   shortModelLabel,
-  shouldShowTimestampDivider,
+  type InvertedRowLayout,
 } from './conversationLayout'
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
@@ -189,11 +227,13 @@ import {
 import { BotFace, resolveBotColor } from './home'
 import {
   StreamPacer,
+  buildInterleavedTurnBlocks,
   deriveTurnActivity,
   isToolActive,
   shouldLoadOlderHistory,
   type TurnActivity,
 } from './streamMotion'
+export { buildInterleavedTurnBlocks } from './streamMotion'
 import {
   ChatSkeleton,
   FirstTokenHandoff,
@@ -209,76 +249,6 @@ import { isTransientSyncError } from './localStability'
 import { useOptimisticChatRuntime } from './useLocalStability'
 
 type ChatPage = Extract<Page, { name: 'chat' }>
-
-type InterleavedTurnBlock =
-  | { kind: 'text'; id: string; text: string }
-  | { kind: 'work'; id: string; tools: NonNullable<Message['tools']>; reasoning?: string }
-
-export function buildInterleavedTurnBlocks(
-  segments: readonly MessageSegment[] | undefined,
-  tools: Message['tools'],
-  reasoning: string | undefined,
-): InterleavedTurnBlock[] | null {
-  if (!segments?.length || !tools?.length) return null
-  const toolById = new Map(tools.map((t) => [t.id, t]))
-  const placedTools = new Set<string>()
-  const blocks: InterleavedTurnBlock[] = []
-  let reasoningAttached = !reasoning?.trim()
-
-  for (const seg of segments) {
-    if (seg.kind === 'text') {
-      const txt = seg.text ?? ''
-      if (!txt.trim()) continue
-      const prev = blocks.at(-1)
-      if (prev?.kind === 'text') {
-        prev.text = `${prev.text}${txt}`
-      } else {
-        blocks.push({ kind: 'text', id: seg.id, text: txt })
-      }
-    } else if (seg.kind === 'tool' && seg.toolCallId) {
-      const matched = toolById.get(seg.toolCallId)
-      if (!matched || placedTools.has(matched.id)) continue
-      placedTools.add(matched.id)
-      const attachReasoning = !reasoningAttached ? reasoning : undefined
-      reasoningAttached = true
-      const prev = blocks.at(-1)
-      if (prev?.kind === 'work') {
-        prev.tools.push(matched)
-      } else {
-        blocks.push({
-          kind: 'work',
-          id: seg.id,
-          tools: [matched],
-          ...(attachReasoning ? { reasoning: attachReasoning } : {}),
-        })
-      }
-    } else if (seg.kind === 'reasoning' && !reasoningAttached) {
-      const text = seg.text?.trim() ? seg.text : reasoning
-      if (text?.trim()) {
-        reasoningAttached = true
-        const prev = blocks.at(-1)
-        if (prev?.kind === 'work' && !prev.reasoning) {
-          prev.reasoning = text
-        } else {
-          blocks.push({ kind: 'work', id: seg.id, tools: [], reasoning: text })
-        }
-      }
-    }
-  }
-
-  // Only switch to interleaved layout when text genuinely precedes a tool/work block.
-  const firstWorkIdx = blocks.findIndex((b) => b.kind === 'work')
-  const firstTextIdx = blocks.findIndex((b) => b.kind === 'text')
-  if (firstWorkIdx <= 0 || firstTextIdx < 0 || firstTextIdx > firstWorkIdx) return null
-
-  const leftover = tools.filter((t) => !placedTools.has(t.id))
-  if (leftover.length) {
-    const lastWork = [...blocks].reverse().find((b): b is Extract<InterleavedTurnBlock, { kind: 'work' }> => b.kind === 'work')
-    if (lastWork) lastWork.tools.push(...leftover)
-    else blocks.push({ kind: 'work', id: 'seg_work_tail', tools: leftover })
-  }
-  return blocks
-}
 
 function useDelayedFlag(active: boolean, delayMs: number): boolean {
   const [shown, setShown] = useState(false)
@@ -317,9 +287,9 @@ const InlineDeliveryIssue = memo(function InlineDeliveryIssue({
     })
   if (issue.kind === 'queued') {
     return (
-      <View style={[styles.row, { alignSelf: 'flex-end', gap: 8, paddingTop: 4, minHeight: 24 }]}>
-        <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted }}>
-          {t('等待连接后自动发送', 'Will send when connected')}
+      <View style={[styles.row, { alignSelf: 'flex-end', gap: 8, paddingTop: 4, minHeight: 24, maxWidth: '100%' }]}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 11.5, color: c.muted, flexShrink: 1, minWidth: 0 }}>
+          {t('待连接发送', 'Queued offline')}
         </Txt>
         {writable && (
           <Pressable
@@ -330,9 +300,9 @@ const InlineDeliveryIssue = memo(function InlineDeliveryIssue({
               feedback('select')
               restoreToComposer()
             }}
-            style={({ pressed }) => ({ opacity: busy ? 0.45 : pressed ? 0.65 : 1 })}
+            style={({ pressed }) => ({ opacity: busy ? 0.45 : pressed ? 0.65 : 1, flexShrink: 0 })}
           >
-            <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: c.accent }}>
+            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '600', color: c.accent }}>
               {t('撤回', 'Undo')}
             </Txt>
           </Pressable>
@@ -341,8 +311,8 @@ const InlineDeliveryIssue = memo(function InlineDeliveryIssue({
     )
   }
   return (
-    <View style={[styles.row, { alignSelf: 'flex-end', flexWrap: 'wrap', gap: 10, paddingTop: 4, minHeight: 24 }]}>
-      <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '500', color: c.danger }}>
+    <View style={[styles.row, { alignSelf: 'flex-end', gap: 10, paddingTop: 4, minHeight: 24, maxWidth: '100%' }]}>
+      <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 11.5, fontWeight: '500', color: c.danger, flexShrink: 1, minWidth: 0 }}>
         {t('未送达', 'Not delivered')}
       </Txt>
       {writable && (
@@ -378,75 +348,6 @@ const InlineDeliveryIssue = memo(function InlineDeliveryIssue({
         </>
       )}
     </View>
-  )
-})
-
-// T3 Turn-Fold style compact expandable pill row with elastic press & smooth chevron rotation.
-const TurnFold = memo(function TurnFold({
-  icon: Icon,
-  title,
-  expanded,
-  toggle,
-  warning,
-}: {
-  icon: LucideIcon
-  title: string
-  expanded: boolean
-  toggle: () => void
-  warning?: boolean
-}) {
-  const { c, feedback, reduceMotion } = useKit()
-  const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
-  const springPress = useScalePress(reduceMotion, 0.968)
-  const press = usePress(() => {
-    feedback('select')
-    toggle()
-  })
-  return (
-    <Animated.View style={{ alignSelf: 'flex-start', maxWidth: '100%', transform: [{ scale: springPress.scale }] }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
-        {...press}
-        onPressIn={() => {
-          press.onPressIn?.()
-          springPress.onPressIn()
-        }}
-        onPressOut={springPress.onPressOut}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            minHeight: 28,
-            maxWidth: '100%',
-            paddingHorizontal: 4,
-            paddingVertical: 3,
-            marginHorizontal: -4,
-            borderRadius: 6,
-            backgroundColor: pressed ? c.surface : 'transparent',
-            gap: 6,
-          },
-        ]}
-      >
-        <Icon size={13.5} strokeWidth={1.75} color={warning ? c.danger : c.muted} />
-        <Txt
-          kind="meta"
-          numberOfLines={1}
-          style={{
-            color: warning ? c.danger : c.muted,
-            fontSize: 13.5,
-            lineHeight: 19,
-            fontWeight: '500',
-            flexShrink: 1,
-          }}
-        >
-          {title}
-        </Txt>
-        <Animated.View style={chevronStyle}>
-          <ChevronRight size={13.5} strokeWidth={2} color={c.muted} />
-        </Animated.View>
-      </Pressable>
-    </Animated.View>
   )
 })
 
@@ -621,7 +522,7 @@ const subagentCardStyles = StyleSheet.create({
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    minWidth: 0,
     gap: 6,
   },
   title: {
@@ -629,6 +530,7 @@ const subagentCardStyles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '600',
     flexShrink: 1,
+    minWidth: 0,
   },
   badge: {
     paddingHorizontal: 6,
@@ -884,7 +786,10 @@ const SubagentNoticeRow = memo(function SubagentNoticeRow({
   deliveryIssue,
   hostId,
   writable,
-  compaction,
+  compactions,
+  handoffs,
+  delegationIndex,
+  onOpenConversation,
 }: {
   parsed: ParsedSubagentNotice
   highlight: boolean
@@ -896,42 +801,99 @@ const SubagentNoticeRow = memo(function SubagentNoticeRow({
   deliveryIssue?: MessageDeliveryIssue
   hostId: string
   writable: boolean
-  compaction?: CompactionMarker
+  compactions?: readonly CompactionMarker[]
+  handoffs?: readonly AgentHandoff[]
+  delegationIndex?: ReadonlyMap<string, Subagent>
+  onOpenConversation?: (conversationId: string, focusMessageId?: string, targetHostId?: string) => void
 }) {
-  const { c, t, zh, reduceMotion } = useKit()
-  const [expanded, setExpanded] = useState(false)
-  const toggle = useCallback(() => setExpanded((v) => !v), [])
+  const { c, t, zh } = useKit()
 
   if (parsed.kind === 'system_notice' && parsed.variant === 'hidden_context') {
     return null
   }
 
-  const rowContainerStyle = {
-    marginHorizontal: highlight ? 8 : 0,
-    paddingHorizontal: highlight ? 8 : 16,
-    paddingTop: hasTimestamp ? 0 : gap,
-    paddingBottom: highlight ? 8 : 0,
-    gap: 8,
-    borderRadius: highlight ? 16 : 0,
-    borderCurve: 'continuous' as const,
-    backgroundColor: highlight ? c.soft : undefined,
+  const matchedDelegations: Subagent[] = []
+  const unrepresentedResults: ParsedTaskResult[] = []
+  if (parsed.kind === 'task_results') {
+    for (const res of parsed.results) {
+      const hit =
+        (res.jobId ? delegationIndex?.get(res.jobId) : undefined) ??
+        delegationIndex?.get(res.id)
+      if (hit) matchedDelegations.push(hit)
+      else unrepresentedResults.push(res)
+    }
   }
+  const collapseDelegationWake =
+    parsed.kind === 'task_results' &&
+    matchedDelegations.length > 0 &&
+    unrepresentedResults.length === 0 &&
+    !parsed.note
+
+  const isCenteredPill = parsed.kind !== 'task_results' || collapseDelegationWake
+
+  const rowContainerStyle = isCenteredPill
+    ? {
+        marginHorizontal: highlight ? 8 : 0,
+        paddingTop: hasTimestamp ? 0 : Math.min(gap, 8),
+        paddingBottom: highlight ? 6 : 0,
+        borderRadius: highlight ? 16 : 0,
+        borderCurve: 'continuous' as const,
+        backgroundColor: highlight ? c.soft : undefined,
+      }
+    : {
+        marginHorizontal: highlight ? 8 : 0,
+        paddingHorizontal: highlight ? 8 : 16,
+        paddingTop: hasTimestamp ? 0 : gap,
+        paddingBottom: highlight ? 8 : 0,
+        gap: 8,
+        borderRadius: highlight ? 16 : 0,
+        borderCurve: 'continuous' as const,
+        backgroundColor: highlight ? c.soft : undefined,
+      }
 
   let content: ReactNode
-  if (parsed.kind === 'task_results') {
+  if (parsed.kind === 'task_results' && collapseDelegationWake) {
+    const first = matchedDelegations[0]!
+    const singleThreadId = matchedDelegations.length === 1 ? first.threadId : undefined
+    const label =
+      matchedDelegations.length === 1
+        ? first.name
+        : t(`${matchedDelegations.length} 项子任务`, `${matchedDelegations.length} tasks`)
+    const summaryBody = parsed.results
+      .map((r, i) => {
+        const name = matchedDelegations[i]?.name || r.label || r.id
+        const detail = r.error || r.output || r.abortReason || ''
+        return detail ? `${name}\n${detail}` : name
+      })
+      .filter(Boolean)
+      .join('\n\n')
+    content = (
+      <CenteredSubagentNoticePill
+        kind="delegation_wake"
+        taskId={label}
+        body={summaryBody}
+        onOpenThread={
+          singleThreadId && onOpenConversation
+            ? () => onOpenConversation(singleThreadId)
+            : undefined
+        }
+      />
+    )
+  } else if (parsed.kind === 'task_results') {
+    const visibleResults = unrepresentedResults.length > 0 ? unrepresentedResults : parsed.results
     content = (
       <View style={{ gap: 8 }}>
-        {parsed.results.length > 1 && (
+        {visibleResults.length > 1 && (
           <View style={subagentCardStyles.batchHeader}>
             <Cpu size={13} strokeWidth={1.85} color={c.muted} />
             <Txt kind="meta" style={{ fontSize: 12, fontWeight: '500', color: c.muted }}>
               {zh
-                ? `${parsed.results.length} 个后台任务结果`
-                : `${parsed.results.length} background job results`}
+                ? `${visibleResults.length} 个后台任务结果`
+                : `${visibleResults.length} background job results`}
             </Txt>
           </View>
         )}
-        {parsed.results.map((res, idx) => (
+        {visibleResults.map((res, idx) => (
           <SubagentResultCard key={`${res.jobId ?? res.id}-${idx}`} result={res} />
         ))}
         {!!parsed.note && (
@@ -942,64 +904,37 @@ const SubagentNoticeRow = memo(function SubagentNoticeRow({
       </View>
     )
   } else if (parsed.kind === 'irc_message') {
-    const preview = stripPreviewMarkdown(parsed.body)
-    const pillTitle = join(
-      zh ? `来自 ${parsed.from}` : `From ${parsed.from}`,
-      parsed.progress ? t('进度', 'Progress') : undefined,
-      !expanded && preview ? preview : undefined,
-    )
     content = (
-      <View style={{ gap: 6 }}>
-        <TurnFold icon={MessageCircle} title={pillTitle} expanded={expanded} toggle={toggle} />
-        {expanded && (
-          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={140}>
-            <View
-              style={[
-                subagentCardStyles.card,
-                {
-                  backgroundColor: c.card,
-                  borderColor: c.border,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                },
-              ]}
-            >
-              <Reply body={parsed.body} streaming={false} />
-            </View>
-          </RevealMotion>
-        )}
-      </View>
+      <CenteredSubagentNoticePill
+        kind="irc_message"
+        from={parsed.from}
+        progress={parsed.progress}
+        body={parsed.body}
+      />
     )
   } else if (parsed.kind === 'delegation_wake') {
-    const pillTitle = join(t('委派任务已结束', 'Delegated task ended'), parsed.taskId)
+    const matched = parsed.taskId ? delegationIndex?.get(parsed.taskId) : undefined
+    const targetThreadId = matched?.threadId || parsed.threadId
     content = (
-      <View style={{ gap: 6 }}>
-        <TurnFold icon={Zap} title={pillTitle} expanded={expanded} toggle={toggle} />
-        {expanded && (
-          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-            <Txt kind="meta" selectable style={{ color: c.muted, fontSize: 12.5, lineHeight: 18 }}>
-              {parsed.body}
-            </Txt>
-          </RevealMotion>
-        )}
-      </View>
+      <CenteredSubagentNoticePill
+        kind="delegation_wake"
+        taskId={matched?.name || parsed.taskId}
+        waitingForAnswer={parsed.waitingForAnswer}
+        body={parsed.body}
+        onOpenThread={
+          targetThreadId && onOpenConversation
+            ? () => onOpenConversation(targetThreadId)
+            : undefined
+        }
+      />
     )
   } else {
-    const label =
-      parsed.variant === 'reminder' ? t('系统提醒', 'System reminder') : t('系统提示', 'System notice')
-    const preview = stripPreviewMarkdown(parsed.body)
-    const pillTitle = join(label, !expanded && preview ? preview : undefined)
     content = (
-      <View style={{ gap: 6 }}>
-        <TurnFold icon={Info} title={pillTitle} expanded={expanded} toggle={toggle} />
-        {expanded && (
-          <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-            <Txt kind="meta" selectable style={{ color: c.secondary, fontSize: 12.5, lineHeight: 18 }}>
-              {parsed.body}
-            </Txt>
-          </RevealMotion>
-        )}
-      </View>
+      <CenteredSubagentNoticePill
+        kind="system_notice"
+        variant={parsed.variant}
+        body={parsed.body}
+      />
     )
   }
 
@@ -1009,10 +944,17 @@ const SubagentNoticeRow = memo(function SubagentNoticeRow({
       <View style={rowContainerStyle}>
         {content}
         {deliveryIssue && (
-          <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+          <View style={isCenteredPill ? { paddingHorizontal: 16 } : undefined}>
+            <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+          </View>
         )}
       </View>
-      {compaction && <CompactionDivider marker={compaction} />}
+      {compactions?.map((marker) => (
+        <CompactionDivider key={marker.id} marker={marker} />
+      ))}
+      {handoffs?.map((ho, idx) => (
+        <AgentHandoffDivider key={`${ho.afterMessageId}-${idx}`} handoff={ho} />
+      ))}
     </StreamEntryMotion>
   )
 })
@@ -1035,12 +977,16 @@ const LiveTurnActivityContext = createContext<TurnActivity | undefined>(undefine
 function StreamingTurnIndicators({
   since,
   botInk,
+  leading,
+  divider = false,
   waitingForFirstToken,
   waitingAfterTools,
   hasReasoning,
 }: {
   since: number
   botInk?: string
+  leading?: ReactNode
+  divider?: boolean
   waitingForFirstToken: boolean
   waitingAfterTools: boolean
   hasReasoning: boolean
@@ -1068,6 +1014,9 @@ function StreamingTurnIndicators({
         since={since}
         retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
         color={waitColor}
+        compact
+        leading={leading}
+        divider={divider}
       />
     )
   }
@@ -1079,6 +1028,8 @@ function StreamingTurnIndicators({
       retryAtMs={specialPhase ? liveActivity?.retryAtMs : undefined}
       color={waitColor}
       compact
+      leading={leading}
+      divider={divider}
     />
   )
 }
@@ -1157,7 +1108,7 @@ function usePacedText(content: string, streaming: boolean): string {
       if (!pacer) return
       const now = Date.now()
       const target = targetRef.current
-      if (now - lastEmitRef.current >= 30 || pacer.caughtUp(target)) {
+      if (now - lastEmitRef.current >= 44 || pacer.caughtUp(target)) {
         const dt = Math.max(0.008, (now - lastTickRef.current) / 1000)
         lastTickRef.current = now
         lastEmitRef.current = now
@@ -1209,19 +1160,23 @@ const PacedReply = memo(function PacedReply({
 })
 
 const EMPTY_TOOLS: NonNullable<Message['tools']> = []
+const EMPTY_RECEIPTS: readonly { toolId: string; receipt: McpActionReceiptData }[] = []
 const EMPTY_HTML_RENDERS: HtmlRenderRef[] = []
 const EMPTY_ARTIFACTS: Artifact[] = []
-const EMPTY_COMPACTIONS_MAP: ReadonlyMap<string, CompactionMarker> = new Map()
+const EMPTY_TASK_RUN_HINTS: ReadonlyMap<string, { taskName?: string; trigger?: string }> = new Map()
+const scheduleRunHintCache = new Map<string, Map<string, { taskName: string; trigger?: string }>>()
 const MAINTAIN_VISIBLE_POSITION = { minIndexForVisible: 0 } as const
 
 const chatStyles = StyleSheet.create({
   bubbleBodyBase: { gap: 8 },
   wideBubbleMax: { maxWidth: 540 },
   delegationList: { gap: 8 },
-  botHeader: { gap: 7, paddingBottom: 6 },
-  botHeaderName: { fontWeight: '600' },
-  timestampDivider: { alignItems: 'center', paddingTop: 18, paddingBottom: 10 },
-  timestampDividerFirst: { alignItems: 'center', paddingTop: 6, paddingBottom: 10 },
+  botTurnHeaderWrap: { marginBottom: 2 },
+  botTurnHeaderRow: { gap: 7, minHeight: 30, paddingVertical: 3 },
+  botTurnHeaderName: { fontSize: 13.5, lineHeight: 19, fontWeight: '500', flexShrink: 1, minWidth: 0 },
+  botTurnDivider: { height: 1, marginTop: 5 },
+  timestampDivider: { alignItems: 'center', paddingTop: 22, paddingBottom: 12 },
+  timestampDividerFirst: { alignItems: 'center', paddingTop: 8, paddingBottom: 12 },
   timestampDividerText: { fontSize: 11.5, lineHeight: 15, fontVariant: ['tabular-nums'], opacity: 0.78 },
   assistantFooter: { gap: 2, paddingTop: 4, minHeight: 28 },
   userPressable: { alignSelf: 'flex-end', maxWidth: '84%' },
@@ -1351,21 +1306,52 @@ const MessageAttachments = memo(function MessageAttachments({
   )
 })
 
+const BotTurnHeader = memo(function BotTurnHeader({ bot }: { bot: Bot }) {
+  const { c } = useKit()
+  return (
+    <View style={chatStyles.botTurnHeaderWrap}>
+      <View style={[styles.row, chatStyles.botTurnHeaderRow]}>
+        <BotFace bot={bot} size={20} />
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={[chatStyles.botTurnHeaderName, { color: c.muted }]}
+        >
+          {bot.name}
+        </Txt>
+      </View>
+      <View
+        pointerEvents="none"
+        style={[chatStyles.botTurnDivider, { backgroundColor: c.border }]}
+      />
+    </View>
+  )
+})
+
 const MessageRow = memo(function MessageRow({
   m,
+  prevChronologicalMessage,
   highlight,
   hostId,
   hostLabel,
+  currentHost,
+  hosts,
   id,
   online,
   writable,
   bot,
+  bots,
   botInk,
-  isBot,
   wideBubble,
   deliveryIssue,
   delegations,
-  compaction,
+  delegationIndex,
+  compactions,
+  handoffs,
+  taskRunHint,
+  isTrailingUser,
+  hasActiveRun,
   showProgress,
   isLatestSettledAssistant,
   showTimestamp,
@@ -1375,25 +1361,35 @@ const MessageRow = memo(function MessageRow({
   onOpenTools,
   onOpenFile,
   onOpenMemoryAttachment,
+  onOpenConversation,
+  onOpenSubagentHub,
   onSendPrompt,
   onQuote,
   onSelectText,
   onOpenActions,
 }: {
   m: Message
+  prevChronologicalMessage?: Message
   highlight: boolean
   hostId: string
   hostLabel: string
+  currentHost?: Host
+  hosts?: readonly Host[]
   id: string
   online: boolean
   writable: boolean
   bot?: Bot
+  bots?: readonly Bot[]
   botInk?: string
-  isBot: boolean
   wideBubble: boolean
   deliveryIssue?: MessageDeliveryIssue
   delegations?: readonly Subagent[]
-  compaction?: CompactionMarker
+  delegationIndex?: ReadonlyMap<string, Subagent>
+  compactions?: readonly CompactionMarker[]
+  handoffs?: readonly AgentHandoff[]
+  taskRunHint?: { taskName?: string; trigger?: string }
+  isTrailingUser?: boolean
+  hasActiveRun?: boolean
   showProgress: boolean
   isLatestSettledAssistant: boolean
   showTimestamp: boolean
@@ -1403,6 +1399,8 @@ const MessageRow = memo(function MessageRow({
   onOpenTools: (initial: 'files' | 'diff', diffId?: string) => void
   onOpenFile: (link: FileLink) => void
   onOpenMemoryAttachment?: (att: { name: string; content: string }) => void
+  onOpenConversation?: (conversationId: string, focusMessageId?: string, targetHostId?: string) => void
+  onOpenSubagentHub?: (agentId?: string) => void
   onSendPrompt?: (prompt: string) => void
   onQuote?: (content: string) => void
   onSelectText?: (message: Message) => void
@@ -1414,11 +1412,14 @@ const MessageRow = memo(function MessageRow({
   const userToggledRef = useRef(false)
   const wasStreamingRef = useRef(!!m.streaming)
   const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
+  const user = m.role === 'user'
+  const partitionedTools = useMemo(() => (user ? null : partitionTurnTools(m.tools)), [user, m.tools])
+  const workTools = partitionedTools?.workTools ?? EMPTY_TOOLS
   const activeTools = useMemo(() => {
-    if (!m.tools?.length) return EMPTY_TOOLS
-    const out = m.tools.filter(isToolActive)
+    if (!workTools.length) return EMPTY_TOOLS
+    const out = workTools.filter(isToolActive)
     return out.length ? out : EMPTY_TOOLS
-  }, [m.tools])
+  }, [workTools])
   const htmlRenders = useMemo(() => {
     if (!m.tools?.length) return EMPTY_HTML_RENDERS
     let seen: Set<string> | undefined
@@ -1436,6 +1437,22 @@ const MessageRow = memo(function MessageRow({
     }
     return out ?? EMPTY_HTML_RENDERS
   }, [m.tools])
+  const inlineArtifactIds = useMemo(() => {
+    if (user) return undefined
+    const parts: string[] = []
+    if (m.content) parts.push(m.content)
+    if (partitionedTools?.sendToUserTexts.length) {
+      for (const s of partitionedTools.sendToUserTexts) parts.push(s.text)
+    }
+    if (m.segments?.length) {
+      for (const seg of m.segments) {
+        if (seg.kind === 'text' && seg.text) parts.push(seg.text)
+      }
+    }
+    const combined = parts.join('\n\n')
+    const ids = extractInlineArtifactIds(combined)
+    return ids.size ? ids : undefined
+  }, [user, m.content, m.segments, partitionedTools?.sendToUserTexts])
   const allArtifacts = useMemo(() => {
     if (!m.artifacts?.length && !m.tools?.length) return EMPTY_ARTIFACTS
     let seen: Set<string> | undefined
@@ -1443,6 +1460,7 @@ const MessageRow = memo(function MessageRow({
     const push = (list?: Artifact[]) => {
       if (!list?.length) return
       for (const a of list) {
+        if (a.id && inlineArtifactIds?.has(a.id)) continue
         const key = a.id || a.path || a.name
         seen ??= new Set()
         if (seen.has(key)) continue
@@ -1456,11 +1474,17 @@ const MessageRow = memo(function MessageRow({
       for (const tool of m.tools) push(tool.artifacts)
     }
     return out ?? EMPTY_ARTIFACTS
-  }, [m.artifacts, m.tools])
-  const user = m.role === 'user'
+  }, [m.artifacts, m.tools, inlineArtifactIds])
   const event = useMemo(
-    () => (user && (isBot || m.content.includes('<external_message')) ? botTurn(m.content, t) : undefined),
-    [m.content, isBot, user, t],
+    () =>
+      user
+        ? parseBotTurn(m.content, t, {
+            botDirectMessage: m.botDirectMessage,
+            scheduledRun: m.scheduledRun,
+            taskRunHint,
+          })
+        : undefined,
+    [m.content, m.botDirectMessage, m.scheduledRun, taskRunHint, user, t],
   )
   const subagentNotice = useMemo(
     () =>
@@ -1478,6 +1502,36 @@ const MessageRow = memo(function MessageRow({
     () => (user && !event && !subagentNotice ? stripUserRuntimeEnvelope(m.content) : m.content),
     [user, event, subagentNotice, m.content],
   )
+  const codexQuestionReply = useMemo(
+    () => (user && !event && !subagentNotice ? unwrapCodexQuestionReply(displayUserContent) : undefined),
+    [user, event, subagentNotice, displayUserContent],
+  )
+  const replyTargetFallback = useMemo(
+    () => (user ? undefined : extractWorkRequestTarget(prevChronologicalMessage)),
+    [user, prevChronologicalMessage],
+  )
+  const autoWorkReply = useMemo(
+    () =>
+      user
+        ? undefined
+        : synthesizeAutoWorkReply(prevChronologicalMessage, m, Boolean(partitionedTools?.hasExplicitWorkReply)),
+    [user, prevChronologicalMessage, m, partitionedTools?.hasExplicitWorkReply],
+  )
+  const inlineSubagentSegments = useMemo(() => {
+    if (user || !m.segments?.length) return undefined
+    const list = m.segments.filter((seg) => seg.kind === 'subagent' && Boolean(seg.subagent))
+    if (!list.length) return undefined
+    return dedupeInlineSubagentSegments(list, delegations, m.tools)
+  }, [user, m.segments, delegations, m.tools])
+  const dedupedReceipts = useMemo(
+    () => dedupeTurnReceipts(partitionedTools?.receipts ?? EMPTY_RECEIPTS, delegations),
+    [partitionedTools?.receipts, delegations],
+  )
+  const interleavedBlocks = useMemo(
+    () => (user || event || subagentNotice ? null : buildInterleavedTurnBlocks(m.segments, workTools, m.reasoning)),
+    [user, event, subagentNotice, m.segments, workTools, m.reasoning],
+  )
+  const botAvatarLeading = useMemo(() => (bot ? <BotFace bot={bot} size={20} /> : undefined), [bot])
 
   // Auto-collapse tool details once a live streaming turn finishes (unless the
   // user explicitly tapped to inspect them). Avoid global LayoutAnimation here
@@ -1494,7 +1548,6 @@ const MessageRow = memo(function MessageRow({
     userToggledRef.current = true
     expand((v) => !v)
   }, [])
-  const toggleEvent = useCallback(() => expand((v) => !v), [])
   const openDiff = useCallback(() => onOpenTools('diff', m.diffId), [onOpenTools, m.diffId])
   const handleQuoteMsg = useCallback(() => onQuote?.(m.content), [onQuote, m.content])
   const handleSelectMsg = useCallback(() => {
@@ -1523,36 +1576,42 @@ const MessageRow = memo(function MessageRow({
     return (
       <StreamEntryMotion animate={animateEntry} fromUser>
         {timestampDivider}
+        {m.turnModelTransition && <TurnModelDivider turn={m.turnModelTransition} />}
         <View
           style={{
             marginHorizontal: highlight ? 8 : 0,
-            paddingHorizontal: highlight ? 8 : 16,
-            paddingTop: timestampLabel ? 0 : gap,
-            paddingBottom: highlight ? 8 : 0,
-            gap: 6,
+            paddingTop: timestampLabel ? 0 : Math.min(gap, 8),
+            paddingBottom: highlight ? 6 : 0,
             borderRadius: highlight ? 16 : 0,
             borderCurve: 'continuous',
             backgroundColor: highlight ? c.soft : undefined,
           }}
         >
-          <TurnFold
-            icon={BotIcon}
-            title={event.title}
-            expanded={expanded}
-            toggle={toggleEvent}
+          <BotTurnTimelineItem
+            turn={event}
+            ownerBot={bot}
+            hostKey={hostId}
+            online={online}
+            createdAt={m.createdAt}
+            bots={bots}
+            hosts={hosts}
+            currentHost={currentHost}
+            isTrailing={Boolean(isTrailingUser)}
+            activeRun={Boolean(hasActiveRun)}
+            onOpenConversation={onOpenConversation}
           />
-          {!!event.body && !expanded && <Txt selectable>{event.body}</Txt>}
-          {expanded && (
-            <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-              <Txt kind="meta" selectable>
-                {m.content}
-              </Txt>
-            </RevealMotion>
-          )}
           {deliveryIssue && (
-            <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+            <View style={{ paddingHorizontal: 16 }}>
+              <InlineDeliveryIssue hostKey={hostId} writable={writable} issue={deliveryIssue} />
+            </View>
           )}
         </View>
+        {compactions?.map((marker) => (
+          <CompactionDivider key={marker.id} marker={marker} />
+        ))}
+        {handoffs?.map((ho, idx) => (
+          <AgentHandoffDivider key={`${ho.afterMessageId}-${idx}`} handoff={ho} />
+        ))}
       </StreamEntryMotion>
     )
 
@@ -1569,24 +1628,36 @@ const MessageRow = memo(function MessageRow({
         deliveryIssue={user ? deliveryIssue : undefined}
         hostId={hostId}
         writable={writable}
-        compaction={compaction}
+        compactions={compactions}
+        handoffs={handoffs}
+        delegationIndex={delegationIndex}
+        onOpenConversation={onOpenConversation}
       />
     )
 
-  const totalTools = m.tools?.length ?? 0
+  const totalTools = workTools.length
+  const promotedReceipts = dedupedReceipts
+  const promotedSendTexts = partitionedTools?.sendToUserTexts ?? []
+  const promotedSteers = partitionedTools?.userSteers ?? []
+  const hasPromotedItems =
+    promotedReceipts.length > 0 ||
+    promotedSendTexts.length > 0 ||
+    promotedSteers.length > 0 ||
+    Boolean(autoWorkReply)
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
   const hasDelegations = Boolean(!user && delegations?.length)
-  const hasActiveDelegation = Boolean(delegations?.some((d) => d.cancellable))
+  const hasActiveDelegation = Boolean(delegations?.some((d) => isDelegationLive(d, online, Boolean(hasActiveRun))))
   const hasWorkLogLive =
-    !user && !!m.streaming && ((hasReasoning && !m.content && activeTools.length === 0) || activeTools.length > 0)
-  const waitingForFirstToken = !user && !!m.streaming && !m.content && totalTools === 0 && !hasDelegations
+    !user && !!m.streaming && (activeTools.length > 0 || (!m.content && (hasReasoning || totalTools > 0)))
+  const waitingForFirstToken =
+    !user && !!m.streaming && !m.content && totalTools === 0 && !hasDelegations && !hasPromotedItems
   const waitingAfterTools =
     !user &&
     !!m.streaming &&
     !m.content &&
     !hasReasoning &&
-    (totalTools > 0 || hasDelegations) &&
-    activeTools.length === 0 &&
+    totalTools === 0 &&
+    hasDelegations &&
     !hasActiveDelegation
   const userWrapped = user && Boolean(onOpenActions)
   const userBubbleBorder = dark ? 'rgba(255,255,255,0.08)' : 'rgba(28,28,30,0.06)'
@@ -1594,11 +1665,40 @@ const MessageRow = memo(function MessageRow({
   const showAssistantActionBar =
     !user && !m.streaming && Boolean(m.content) && (isLatestSettledAssistant || actionsRevealed)
   const showFallbackRunStatus =
-    !user && !!m.streaming && showProgress && !m.content && !hasWorkLogLive && !waitingForFirstToken && !waitingAfterTools
-  const interleavedBlocks = useMemo(
-    () => (user ? null : buildInterleavedTurnBlocks(m.segments, m.tools, m.reasoning)),
-    [user, m.segments, m.tools, m.reasoning],
+    !user &&
+    !!m.streaming &&
+    showProgress &&
+    !m.content &&
+    !hasWorkLogLive &&
+    !waitingForFirstToken &&
+    !waitingAfterTools &&
+    !hasPromotedItems
+  const showInterrupted = !user && !m.streaming && (m.streamOutcome === 'cancelled' || m.streamOutcome === 'interrupted')
+  const hasLeadingWorkLog = Boolean(
+    !user && (interleavedBlocks ? interleavedBlocks[0]?.kind === 'work' : hasReasoning || totalTools > 0),
   )
+  const isLiveWaitIndicator = Boolean(!user && m.streaming && (waitingForFirstToken || waitingAfterTools))
+  const hasVisibleAssistantBody = Boolean(
+    !user &&
+      (m.content ||
+        interleavedBlocks?.length ||
+        hasPromotedItems ||
+        hasDelegations ||
+        inlineSubagentSegments?.length ||
+        htmlRenders.length ||
+        allArtifacts.length ||
+        m.attachments?.length ||
+        m.degraded ||
+        m.error ||
+        m.diffId),
+  )
+  const botHeaderMode = resolveBotTurnHeaderMode({
+    hasBot: Boolean(bot),
+    isUser: user,
+    hasLeadingWorkLog,
+    isLiveWaitIndicator,
+    hasVisibleBody: hasVisibleAssistantBody,
+  })
 
   const bubbleBody = (
     <View
@@ -1613,6 +1713,12 @@ const MessageRow = memo(function MessageRow({
         },
       ]}
     >
+      {user && !!m.botDirectReplyTo && (
+        <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, color: c.muted }}>
+          {t('回复私聊消息', 'Quoted a private message')}
+        </Txt>
+      )}
+      {botHeaderMode === 'standalone' && bot && <BotTurnHeader bot={bot} />}
       {interleavedBlocks ? (
         interleavedBlocks.map((block, idx) =>
           block.kind === 'text' ? (
@@ -1626,10 +1732,12 @@ const MessageRow = memo(function MessageRow({
               key={block.id}
               reasoning={block.reasoning}
               tools={block.tools}
-              streaming={!!m.streaming && idx >= interleavedBlocks.length - 2}
+              streaming={!!m.streaming && (idx === interleavedBlocks.length - 1 || block.tools.some(isToolActive))}
               hasReplyBody={Boolean(m.content)}
               createdAt={m.createdAt}
               color={botInk ?? c.accent}
+              leading={botHeaderMode === 'work_log' && idx === 0 ? botAvatarLeading : undefined}
+              divider={botHeaderMode === 'work_log' && idx === 0}
               expanded={expanded}
               onToggle={toggleTools}
             />
@@ -1639,27 +1747,51 @@ const MessageRow = memo(function MessageRow({
         (hasReasoning || totalTools > 0) && (
           <TurnWorkLog
             reasoning={user ? undefined : m.reasoning}
-            tools={m.tools}
+            tools={workTools}
             streaming={!!m.streaming}
             hasReplyBody={Boolean(m.content)}
             createdAt={m.createdAt}
             color={botInk ?? c.accent}
+            leading={botHeaderMode === 'work_log' ? botAvatarLeading : undefined}
+            divider={botHeaderMode === 'work_log'}
             expanded={expanded}
             onToggle={toggleTools}
           />
         )
       )}
+      {!user &&
+        promotedSteers.map((entry) => (
+          <InlineUserSteerBubble key={entry.toolId} text={entry.payload.text} kind={entry.payload.kind} />
+        ))}
+      {!user &&
+        promotedSendTexts.map((entry) => (
+          <Reply key={entry.toolId} body={entry.text} streaming={false} />
+        ))}
       {hasDelegations && delegations && (
-        <View style={chatStyles.delegationList}>
-          {delegations.map((x) => (
-            <Delegation
-              key={`${x.id}:${x.currentTaskId ?? ''}`}
-              hostKey={hostId}
-              hostLabel={hostLabel}
-              writable={writable}
-              id={id}
-              agent={x}
-              inline
+        <DelegationGroup
+          hostKey={hostId}
+          hostLabel={hostLabel}
+          online={online}
+          writable={writable}
+          hasActiveRun={Boolean(hasActiveRun)}
+          id={id}
+          agents={delegations}
+          inline
+        />
+      )}
+      {!user && !!inlineSubagentSegments?.length && (
+        <View style={{ gap: 2 }}>
+          {inlineSubagentSegments.map((seg) => (
+            <InlineSubagentSegmentPill
+              key={seg.id}
+              name={seg.subagent!.name}
+              status={seg.subagent!.status}
+              isStreaming={!!m.streaming}
+              onPress={
+                online && onOpenSubagentHub
+                  ? () => onOpenSubagentHub(seg.subagent!.agentId)
+                  : undefined
+              }
             />
           ))}
         </View>
@@ -1668,6 +1800,8 @@ const MessageRow = memo(function MessageRow({
         <StreamingTurnIndicators
           since={m.createdAt}
           botInk={botInk}
+          leading={botHeaderMode === 'live_indicator' ? botAvatarLeading : undefined}
+          divider={botHeaderMode === 'live_indicator'}
           waitingForFirstToken={waitingForFirstToken}
           waitingAfterTools={waitingAfterTools}
           hasReasoning={hasReasoning}
@@ -1676,18 +1810,57 @@ const MessageRow = memo(function MessageRow({
       {!interleavedBlocks &&
         !!displayUserContent &&
         (user ? (
-          <UserMessageBody
-            content={displayUserContent}
-            selectable={!onOpenActions}
-            onOpenFile={stage >= 2 ? onOpenFile : undefined}
-          />
+          codexQuestionReply ? (
+            <Reply body={codexQuestionReply} streaming={false} />
+          ) : (
+            <UserMessageBody
+              content={displayUserContent}
+              selectable={!onOpenActions}
+              onOpenFile={stage >= 2 ? onOpenFile : undefined}
+            />
+          )
         ) : (
           <FirstTokenHandoff animate={hadWaitingPhaseRef.current}>
             <PacedReply content={m.content} streaming={!!m.streaming} />
           </FirstTokenHandoff>
         ))}
+      {!user && (promotedReceipts.length > 0 || !!autoWorkReply) && (
+        <View style={{ gap: 2, marginHorizontal: -16 }}>
+          {promotedReceipts.map((entry) => (
+            <McpActionReceiptRow
+              key={entry.toolId}
+              receipt={entry.receipt}
+              ownerBot={bot}
+              hostKey={hostId}
+              online={online}
+              createdAt={m.createdAt}
+              bots={bots}
+              hosts={hosts}
+              currentHost={currentHost}
+              isStreaming={!!m.streaming}
+              compactStack={promotedReceipts.length > 1 || Boolean(autoWorkReply)}
+              replyTargetFallback={replyTargetFallback}
+              onOpenConversation={onOpenConversation}
+            />
+          ))}
+          {autoWorkReply && (
+            <BotWorkReplyReceiptPill
+              receipt={autoWorkReply}
+              ownerBot={bot}
+              hostKey={hostId}
+              online={online}
+              createdAt={m.createdAt}
+              bots={bots}
+              hosts={hosts}
+              currentHost={currentHost}
+              onOpenConversation={onOpenConversation}
+              compactStack={promotedReceipts.length > 0}
+            />
+          )}
+        </View>
+      )}
       {!user && !!m.turnModel && !m.streaming && (
-        <Txt kind="meta" style={{ fontSize: 11, color: c.muted, paddingTop: 2 }}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 11, color: c.muted, paddingTop: 2 }}>
           {m.turnModel}
         </Txt>
       )}
@@ -1721,7 +1894,8 @@ const MessageRow = memo(function MessageRow({
           onOpenMemoryAttachment={onOpenMemoryAttachment}
         />
       )}
-      {m.error && (
+      {!user && m.degraded && <DegradedWarningBanner degraded={m.degraded} />}
+      {m.error && !m.degraded && (
         <Txt selectable style={{ color: c.danger }}>
           {m.error}
         </Txt>
@@ -1759,6 +1933,7 @@ const MessageRow = memo(function MessageRow({
   return (
     <StreamEntryMotion animate={animateEntry} fromUser={user}>
       {timestampDivider}
+      {user && m.turnModelTransition && <TurnModelDivider turn={m.turnModelTransition} />}
       <View
         style={[
           user
@@ -1771,15 +1946,6 @@ const MessageRow = memo(function MessageRow({
           { paddingTop: timestampLabel ? 0 : gap, backgroundColor: highlight ? c.soft : undefined },
         ]}
       >
-        {/* Naked Momo colleague marker on Bot assistant replies */}
-        {!user && bot && gap >= 16 && (
-          <View style={[styles.row, chatStyles.botHeader]}>
-            <BotFace bot={bot} size={22} />
-            <Txt kind="meta" style={[chatStyles.botHeaderName, { color: c.secondary }]}>
-              {bot.name}
-            </Txt>
-          </View>
-        )}
         {userWrapped ? (
           <Pressable
             delayLongPress={340}
@@ -1816,7 +1982,13 @@ const MessageRow = memo(function MessageRow({
             </RevealMotion>
           ))}
       </View>
-      {compaction && <CompactionDivider marker={compaction} />}
+      {showInterrupted && <InterruptionDivider />}
+      {compactions?.map((marker) => (
+        <CompactionDivider key={marker.id} marker={marker} />
+      ))}
+      {handoffs?.map((ho, idx) => (
+        <AgentHandoffDivider key={`${ho.afterMessageId}-${idx}`} handoff={ho} />
+      ))}
     </StreamEntryMotion>
   )
 })
@@ -2060,14 +2232,18 @@ function useTurnControls(
 const Delegation = memo(function Delegation({
   hostKey,
   hostLabel,
+  online,
   writable,
+  hasActiveRun = false,
   id,
   agent: x,
   inline = false,
 }: {
   hostKey: string
   hostLabel: string
+  online: boolean
   writable: boolean
+  hasActiveRun?: boolean
   id: string
   agent: Subagent
   inline?: boolean
@@ -2078,12 +2254,16 @@ const Delegation = memo(function Delegation({
   const [expanded, setExpanded] = useState(false)
   const task = x.currentTaskId
   const normalizedStatus = normalizeSubagentStatus(x.status)
-  const isActive =
-    Boolean(x.cancellable) ||
-    Boolean(x.waitingForInput) ||
-    normalizedStatus === 'running'
-  const effectiveStatus: SubagentTaskStatus = isActive ? 'running' : normalizedStatus
-  const st = subagentStatusVisual(effectiveStatus, c, dark, Boolean(x.waitingForInput))
+  const isActive = isDelegationLive(x, online, hasActiveRun)
+  const showWaiting = isActive && Boolean(x.waitingForInput)
+  const isOfflineStale =
+    !online && (normalizedStatus === 'running' || Boolean(x.waitingForInput) || Boolean(x.cancellable))
+  const effectiveStatus: SubagentTaskStatus = isActive
+    ? 'running'
+    : normalizedStatus === 'running'
+      ? 'unknown'
+      : normalizedStatus
+  const st = subagentStatusVisual(effectiveStatus, c, dark, showWaiting)
   const liveElapsed = useElapsed(x.startedAt ?? x.createdAt, isActive)
   const settledDuration =
     !isActive && x.startedAt && x.finishedAt && x.finishedAt >= x.startedAt
@@ -2098,17 +2278,20 @@ const Delegation = memo(function Delegation({
     () => (previewSource ? stripPreviewMarkdown(previewSource) : ''),
     [previewSource],
   )
-  const metaLine = join(x.runtime, shortModelLabel(x.model))
+  const metaLine = join(formatAgentName(x.runtime), shortModelLabel(x.model))
   const canOpenThread = Boolean(x.threadId && x.threadId !== id)
   const canExpand = Boolean(previewText || hasError)
-  const canCancel = Boolean(stage >= 2 && writable && x.cancellable && task)
+  const canCancel = Boolean(stage >= 2 && online && writable && x.cancellable && task)
   const copyPayload = x.result || x.error || x.activity || ''
+  const directJumpForInput = showWaiting && canOpenThread
 
-  const statusLabel = x.waitingForInput
+  const statusLabel = showWaiting
     ? t('需要回答', 'Needs input')
-    : x.status === 'queued'
-      ? t('排队中', 'Queued')
-      : formatSubagentStatus(effectiveStatus, zh)
+    : isOfflineStale
+      ? t('离线暂存', 'Offline')
+      : isActive && x.status === 'queued'
+        ? t('排队中', 'Queued')
+        : formatSubagentStatus(effectiveStatus, zh)
 
   const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
   const springPress = useScalePress(reduceMotion, 0.985)
@@ -2120,13 +2303,15 @@ const Delegation = memo(function Delegation({
   }, [x.threadId, id, feedback, open, hostKey])
 
   const handleHeaderPress = useCallback(() => {
-    if (canExpand) {
+    if (directJumpForInput) {
+      openChildThread()
+    } else if (canExpand) {
       feedback('select')
       setExpanded((v) => !v)
     } else if (canOpenThread) {
       openChildThread()
     }
-  }, [canExpand, canOpenThread, feedback, openChildThread])
+  }, [directJumpForInput, canExpand, canOpenThread, feedback, openChildThread])
 
   const headerInteractive = canExpand || canOpenThread
   const headerPress = usePress(handleHeaderPress)
@@ -2165,14 +2350,14 @@ const Delegation = memo(function Delegation({
           subagentCardStyles.card,
           {
             backgroundColor: c.card,
-            borderColor: st.isFailed ? c.dangerSoft : c.border,
+            borderColor: showWaiting ? c.warning : st.isFailed ? c.dangerSoft : c.border,
           },
         ]}
       >
         <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
           <Pressable
             accessibilityRole={headerInteractive ? 'button' : 'text'}
-            accessibilityState={canExpand ? { expanded } : undefined}
+            accessibilityState={!directJumpForInput && canExpand ? { expanded } : undefined}
             disabled={!headerInteractive}
             {...(headerInteractive ? headerPress : {})}
             onPressIn={
@@ -2199,24 +2384,25 @@ const Delegation = memo(function Delegation({
             </View>
             <View style={subagentCardStyles.headerMain}>
               <View style={subagentCardStyles.titleRow}>
-                <Txt kind="label" numberOfLines={1} style={[subagentCardStyles.title, { color: c.text }]}>
+                <Txt kind="label" numberOfLines={1} ellipsizeMode="tail" style={[subagentCardStyles.title, { color: c.text }]}>
                   {x.name}
                 </Txt>
                 <View style={[subagentCardStyles.badge, { backgroundColor: st.badgeBg }]}>
-                  <Txt kind="meta" style={[subagentCardStyles.badgeText, { color: st.color }]}>
+                  <Txt kind="meta" numberOfLines={1} style={[subagentCardStyles.badgeText, { color: st.color }]}>
                     {statusLabel}
                   </Txt>
                 </View>
               </View>
               {!!metaLine && (
-                <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, color: c.muted }}>
+                <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 11.5, lineHeight: 15, color: c.muted }}>
                   {metaLine}
                 </Txt>
               )}
               {!expanded && !!previewText && (
                 <Txt
                   kind="meta"
-                  numberOfLines={2}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
                   style={[subagentCardStyles.preview, { color: hasError && !x.result ? c.danger : c.secondary }]}
                 >
                   {previewText}
@@ -2224,12 +2410,19 @@ const Delegation = memo(function Delegation({
               )}
             </View>
             <View style={subagentCardStyles.trailing}>
-              {!!durationLabel && (
+              {!!durationLabel && !directJumpForInput && (
                 <Txt kind="meta" style={[subagentCardStyles.duration, { color: c.muted }]}>
                   {durationLabel}
                 </Txt>
               )}
-              {canExpand ? (
+              {directJumpForInput ? (
+                <View style={[subagentCardStyles.openThreadPill, { backgroundColor: st.badgeBg }]}>
+                  <Txt kind="meta" style={{ fontSize: 11.5, fontWeight: '600', color: st.color }}>
+                    {t('前往回答', 'Reply')}
+                  </Txt>
+                  <ArrowUpRight size={12} strokeWidth={2} color={st.color} />
+                </View>
+              ) : canExpand ? (
                 <Animated.View style={chevronStyle}>
                   <ChevronRight size={14} strokeWidth={2} color={c.muted} />
                 </Animated.View>
@@ -2311,6 +2504,151 @@ const Delegation = memo(function Delegation({
         )}
       </View>
     </Animated.View>
+  )
+})
+
+const DelegationGroup = memo(function DelegationGroup({
+  hostKey,
+  hostLabel,
+  online,
+  writable,
+  hasActiveRun = false,
+  id,
+  agents,
+  inline = false,
+}: {
+  hostKey: string
+  hostLabel: string
+  online: boolean
+  writable: boolean
+  hasActiveRun?: boolean
+  id: string
+  agents: readonly Subagent[]
+  inline?: boolean
+}) {
+  const { c, dark, t, zh, feedback, reduceMotion } = useKit()
+  const summary = useMemo(
+    () => summarizeDelegations(agents, online, hasActiveRun),
+    [agents, online, hasActiveRun],
+  )
+  const [expanded, setExpanded] = useState(() => summary.waiting > 0)
+  const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
+  const springPress = useScalePress(reduceMotion, 0.985)
+  const toggle = useCallback(() => {
+    feedback('select')
+    setExpanded((v) => !v)
+  }, [feedback])
+  const press = usePress(toggle)
+
+  useEffect(() => {
+    if (summary.waiting > 0) setExpanded(true)
+  }, [summary.waiting])
+
+  if (agents.length === 0) return null
+  if (agents.length === 1) {
+    const only = agents[0]!
+    return (
+      <Delegation
+        hostKey={hostKey}
+        hostLabel={hostLabel}
+        online={online}
+        writable={writable}
+        hasActiveRun={hasActiveRun}
+        id={id}
+        agent={only}
+        inline={inline}
+      />
+    )
+  }
+
+  const groupStatus: SubagentTaskStatus =
+    summary.running > 0 || summary.waiting > 0
+      ? 'running'
+      : summary.failed > 0
+        ? 'failed'
+        : summary.completed > 0
+          ? 'completed'
+          : summary.cancelled > 0
+            ? 'cancelled'
+            : 'unknown'
+  const st = subagentStatusVisual(groupStatus, c, dark, summary.waiting > 0)
+  const countsLine = formatDelegationSummaryCounts(summary, zh)
+
+  return (
+    <View style={inline ? { marginTop: 2 } : { marginHorizontal: 16, marginTop: 8 }}>
+      <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
+        <View
+          style={[
+            subagentCardStyles.card,
+            {
+              backgroundColor: c.card,
+              borderColor: summary.waiting > 0 ? c.warning : st.isFailed ? c.dangerSoft : c.border,
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            {...press}
+            onPressIn={() => {
+              press.onPressIn?.()
+              springPress.onPressIn()
+            }}
+            onPressOut={springPress.onPressOut}
+            style={({ pressed }) => [
+              subagentCardStyles.header,
+              { alignItems: 'center' },
+              pressed ? { backgroundColor: c.surface } : undefined,
+            ]}
+          >
+            <View style={[subagentCardStyles.iconBox, { backgroundColor: st.iconBg, marginTop: 0 }]}>
+              {st.isLive ? (
+                <ThinkingOrb size={13} color={st.color} />
+              ) : (
+                <Users size={13.5} strokeWidth={1.85} color={st.color} />
+              )}
+            </View>
+            <View style={subagentCardStyles.headerMain}>
+              <Txt
+                kind="label"
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={[subagentCardStyles.title, { color: summary.waiting > 0 ? c.warning : c.text }]}
+              >
+                {countsLine
+                  ? t(`子代理 ${summary.total} · ${countsLine}`, `Subagents ${summary.total} · ${countsLine}`)
+                  : t(`子代理 · ${summary.total}`, `Subagents · ${summary.total}`)}
+              </Txt>
+            </View>
+            <View style={[subagentCardStyles.trailing, { paddingTop: 0 }]}>
+              <Animated.View style={chevronStyle}>
+                <ChevronRight size={14} strokeWidth={2} color={c.muted} />
+              </Animated.View>
+            </View>
+          </Pressable>
+          {expanded && (
+            <RevealMotion animate reduce={reduceMotion} offset={-4} duration={140}>
+              <View style={[subagentCardStyles.divider, { backgroundColor: c.border }]} />
+              <View style={{ paddingHorizontal: 8, paddingTop: 6, paddingBottom: 8, gap: 6 }}>
+                {agents.map((x) => (
+                  <Delegation
+                    key={`${x.id}:${x.currentTaskId ?? ''}`}
+                    hostKey={hostKey}
+                    hostLabel={hostLabel}
+                    online={online}
+                    writable={writable}
+                    hasActiveRun={hasActiveRun}
+                    id={id}
+                    agent={x}
+                    inline
+                  />
+                ))}
+              </View>
+            </RevealMotion>
+          )}
+        </View>
+      </Animated.View>
+    </View>
   )
 })
 
@@ -2416,29 +2754,6 @@ function stabilizeSubagentPlacement(
     return prev
   }
   return { byMessageId, headerSubagents }
-}
-
-function stabilizeCompactions(
-  prev: ReadonlyMap<string, CompactionMarker>,
-  compactions?: CompactionMarker[],
-): ReadonlyMap<string, CompactionMarker> {
-  if (!compactions?.length) return EMPTY_COMPACTIONS_MAP
-  const map = new Map<string, CompactionMarker>()
-  for (const marker of compactions) {
-    if (marker.afterMessageId) map.set(marker.afterMessageId, marker)
-  }
-  if (map.size === 0) return EMPTY_COMPACTIONS_MAP
-  if (prev.size === map.size) {
-    let same = true
-    for (const [k, v] of map) {
-      if (prev.get(k) !== v) {
-        same = false
-        break
-      }
-    }
-    if (same) return prev
-  }
-  return map
 }
 
 const MissedAnchorBannerInner = memo(function MissedAnchorBannerInner({
@@ -2880,6 +3195,7 @@ const ChatEmptyCanvas = memo(function ChatEmptyCanvas({
 
 export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) {
   const { t, c, dark, feedback, reduceMotion, notice } = useKit()
+  const { hosts } = useDirectory()
   const flow = useFlow()
   const { width, height, fontScale } = useWindowDimensions()
   const { detailWidth } = useLayoutMetrics()
@@ -2899,6 +3215,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const [renameOpen, setRenameOpen] = useState(false)
   const [goalSetupOpen, setGoalSetupOpen] = useState(false)
   const [subagentHubOpen, setSubagentHubOpen] = useState(false)
+  const [subagentHubInitialId, setSubagentHubInitialId] = useState<string | null>(null)
+  const [nativeRoster, setNativeRoster] = useState<NativeSubagentEntry[]>([])
   const [queueSheetOpen, setQueueSheetOpen] = useState(false)
   const [actionMessage, setActionMessage] = useState<Message | null>(null)
   const [selectMessage, setSelectMessage] = useState<Message | null>(null)
@@ -2911,8 +3229,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [h, id, chat, rawChat],
   )
   const thread = useMemo(() => h.threads.find((x) => x.id === id), [h.threads, id])
-  const botId = chat?.botId || thread?.botId
-  const bot = useMemo(() => (botId ? h.bots.find((b) => b.id === botId) : undefined), [h.bots, botId])
+  const bot = useMemo(
+    () => resolveConversationBot(h.bots, id, chat?.botId, thread?.botId),
+    [h.bots, id, chat?.botId, thread?.botId],
+  )
+  const botId = bot?.id || chat?.botId || thread?.botId
   const tint = useMemo(
     () => (bot ? botTint(resolveBotColor(bot, routesOf(mobile.snapshot())), bot.avatar || bot.id, dark) : undefined),
     [bot, dark],
@@ -2963,11 +3284,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       subagents: chat?.subagents,
       invertedMessages: messages,
       activeRunId: chat?.runId,
+      online: h.status === 'online',
     })
     const stable = stabilizeSubagentPlacement(prevSubagentsRef.current, raw)
     prevSubagentsRef.current = stable
     return stable
-  }, [chat?.subagents, messages, chat?.runId])
+  }, [chat?.subagents, messages, chat?.runId, h.status])
+  const delegationIndex = useMemo(
+    () => buildDelegationTaskIndex(chat?.subagents),
+    [chat?.subagents],
+  )
   const knownIdsRef = useRef<{ scope: string; seeded: boolean; ids: Set<string>; live: Map<string, number> }>({
     scope,
     seeded: false,
@@ -2984,6 +3310,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     setQueueSheetOpen(false)
     setActionMessage(null)
     setSelectMessage(null)
+    setNativeRoster([])
+    setSubagentHubInitialId(null)
   }, [scope])
   // Seed initial loaded or cached messages so cold-open never plays entry motion,
   // while newly sent user turns and newly arrived live replies animate once only
@@ -3210,8 +3538,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [loadedScopeKey, rawChat, thread, bot, h.status, h.directoryReady, loading, notice, t, flow])
   const title = bot?.name || chat?.title || thread?.title || t('对话', 'Conversation')
   const owner = bot ? chat?.title : thread && source(h, thread)
-  const agent = thread?.agent || chat?.agent
-  const runtimeLabel = shortModelLabel(chat?.model, bot ? bot.agent || agent : agent)
+  const agent = formatAgentName(thread?.agent || chat?.agent)
+  const runtimeLabel = shortModelLabel(chat?.model, bot ? formatAgentName(bot.agent) || agent : agent)
   const showSyncBar = useDelayedFlag(loading && !!chat, 900)
   const showOfflineMeta = useDelayedFlag(h.status === 'offline' || h.status === 'connecting', 2000)
   const needsHostAction =
@@ -3250,12 +3578,166 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     () => ({ hostId: h.key, conversationId: id, online: isOnline }),
     [h.key, id, isOnline],
   )
-  const prevCompactionsRef = useRef<ReadonlyMap<string, CompactionMarker>>(EMPTY_COMPACTIONS_MAP)
+  const conversationArtifactsById = useMemo(() => {
+    const map = new Map<string, Artifact>()
+    const add = (list?: readonly Artifact[]) => {
+      if (!list?.length) return
+      for (const a of list) {
+        if (a.id && !map.has(a.id)) map.set(a.id, a)
+      }
+    }
+    add(chat?.historyArtifacts)
+    if (chat?.messages?.length) {
+      for (const m of chat.messages) {
+        add(m.artifacts)
+        if (m.tools?.length) {
+          for (const tool of m.tools) add(tool.artifacts)
+        }
+      }
+    }
+    return map.size ? map : undefined
+  }, [chat?.historyArtifacts, chat?.messages])
+  const boundScheduleTasks = useMemo(
+    () => h.tasks.filter((task) => task.kind === 'schedule' && task.conversationId === id).slice(0, 6),
+    [h.tasks, id],
+  )
+  const [taskRunHints, setTaskRunHints] = useState<ReadonlyMap<string, { taskName?: string; trigger?: string }>>(
+    EMPTY_TASK_RUN_HINTS,
+  )
+  useEffect(() => {
+    if (!boundScheduleTasks.length) {
+      setTaskRunHints(EMPTY_TASK_RUN_HINTS)
+      return
+    }
+    let cancelled = false
+    const buildMerged = () => {
+      const merged = new Map<string, { taskName?: string; trigger?: string }>()
+      for (const task of boundScheduleTasks) {
+        const key = `${h.key}:${task.id}:${task.lastRunAt ?? 0}`
+        const cached = scheduleRunHintCache.get(key)
+        if (!cached) continue
+        for (const [uid, info] of cached) merged.set(uid, info)
+      }
+      return merged.size ? merged : EMPTY_TASK_RUN_HINTS
+    }
+    setTaskRunHints(buildMerged())
+    if (!isOnline) return
+    const missing = boundScheduleTasks.filter((task) => {
+      const key = `${h.key}:${task.id}:${task.lastRunAt ?? 0}`
+      return !scheduleRunHintCache.has(key)
+    })
+    if (!missing.length) return
+    void Promise.all(
+      missing.map(async (task) => {
+        try {
+          const list = await mobile.runs(h.key, task)
+          const entries = new Map<string, { taskName: string; trigger?: string }>()
+          for (const r of list) {
+            if (r.userMessageId) {
+              entries.set(r.userMessageId, { taskName: task.name, trigger: r.trigger || task.trigger })
+            }
+          }
+          if (scheduleRunHintCache.size >= 64) {
+            const oldest = scheduleRunHintCache.keys().next().value
+            if (oldest !== undefined) scheduleRunHintCache.delete(oldest)
+          }
+          scheduleRunHintCache.set(`${h.key}:${task.id}:${task.lastRunAt ?? 0}`, entries)
+        } catch {
+          // Best-effort task run lookup; envelopes still parse offline.
+        }
+      }),
+    ).then(() => {
+      if (!cancelled) setTaskRunHints(buildMerged())
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [boundScheduleTasks, h.key, isOnline])
+  const prevCompactionsRef = useRef<ReadonlyMap<string, readonly CompactionMarker[]>>(EMPTY_COMPACTIONS_MAP)
   const compactionByMessageId = useMemo(() => {
-    const next = stabilizeCompactions(prevCompactionsRef.current, chat?.compactions)
+    const next = groupCompactionsByMessageId(prevCompactionsRef.current, chat?.compactions)
     prevCompactionsRef.current = next
     return next
   }, [chat?.compactions])
+  const prevHandoffsRef = useRef<ReadonlyMap<string, readonly AgentHandoff[]>>(EMPTY_HANDOFFS_MAP)
+  const handoffByMessageId = useMemo(() => {
+    const next = groupHandoffsByMessageId(prevHandoffsRef.current, chat?.agentHandoffs)
+    prevHandoffsRef.current = next
+    return next
+  }, [chat?.agentHandoffs])
+  const handleOpenConversation = useCallback(
+    (conversationId: string, focusMessageId?: string, targetHostId?: string) => {
+      const resolvedHostId = targetHostId || h.key
+      if (!conversationId || (resolvedHostId === h.key && conversationId === id)) return
+      flow.open({
+        name: 'chat',
+        hostId: resolvedHostId,
+        conversationId,
+        ...(focusMessageId ? { messageId: focusMessageId } : {}),
+      })
+    },
+    [flow, h.key, id],
+  )
+  const handleOpenSubagentHub = useCallback((agentId?: string) => {
+    setSubagentHubInitialId(agentId ?? null)
+    setSubagentHubOpen(true)
+  }, [])
+  const handleCancelDelegationFromHub = useCallback(
+    (taskId: string, name: string) => {
+      feedback('select')
+      Alert.alert(
+        t('取消这次委派？', 'Cancel delegation?'),
+        join(h.label, name) +
+          '\n' +
+          t(
+            '将取消这次委派和它的子任务。其他电脑上的协作仍可能继续。',
+            'This cancels the delegation and its subtasks. Collaboration on other computers may continue.',
+          ),
+        [
+          { text: t('返回', 'Back'), style: 'cancel' },
+          {
+            text: t('取消委派', 'Cancel delegation'),
+            style: 'destructive',
+            onPress: () => {
+              void mobile
+                .cancelDelegation(h.key, id, taskId)
+                .then(() => notice(t('已取消委派任务', 'Delegation cancelled')))
+                .catch((err) => notice(problem(err, t)))
+            },
+          },
+        ],
+      )
+    },
+    [feedback, t, h.label, h.key, id, notice],
+  )
+  const hasInlineSubagentMsgs = useMemo(
+    () => hasNativeSubagentMessages(chat?.messages),
+    [chat?.messages],
+  )
+  useEffect(() => {
+    if (!menu || !isOnline || !mobile.subagentRoster) return
+    let cancelled = false
+    void mobile
+      .subagentRoster(h.key, id)
+      .then((res) => {
+        if (!cancelled) setNativeRoster(res.agents)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [menu, isOnline, h.key, id])
+  const delegatedThreadList = useMemo(
+    () => (chat?.subagents ?? []).filter((d) => Boolean(d.threadId || d.currentTaskId)),
+    [chat?.subagents],
+  )
+  const unifiedSubagentCount = useMemo(() => {
+    const ids = new Set<string>()
+    for (const d of delegatedThreadList) ids.add(`d:${d.id}`)
+    for (const n of nativeRoster) ids.add(`n:${n.id}`)
+    return ids.size
+  }, [delegatedThreadList, nativeRoster])
+  const showSubagentMenuItem = unifiedSubagentCount > 0 || hasInlineSubagentMsgs
   const hostRef = useRef(h)
   hostRef.current = h
   const timelineRef = useRef(timeline)
@@ -3522,25 +4004,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     t,
   ])
 
-  const rowLayoutByIdRef = useRef(
-    new Map<string, { gap: number; showTimestamp: boolean; isFirstChronological: boolean }>(),
-  )
-  useMemo(() => {
-    const map = new Map<string, { gap: number; showTimestamp: boolean; isFirstChronological: boolean }>()
-    for (let i = 0; i < messages.length; i++) {
-      const cur = messages[i]!
-      const older = messages[i + 1]
-      const isFirstChronological = !older && !hasMore
-      const showTimestamp = older
-        ? shouldShowTimestampDivider(cur.createdAt, older.createdAt)
-        : !hasMore && shouldShowTimestampDivider(cur.createdAt, undefined)
-      map.set(cur.id, {
-        gap: messageGap(cur.role, older?.role),
-        showTimestamp,
-        isFirstChronological,
-      })
-    }
-    rowLayoutByIdRef.current = map
+  const prevRowLayoutsRef = useRef<ReadonlyMap<string, InvertedRowLayout>>(new Map())
+  const rowLayouts = useMemo(() => {
+    const next = computeInvertedRowLayouts(messages, hasMore, prevRowLayoutsRef.current)
+    prevRowLayoutsRef.current = next
+    return next
   }, [messages, hasMore])
 
   const canSwitchRuntime =
@@ -3551,35 +4019,53 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   }, [])
 
   const item = useCallback(
-    ({ item: m }: { item: Message }) => {
+    ({ item: m, index }: { item: Message; index: number }) => {
       const enteredAt = knownIdsRef.current.live.get(m.id)
       const animateEntry = enteredAt != null && Date.now() - enteredAt < 1200
-      const rowLayout = rowLayoutByIdRef.current.get(m.id)
+      const rowLayout = rowLayouts.get(m.id)
+      const prevChronologicalMessage = messages[index + 1]
+      const isTrailingUser =
+        m.role === 'user' &&
+        (index === 0 ||
+          (index === 1 &&
+            messages[0]?.role === 'assistant' &&
+            Boolean(messages[0]?.streaming) &&
+            !messages[0]?.content.trim()))
       return (
         <MessageRow
           m={m}
+          prevChronologicalMessage={prevChronologicalMessage}
           gap={rowLayout?.gap ?? 8}
           showTimestamp={rowLayout?.showTimestamp ?? false}
           isFirstChronological={rowLayout?.isFirstChronological ?? false}
           isLatestSettledAssistant={finished === m.id}
+          isTrailingUser={isTrailingUser}
+          hasActiveRun={hasActiveRun}
           id={id}
           online={isOnline}
           writable={h.writable}
           bot={bot}
+          bots={h.bots}
           botInk={tint?.ink}
-          isBot={!!botId}
           wideBubble={wideBubble}
           hostId={h.key}
           hostLabel={h.label}
+          currentHost={h}
+          hosts={hosts}
           highlight={highlight && anchor === m.id}
           deliveryIssue={m.role === 'user' ? deliveryIssuesByMessageId.get(m.id) : undefined}
           delegations={subagentPlacement.byMessageId.get(m.id)}
-          compaction={compactionByMessageId.get(m.id)}
+          delegationIndex={delegationIndex}
+          compactions={compactionByMessageId.get(m.id)}
+          handoffs={handoffByMessageId.get(m.id)}
+          taskRunHint={m.role === 'user' ? taskRunHints.get(m.id) : undefined}
           showProgress={!!m.streaming && !hasActiveRun}
           animateEntry={animateEntry}
           onOpenTools={handleOpenTools}
           onOpenFile={setPreviewFile}
           onOpenMemoryAttachment={setMemoryAttachment}
+          onOpenConversation={handleOpenConversation}
+          onOpenSubagentHub={handleOpenSubagentHub}
           onSendPrompt={handleSendPrompt}
           onQuote={!chat?.archived ? handleQuote : undefined}
           onSelectText={setSelectMessage}
@@ -3588,24 +4074,29 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )
     },
     [
+      messages,
       id,
-      h.key,
-      h.label,
+      h,
+      hosts,
       isOnline,
-      h.writable,
       anchor,
       highlight,
       finished,
       bot,
       tint?.ink,
-      botId,
       wideBubble,
       deliveryIssuesByMessageId,
       subagentPlacement.byMessageId,
+      delegationIndex,
       compactionByMessageId,
+      handoffByMessageId,
+      taskRunHints,
+      rowLayouts,
       hasActiveRun,
       chat?.archived,
       handleOpenTools,
+      handleOpenConversation,
+      handleOpenSubagentHub,
       handleSendPrompt,
       handleQuote,
     ],
@@ -3697,6 +4188,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       }
     }) => {
       timelineRef.current.moving.current = false
+      timelineRef.current.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
       checkAutoLoadOlder(
         nativeEvent.contentOffset.y,
         nativeEvent.contentSize.height,
@@ -3719,6 +4211,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       }
     }) => {
       timelineRef.current.moving.current = false
+      timelineRef.current.scroll(nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height)
       checkAutoLoadOlder(
         nativeEvent.contentOffset.y,
         nativeEvent.contentSize.height,
@@ -3760,9 +4253,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     : undefined
 
   const listFooter = useMemo(() => {
-    if (!chat?.warning && !older.busy && !chat?.hasMore) return undefined
+    const showForkOrigin = !chat?.hasMore && Boolean(chat?.forkedFrom)
+    const showHandoffBanner = Boolean(chat?.movedTo || chat?.linkOrigin)
+    if (!chat?.warning && !older.busy && !chat?.hasMore && !showForkOrigin && !showHandoffBanner) return undefined
     return (
-      <>
+      <View>
         {chat?.warning && (
           <Txt style={{ color: c.danger, paddingHorizontal: 16, paddingVertical: 12 }}>
             {chat.warning}
@@ -3783,9 +4278,36 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             />
           </View>
         )}
-      </>
+        {showHandoffBanner && (
+          <HandoffNoticeBanner
+            movedTo={chat?.movedTo}
+            linkOrigin={chat?.linkOrigin}
+            hosts={hosts}
+            currentHost={h}
+            onOpenConversation={handleOpenConversation}
+          />
+        )}
+        {showForkOrigin && chat?.forkedFrom && (
+          <ForkOriginDivider forkedFrom={chat.forkedFrom} onOpenConversation={handleOpenConversation} />
+        )}
+      </View>
     )
-  }, [chat?.warning, older.busy, chat?.hasMore, olderError, isOnline, loadOlder, c.danger, t])
+  }, [
+    chat?.warning,
+    older.busy,
+    chat?.hasMore,
+    chat?.forkedFrom,
+    chat?.movedTo,
+    chat?.linkOrigin,
+    olderError,
+    isOnline,
+    loadOlder,
+    hosts,
+    h,
+    handleOpenConversation,
+    c.danger,
+    t,
+  ])
 
   const isOffline = h.status === 'offline'
   const showRequestNotice = (!!page.fromEvent || !!page.interactionId) && !hasRelevant
@@ -3803,7 +4325,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     !showMissingAnchor
   const botEmptySubtitle = useMemo(() => {
     const modelShort = shortModelLabel(chat?.model)
-    const agentName = bot?.agent || agent
+    const agentName = formatAgentName(bot?.agent) || agent
     return join(agentName, modelShort && modelShort !== agentName ? modelShort : undefined) || h.label
   }, [bot?.agent, agent, chat?.model, h.label])
   const listHeader = useMemo(() => {
@@ -3820,7 +4342,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       return undefined
     }
     return (
-      <>
+      <View>
         {showSkeleton && <ChatSkeleton />}
         {showOfflineEmpty && (
           <Empty
@@ -3829,23 +4351,26 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             body={t('可以先写草稿，重新连接后继续。', 'You can draft a message while offline.')}
           />
         )}
-        {subagentPlacement.headerSubagents.map((x) => (
-          <Delegation
-            key={`${x.id}:${x.currentTaskId ?? ''}`}
+        {hasHeaderSubagents && (
+          <DelegationGroup
             hostKey={h.key}
             hostLabel={h.label}
+            online={isOnline}
             writable={h.writable}
+            hasActiveRun={hasActiveRun}
             id={id}
-            agent={x}
+            agents={subagentPlacement.headerSubagents}
           />
-        ))}
+        )}
         {turn.activity.needsHeaderIndicator && (
-          <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 }}>
+          <View style={{ paddingHorizontal: 16, paddingTop: bot ? 8 : 12, paddingBottom: 4 }}>
             <LiveTurnIndicator
               label={turn.activity.label}
               detail={turn.activity.detail}
               since={headerIndicatorSince}
               retryAtMs={turn.activity.retryAtMs}
+              leading={bot ? <BotFace bot={bot} size={20} /> : undefined}
+              divider={Boolean(bot)}
               color={
                 turn.activity.phase === 'retry'
                   ? c.warning
@@ -3865,7 +4390,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             )}
           </Txt>
         )}
-      </>
+      </View>
     )
   }, [
     loading,
@@ -3874,6 +4399,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     hasPending,
     hasHeaderSubagents,
     isOffline,
+    isOnline,
+    hasActiveRun,
     h.key,
     h.label,
     h.writable,
@@ -3881,6 +4408,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     subagentPlacement.headerSubagents,
     turn.activity,
     headerIndicatorSince,
+    bot,
     c.warning,
     c.indigo,
     c.accent,
@@ -3912,6 +4440,57 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         onTitle={handleHeaderTitle}
         right={headerRight}
       />
+      {chat?.delegationParent && (
+        <View
+          style={{
+            paddingHorizontal: 16 + extraPad,
+            paddingTop: 2,
+            paddingBottom: 6,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(
+              `返回父对话 ${chat.delegationParent.title}`,
+              `Back to parent thread ${chat.delegationParent.title}`,
+            )}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            onPress={() => {
+              feedback('select')
+              handleOpenConversation(chat.delegationParent!.conversationId)
+            }}
+            style={({ pressed }) => [
+              styles.row,
+              {
+                gap: 6,
+                minHeight: 30,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderCurve: 'continuous',
+                backgroundColor: pressed ? c.hover : c.surface,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: c.border,
+              },
+            ]}
+          >
+            <CornerUpLeft size={13} strokeWidth={2} color={c.accent} />
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              style={{ flex: 1, fontSize: 12.5, fontWeight: '500', color: c.text }}
+            >
+              {t(
+                `返回父对话 · ${chat.delegationParent.title}`,
+                `Parent thread · ${chat.delegationParent.title}`,
+              )}
+            </Txt>
+            <ChevronRight size={13} strokeWidth={2} color={c.muted} />
+          </Pressable>
+        </View>
+      )}
       {!!error && (
         <View style={{ paddingHorizontal: 16 + extraPad, paddingVertical: 6 }}>
           <Button label={error + ' · ' + t('重试', 'Retry')} variant="secondary" onPress={read} />
@@ -3923,39 +4502,41 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           <MissedAnchorBanner missed={missed} anchor={anchor} onRetry={timeline.retry} />
           <LiveTurnActivityContext.Provider value={turn.activity}>
             <ReplyFileHandlerContext.Provider value={setPreviewFile}>
-              <ReplyImageContext.Provider value={replyImageCtx}>
-                <FlatList
-                  ref={ref}
-                  inverted
-                  style={chatStyles.flex1}
-                  contentContainerStyle={listContentContainerStyle}
-                  data={messages}
-                  keyExtractor={messageKeyExtractor}
-                  renderItem={item}
-                  CellRendererComponent={timeline.Cell}
-                  maintainVisibleContentPosition={mark ? MAINTAIN_VISIBLE_POSITION : undefined}
-                  directionalLockEnabled
-                  onLayout={handleListLayout}
-                  onScrollToIndexFailed={timeline.failed}
-                  onScrollBeginDrag={timeline.drag}
-                  onScrollEndDrag={handleScrollEndDrag}
-                  onMomentumScrollBegin={handleMomentumScrollBegin}
-                  onMomentumScrollEnd={handleMomentumScrollEnd}
-                  maxToRenderPerBatch={4}
-                  updateCellsBatchingPeriod={32}
-                  initialNumToRender={7}
-                  windowSize={5}
-                  keyboardShouldPersistTaps="handled"
-                  keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-                  contentInsetAdjustmentBehavior="never"
-                  automaticallyAdjustKeyboardInsets={false}
-                  onContentSizeChange={handleContentSizeChange}
-                  onScroll={handleScroll}
-                  scrollEventThrottle={64}
-                  ListFooterComponent={listFooter}
-                  ListHeaderComponent={listHeader}
-                />
-              </ReplyImageContext.Provider>
+              <ReplyArtifactsContext.Provider value={conversationArtifactsById}>
+                <ReplyImageContext.Provider value={replyImageCtx}>
+                  <FlatList
+                    ref={ref}
+                    inverted
+                    style={chatStyles.flex1}
+                    contentContainerStyle={listContentContainerStyle}
+                    data={messages}
+                    keyExtractor={messageKeyExtractor}
+                    renderItem={item}
+                    CellRendererComponent={timeline.Cell}
+                    maintainVisibleContentPosition={mark ? MAINTAIN_VISIBLE_POSITION : undefined}
+                    directionalLockEnabled
+                    onLayout={handleListLayout}
+                    onScrollToIndexFailed={timeline.failed}
+                    onScrollBeginDrag={timeline.drag}
+                    onScrollEndDrag={handleScrollEndDrag}
+                    onMomentumScrollBegin={handleMomentumScrollBegin}
+                    onMomentumScrollEnd={handleMomentumScrollEnd}
+                    maxToRenderPerBatch={4}
+                    updateCellsBatchingPeriod={32}
+                    initialNumToRender={7}
+                    windowSize={5}
+                    keyboardShouldPersistTaps="handled"
+                    keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                    contentInsetAdjustmentBehavior="never"
+                    automaticallyAdjustKeyboardInsets={false}
+                    onContentSizeChange={handleContentSizeChange}
+                    onScroll={handleScroll}
+                    scrollEventThrottle={16}
+                    ListFooterComponent={listFooter}
+                    ListHeaderComponent={listHeader}
+                  />
+                </ReplyImageContext.Provider>
+              </ReplyArtifactsContext.Provider>
             </ReplyFileHandlerContext.Provider>
           </LiveTurnActivityContext.Provider>
           {showStartEmpty && (
@@ -4026,8 +4607,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
             />
           ))}
           {!!chat?.hookWarning && (
-            <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 16, paddingBottom: 4 }}>
-              {t(`Hook 警告：${chat.hookWarning}`, `Hook warning: ${chat.hookWarning}`)}
+            <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ color: c.warning, paddingHorizontal: 16, paddingBottom: 4 }}>
+              {t(`Hook 警告 · ${chat.hookWarning}`, `Hook warning · ${chat.hookWarning}`)}
             </Txt>
           )}
           {!hasRelevant && hasWorkProgress && (
@@ -4088,7 +4669,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               <View style={{ gap: 2 }}>
                 <Txt kind="meta">{t('对话来源', 'Conversation source')}</Txt>
                 <Txt kind="label" selectable>
-                  {join(owner !== title && owner, h.label, agent, chat?.model, chat?.reasoningEffort)}
+                  {join(
+                    owner !== title && owner,
+                    h.label,
+                    agent,
+                    shortModelLabel(chat?.model),
+                    formatEffortLabel(chat?.reasoningEffort),
+                  )}
                 </Txt>
               </View>
               {chat?.contextUsage && <ContextUsageCard usage={chat.contextUsage} />}
@@ -4150,8 +4737,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               title={t('切换代理与模型', 'Switch agent & model')}
               subtitle={join(
                 agent,
-                chat?.model,
-                chat?.reasoningEffort,
+                shortModelLabel(chat?.model),
+                formatEffortLabel(chat?.reasoningEffort),
                 chat?.runId ? t('运行中', 'Running') : undefined,
               )}
               onPress={() => {
@@ -4165,8 +4752,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               icon={FileText}
               title={
                 chat?.plan?.mode === 'plan'
-                  ? t('切回执行模式 (Act)', 'Switch to Act mode')
-                  : t('开启规划模式 (Plan)', 'Switch to Plan mode')
+                  ? t('切回执行模式', 'Switch to Act mode')
+                  : t('开启规划模式', 'Switch to Plan mode')
               }
               subtitle={
                 chat?.plan?.mode === 'plan'
@@ -4196,8 +4783,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               icon={Target}
               title={
                 chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled'
-                  ? t('编辑持久目标 (/goal)', 'Edit active goal (/goal)')
-                  : t('启动持久目标 (/goal)', 'Start persistent goal (/goal)')
+                  ? t('编辑持久目标', 'Edit active goal')
+                  : t('启动持久目标', 'Start persistent goal')
               }
               subtitle={
                 chat?.goal?.objective ||
@@ -4209,17 +4796,18 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               }}
             />
           )}
-          {h.status === 'online' && !!mobile.subagentRoster && (
+          {showSubagentMenuItem && (
             <Row
               icon={Users}
               title={t('子代理协作', 'Subagents')}
               subtitle={
-                chat?.subagents?.length
-                  ? t(`${chat.subagents.length} 个协作子代理`, `${chat.subagents.length} subagents`)
+                unifiedSubagentCount > 0
+                  ? t(`${unifiedSubagentCount} 个协作子代理`, `${unifiedSubagentCount} subagents`)
                   : t('查看、唤醒或向子代理发送消息', 'Inspect, message, or stop subagents')
               }
               onPress={() => {
                 show(false)
+                setSubagentHubInitialId(null)
                 setSubagentHubOpen(true)
               }}
             />
@@ -4272,7 +4860,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           conversationId={id}
           writable={h.writable}
           online={isOnline}
-          close={() => setSubagentHubOpen(false)}
+          hasActiveRun={hasActiveRun}
+          delegations={chat?.subagents}
+          initialNativeAgents={nativeRoster.length ? nativeRoster : undefined}
+          initialSelectedId={subagentHubInitialId}
+          onOpenConversation={(cid) => handleOpenConversation(cid)}
+          onCancelDelegation={handleCancelDelegationFromHub}
+          close={() => {
+            setSubagentHubOpen(false)
+            setSubagentHubInitialId(null)
+          }}
         />
       )}
       {runtimeOpen && (
@@ -4440,9 +5037,9 @@ const QueuedFollowUpBar = memo(function QueuedFollowUpBar({
       ? t(`${items.length} 条待发`, `${items.length} queued`)
       : t('待发', 'Queued')
   const subtitle = interrupting
-    ? t('正在停止本轮并准备发送…', 'Stopping turn to send now…')
+    ? t('停止本轮后发送…', 'Stopping to send…')
     : waitingOnPrompt
-      ? t('处理上方确认后继续发送', 'Waiting for prompt above')
+      ? t('待上方确认后发送', 'Waiting for prompt')
       : running
         ? preview
         : t('正在发送…', 'Sending…')
@@ -4485,6 +5082,7 @@ const QueuedFollowUpBar = memo(function QueuedFollowUpBar({
             <Txt
               kind="meta"
               numberOfLines={1}
+              ellipsizeMode="tail"
               style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: c.secondary }}
             >
               {subtitle}

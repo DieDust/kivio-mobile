@@ -87,7 +87,7 @@ import {
   type TabName,
   type Target,
 } from './flow'
-import { countPending } from './feed'
+import { countTabAttention } from './feed'
 import { DeviceDetails, LinkAccount, NetworkProxy, Notifications, Pair, Settings } from './connect'
 import { Home, FeedList } from './home'
 import { NewConversation, Workspace } from './workspace'
@@ -123,7 +123,8 @@ const names = tabs
 
 const hasComputers = () => !setupOnly(mobile.snapshot().hosts)
 const isDirectoryReady = () => currentDirectory().ready
-const selectBarPendingCount = () => countPending(currentDirectory().hosts)
+const selectBarChatBadge = () => countTabAttention(currentDirectory().hosts).chats
+const selectBarBotBadge = () => countTabAttention(currentDirectory().hosts).bots
 const selectBarIsSetup = () => setupOnly(currentDirectory().hosts)
 const selectHasHosts = () => currentDirectory().hosts.length > 0
 
@@ -560,7 +561,8 @@ function BarContent({
   const openCommands = React.useContext(CommandContext)
   const { c, t, feedback, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
-  const count = useSyncExternalStore(mobile.subscribe, selectBarPendingCount)
+  const chatCount = useSyncExternalStore(mobile.subscribe, selectBarChatBadge)
+  const botCount = useSyncExternalStore(mobile.subscribe, selectBarBotBadge)
   const isSetup = useSyncExternalStore(mobile.subscribe, selectBarIsSetup)
   const { height, width, fontScale } = useWindowMetrics()
   const { rail, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
@@ -649,7 +651,7 @@ function BarContent({
     const selected = idx === activeDockIndex
     const Icon = navigationGlyphs[name]
     const color = selected ? c.text : c.muted
-    const badge = name === 'Home' ? count : 0
+    const badge = name === 'Home' ? chatCount : name === 'Bots' ? botCount : 0
     return (
       <Pressable
         key={route.key}
@@ -770,9 +772,9 @@ function BarContent({
             height: Math.max(touch, 52),
             borderRadius: 999,
             borderCurve: 'continuous',
-            backgroundColor: c.glass,
+            backgroundColor: Platform.OS === 'android' ? c.card : c.glass,
             borderWidth: StyleSheet.hairlineWidth,
-            borderColor: c.glassBorder,
+            borderColor: Platform.OS === 'android' ? c.border : c.glassBorder,
             boxShadow: `0 8px 20px -8px ${c.shadowStrong}`,
             opacity: pressed ? 0.85 : 1,
           },
@@ -874,9 +876,9 @@ function BarContent({
         gap: width < 340 ? 6 : 10,
         paddingLeft: (width < 340 ? 10 : 14) + insets.left,
         paddingRight: (width < 340 ? 10 : 14) + insets.right,
-        paddingTop: 18,
+        paddingTop: 28,
         paddingBottom: Math.max(8, insets.bottom + 2),
-        backgroundImage: easedBackdropGradient(c.bg, 96),
+        backgroundImage: easedBackdropGradient(c.bg, 40),
         opacity: dockEnter,
         transform: [
           {
@@ -896,9 +898,9 @@ function BarContent({
           padding: 4,
           borderRadius: 999,
           borderCurve: 'continuous',
-          backgroundColor: c.glass,
+          backgroundColor: Platform.OS === 'android' ? c.surface : c.glass,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: c.glassBorder,
+          borderColor: Platform.OS === 'android' ? c.border : c.glassBorder,
           boxShadow: `0 10px 24px -10px ${c.shadowStrong}`,
         }}
       >

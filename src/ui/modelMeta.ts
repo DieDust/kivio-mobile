@@ -1,6 +1,7 @@
 export type AgentBrand =
   | 'kivio-agent'
   | 'kivio-chat'
+  | 'antigravity'
   | 'claude'
   | 'codex'
   | 'gemini'
@@ -41,6 +42,7 @@ export function detectAgentBrand(id?: string, name?: string): AgentBrand {
   const label = (name || '').trim().toLowerCase()
   if (key === 'builtin' || label === 'kivio agent') return 'kivio-agent'
   if (key === 'chat' || label === 'kivio chat') return 'kivio-chat'
+  if (key === 'antigravity' || key.includes('antigravity') || label.includes('antigravity')) return 'antigravity'
   if (key === 'claude' || key.includes('claude') || label.includes('claude')) return 'claude'
   if (key === 'codex' || key.includes('codex') || label.includes('codex')) return 'codex'
   if (key === 'gemini' || key.includes('gemini') || label.includes('gemini')) return 'gemini'

@@ -170,6 +170,71 @@ export function tableRows(body: string) {
   return rows
 }
 
+/**
+ * Tolerant table row parser used ONLY while the active tail block is still streaming,
+ * padding incomplete trailing row cells so streaming tables never thrash between
+ * `<Table>` and `<CodePart>` on every newly started row.
+ */
+export function streamingTableRows(body: string): string[][] | undefined {
+  if (!body || body.includes('\\|')) return undefined
+  const rawLines = body.split(/\r?\n/)
+  if (rawLines.length < 2 || rawLines.length > 60) return undefined
+  const parseCells = (line: string) =>
+    line
+      .trim()
+      .replace(/^\||\|$/g, '')
+      .split('|')
+      .map((cell) => cell.trim())
+  const header = parseCells(rawLines[0]!)
+  const colCount = header.length
+  if (colCount < 2 || colCount > 12) return undefined
+  const sep = parseCells(rawLines[1]!)
+  if (
+    sep.length > colCount ||
+    !sep.some((v) => /^:?-{3,}:?$/.test(v)) ||
+    !sep.every((v) => v === '' || /^:?-+:?$/.test(v))
+  ) {
+    return undefined
+  }
+  const out: string[][] = [header]
+  for (let i = 2; i < rawLines.length; i++) {
+    const trimmed = rawLines[i]!.trim()
+    if (i === rawLines.length - 1 && (trimmed === '' || trimmed === '|')) {
+      continue
+    }
+    const cells = parseCells(rawLines[i]!)
+    if (cells.length > colCount) return undefined
+    if (cells.length < colCount) {
+      const padded = cells.slice()
+      while (padded.length < colCount) padded.push('')
+      out.push(padded)
+    } else {
+      out.push(cells)
+    }
+  }
+  return out
+}
+
+export type ArtifactLink = {
+  label: string
+  artifactId: string
+  rawTarget: string
+}
+
+export function artifactLink(span: string): ArtifactLink | undefined {
+  const match = span.match(/^\[([^\]\n]{1,240})\]\(<?artifact:(?:\/\/)?([a-z0-9_./:-]{1,200})>?\)$/i)
+  if (!match) return undefined
+  const rawLabel = match[1]!.trim()
+  const artifactId = match[2]!.trim()
+  if (!rawLabel || !artifactId) return undefined
+  const cleanLabel = rawLabel.replace(/^\*\*|\*\*$/g, '').replace(/^`|`$/g, '').trim() || rawLabel
+  return {
+    label: cleanLabel,
+    artifactId,
+    rawTarget: `artifact:${artifactId}`,
+  }
+}
+
 export function webLink(span: string) {
   const match = span.match(/^\[([^\]\n]+)\]\((https:\/\/[^\s()]+)\)$/i)
   if (!match) return
@@ -269,8 +334,9 @@ export function fileLink(span: string): FileLink | undefined {
 export type ImageLink = {
   alt: string
   src: string
-  kind: 'web' | 'data' | 'host'
+  kind: 'web' | 'data' | 'host' | 'artifact'
   path?: string
+  artifactId?: string
 }
 
 export function imageLink(span: string): ImageLink | undefined {
@@ -282,6 +348,10 @@ export function imageLink(span: string): ImageLink | undefined {
     rawSrc = rawSrc.slice(1, -1).trim()
   }
   if (!rawSrc) return
+  const artMatch = rawSrc.match(/^artifact:(?:\/\/)?(art_[a-z0-9_-]+)$/i)
+  if (artMatch) {
+    return { alt, src: rawSrc, kind: 'artifact', artifactId: artMatch[1]! }
+  }
   if (/^https:\/\//i.test(rawSrc)) {
     try {
       const url = new URL(rawSrc)
@@ -307,6 +377,32 @@ export function imageLink(span: string): ImageLink | undefined {
     }
   }
   return undefined
+}
+
+export type BoldInlinePart = {
+  kind: 'text' | 'code'
+  value: string
+}
+
+/** Splits the inner text of a `**...**` bold span so nested inline code chips render without leaking backticks. */
+export function parseBoldInlineSegments(inner: string): BoldInlinePart[] {
+  if (!inner.includes('\x60')) return [{ kind: 'text', value: inner }]
+  const parts = inner.split(/(\x60[^\x60\n]+\x60)/g)
+  const out: BoldInlinePart[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i]!
+    if (!seg) continue
+    if (i % 2 === 1 && seg.length > 2) {
+      out.push({ kind: 'code', value: seg.slice(1, -1) })
+    } else {
+      out.push({ kind: 'text', value: seg })
+    }
+  }
+  return out.length ? out : [{ kind: 'text', value: inner }]
+}
+
+export function isErrorDetailsFence(language?: string): boolean {
+  return (language ?? '').trim().toLowerCase() === 'kivio-error-details'
 }
 
 /** Resolve an absolute host file path relative to a workspace workdir, or undefined if outside. */

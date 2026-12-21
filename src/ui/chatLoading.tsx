@@ -18,7 +18,7 @@ import {
   usePress,
 } from './kit'
 import { useAppActive, useElapsed, useScreenFocused, useSecondClock } from './motionClock'
-import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS, reasoningSummary, reasoningTail } from './streamMotion'
+import { SHIMMER_PAUSE_MS, SHIMMER_SWEEP_MS, reasoningSummary, reasoningTail, sanitizeStatusText } from './streamMotion'
 
 /**
  * Pause decorative looping motion whenever the screen is blurred,
@@ -187,10 +187,11 @@ export const ShimmerLabel = memo(function ShimmerLabel({
   } as const
 
   return (
-    <View style={{ flexShrink: 1, position: 'relative' }}>
+    <View style={{ flexShrink: 1, minWidth: 0, position: 'relative' }}>
       <Txt
         kind="meta"
         numberOfLines={1}
+        ellipsizeMode="tail"
         style={[textStyle, { color: baseInk }]}
       >
         {text}
@@ -199,6 +200,7 @@ export const ShimmerLabel = memo(function ShimmerLabel({
         <Animated.Text
           pointerEvents="none"
           numberOfLines={1}
+          ellipsizeMode="tail"
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
           style={[
@@ -516,7 +518,12 @@ export const OlderHistorySkeleton = memo(function OlderHistorySkeleton() {
       ]}
     >
       <ThinkingOrb size={14} color={c.muted} />
-      <Txt kind="meta" style={{ fontSize: 12.5, lineHeight: 17, color: c.muted }}>
+      <Txt
+        kind="meta"
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        style={{ fontSize: 12.5, lineHeight: 17, color: c.muted, flexShrink: 1, minWidth: 0 }}
+      >
         {t('正在加载更早消息…', 'Loading older messages…')}
       </Txt>
     </View>
@@ -524,8 +531,8 @@ export const OlderHistorySkeleton = memo(function OlderHistorySkeleton() {
 })
 
 /**
- * In-stream live activity indicator (ThinkingOrb + ShimmerLabel + elapsed time).
- * Shown seamlessly in the assistant's slot before the first text token arrives.
+ * Strictly single-line in-stream live activity indicator (ThinkingOrb + ShimmerLabel + timer).
+ * Shown seamlessly in the assistant's slot before the first text token arrives or during retries.
  */
 export const LiveTurnIndicator = memo(function LiveTurnIndicator({
   label,
@@ -534,6 +541,8 @@ export const LiveTurnIndicator = memo(function LiveTurnIndicator({
   retryAtMs,
   color,
   compact = false,
+  leading,
+  divider = false,
 }: {
   label: string
   detail?: string
@@ -541,57 +550,90 @@ export const LiveTurnIndicator = memo(function LiveTurnIndicator({
   retryAtMs?: number
   color?: string
   compact?: boolean
+  leading?: ReactNode
+  divider?: boolean
 }) {
-  const { c, t } = useKit()
+  const { c } = useKit()
   const elapsed = useElapsed(since, !retryAtMs)
   const retryNow = useSecondClock(Boolean(retryAtMs))
   const currentNow = retryNow > 0 ? retryNow : Date.now()
   const retrySecs = retryAtMs ? Math.max(0, Math.ceil((retryAtMs - currentNow) / 1000)) : 0
-  const metaText = retryAtMs
-    ? retrySecs > 0
-      ? t(`${retrySecs} 秒后`, `in ${retrySecs}s`)
-      : undefined
-    : elapsed
+  const metaText = retryAtMs ? (retrySecs > 0 ? `· ${retrySecs}s` : undefined) : elapsed
   const ink = color ?? c.accent
+  const cleanLabel = sanitizeStatusText(label) ?? label
+  const cleanDetail = detail ? sanitizeStatusText(detail) : undefined
+  const inlineLabel =
+    cleanDetail && cleanDetail.toLowerCase() !== cleanLabel.toLowerCase()
+      ? `${cleanLabel} · ${cleanDetail}`
+      : cleanLabel
 
-  return (
+  const hasBotHeader = Boolean(leading || divider)
+
+  const row = (
     <View
       accessibilityRole="text"
       accessibilityLiveRegion="polite"
-      style={{ gap: 2, paddingVertical: compact ? 3 : 6, alignSelf: 'flex-start', maxWidth: '100%' }}
+      style={[
+        styles.row,
+        {
+          gap: leading ? 7 : compact ? 7 : 8,
+          minHeight: hasBotHeader ? 30 : undefined,
+          paddingVertical: hasBotHeader ? 3 : compact ? 3 : 6,
+          alignSelf: hasBotHeader ? 'stretch' : 'flex-start',
+          maxWidth: '100%',
+        },
+      ]}
     >
-      <View style={[styles.row, { gap: compact ? 7 : 9, maxWidth: '100%' }]}>
-        <ThinkingOrb size={compact ? 15 : 18} color={ink} />
-        <ShimmerLabel
-          text={label}
-          fontSize={compact ? 13 : 14}
-          lineHeight={compact ? 18 : 20}
-          color={c.muted}
-          highlightColor={c.text}
-        />
-        {!!metaText && (
-          <Txt
-            kind="meta"
-            style={{
-              color: c.muted,
-              fontSize: compact ? 12 : 12.5,
-              fontVariant: ['tabular-nums'],
-              flexShrink: 0,
-            }}
-          >
-            {metaText}
-          </Txt>
-        )}
-      </View>
-      {!!detail && (
+      {leading && (
+        <View style={[styles.centered, { flexShrink: 0 }]}>
+          {leading}
+        </View>
+      )}
+      {hasBotHeader ? (
+        <View style={[styles.centered, { width: 18, height: 18 }]}>
+          <ThinkingOrb size={14} color={ink} />
+        </View>
+      ) : (
+        <ThinkingOrb size={compact ? 15 : 17} color={ink} />
+      )}
+      <ShimmerLabel
+        text={inlineLabel}
+        fontSize={hasBotHeader ? 13.5 : compact ? 13 : 13.5}
+        lineHeight={hasBotHeader ? 19 : compact ? 18 : 19}
+        color={hasBotHeader ? c.secondary : c.muted}
+        highlightColor={c.text}
+      />
+      {!!metaText && (
         <Txt
           kind="meta"
           numberOfLines={1}
-          style={{ paddingLeft: compact ? 22 : 27, fontSize: 12, lineHeight: 16, color: c.muted }}
+          style={{
+            color: c.muted,
+            fontSize: hasBotHeader ? 12 : compact ? 12 : 12.5,
+            lineHeight: hasBotHeader ? 19 : compact ? 18 : 19,
+            fontVariant: ['tabular-nums'],
+            flexShrink: 0,
+          }}
         >
-          {detail}
+          {metaText}
         </Txt>
       )}
+    </View>
+  )
+
+  if (!divider) return row
+
+  return (
+    <View style={{ width: '100%', marginBottom: 2 }}>
+      {row}
+      <View
+        pointerEvents="none"
+        style={{
+          height: 1,
+          backgroundColor: c.border,
+          marginTop: 5,
+        }}
+      />
     </View>
   )
 })
@@ -840,33 +882,37 @@ export const ActiveToolCard = memo(function ActiveToolCard({
         ]}
       >
         <ThinkingOrb size={16} color={c.sky} />
-        <View style={{ flex: 1, gap: 1 }}>
-          <View style={[styles.row, { gap: 6 }]}>
-            <ShimmerLabel
-              text={label}
-              fontSize={13}
-              lineHeight={18}
-              color={c.secondary}
-              highlightColor={c.text}
-              weight="500"
-            />
-            {!!countText && (
-              <Txt
-                kind="meta"
-                style={{
-                  fontSize: 11.5,
-                  color: c.muted,
-                  fontVariant: ['tabular-nums'],
-                  flexShrink: 0,
-                }}
-              >
-                {countText}
-              </Txt>
-            )}
-          </View>
+        <View style={[styles.row, { flex: 1, minWidth: 0, gap: 6 }]}>
+          <ShimmerLabel
+            text={label}
+            fontSize={13}
+            lineHeight={18}
+            color={c.secondary}
+            highlightColor={c.text}
+            weight="500"
+          />
           {!!detail && !expanded && (
-            <Txt kind="mono" numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, color: c.muted }}>
+            <Txt
+              kind="mono"
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={{ flex: 1, minWidth: 0, fontSize: 11.5, lineHeight: 16, color: c.muted }}
+            >
               {detail}
+            </Txt>
+          )}
+          {!!countText && (
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              style={{
+                fontSize: 11.5,
+                color: c.muted,
+                fontVariant: ['tabular-nums'],
+                flexShrink: 0,
+              }}
+            >
+              {countText}
             </Txt>
           )}
         </View>
@@ -1018,7 +1064,9 @@ export function StreamEntryMotion({
 }) {
   const { reduceMotion } = useKit()
   const [shouldAnimate] = useState(() => animate && !reduceMotion)
-  if (!shouldAnimate) return <>{children}</>
+  // Always return a single root View so inverted VirtualizedListCellRenderer's
+  // `flexDirection: 'column-reverse'` never reverses timestampDivider / bubble / compaction children!
+  if (!shouldAnimate) return <View>{children}</View>
   return <StreamEntryAnimated fromUser={fromUser}>{children}</StreamEntryAnimated>
 }
 
@@ -1087,7 +1135,12 @@ export function SectionSkeleton({
         ]}
       >
         <ThinkingOrb size={14} color={c.muted} />
-        <Txt kind="meta" style={{ fontSize: 13, lineHeight: 18, color: c.muted }}>
+        <Txt
+          kind="meta"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={{ fontSize: 13, lineHeight: 18, color: c.muted, flexShrink: 1, minWidth: 0 }}
+        >
           {statusLabel}
         </Txt>
       </Animated.View>

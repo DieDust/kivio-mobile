@@ -60,7 +60,8 @@ import {
   useFlow,
   useLoad,
 } from './flow'
-import { useRefresh } from './home'
+import { BotFace, useRefresh } from './home'
+import { Reply } from './reply'
 import { useIsFocused } from '@react-navigation/native'
 import { formatRunStatus, formatTrigger, needsAuth, runExcerpt, runOutcome, runTone } from './feed'
 import { needsDeviceName } from './catalog'
@@ -69,6 +70,22 @@ import { DirectoryList } from './directoryList'
 import { useStabilizedConnections } from './useLocalStability'
 
 export const trigger = (task: Task, zh: boolean) => formatTrigger(task.trigger, zh)
+
+const TIMELESS_TRIGGER_RE = /^(?:trigger\.)?(?:manual|filewatch|file_watch|webhook|手动触发|文件变更)$/i
+
+function displayTaskTimeZone(task: Pick<Task, 'trigger' | 'timeZone'>): string | undefined {
+  const zone = task.timeZone?.trim()
+  if (!zone) return undefined
+  const rawTrigger = task.trigger.trim()
+  if (TIMELESS_TRIGGER_RE.test(rawTrigger)) return undefined
+  try {
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (local && zone === local) return undefined
+  } catch {
+    // Ignore environments without Intl timezone support
+  }
+  return zone
+}
 
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -113,7 +130,7 @@ function ScheduleState({ enabled }: { enabled: boolean }) {
           backgroundColor: enabled ? c.success : c.muted,
         }}
       />
-      <Txt kind="meta" style={{ fontWeight: '500', color: enabled ? c.success : c.muted }}>
+      <Txt kind="meta" numberOfLines={1} style={{ fontWeight: '500', color: enabled ? c.success : c.muted }}>
         {enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}
       </Txt>
     </View>
@@ -142,7 +159,8 @@ const TaskRow = memo(function TaskRow({
   const { c, t, zh } = useKit()
   const status = x.status || x.lastRunStatus
   const last = x.lastRunAt ? stamp(x.lastRunAt, true) : undefined
-  const schedule = join(trigger(x, zh), x.timeZone)
+  const visibleZone = displayTaskTimeZone(x)
+  const schedule = join(trigger(x, zh), visibleZone)
   const details = history
     ? join(last, hostLabel)
     : join(compact ? trigger(x, zh) : schedule, hostLabel)
@@ -299,12 +317,12 @@ export function Tasks({ history = false }: { history?: boolean }) {
             label={
               scheduled
                 ? t(
-                    '查看自动化中的 ' + alternatives + ' 条结果',
-                    'Show automations (' + alternatives + ')',
+                    '查看自动化 · ' + alternatives + ' 条',
+                    'Show automations · ' + alternatives,
                   )
                 : t(
-                    '查看定时任务中的 ' + alternatives + ' 条结果',
-                    'Show schedules (' + alternatives + ')',
+                    '查看定时任务 · ' + alternatives + ' 条',
+                    'Show schedules · ' + alternatives,
                   )
             }
             onPress={() => change({ taskTab: scheduled ? 1 : 0 })}
@@ -585,9 +603,8 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
               icon={x.kind === 'schedule' ? CalendarClock : Workflow}
               iconColor={x.enabled ? c.secondary : c.muted}
               title={trigger(x, zh) || t('自动化', 'Automation')}
-              subtitle={x.timeZone}
+              subtitle={displayTaskTimeZone(x)}
               right={<ScheduleState enabled={x.enabled} />}
-              full
             />
             <View style={styles.pad}>
               {hasMetaCard && (
@@ -719,7 +736,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                     <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
                       <SurfaceCard style={{ padding: 14, gap: 12 }}>
                       <Field
-                        label={t('电脑时间（24 小时制）', 'Computer time (24-hour)')}
+                        label={t('电脑时间 · 24 小时制', 'Computer time · 24h')}
                         value={time}
                         editable={!busy}
                         onChangeText={setTime}
@@ -765,15 +782,22 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                 </>
               )}
             </View>
-            {x.conversationId && (
-              <Row
-                icon={MessageCircle}
-                title={t('绑定对话', 'Linked conversation')}
-                subtitle={conversation?.title}
-                onIntent={() => mobile.prefetch(h.key, x.conversationId!)}
-                onPress={() => open({ name: 'chat', hostId: h.key, conversationId: x.conversationId! })}
-              />
-            )}
+            {x.conversationId && (() => {
+              const linkedBot = h.bots.find(
+                (b) => b.homeConversationId === x.conversationId || (conversation?.botId && b.id === conversation.botId),
+              )
+              return (
+                <Row
+                  icon={linkedBot ? undefined : MessageCircle}
+                  leading={linkedBot ? <BotFace bot={linkedBot} size={20} /> : undefined}
+                  leadingWidth={linkedBot ? 24 : undefined}
+                  title={t('绑定对话', 'Linked conversation')}
+                  subtitle={conversation?.title || linkedBot?.name}
+                  onIntent={() => mobile.prefetch(h.key, x.conversationId!)}
+                  onPress={() => open({ name: 'chat', hostId: h.key, conversationId: x.conversationId! })}
+                />
+              )
+            })()}
             <Section title={t('运行记录', 'Run history')} />
             <Loading state={list} />
           </>
@@ -887,9 +911,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                     padding: 12,
                   }}
                 >
-                  <Txt selectable kind="mono">
-                    {outcome.output}
-                  </Txt>
+                  <Reply body={outcome.output} streaming={false} />
                 </View>
               )}
               {outcome.failures > 0 && (
@@ -940,11 +962,11 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                 <Animated.View style={detailsChevron}>
                   <ChevronDown size={16} strokeWidth={1.85} color={c.text} />
                 </Animated.View>
-                <Txt kind="label" style={{ color: c.text, fontWeight: '500' }}>
+                <Txt kind="label" numberOfLines={1} ellipsizeMode="tail" style={{ color: c.text, fontWeight: '500', flexShrink: 1, minWidth: 0 }}>
                   {join(
                     t('执行详情', 'Run details'),
                     steps.length &&
-                      t(steps.length + ' 个步骤', steps.length === 1 ? '1 step' : steps.length + ' steps'),
+                      t(steps.length + ' 步', steps.length === 1 ? '1 step' : steps.length + ' steps'),
                   )}
                 </Txt>
               </Pressable>
@@ -1005,9 +1027,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                             padding: 10,
                           }}
                         >
-                          <Txt selectable kind="mono">
-                            {step.output}
-                          </Txt>
+                          <Reply body={step.output} streaming={false} />
                         </View>
                       )}
                       {!!step.handoff && (

@@ -12,9 +12,12 @@ import {
 } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
-import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react-native'
+import * as Clipboard from 'expo-clipboard'
+import { File } from 'expo-file-system'
+import { Check, Copy, FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react-native'
 import { mobile, type Artifact, type HtmlRenderRef } from '../core'
 import { observeEscape } from '../system'
+import { extractBase64FromImageDataUrl } from './attachmentFlow'
 import { FocusablePressable as Pressable } from './gestures'
 import { MediaTileSkeleton, ThinkingOrb } from './chatLoading'
 import { IconButton, SurfaceCard, Txt, styles, useKit, useLayoutMetrics } from './kit'
@@ -91,12 +94,37 @@ export function ImageLightBox({
   title?: string
   onClose: () => void
 }) {
-  const { t, feedback } = useKit()
+  const { t, feedback, notice } = useKit()
   const { width, height } = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const [androidZoomed, setAndroidZoomed] = useState(false)
+  const [copied, setCopied] = useState(false)
   const lastTapRef = useRef(0)
   useEffect(() => observeEscape(onClose), [onClose])
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  const copyImage = async () => {
+    try {
+      let base64 = extractBase64FromImageDataUrl(uri)
+      if (!base64 && uri.startsWith('file://')) {
+        base64 = (await new File(uri).base64()).replace(/\s+/g, '')
+      }
+      if (!base64) {
+        notice(t('此图片暂不支持直接复制', 'Cannot copy this image directly'))
+        return
+      }
+      await Clipboard.setImageAsync(base64)
+      setCopied(true)
+      feedback('confirm')
+      notice(t('已复制图片', 'Image copied'))
+    } catch {
+      notice(t('复制图片失败', 'Could not copy image'))
+    }
+  }
 
   const baseW = Math.max(160, width - insets.left - insets.right - 24)
   const baseH = Math.max(160, height - insets.top - insets.bottom - 92)
@@ -145,6 +173,14 @@ export function ImageLightBox({
             >
               {title || t('图片预览', 'Image preview')}
             </Txt>
+            {(uri.startsWith('data:image/') || uri.startsWith('file://')) && (
+              <IconButton
+                icon={copied ? Check : Copy}
+                color={copied ? '#4ade80' : '#f5f5f7'}
+                label={copied ? t('已复制图片', 'Image copied') : t('复制图片', 'Copy image')}
+                onPress={() => void copyImage()}
+              />
+            )}
             {Platform.OS === 'android' && (
               <IconButton
                 icon={androidZoomed ? ZoomOut : ZoomIn}

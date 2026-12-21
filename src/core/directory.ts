@@ -26,7 +26,8 @@ export function pins(value: unknown): Pins {
 }
 
 function decodeBot(value: unknown): Bot {
-  const r = object(value)
+  const raw = object(value)
+  const r = record(raw.bot) ? { ...raw, ...raw.bot } : raw
   const avatar = record(r.avatar) ? r.avatar : {}
   const runtime = record(r.runtime) ? r.runtime : {}
   const data = str(avatar.dataUrl)
@@ -36,7 +37,8 @@ function decodeBot(value: unknown): Bot {
     updatedAt: time(r.updatedAt),
     homeConversationId: str(r.homeConversationId),
     paused: r.paused === true,
-    needsYouCount: integer(r.needsYouCount ?? 0),
+    needsYouCount: integer(r.needsYouCount ?? r.needs_you_count ?? 0),
+    runningCount: integer(r.runningCount ?? r.running_count ?? 0),
     agent: agent(runtime.agentRuntime) ?? str(r.agent),
     color: str(r.color),
     avatar:
@@ -56,10 +58,11 @@ function decodeThread(value: unknown): Thread {
       : typeof r.is_running === 'boolean'
         ? r.is_running
         : undefined
-  const isRunning =
+  const statusRunning =
     rawStatus === 'running' ||
-    (rawStatus !== undefined && rawStatus.startsWith('waiting_for_')) ||
-    (rawStatus === undefined && runningFlag === true)
+    rawStatus === 'preparing' ||
+    (rawStatus !== undefined && rawStatus.startsWith('waiting_for_'))
+  const isRunning = runningFlag !== undefined ? runningFlag : statusRunning
   return {
     id: id(r.id),
     title: str(r.title) ?? '',

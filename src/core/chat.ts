@@ -8,10 +8,18 @@ import type {
 } from '../generated/chatProtocol'
 import { validateEvent, validateSync } from '../generated/validators'
 import type {
+  AgentHandoff,
+  AgentIdentity,
   Artifact,
+  BotDirectMessageRef,
   Chat,
   CompactionMarker,
   ContextUsage,
+  ConversationLinkOrigin,
+  ConversationMovedTo,
+  DegradedAnswer,
+  DelegationParent,
+  ForkOrigin,
   GoalState,
   HtmlRenderRef,
   Message,
@@ -19,8 +27,11 @@ import type {
   Notice,
   Pending,
   PlanState,
+  ScheduledRunRef,
   Subagent,
   TodoItem,
+  TurnModelSelection,
+  TurnModelTransition,
 } from './types'
 import { agent, check, id, integer, object, record, rows, str, time, unique, type Row } from './decode'
 
@@ -222,23 +233,101 @@ function parseTimelineBoundaries(ctxState: Row | undefined): CompactionMarker[] 
   return list.length ? list : undefined
 }
 
+const RECEIPT_TOOL_NAME_RE =
+  /(?:^|__|[_./:])(?:bot_send|schedule(?:_\w+)?|kivio_schedule_webhook|kivio_thread_launch|create_threads|kivio_thread_transfer|send_to_user|tool_call|use_tool|execute|write|user_steer|user_follow_up)(?: \(MCP\))?$/i
+
+function isKivioServerName(value?: string): boolean {
+  return Boolean(value && /^(?:kivio[-_]server|kivio)$/i.test(value.trim()))
+}
+
+function sanitizeStructuredValue(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return undefined
+  if (typeof value === 'boolean' || typeof value === 'number') return value
+  if (typeof value === 'string') return value.length > 8192 ? value.slice(0, 8192) : value
+  if (depth >= 5) return undefined
+  if (Array.isArray(value)) {
+    const out: unknown[] = []
+    for (let i = 0; i < Math.min(value.length, 32); i++) {
+      const item = sanitizeStructuredValue(value[i], depth + 1)
+      if (item !== undefined) out.push(item)
+    }
+    return out
+  }
+  if (record(value)) {
+    const out: Record<string, unknown> = {}
+    let count = 0
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'dataUrl' || k === 'data_url' || k === 'base64') continue
+      if (count >= 40) break
+      const cleaned = sanitizeStructuredValue(v, depth + 1)
+      if (cleaned !== undefined) {
+        out[k] = cleaned
+        count++
+      }
+    }
+    return out
+  }
+  return undefined
+}
+
+function parseReceiptStructured(
+  raw: unknown,
+  toolName: string,
+  source?: string,
+  serverId?: string,
+  serverName?: string,
+): Record<string, unknown> | undefined {
+  if (!record(raw)) return undefined
+  const hasExplicitReceipt =
+    'botDirectMessage' in raw ||
+    'kivioMcpResult' in raw ||
+    'kivioMcpText' in raw ||
+    'kivioMessage' in raw ||
+    raw.type === 'user_steer' ||
+    raw.type === 'user_follow_up'
+  const isKivioOrReceiptTool =
+    hasExplicitReceipt ||
+    isKivioServerName(serverId) ||
+    isKivioServerName(serverName) ||
+    RECEIPT_TOOL_NAME_RE.test(toolName) ||
+    ((raw.sessionUpdate === 'tool_call' || raw.sessionUpdate === 'tool_call_update') &&
+      /kivio|bot_send|schedule|tool_call|use_tool|execute/i.test(
+        `${toolName} ${str(raw.name) ?? ''} ${str(raw.toolName) ?? ''} ${str(raw.title) ?? ''} ${str(raw.toolCallId) ?? ''}`,
+      ))
+  if (!isKivioOrReceiptTool && source !== 'native') return undefined
+  if (!isKivioOrReceiptTool) return undefined
+  const sanitized = sanitizeStructuredValue(raw, 0)
+  return record(sanitized) && Object.keys(sanitized).length > 0 ? sanitized : undefined
+}
+
 function tool(raw: unknown): Tool {
   const t = object(raw)
   const status = id(t.status)
+  const name = id(t.name)
+  const source = str(t.source)
+  const serverId = str(t.server_id ?? t.serverId)
+  const serverName = str(t.server_name ?? t.serverName)
   const sensitive = !!t.sensitive || /ask_user|credential|login|password/i.test(String(t.name))
+  const rawStructured = t.structured_content ?? t.structuredContent
   const artifacts = !sensitive ? parseArtifacts(t.artifacts) : undefined
-  const htmlRender = !sensitive ? parseHtmlRender(t.structured_content ?? t.structuredContent, status) : undefined
+  const htmlRender = !sensitive ? parseHtmlRender(rawStructured, status) : undefined
+  const structured = !sensitive ? parseReceiptStructured(rawStructured, name, source, serverId, serverName) : undefined
+  const argCap = structured || isKivioServerName(serverId) || RECEIPT_TOOL_NAME_RE.test(name) ? 4096 : 1024
   return {
     id: id(t.id),
-    name: id(t.name),
+    name,
     status,
+    ...(source ? { source } : {}),
+    ...(serverId ? { serverId } : {}),
+    ...(serverName ? { serverName } : {}),
     ...(!sensitive
       ? {
           output: str(t.result_preview ?? t.resultPreview)?.slice(0, 16384),
           error: str(t.error)?.slice(0, 1024),
-          arguments: str(t.argumentsPreview ?? t.arguments)?.slice(0, 1024),
+          arguments: str(t.argumentsPreview ?? t.arguments)?.slice(0, argCap),
           ...(artifacts ? { artifacts } : {}),
           ...(htmlRender ? { htmlRender } : {}),
+          ...(structured ? { structured } : {}),
         }
       : {}),
   }
@@ -248,26 +337,238 @@ function isCompactingPhase(phase?: string | null): boolean {
   return Boolean(phase && !/^(completed|done|failed|idle|cancelled)$/i.test(phase.trim()))
 }
 
-function parseTurnModelLabel(raw: unknown): string | undefined {
-  if (typeof raw === 'string') return raw.trim() || undefined
+function parseTurnModelSelection(raw: unknown): TurnModelSelection | undefined {
   if (!record(raw)) return undefined
-  const cur = record(raw.current) ? raw.current : raw
-  const name = str(cur.model_name ?? cur.modelName ?? cur.model ?? cur.provider_name ?? cur.providerName)?.trim()
+  const provider = str(raw.provider)?.trim()
+  const providerName = str(raw.provider_name ?? raw.providerName)?.trim()
+  const model = str(raw.model)?.trim()
+  const modelName = str(raw.model_name ?? raw.modelName)?.trim()
+  const effort = str(raw.effort)?.trim()
+  if (!provider && !providerName && !model && !modelName && !effort) return undefined
+  return {
+    ...(provider ? { provider } : {}),
+    ...(providerName ? { providerName } : {}),
+    ...(model ? { model } : {}),
+    ...(modelName ? { modelName } : {}),
+    ...(effort ? { effort } : {}),
+  }
+}
+
+function formatTurnModelSelectionLabel(sel: TurnModelSelection): string | undefined {
+  const name = sel.modelName || sel.model || sel.providerName
   if (!name) return undefined
-  const effort = str(cur.effort)?.trim()
-  return effort ? `${name} (${effort})` : name
+  return sel.effort ? `${name} · ${sel.effort}` : name
+}
+
+function parseTurnModel(raw: unknown): { label?: string; transition?: TurnModelTransition } {
+  if (typeof raw === 'string') {
+    const label = raw.trim() || undefined
+    return { label }
+  }
+  if (!record(raw)) return {}
+  const current = parseTurnModelSelection(record(raw.current) ? raw.current : raw)
+  if (!current) return {}
+  const previous = parseTurnModelSelection(raw.previous)
+  const label = formatTurnModelSelectionLabel(current)
+  return {
+    ...(label ? { label } : {}),
+    ...(previous ? { transition: { current, previous } } : {}),
+  }
+}
+
+function parseBotDirectMessageRef(raw: unknown): BotDirectMessageRef | undefined {
+  if (!record(raw)) return undefined
+  const messageId = str(raw.messageId ?? raw.message_id)?.trim()
+  const threadId = str(raw.threadId ?? raw.thread_id)?.trim()
+  const senderBotId = str(raw.senderBotId ?? raw.sender_bot_id)?.trim()
+  const recipientBotId = str(raw.recipientBotId ?? raw.recipient_bot_id)?.trim()
+  if (!messageId || !threadId || !senderBotId || !recipientBotId) return undefined
+  return { messageId, threadId, senderBotId, recipientBotId }
+}
+
+function parseScheduledRun(raw: unknown): ScheduledRunRef | undefined {
+  if (!record(raw)) return undefined
+  const taskId = str(raw.taskId ?? raw.task_id)?.trim()
+  const taskName = str(raw.taskName ?? raw.task_name ?? raw.name)?.trim()
+  const runId = str(raw.runId ?? raw.run_id)?.trim()
+  const trigger = str(raw.trigger)?.trim()
+  if (!taskId && !taskName && !runId && !trigger) return undefined
+  return {
+    ...(taskId ? { taskId } : {}),
+    ...(taskName ? { taskName } : {}),
+    ...(runId ? { runId } : {}),
+    ...(trigger ? { trigger } : {}),
+  }
+}
+
+function parseDegradedAnswer(raw: unknown): DegradedAnswer | undefined {
+  if (!record(raw)) return undefined
+  const kind = str(raw.kind)?.trim()
+  const reason = str(raw.reason)?.trim()
+  const detail = str(raw.detail)?.trim()
+  const text = str(raw.text)?.trim()
+  if (!reason && !text && !detail) return undefined
+  return {
+    kind: kind || 'unknown',
+    reason: reason || text || 'Reply degraded',
+    ...(detail ? { detail: detail.slice(0, 1024) } : {}),
+    ...(text ? { text: text.slice(0, 1024) } : {}),
+  }
+}
+
+function parseAgentIdentity(raw: unknown): AgentIdentity | undefined {
+  if (!record(raw)) return undefined
+  const rawKind = str(raw.kind)?.trim()
+  const kind: AgentIdentity['kind'] =
+    rawKind === 'external' ? 'external' : rawKind === 'chat' ? 'chat' : 'builtin'
+  const identityId =
+    kind === 'external'
+      ? str(raw.agent_id ?? raw.agentId ?? raw.id)?.trim()
+      : str(raw.provider_id ?? raw.providerId ?? raw.id)?.trim()
+  const name = str(raw.name)?.trim()
+  const model = str(raw.model)?.trim()
+  if (!identityId && !name && !model) return undefined
+  return {
+    kind,
+    ...(identityId ? { id: identityId } : {}),
+    ...(name ? { name } : {}),
+    ...(model ? { model } : {}),
+  }
+}
+
+function parseAgentHandoffs(raw: unknown): AgentHandoff[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const list: AgentHandoff[] = []
+  for (const item of raw) {
+    if (!record(item)) continue
+    const afterMessageId = str(item.after_message_id ?? item.afterMessageId)?.trim()
+    const from = parseAgentIdentity(item.from)
+    const to = parseAgentIdentity(item.to)
+    if (!afterMessageId || !from || !to) continue
+    list.push({ afterMessageId, from, to })
+  }
+  return list.length ? list : undefined
+}
+
+function parseForkOrigin(raw: unknown): ForkOrigin | undefined {
+  if (!record(raw)) return undefined
+  const conversationId = str(raw.conversation_id ?? raw.conversationId)?.trim()
+  if (!conversationId) return undefined
+  const messageId = str(raw.message_id ?? raw.messageId)?.trim()
+  const title = str(raw.title ?? raw.conversation_title ?? raw.conversationTitle)?.trim()
+  return {
+    conversationId,
+    ...(messageId ? { messageId } : {}),
+    ...(title ? { title } : {}),
+  }
+}
+
+function parseMovedTo(raw: unknown): ConversationMovedTo | undefined {
+  if (!record(raw)) return undefined
+  const handoffId = str(raw.handoffId ?? raw.handoff_id)?.trim()
+  const movedToEnvironmentId = str(raw.movedToEnvironmentId ?? raw.moved_to_environment_id)?.trim()
+  const movedToLabel = str(raw.movedToLabel ?? raw.moved_to_label)?.trim()
+  const movedToThreadId = str(raw.movedToThreadId ?? raw.moved_to_thread_id)?.trim()
+  if (!handoffId && !movedToEnvironmentId && !movedToLabel && !movedToThreadId) return undefined
+  return {
+    ...(handoffId ? { handoffId } : {}),
+    ...(movedToEnvironmentId ? { movedToEnvironmentId } : {}),
+    ...(movedToLabel ? { movedToLabel } : {}),
+    ...(movedToThreadId ? { movedToThreadId } : {}),
+  }
+}
+
+function parseLinkOrigin(raw: unknown): ConversationLinkOrigin | undefined {
+  if (!record(raw)) return undefined
+  const linkId = str(raw.linkId ?? raw.link_id)?.trim()
+  const environmentId = str(raw.environmentId ?? raw.environment_id)?.trim()
+  const label = str(raw.label)?.trim()
+  const access = str(raw.access)?.trim()
+  const fenced = raw.fenced === true
+  if (!linkId && !environmentId && !label && !access && !fenced) return undefined
+  return {
+    ...(linkId ? { linkId } : {}),
+    ...(environmentId ? { environmentId } : {}),
+    ...(label ? { label } : {}),
+    ...(access ? { access } : {}),
+    ...(fenced ? { fenced: true } : {}),
+  }
+}
+
+export function isRetiredBotRelay(content: string | undefined | null, inBotConversation = true): boolean {
+  const text = content?.trimStart() ?? ''
+  if (!text) return false
+  if (text.startsWith('[跨数字员工请求 · ') && text.includes('<peer_bot_message')) return true
+  if (inBotConversation && text.startsWith('[跨数字员工问题回执 · ') && text.includes('<peer_bot_reply')) return true
+  return false
+}
+
+function deduplicateBotDirectMessages(list: Message[]): Message[] {
+  let seenDmIds: Set<string> | undefined
+  let changed = false
+  const out: Message[] = []
+  for (const m of list) {
+    const dmId = m.botDirectMessage?.messageId
+    if (dmId) {
+      seenDmIds ??= new Set()
+      if (seenDmIds.has(dmId)) {
+        changed = true
+        continue
+      }
+      seenDmIds.add(dmId)
+    }
+    out.push(m)
+  }
+  return changed ? out : list
+}
+
+function mergeArtifacts(a?: Artifact[], b?: Artifact[]): Artifact[] | undefined {
+  if (!a?.length) return b?.length ? b : undefined
+  if (!b?.length) return a
+  const seen = new Set<string>()
+  const merged: Artifact[] = []
+  for (const item of [...a, ...b]) {
+    const key = item.id || item.path || item.name
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(item)
+  }
+  return merged.length ? merged : undefined
 }
 
 function parseSegment(raw: unknown): MessageSegment | undefined {
   if (!record(raw)) return undefined
   const segId = safeTokenId(raw.id)
-  const kind = raw.kind
-  if (!segId || (kind !== 'text' && kind !== 'reasoning' && kind !== 'tool')) return undefined
+  if (!segId) return undefined
   const phase = str(raw.phase) ?? 'plain'
   const order = typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : 0
   const rawStep = raw.stepNumber ?? raw.step_number
   const stepNumber = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : undefined
   const round = typeof raw.round === 'number' && Number.isFinite(raw.round) ? raw.round : undefined
+  const kind = raw.kind
+  if (record(kind) && record(kind.subagent)) {
+    const sub = kind.subagent
+    const agentId = str(sub.agentId ?? sub.agent_id)?.trim()
+    const name = str(sub.name)?.trim() || agentId
+    const status = str(sub.status)?.trim() || 'completed'
+    const parentToolCallId = str(sub.parentToolCallId ?? sub.parent_tool_call_id)?.trim()
+    if (!agentId || !name) return undefined
+    return {
+      id: segId,
+      kind: 'subagent',
+      phase,
+      order,
+      ...(stepNumber !== undefined ? { stepNumber } : {}),
+      ...(round !== undefined ? { round } : {}),
+      subagent: {
+        agentId,
+        name,
+        status,
+        ...(parentToolCallId ? { parentToolCallId } : {}),
+      },
+    }
+  }
+  if (kind !== 'text' && kind !== 'reasoning' && kind !== 'tool') return undefined
   const text = typeof raw.text === 'string' ? raw.text : undefined
   const toolCallId = str(raw.toolCallId ?? raw.tool_call_id)
   return {
@@ -316,8 +617,14 @@ function upsertSegment(
     incoming.kind === 'tool'
       ? incoming.text ?? existing?.text
       : (() => {
-          const base = existing?.text ?? incoming.text ?? ''
-          const append = !existing && incoming.text && incoming.text === delta ? '' : delta
+          if (existing) {
+            if (!delta && incoming.text !== undefined && incoming.text.length >= (existing.text?.length ?? 0)) {
+              return incoming.text
+            }
+            return `${existing.text ?? incoming.text ?? ''}${delta}`
+          }
+          const base = incoming.text ?? ''
+          const append = base && delta && base.endsWith(delta) ? '' : delta
           return `${base}${append}`
         })()
   const merged: MessageSegment = {
@@ -345,15 +652,21 @@ function upsertToolSegment(segments: MessageSegment[] | undefined, toolId: strin
   })
 }
 
-function messages(raw: unknown) {
-  return unique(
-    rows(raw).map((m): Message => {
+function messages(raw: unknown, inBotConversation = false): { list: Message[]; wireCount: number } {
+  const rawRows = rows(raw)
+  const decoded = unique(
+    rawRows.map((m): Message => {
       check(typeof m.content === 'string')
       const reasoning = str(m.reasoning ?? m.thinking)
-      const turnModel = parseTurnModelLabel(m.turn_model ?? m.turnModel)
+      const parsedModel = parseTurnModel(m.turn_model ?? m.turnModel)
       const segments = parseSegments(m.segments)
       const artifacts = parseArtifacts(m.artifacts)
       const delegationTaskId = str(m.delegation_task_id ?? m.delegationTaskId)
+      const botDirectMessage = parseBotDirectMessageRef(m.bot_direct_message ?? m.botDirectMessage)
+      const botDirectReplyTo = str(m.bot_direct_reply_to ?? m.botDirectReplyTo)?.trim()
+      const scheduledRun = parseScheduledRun(m.scheduled_run ?? m.scheduledRun)
+      const streamOutcome = str(m.stream_outcome ?? m.streamOutcome)?.trim()
+      const degraded = parseDegradedAnswer(m.degraded)
       const rawIrc = m.irc_message ?? m.ircMessage
       const ircMessage =
         record(rawIrc) && str(rawIrc.fromAgent ?? rawIrc.from_agent)
@@ -369,10 +682,11 @@ function messages(raw: unknown) {
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
         content: m.content,
         ...(reasoning ? { reasoning } : {}),
-        ...(turnModel ? { turnModel } : {}),
+        ...(parsedModel.label ? { turnModel: parsedModel.label } : {}),
+        ...(parsedModel.transition ? { turnModelTransition: parsedModel.transition } : {}),
         ...(segments ? { segments } : {}),
         createdAt: time(m.timestamp),
-        tools: rows(m.tool_calls ?? []).map(tool),
+        tools: rows(m.tool_calls ?? m.toolCalls ?? []).map(tool),
         attachments: rows(m.attachments ?? []).map((a) => ({
           name: str(a.name ?? a.filename) ?? 'File',
           ...(str(a.path) ? { path: str(a.path) } : {}),
@@ -381,12 +695,21 @@ function messages(raw: unknown) {
         })),
         ...(artifacts ? { artifacts } : {}),
         diffId: record(m.turn_diff) ? str(m.turn_diff.diffId) : undefined,
-        error: m.stream_outcome === 'error' ? (str(m.error) ?? 'Failed') : undefined,
+        error: streamOutcome === 'error' ? (str(m.error) ?? 'Failed') : undefined,
+        ...(streamOutcome ? { streamOutcome } : {}),
+        ...(degraded ? { degraded } : {}),
+        ...(botDirectMessage ? { botDirectMessage } : {}),
+        ...(botDirectReplyTo ? { botDirectReplyTo } : {}),
+        ...(scheduledRun ? { scheduledRun } : {}),
         ...(delegationTaskId ? { delegationTaskId } : {}),
         ...(ircMessage ? { ircMessage } : {}),
       }
     }),
   )
+  const filtered = deduplicateBotDirectMessages(
+    decoded.filter((m) => !(m.role === 'user' && isRetiredBotRelay(m.content, inBotConversation))),
+  )
+  return { list: filtered, wireCount: decoded.length }
 }
 
 export function readWindow(raw: unknown, conversationId: string): Window {
@@ -399,15 +722,23 @@ export function readWindow(raw: unknown, conversationId: string): Window {
   const gap = record(result.history_gap)
     ? { start: integer(result.history_gap.start), end: integer(result.history_gap.end) }
     : undefined
-  const list = messages(c.messages)
-  check(!gap || (start <= gap.start && gap.start < gap.end && gap.start - start <= list.length))
-  check(start + list.length + (gap ? gap.end - gap.start : 0) === integer(result.history_total))
+  const botId = str(c.bot_id ?? c.botId)
+  const { list, wireCount } = messages(c.messages, Boolean(botId))
+  check(!gap || (start <= gap.start && gap.start < gap.end && gap.start - start <= wireCount))
+  check(start + wireCount + (gap ? gap.end - gap.start : 0) === integer(result.history_total))
   const ctxState = record(c.context_state ?? c.contextState) ? (c.context_state ?? c.contextState) as Row : undefined
   const compactions = parseTimelineBoundaries(ctxState)
   const todos = parseTodos(c.agent_todo_state ?? c.todo_state ?? c.todoState)
   const plan = parsePlan(c.agent_plan_state ?? c.plan_state ?? c.planState)
   const goal = parseGoal(c.goal_state ?? c.goalState)
   const contextUsage = parseContextUsage(ctxState)
+  const historyArtifacts = parseArtifacts(
+    result.history_artifacts ?? result.historyArtifacts ?? c.history_artifacts ?? c.historyArtifacts,
+  )
+  const agentHandoffs = parseAgentHandoffs(c.agent_handoffs ?? c.agentHandoffs)
+  const forkedFrom = parseForkOrigin(c.forked_from ?? c.forkedFrom)
+  const movedTo = parseMovedTo(c.moved_to ?? c.movedTo)
+  const linkOrigin = parseLinkOrigin(c.link_origin ?? c.linkOrigin)
   const runtimeAgentId =
     runtime.kind === 'external'
       ? str(runtime.externalAgentId ?? runtime.external_agent_id)
@@ -433,7 +764,7 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       model: str(runtime.externalModel ?? runtime.external_model ?? c.model),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(runtimeLocked ? { runtimeLocked: true } : {}),
-      botId: str(c.bot_id),
+      botId,
       projectId: str(c.project_id),
       setId: str(c.set_id),
       providerId: str(c.provider_id),
@@ -448,6 +779,11 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       ...(goal ? { goal } : {}),
       ...(contextUsage ? { contextUsage } : {}),
       ...(compactions?.length ? { compactions } : {}),
+      ...(historyArtifacts?.length ? { historyArtifacts } : {}),
+      ...(agentHandoffs?.length ? { agentHandoffs } : {}),
+      ...(forkedFrom ? { forkedFrom } : {}),
+      ...(movedTo ? { movedTo } : {}),
+      ...(linkOrigin ? { linkOrigin } : {}),
     },
   }
 }
@@ -458,20 +794,27 @@ export function appendHistory(window: Window, raw: unknown): Window {
     '对话已变化，请刷新后重新加载',
   )
   const start = integer(r.start)
-  const page = messages(r.messages)
+  const { list: page, wireCount } = messages(r.messages, Boolean(window.chat.botId))
   const before = window.gap?.end ?? window.start
-  check(start < before && r.end === before && page.length === before - start)
-  const insert = window.gap ? window.gap.start - window.start : 0
+  check(start < before && r.end === before && wireCount === before - start)
+  const insert = Math.min(window.chat.messages.length, Math.max(0, window.gap ? window.gap.start - window.start : 0))
   const all = window.chat.messages.slice()
   const missing = window.gap?.start ?? 0
   all.splice(insert, 0, ...page.slice(Math.max(0, missing - start)))
   const gap = window.gap && start > missing ? { ...window.gap, end: start } : undefined
   const nextStart = window.gap ? window.start : start
+  const pageHistoryArtifacts = parseArtifacts(r.history_artifacts ?? r.historyArtifacts)
+  const historyArtifacts = mergeArtifacts(window.chat.historyArtifacts, pageHistoryArtifacts)
   return {
     ...window,
     start: nextStart,
     gap,
-    chat: { ...window.chat, messages: unique(all), hasMore: nextStart > 0 || !!gap },
+    chat: {
+      ...window.chat,
+      messages: deduplicateBotDirectMessages(unique(all)),
+      hasMore: nextStart > 0 || !!gap,
+      ...(historyArtifacts ? { historyArtifacts } : {}),
+    },
   }
 }
 
@@ -610,11 +953,61 @@ export function requests(sync: ChatSyncResult) {
       : [],
   )
 }
-function subagent(event: ChatSubagentSnapshot): Subagent {
+const ACTIVE_TOOL_RE = /^(?:running|pending|queued|in_progress|calling|executing|started|working)$/i
+const ACTIVE_SUBAGENT_STATUSES = new Set(['queued', 'running', 'steering', 'waiting_for_children'])
+
+function settleMessageTools(
+  tools: Message['tools'],
+  terminalType: 'run_completed' | 'run_cancelled' | 'run_failed',
+): Message['tools'] {
+  if (!tools?.length) return tools
+  const fallbackStatus =
+    terminalType === 'run_cancelled' ? 'cancelled' : terminalType === 'run_failed' ? 'error' : 'completed'
+  let changed = false
+  const next = tools.map((t) => {
+    if (!ACTIVE_TOOL_RE.test(t.status.trim())) return t
+    changed = true
+    return { ...t, status: fallbackStatus }
+  })
+  return changed ? next : tools
+}
+
+function settleInTurnSubagents(
+  subagents: Subagent[],
+  messageId: string,
+  terminalType: 'run_completed' | 'run_cancelled' | 'run_failed',
+): Subagent[] {
+  if (!subagents.length) return subagents
+  const fallbackStatus =
+    terminalType === 'run_cancelled' ? 'cancelled' : terminalType === 'run_failed' ? 'failed' : 'completed'
+  let changed = false
+  const next = subagents.map((a) => {
+    if (a.currentTaskId) return a
+    if (a.parentMessageId && a.parentMessageId !== messageId) return a
+    if (!ACTIVE_SUBAGENT_STATUSES.has(a.status)) {
+      if (a.parentMessageId === messageId) return a
+      changed = true
+      return { ...a, parentMessageId: messageId }
+    }
+    changed = true
+    return { ...a, parentMessageId: messageId, status: fallbackStatus, cancellable: false }
+  })
+  return changed ? next : subagents
+}
+
+function truncateStreamTail(text: string, chars: number): string {
+  if (!text || chars <= 0) return text
+  const cps = Array.from(text)
+  if (chars >= cps.length) return ''
+  return cps.slice(0, cps.length - chars).join('')
+}
+
+function subagent(event: ChatSubagentSnapshot, parentMessageId?: string): Subagent {
   return {
     id: event.taskId,
     name: event.name,
     status: event.status,
+    ...(parentMessageId ? { parentMessageId } : {}),
     ...(event.model ? { model: event.model } : {}),
     activity: event.preview ?? event.steps.at(-1),
   }
@@ -638,19 +1031,39 @@ function restore(window: Window, s: ChatRunSnapshot) {
   const segments = parseSegments(s.segments) ?? existing?.segments
   const lastWarning = s.warnings.at(-1)
   const hookWarning = lastWarning ? `${lastWarning.hookName}: ${lastWarning.message}` : chat.hookWarning
+  const terminalFull = s.terminal && s.terminal.full.length > 0 ? s.terminal.full : undefined
+  const resolvedContent =
+    s.terminal?.type === 'run_completed' && s.terminal.withdrawn
+      ? ''
+      : (terminalFull ?? (s.content.length > 0 ? s.content : (existing?.content ?? '')))
+  const rawTools = s.tools.length ? s.tools.map(tool) : (existing?.tools ?? [])
   const message: Message = {
     id: s.messageId,
     role: 'assistant',
     streaming: !terminal,
     createdAt: existing?.createdAt ?? chat.updatedAt,
-    content: s.terminal?.full ?? s.content,
+    content: resolvedContent,
     ...(reasoning ? { reasoning } : {}),
     ...(existing?.turnModel ? { turnModel: existing.turnModel } : {}),
+    ...(existing?.turnModelTransition ? { turnModelTransition: existing.turnModelTransition } : {}),
     ...(segments ? { segments } : {}),
     ...(existing?.attachments ? { attachments: existing.attachments } : {}),
     ...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
+    ...(existing?.degraded ? { degraded: existing.degraded } : {}),
+    ...(s.terminal
+      ? {
+          streamOutcome:
+            s.terminal.type === 'run_cancelled'
+              ? 'cancelled'
+              : s.terminal.type === 'run_failed'
+                ? 'error'
+                : 'completed',
+        }
+      : existing?.streamOutcome
+        ? { streamOutcome: existing.streamOutcome }
+        : {}),
     error: s.terminal?.type === 'run_failed' ? s.terminal.error : undefined,
-    tools: s.tools.map(tool),
+    tools: terminal && s.terminal ? settleMessageTools(rawTools, s.terminal.type) : rawTools,
   }
   const messages =
     s.terminal?.type === 'run_completed' && s.terminal.withdrawn
@@ -662,11 +1075,19 @@ function restore(window: Window, s: ChatRunSnapshot) {
   const contextUsage = parseContextUsage(s.contextUsage) ?? chat.contextUsage
   const compactionMarker = parseCompactionMarker(s.compaction?.boundary)
   const compactions = compactionMarker ? update(chat.compactions ?? [], compactionMarker) : chat.compactions
+  const snapshotSubagents = s.subagents.map((item) => subagent(item, s.messageId))
+  const mergedSubagents = chat.subagents.filter(
+    (a) => Boolean(a.currentTaskId) && !snapshotSubagents.some((sn) => sn.id === a.id),
+  )
+  const allSubagents = [...mergedSubagents, ...snapshotSubagents]
+  const nextRevision = s.terminal ? Math.max(chat.revision, s.terminal.conversationRevision) : chat.revision
   window.chat = {
     ...chat,
+    revision: nextRevision,
     messages,
     runId,
-    subagents: s.subagents.map(subagent),
+    subagents:
+      terminal && s.terminal ? settleInTurnSubagents(allSubagents, s.messageId, s.terminal.type) : allSubagents,
     statusNote: !terminal ? (s.statusNote ?? undefined) : runId ? chat.statusNote : undefined,
     retryStatus: !terminal ? s.retryStatus : runId ? chat.retryStatus : undefined,
     compacting: !terminal ? isCompactingPhase(s.compaction?.phase) : runId ? chat.compacting : false,
@@ -708,11 +1129,19 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     let nextChat: Chat = { ...chat, revision: event.revision }
     if (event.type === 'title_updated') nextChat = { ...nextChat, title: event.title }
     else if (event.type === 'turn_model_updated') {
-      const label = parseTurnModelLabel(event.turnModel)
-      if (label && nextChat.messages.some((m) => m.id === event.messageId)) {
+      const parsed = parseTurnModel(event.turnModel)
+      if ((parsed.label || parsed.transition) && nextChat.messages.some((m) => m.id === event.messageId)) {
         nextChat = {
           ...nextChat,
-          messages: nextChat.messages.map((m) => (m.id === event.messageId ? { ...m, turnModel: label } : m)),
+          messages: nextChat.messages.map((m) =>
+            m.id === event.messageId
+              ? {
+                  ...m,
+                  ...(parsed.label ? { turnModel: parsed.label } : {}),
+                  ...(parsed.transition ? { turnModelTransition: parsed.transition } : {}),
+                }
+              : m,
+          ),
         }
       }
     } else if (event.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(event.todoState) }
@@ -784,6 +1213,10 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
         content: message.content + event.delta,
         ...(nextSegments ? { segments: nextSegments } : {}),
       }
+      if (event.delta) {
+        statusNote = undefined
+        retryStatus = undefined
+      }
       cliConnectingAgent = undefined
       break
     }
@@ -800,30 +1233,86 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     }
     case 'reasoning_delta': {
       const seg = parseSegment(event.segment)
-      const nextSegments = seg ? upsertSegment(message.segments, seg, event.delta) : message.segments
+      let nextSegments = message.segments
+      if (seg) {
+        nextSegments = upsertSegment(nextSegments, seg, event.delta)
+      } else if (event.delta) {
+        const tail = nextSegments?.at(-1)
+        if (tail?.kind === 'reasoning') {
+          nextSegments = upsertSegment(nextSegments, { ...tail, text: tail.text ?? '' }, event.delta)
+        } else {
+          const order = nextSegmentOrder(nextSegments)
+          nextSegments = upsertSegment(
+            nextSegments,
+            { id: `seg_reasoning_${order}`, kind: 'reasoning', phase: 'tool_loop', order, text: '' },
+            event.delta,
+          )
+        }
+      }
       next = {
         ...message,
         reasoning: (message.reasoning ?? '') + event.delta,
         ...(nextSegments ? { segments: nextSegments } : {}),
+      }
+      if (event.delta) {
+        statusNote = undefined
+        retryStatus = undefined
       }
       cliConnectingAgent = undefined
       break
     }
     case 'tool_updated': {
       const parsedTool = tool(event.tool)
-      const seededSegments =
-        !message.segments?.length && message.content
-          ? [{ id: 'seg_text_1', kind: 'text' as const, phase: 'tool_loop', order: 1, text: message.content }]
-          : message.segments
+      let seededSegments = message.segments
+      if (!seededSegments?.length) {
+        const seeded: MessageSegment[] = []
+        if (message.reasoning) {
+          seeded.push({
+            id: 'seg_reasoning_1',
+            kind: 'reasoning',
+            phase: 'tool_loop',
+            order: 1,
+            text: message.reasoning,
+          })
+        }
+        if (message.content) {
+          seeded.push({
+            id: `seg_text_${seeded.length + 1}`,
+            kind: 'text',
+            phase: 'tool_loop',
+            order: seeded.length + 1,
+            text: message.content,
+          })
+        }
+        if (seeded.length) seededSegments = seeded
+      }
       const nextSegments = upsertToolSegment(seededSegments, parsedTool.id, event.tool.round)
       next = { ...message, tools: update(message.tools ?? [], parsedTool), segments: nextSegments }
       cliConnectingAgent = undefined
       break
     }
-    case 'stream_attempt_discarded':
-      return 'gap'
+    case 'stream_attempt_discarded': {
+      const segmentIds = new Set(event.segmentIds)
+      const toolIds = new Set(event.toolIds)
+      const nextContent = truncateStreamTail(message.content, event.textChars)
+      const nextReasoning = message.reasoning
+        ? truncateStreamTail(message.reasoning, event.reasoningChars) || undefined
+        : undefined
+      const nextSegments = message.segments?.filter(
+        (s) => !segmentIds.has(s.id) && !(s.kind === 'tool' && s.toolCallId && toolIds.has(s.toolCallId)),
+      )
+      const nextTools = message.tools?.filter((t) => !toolIds.has(t.id))
+      next = {
+        ...message,
+        content: nextContent,
+        reasoning: nextReasoning,
+        segments: nextSegments?.length ? nextSegments : undefined,
+        tools: nextTools,
+      }
+      break
+    }
     case 'subagent_updated':
-      subagents = update(subagents, subagent(event))
+      subagents = update(subagents, subagent(event, event.messageId))
       break
     case 'status_note_updated':
       statusNote = event.note ?? undefined
@@ -859,16 +1348,25 @@ export function applyEvent(w: Window, event: ChatProtocolEvent): 'gap' | 'change
     }
     case 'run_completed':
     case 'run_cancelled':
-    case 'run_failed':
+    case 'run_failed': {
       terminal = true
+      const withdrawnTurn = event.type === 'run_completed' && event.withdrawn
+      // Desktop's `terminal_content` sends `full: ""` whenever the answer exceeds 512 bytes
+      // because the persisted message owns long answers. Preserve streamed content until `readWindow` lands.
+      const resolvedFull = withdrawnTurn ? '' : event.full.length > 0 ? event.full : message.content
       next = {
         ...message,
-        content: event.full,
+        content: resolvedFull,
         streaming: false,
+        streamOutcome:
+          event.type === 'run_cancelled' ? 'cancelled' : event.type === 'run_failed' ? 'error' : 'completed',
+        tools: settleMessageTools(message.tools, event.type),
         error: event.type === 'run_failed' ? event.error : undefined,
       }
+      subagents = settleInTurnSubagents(subagents, event.messageId, event.type)
       revision = Math.max(revision, event.conversationRevision)
       break
+    }
   }
   w.runs.set(event.runId, { messageId: event.messageId, seq: event.seq, terminal })
   const runId = terminal ? Array.from(w.runs).find(([, r]) => !r.terminal)?.[0] : event.runId
@@ -932,11 +1430,19 @@ export function recover(current: Window, result: ChatSyncResult) {
         if (e.type === 'conversation_updated') return false
         if (e.type === 'title_updated') nextChat = { ...nextChat, title: e.title }
         else if (e.type === 'turn_model_updated') {
-          const label = parseTurnModelLabel(e.turnModel)
-          if (label && nextChat.messages.some((m) => m.id === e.messageId)) {
+          const parsed = parseTurnModel(e.turnModel)
+          if ((parsed.label || parsed.transition) && nextChat.messages.some((m) => m.id === e.messageId)) {
             nextChat = {
               ...nextChat,
-              messages: nextChat.messages.map((m) => (m.id === e.messageId ? { ...m, turnModel: label } : m)),
+              messages: nextChat.messages.map((m) =>
+                m.id === e.messageId
+                  ? {
+                      ...m,
+                      ...(parsed.label ? { turnModel: parsed.label } : {}),
+                      ...(parsed.transition ? { turnModelTransition: parsed.transition } : {}),
+                    }
+                  : m,
+              ),
             }
           }
         } else if (e.type === 'todo_updated') nextChat = { ...nextChat, todos: parseTodos(e.todoState) }
@@ -977,11 +1483,15 @@ function optionalEpochMs(value: unknown): number | undefined {
   return value < 1e12 ? value * 1000 : value
 }
 
-export function delegationRows(value: unknown, parent: string): Subagent[] {
-  return unique(
-    rows(object(value).children).map((r) => {
+export function delegationProjection(
+  value: unknown,
+  conversationId: string,
+): { children: Subagent[]; parent?: DelegationParent } {
+  const root = object(value)
+  const children = unique(
+    rows(root.children).map((r) => {
       const threadId = id(r.threadId)
-      check(threadId !== parent)
+      check(threadId !== conversationId)
       const status = id(r.status)
       const parentMessageId = str(r.parentMessageId)
       const rawCreatedAt = optionalEpochMs(r.createdAt)
@@ -989,6 +1499,9 @@ export function delegationRows(value: unknown, parent: string): Subagent[] {
       const finishedAt = optionalEpochMs(r.finishedAt)
       const result = str(r.result)?.slice(0, 8192)
       const error = str(r.error)?.slice(0, 2048)
+      const runtime = str(r.runtime)
+      const model = str(r.model)
+      const activity = str(r.activity ?? r.error ?? r.result)?.slice(0, 2048)
       return {
         id: id(r.taskId),
         currentTaskId: id(r.currentTaskId),
@@ -1000,13 +1513,34 @@ export function delegationRows(value: unknown, parent: string): Subagent[] {
         ...(result ? { result } : {}),
         ...(error ? { error } : {}),
         name: str(r.title) ?? threadId,
-        runtime: str(r.runtime),
-        model: str(r.model),
+        ...(runtime ? { runtime } : {}),
+        ...(model ? { model } : {}),
         status,
         waitingForInput: r.waitingForInput === true,
-        activity: str(r.activity ?? r.error ?? r.result)?.slice(0, 2048),
+        ...(activity ? { activity } : {}),
         cancellable: ['queued', 'running', 'steering', 'waiting_for_children'].includes(status),
       }
     }),
   )
+  let parent: DelegationParent | undefined
+  if (record(root.parent)) {
+    const p = root.parent
+    const parentCid = str(p.threadId ?? p.thread_id ?? p.conversationId ?? p.conversation_id)
+    if (parentCid && parentCid !== conversationId) {
+      const title = str(p.title)?.trim() || parentCid
+      const agentId = str(p.agentId ?? p.agent_id)
+      const agentName = str(p.agentName ?? p.agent_name)
+      parent = {
+        conversationId: parentCid,
+        title,
+        ...(agentId ? { agentId } : {}),
+        ...(agentName ? { agentName } : {}),
+      }
+    }
+  }
+  return { children, ...(parent ? { parent } : {}) }
+}
+
+export function delegationRows(value: unknown, parent: string): Subagent[] {
+  return delegationProjection(value, parent).children
 }

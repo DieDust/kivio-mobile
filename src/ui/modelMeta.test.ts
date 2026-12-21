@@ -13,6 +13,7 @@ const zh = (z: string) => z
 test('detectAgentBrand maps builtin, chat, and external CLIs to distinct brands', () => {
   assert.equal(detectAgentBrand('builtin', 'Kivio Agent'), 'kivio-agent')
   assert.equal(detectAgentBrand('chat', 'Kivio Chat'), 'kivio-chat')
+  assert.equal(detectAgentBrand('antigravity', 'Antigravity'), 'antigravity')
   assert.equal(detectAgentBrand('claude', 'Claude Code'), 'claude')
   assert.equal(detectAgentBrand('codex', 'Codex'), 'codex')
   assert.equal(detectAgentBrand('gemini', 'Gemini CLI'), 'gemini')

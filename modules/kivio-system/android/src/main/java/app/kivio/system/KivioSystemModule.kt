@@ -8,23 +8,111 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.*
+import android.provider.OpenableColumns
 import android.speech.*
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.view.ActionMode
 import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.widget.EditText
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.OnReceiveContentListener
+import androidx.core.view.ViewCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.Executors
 
 private const val channel = "kivio_activity"
 private const val activityId = 6192
 private const val dismissRequestCode = 6193
+private const val MAX_PASTED_IMAGE_RAW_BYTES = 12 * 1024 * 1024
+private const val MAX_PASTED_IMAGES_PER_CLIP = 8
+private val IMAGE_MIME_TYPES = arrayOf("image/*")
+
+private fun isImageUri(context: Context, uri: Uri, description: ClipDescription): Boolean {
+  val resolved = try {
+    context.contentResolver.getType(uri)
+  } catch (_: Exception) {
+    null
+  }
+  if (resolved != null && resolved.startsWith("image/", ignoreCase = true)) return true
+  if (description.hasMimeType("image/*")) return true
+  val lower = uri.lastPathSegment?.lowercase() ?: return false
+  return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+    lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
+    lower.endsWith(".heif") || lower.endsWith(".bmp") || lower.endsWith(".avif")
+}
+
+private fun resolveImageMime(resolver: ContentResolver, uri: Uri, description: ClipDescription): String {
+  val resolved = try {
+    resolver.getType(uri)
+  } catch (_: Exception) {
+    null
+  }
+  if (resolved != null && resolved.startsWith("image/", ignoreCase = true) && !resolved.endsWith("/*")) {
+    return resolved.lowercase()
+  }
+  for (i in 0 until description.mimeTypeCount) {
+    val t = description.getMimeType(i)
+    if (t.startsWith("image/", ignoreCase = true) && !t.endsWith("/*")) {
+      return t.lowercase()
+    }
+  }
+  val lower = uri.lastPathSegment?.lowercase() ?: ""
+  return when {
+    lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+    lower.endsWith(".webp") -> "image/webp"
+    lower.endsWith(".gif") -> "image/gif"
+    lower.endsWith(".heic") -> "image/heic"
+    lower.endsWith(".heif") -> "image/heif"
+    lower.endsWith(".bmp") -> "image/bmp"
+    lower.endsWith(".avif") -> "image/avif"
+    else -> "image/png"
+  }
+}
+
+private fun extensionForMime(mime: String): String = when (mime.lowercase()) {
+  "image/jpeg" -> "jpg"
+  "image/webp" -> "webp"
+  "image/gif" -> "gif"
+  "image/heic" -> "heic"
+  "image/heif" -> "heif"
+  "image/bmp" -> "bmp"
+  "image/avif" -> "avif"
+  else -> "png"
+}
+
+private fun resolveDisplayName(resolver: ContentResolver, uri: Uri): String? {
+  return try {
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0) cursor.getString(idx)?.substringAfterLast('/')?.substringAfterLast('\\')?.trim() else null
+      } else {
+        null
+      }
+    }
+  } catch (_: Exception) {
+    null
+  }
+}
 
 private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
 private fun store(c: Context) = c.getSharedPreferences("activity-summary", Context.MODE_PRIVATE)
@@ -316,13 +404,244 @@ class KivioWidget : AppWidgetProvider() {
 }
 
 class KivioSystemModule : Module() {
+  companion object {
+    @Volatile
+    private var activeInstance: WeakReference<KivioSystemModule>? = null
+
+    /**
+     * Called from MainActivity.dispatchKeyEvent for Ctrl+V / Meta+V / KEYCODE_PASTE while an
+     * EditText is focused. Checks primaryClipDescription (no paste toast on Android 12+) and
+     * only intercepts when the clipboard holds an image and an image-paste composer is active.
+     */
+    @JvmStatic
+    fun tryHandleImagePasteShortcut(context: Context, execute: Boolean): Boolean {
+      val module = activeInstance?.get() ?: return false
+      if (!module.imagePasteEnabled) return false
+      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+      val desc = cm.primaryClipDescription ?: return false
+      if (!desc.hasMimeType("image/*")) return false
+      if (!execute) return true
+      val clip = cm.primaryClip ?: return false
+      val payload = ContentInfoCompat.Builder(clip, ContentInfoCompat.SOURCE_CLIPBOARD).build()
+      module.handleImagePayload(context, payload)
+      return true
+    }
+  }
+
   private val main = Handler(Looper.getMainLooper())
+  private val pasteExecutor = Executors.newSingleThreadExecutor()
   private var recognizer: SpeechRecognizer? = null
   private var waiting: Promise? = null
+  @Volatile
+  private var imagePasteEnabled = false
+  private val attachedEditors = Collections.newSetFromMap(WeakHashMap<EditText, Boolean>())
+  private var observedDecor: WeakReference<View>? = null
   private val context get() = checkNotNull(appContext.reactContext)
+
+  private data class PendingPasteStream(
+    val stream: InputStream,
+    val name: String,
+    val mimeType: String,
+    val ext: String,
+  )
+
+  private fun handleImagePayload(appCtx: Context, payload: ContentInfoCompat): ContentInfoCompat? {
+    val split = payload.partition { item ->
+      val uri = item.uri ?: return@partition false
+      isImageUri(appCtx, uri, payload.clip.description)
+    }
+    val uriContent = split.first ?: return payload
+    val remaining = split.second
+
+    val resolver = appCtx.contentResolver
+    val clip = uriContent.clip
+    val count = minOf(clip.itemCount, MAX_PASTED_IMAGES_PER_CLIP)
+    val pending = ArrayList<PendingPasteStream>(count)
+    var openFailed = false
+    for (i in 0 until count) {
+      val uri = clip.getItemAt(i)?.uri ?: continue
+      val mime = resolveImageMime(resolver, uri, clip.description)
+      val ext = extensionForMime(mime)
+      val rawName = resolveDisplayName(resolver, uri)
+      val name = if (!rawName.isNullOrBlank()) {
+        if (rawName.contains('.')) rawName else "$rawName.$ext"
+      } else {
+        "pasted-image-${i + 1}.$ext"
+      }
+      val stream = try {
+        resolver.openInputStream(uri)
+      } catch (_: Exception) {
+        null
+      }
+      if (stream != null) {
+        pending.add(PendingPasteStream(stream, name, mime, ext))
+      } else {
+        openFailed = true
+      }
+    }
+
+    if (pending.isEmpty()) {
+      if (openFailed) sendEvent("imagePaste", mapOf("error" to "UNREADABLE"))
+      return remaining
+    }
+
+    pasteExecutor.execute {
+      val dir = File(appCtx.cacheDir, "kivio-pasted").apply { mkdirs() }
+      val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
+      dir.listFiles()?.forEach { old -> if (old.lastModified() < cutoff) old.delete() }
+
+      val emitted = ArrayList<Map<String, Any>>(pending.size)
+      var tooLarge = false
+      var unreadable = openFailed
+      val stamp = System.currentTimeMillis()
+      val buf = ByteArray(16 * 1024)
+
+      pending.forEachIndexed { idx, item ->
+        val dest = File(dir, "paste-$stamp-$idx.${item.ext}")
+        var total = 0L
+        var overflow = false
+        try {
+          item.stream.use { input ->
+            FileOutputStream(dest).use { output ->
+              while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_PASTED_IMAGE_RAW_BYTES) {
+                  overflow = true
+                  break
+                }
+                output.write(buf, 0, n)
+              }
+            }
+          }
+          if (overflow || total <= 0L) {
+            dest.delete()
+            if (overflow) tooLarge = true else unreadable = true
+          } else {
+            emitted.add(
+              mapOf(
+                "uri" to Uri.fromFile(dest).toString(),
+                "name" to item.name,
+                "mimeType" to item.mimeType,
+                "size" to total.toDouble(),
+              ),
+            )
+          }
+        } catch (_: Exception) {
+          dest.delete()
+          unreadable = true
+        }
+      }
+
+      if (emitted.isNotEmpty()) {
+        sendEvent("imagePaste", mapOf("files" to emitted))
+      } else if (tooLarge) {
+        sendEvent("imagePaste", mapOf("error" to "SIZE"))
+      } else if (unreadable) {
+        sendEvent("imagePaste", mapOf("error" to "UNREADABLE"))
+      }
+    }
+
+    return remaining
+  }
+
+  private val receiveContentListener = OnReceiveContentListener { _, payload ->
+    if (!imagePasteEnabled) return@OnReceiveContentListener payload
+    val appCtx = appContext.reactContext ?: return@OnReceiveContentListener payload
+    handleImagePayload(appCtx, payload)
+  }
+
+  private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
+    if (imagePasteEnabled && newFocus is EditText) {
+      attachEditor(newFocus)
+    }
+  }
+
+  private fun wrapPasteActionMode(editText: EditText, delegate: ActionMode.Callback?): ActionMode.Callback {
+    return object : ActionMode.Callback {
+      override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean =
+        delegate?.onCreateActionMode(mode, menu) ?: true
+
+      override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean =
+        delegate?.onPrepareActionMode(mode, menu) ?: false
+
+      override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+        if (
+          imagePasteEnabled &&
+          (item.itemId == android.R.id.paste || item.itemId == android.R.id.pasteAsPlainText) &&
+          tryHandleImagePasteShortcut(editText.context, true)
+        ) {
+          mode.finish()
+          return true
+        }
+        return delegate?.onActionItemClicked(mode, item) ?: false
+      }
+
+      override fun onDestroyActionMode(mode: ActionMode) {
+        delegate?.onDestroyActionMode(mode)
+      }
+    }
+  }
+
+  private fun attachEditor(editText: EditText) {
+    if (attachedEditors.add(editText)) {
+      ViewCompat.setOnReceiveContentListener(editText, IMAGE_MIME_TYPES, receiveContentListener)
+      editText.customInsertionActionModeCallback =
+        wrapPasteActionMode(editText, editText.customInsertionActionModeCallback)
+      editText.customSelectionActionModeCallback =
+        wrapPasteActionMode(editText, editText.customSelectionActionModeCallback)
+    }
+  }
+
+  private fun attachAllEditors(view: View) {
+    if (view is EditText) {
+      attachEditor(view)
+      return
+    }
+    if (view is ViewGroup) {
+      for (i in 0 until view.childCount) {
+        attachAllEditors(view.getChildAt(i))
+      }
+    }
+  }
+
+  private fun detachFocusListener() {
+    val prev = observedDecor?.get()
+    if (prev != null && prev.viewTreeObserver.isAlive) {
+      prev.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
+    }
+    observedDecor = null
+  }
+
+  private fun syncImagePasteHooks() {
+    if (!imagePasteEnabled) {
+      detachFocusListener()
+      return
+    }
+    val decor = appContext.currentActivity?.window?.decorView ?: return
+    if (observedDecor?.get() !== decor) {
+      detachFocusListener()
+      if (decor.viewTreeObserver.isAlive) {
+        decor.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
+        observedDecor = WeakReference(decor)
+      }
+    }
+    attachAllEditors(decor)
+  }
 
   override fun definition() = ModuleDefinition {
     Name("KivioSystem")
+    Events("imagePaste")
+    OnCreate { activeInstance = WeakReference(this@KivioSystemModule) }
+    AsyncFunction("setImagePasteEnabled") { enabled: Boolean ->
+      activeInstance = WeakReference(this@KivioSystemModule)
+      main.post {
+        imagePasteEnabled = enabled
+        syncImagePasteHooks()
+      }
+      Unit
+    }
     AsyncFunction("haptic") { confirm: Boolean ->
       main.post {
         val view = appContext.currentActivity?.window?.decorView ?: return@post
@@ -421,8 +740,17 @@ class KivioSystemModule : Module() {
       }
     }
     AsyncFunction("cancelDictation") { main.post { finish("") }; Unit }
+    OnActivityEntersForeground { main.post { if (imagePasteEnabled) syncImagePasteHooks() } }
     OnActivityEntersBackground { main.post { finish("") } }
-    OnDestroy { main.post { finish("") } }
+    OnDestroy {
+      if (activeInstance?.get() === this@KivioSystemModule) activeInstance = null
+      main.post {
+        imagePasteEnabled = false
+        detachFocusListener()
+        finish("")
+      }
+      pasteExecutor.shutdown()
+    }
   }
 
   private fun finish(text: String?) {

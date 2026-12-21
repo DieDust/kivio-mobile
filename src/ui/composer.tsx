@@ -32,7 +32,10 @@ import {
   AtSign,
   Blocks,
   Camera,
+  Check,
   ChevronDown,
+  ClipboardPaste,
+  Copy,
   FileCode,
   FileText,
   Folder,
@@ -53,10 +56,12 @@ import {
 } from 'lucide-react-native'
 import * as Picker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
+import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import {
   ATTACHMENT_ENCODED_CAP,
+  clipboardImageToUpload,
   createDismissWaiter,
   encodePickedFiles,
   encodedUploadsBytes,
@@ -92,7 +97,15 @@ import {
 import { check, errorCode, object, rows } from '../core/decode'
 import { mobile, type Chat, type Host, type Upload } from '../core'
 import { stage } from '../stage'
-import { cancelDictation, dictation, observeCompletion, observeEscape, observeShortcut } from '../system'
+import {
+  cancelDictation,
+  dictation,
+  observeCompletion,
+  observeEscape,
+  observeImagePaste,
+  observeShortcut,
+  type ImagePasteEvent,
+} from '../system'
 import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
 import {
   formatQuotedMarkdown,
@@ -182,7 +195,41 @@ const composerStyles = StyleSheet.create({
   },
 })
 
-async function pick(source: AttachmentSource, existingEncodedBytes = 0): Promise<Upload[]> {
+export async function encodeLocalPickedAssets(
+  picked: readonly PickedAsset[],
+  existingEncodedBytes = 0,
+): Promise<Upload[]> {
+  const cacheUri = Paths.cache.uri
+  return encodePickedFiles(
+    picked,
+    {
+      inspect(uri) {
+        const file = new File(uri)
+        return { exists: file.exists, size: file.size }
+      },
+      readBase64(uri) {
+        return new File(uri).base64()
+      },
+      cleanupCacheFile(uri) {
+        const file = new File(uri)
+        if (isCacheUri(file.uri, cacheUri) && file.exists) file.delete()
+      },
+    },
+    { existingEncodedBytes },
+  )
+}
+
+export async function pickAttachmentFiles(
+  source: AttachmentSource,
+  existingEncodedBytes = 0,
+): Promise<Upload[]> {
+  if (source === 'clipboard') {
+    const hasImage = await Clipboard.hasImageAsync()
+    if (!hasImage) throw new Error('NO_CLIPBOARD_IMAGE')
+    const img = await Clipboard.getImageAsync({ format: 'png' })
+    if (!img?.data) throw new Error('NO_CLIPBOARD_IMAGE')
+    return [clipboardImageToUpload(img.data, { existingEncodedBytes })]
+  }
   let picked: PickedAsset[]
   if (source === 'files') {
     const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true })
@@ -205,24 +252,7 @@ async function pick(source: AttachmentSource, existingEncodedBytes = 0): Promise
     if (result.canceled) return []
     picked = result.assets.map((asset, i) => normalizePickedImage(asset, i))
   }
-  const cacheUri = Paths.cache.uri
-  return encodePickedFiles(
-    picked,
-    {
-      inspect(uri) {
-        const file = new File(uri)
-        return { exists: file.exists, size: file.size }
-      },
-      readBase64(uri) {
-        return new File(uri).base64()
-      },
-      cleanupCacheFile(uri) {
-        const file = new File(uri)
-        if (isCacheUri(file.uri, cacheUri) && file.exists) file.delete()
-      },
-    },
-    { existingEncodedBytes },
-  )
+  return encodeLocalPickedAssets(picked, existingEncodedBytes)
 }
 
 const AttachmentPreview = memo(function AttachmentPreview({
@@ -592,7 +622,7 @@ export const Composer = memo(function Composer({
   onQueueFollowUp,
   onSent,
 }: ComposerProps) {
-  const { c, dark, t, zh, feedback, reduceMotion } = useKit()
+  const { c, dark, t, zh, feedback, notice, reduceMotion } = useKit()
   const setOverlayPopover = useContext(ComposerPopoverContext)
   const { text, edit, flush } = useDraft(h, id)
   const inputRef = useRef<ElementRef<typeof TextInput>>(null)
@@ -603,6 +633,8 @@ export const Composer = memo(function Composer({
   const [undo, allowUndo] = useState<{ name: string; before: Upload[]; after: Upload[] | null }>()
   const [menu, setMenu] = useState<'add' | 'skills' | 'sendMode' | number>()
   const [menuDismissing, setMenuDismissing] = useState(false)
+  const [hasClipboardImage, setHasClipboardImage] = useState(false)
+  const [copiedAttachmentImage, setCopiedAttachmentImage] = useState(false)
   const restoreSheetFocusRef = useRef(true)
   const dismissWaiterRef = useRef<DismissWaiter | null>(null)
   if (!dismissWaiterRef.current) dismissWaiterRef.current = createDismissWaiter()
@@ -1127,7 +1159,7 @@ export const Composer = memo(function Composer({
       load(true)
       const latestBefore = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
       const currentUploads = latestBefore?.uploads[id] ?? uploads
-      const added = await pick(source, encodedUploadsBytes(currentUploads))
+      const added = await pickAttachmentFiles(source, encodedUploadsBytes(currentUploads))
       if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op || !added.length) return
       const latestAfter = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
       const baseUploads = latestAfter?.uploads[id] ?? currentUploads
@@ -1135,6 +1167,7 @@ export const Composer = memo(function Composer({
       const all = [...baseUploads, ...added]
       if (encodedUploadsBytes(all) > ATTACHMENT_ENCODED_CAP) throw new Error('SIZE')
       await mobile.draftUploads(h.key, id, all, expectedUploads)
+      if (source === 'clipboard') feedback('confirm')
     } catch (e) {
       if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op) return
       fail(formatAttachmentError(e, source, t, problem))
@@ -1145,6 +1178,79 @@ export const Composer = memo(function Composer({
       }
     }
   }
+
+  const handleNativeImagePaste = useCallback(
+    async (event: ImagePasteEvent) => {
+      if (picking.current || files.busy || busy) return
+      if (!canUpload) {
+        fail(t('当前电脑不支持附件，请更新电脑端。', 'Update the computer to send attachments.'))
+        return
+      }
+      const scope = `${h.key}:${id}`
+      const op = ++attachSeqRef.current
+      picking.current = true
+      fail('')
+      load(true)
+      try {
+        if (event.error) throw new Error(event.error)
+        const incoming = event.files ?? []
+        if (!incoming.length) return
+        const latestBefore = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+        const currentUploads = latestBefore?.uploads[id] ?? uploads
+        const added = await encodeLocalPickedAssets(incoming, encodedUploadsBytes(currentUploads))
+        if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op || !added.length) return
+        const latestAfter = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+        const baseUploads = latestAfter?.uploads[id] ?? currentUploads
+        const expectedUploads = latestAfter ? (latestAfter.uploads[id] ?? null) : (h.uploads[id] ?? null)
+        const all = [...baseUploads, ...added]
+        if (encodedUploadsBytes(all) > ATTACHMENT_ENCODED_CAP) throw new Error('SIZE')
+        await mobile.draftUploads(h.key, id, all, expectedUploads)
+        feedback('confirm')
+      } catch (e) {
+        if (!mounted.current || scopeRef.current !== scope || attachSeqRef.current !== op) return
+        fail(formatAttachmentError(e, 'clipboard', t, problem))
+      } finally {
+        if (attachSeqRef.current === op) {
+          picking.current = false
+          if (mounted.current) load(false)
+        }
+      }
+    },
+    [busy, canUpload, feedback, files.busy, h.key, h.uploads, id, t, uploads],
+  )
+  const handleNativeImagePasteRef = useRef(handleNativeImagePaste)
+  handleNativeImagePasteRef.current = handleNativeImagePaste
+
+  useEffect(() => {
+    if (!active) return
+    return observeImagePaste((event) => {
+      void handleNativeImagePasteRef.current(event)
+    })
+  }, [active])
+
+  useEffect(() => {
+    if (menu !== 'add' || !canUpload) {
+      setHasClipboardImage(false)
+      return
+    }
+    let cancelled = false
+    void Clipboard.hasImageAsync()
+      .then((has) => {
+        if (!cancelled) setHasClipboardImage(has)
+      })
+      .catch(() => {
+        if (!cancelled) setHasClipboardImage(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [menu, canUpload])
+
+  useEffect(() => {
+    if (!copiedAttachmentImage) return
+    const timer = setTimeout(() => setCopiedAttachmentImage(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copiedAttachmentImage])
 
   async function speak() {
     const turn = ++sequence.current
@@ -1718,7 +1824,7 @@ export const Composer = memo(function Composer({
                 ? t('正在请求停止', 'Stopping')
                 : t('停止本轮', 'Stop turn')
               : presentation.role === 'queue'
-                ? t('排队发送（长按选择引导或打断）', 'Queue after turn (long-press to steer or interrupt)')
+                ? t('排队发送 · 长按选择引导或打断', 'Queue after turn · long-press to steer')
                 : queued && eligible
                   ? t('加入离线待发队列', 'Queue offline message')
                   : t('发送', 'Send')
@@ -1771,61 +1877,55 @@ export const Composer = memo(function Composer({
   return (
     <View style={backdropStyle}>
       {!!error && (
-        <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 8 }}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 8 }}>
           {error}
         </Txt>
       )}
       {!plain && (
-        <Txt kind="meta" accessibilityLiveRegion="polite" style={{ paddingHorizontal: 8 }}>
-          {t(
-            '可能含敏感内容，仅临时保留草稿，需在线发送。',
-            'Possibly sensitive. Draft kept in memory only. Send while online.',
-          )}
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ paddingHorizontal: 8 }}>
+          {t('含敏感内容 · 草稿仅暂存内存', 'Sensitive · draft kept in memory')}
         </Txt>
       )}
       {showOfflineNotice && plain && (
-        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8 }}>
           {queued && eligible
-            ? t(
-                '当前离线 · 发送后将在重连时自动发出',
-                'Offline · Will send automatically when reconnected',
-              )
-            : t('当前离线 · 草稿已保存在本机', 'Offline · Draft saved on device')}
+            ? t('离线 · 重连后自动发送', 'Offline · sends on reconnect')
+            : t('离线 · 草稿已保存在本机', 'Offline · draft saved')}
         </Txt>
       )}
       {!offline && !h.writable && (
-        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
-          {t('当前授权只读，可保留草稿。', 'Read-only connection. You can keep a draft.')}
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8 }}>
+          {t('只读模式 · 仅可保留草稿', 'Read-only · draft only')}
         </Txt>
       )}
       {!!chat?.archived && (
-        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
-          {t('此对话已归档。', 'This conversation is archived.')}
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8 }}>
+          {t('此对话已归档', 'Conversation archived')}
         </Txt>
       )}
       {recording && (
-        <Txt kind="meta" style={{ paddingHorizontal: 8, color: c.danger }}>
-          {t('本机听写中，点红色方块结束', 'Dictating on device. Tap stop to finish.')}
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8, color: c.danger }}>
+          {t('听写中 · 点停止结束', 'Dictating · tap stop')}
         </Txt>
       )}
       {loading ? (
         <View style={[styles.row, { paddingStart: 8 }]}>
-          <Txt kind="meta" accessibilityLiveRegion="polite" style={{ flex: 1 }}>
+          <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ flex: 1, minWidth: 0 }}>
             {t('正在准备附件…', 'Preparing attachments…')}
           </Txt>
           <Button variant="plain" label={t('取消', 'Cancel')} onPress={cancelAttach} />
         </View>
       ) : uploadingTotal > 0 && uploaded < uploadingTotal ? (
-        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
+        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8 }}>
           {t(
-            '正在上传附件 ' + (uploaded + 1) + ' / ' + uploadingTotal,
-            'Uploading ' + (uploaded + 1) + ' of ' + uploadingTotal,
+            '上传附件 ' + (uploaded + 1) + '/' + uploadingTotal,
+            'Uploading ' + (uploaded + 1) + '/' + uploadingTotal,
           )}
         </Txt>
       ) : null}
       {canUndo && undo && (
         <View style={[styles.row, { paddingStart: 8 }]}>
-          <Txt kind="meta" numberOfLines={1} accessibilityLiveRegion="polite" style={{ flex: 1 }}>
+          <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ flex: 1, minWidth: 0 }}>
             {t('已移除 ', 'Removed ') + undo.name}
           </Txt>
           <Button
@@ -2087,13 +2187,13 @@ export const Composer = memo(function Composer({
             <>
               <Row
                 icon={ArrowUp}
-                title={t('立即引导（不中断）', 'Steer active turn')}
+                title={t('立即引导 · 不中断', 'Steer active turn')}
                 subtitle={t('不停止当前执行，在下一步边界直接注入新指令', 'Inject into the running turn at the next step boundary without stopping')}
                 onPress={() => submitFollowUp('steer')}
               />
               <Row
                 icon={ListPlus}
-                title={t('排队待发（默认）', 'Queue after current turn')}
+                title={t('排队待发 · 默认', 'Queue after current turn')}
                 subtitle={t('本轮回复完成后由宿主自动按序接力发出', 'Automatically sends right after the active turn finishes')}
                 onPress={() => submitFollowUp('queue')}
               />
@@ -2117,6 +2217,12 @@ export const Composer = memo(function Composer({
                     icon={FileText}
                     onPress={() => attach('files')}
                   />
+                  <Row
+                    title={t('粘贴剪贴板图片', 'Paste clipboard image')}
+                    subtitle={hasClipboardImage ? t('剪贴板中有图片', 'Image ready in clipboard') : undefined}
+                    icon={ClipboardPaste}
+                    onPress={() => attach('clipboard')}
+                  />
                 </>
               ) : (
                 <Row
@@ -2129,7 +2235,7 @@ export const Composer = memo(function Composer({
               {h.writable && (
                 <>
                   <Row
-                    title={t('斜杠命令 (/ 命令与技能)', 'Slash commands (/)')}
+                    title={t('斜杠命令 · / 命令与技能', 'Slash commands · /')}
                     icon={Slash}
                     onPress={() => {
                       show(undefined)
@@ -2137,7 +2243,7 @@ export const Composer = memo(function Composer({
                     }}
                   />
                   <Row
-                    title={t('引用文件、Bot 或插件 (@)', 'Mention file, Bot, or plugin (@)')}
+                    title={t('引用文件、Bot 或插件 · @', 'Mention file, Bot, or plugin · @')}
                     icon={AtSign}
                     onPress={() => {
                       show(undefined)
@@ -2157,8 +2263,29 @@ export const Composer = memo(function Composer({
               }}
             />
           ) : file ? (
-            <View style={styles.pad}>
-              <Txt>{file.mimeType + ' · ' + Math.ceil((file.base64.length * 0.75) / 1024) + ' KiB'}</Txt>
+            <View style={[styles.pad, { gap: 12 }]}>
+              <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+                <Txt style={{ flex: 1 }}>
+                  {file.mimeType + ' · ' + Math.ceil((file.base64.length * 0.75) / 1024) + ' KiB'}
+                </Txt>
+                {file.mimeType.startsWith('image/') && (
+                  <Button
+                    variant="secondary"
+                    icon={copiedAttachmentImage ? Check : Copy}
+                    label={copiedAttachmentImage ? t('已复制', 'Copied') : t('复制图片', 'Copy image')}
+                    onPress={() => {
+                      const raw = file.base64.replace(/\s+/g, '')
+                      Clipboard.setImageAsync(raw)
+                        .then(() => {
+                          setCopiedAttachmentImage(true)
+                          feedback('confirm')
+                          notice(t('已复制图片', 'Image copied'))
+                        })
+                        .catch(() => notice(t('无法复制图片', 'Could not copy image')))
+                    }}
+                  />
+                )}
+              </View>
               {file.mimeType.startsWith('image/') && (
                 <Image
                   resizeMode="contain"

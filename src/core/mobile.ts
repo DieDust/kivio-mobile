@@ -766,6 +766,22 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       ])
       return [...local, ...remote].sort((a, b) => b.createdAt - a.createdAt)
     },
+    async directMessages(key, input) {
+      const s = hosts.get(key)
+      if (!s || s.state.status !== 'online') return []
+      try {
+        return await work.directMessages(s.request(), input)
+      } catch {
+        return []
+      }
+    },
+    async retryDirectMessage(key, botId, messageId) {
+      const s = session(key)
+      id(botId)
+      id(messageId)
+      check(s.state.writable, 'DENIED')
+      await s.request(true)('bot_dm_retry', { botId, messageId }, uuid())
+    },
     async groups(key, botId) {
       check(stage >= 3, 'DENIED')
       return team.groups(session(key), botId)
@@ -1169,6 +1185,37 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
             },
           ]
         }),
+      }
+    },
+    async subagentTranscript(key, cid, agentId, expectedGeneration) {
+      const s = session(key)
+      id(cid)
+      id(agentId)
+      const res = object(
+        await s.request()('chat_subagent_transcript', {
+          conversationId: cid,
+          agentId,
+          expectedGeneration,
+          cursor: null,
+        }),
+      )
+      return {
+        entries: rows(res.entries).flatMap((r) => {
+          const entryId = str(r.id)?.trim()
+          const content = typeof r.content === 'string' ? r.content : ''
+          if (!entryId || !content.trim()) return []
+          const rawTs = r.timestamp
+          return [
+            {
+              id: entryId,
+              kind: str(r.kind) ?? 'message',
+              role: str(r.role) ?? 'assistant',
+              content,
+              ...(typeof rawTs === 'number' && Number.isFinite(rawTs) ? { timestamp: time(rawTs) } : {}),
+            },
+          ]
+        }),
+        hasMore: res.hasMore === true,
       }
     },
     async sendSubagent(key, cid, agentId, content) {

@@ -1,12 +1,17 @@
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Animated, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import { Animated, Image, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import * as Clipboard from 'expo-clipboard'
 import {
   ArrowUp,
+  Camera,
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
+  FileText,
   Folder,
+  Images,
   Layers,
   MessagesSquare,
   Mic,
@@ -14,12 +19,22 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  X,
 } from 'lucide-react-native'
 import { routesOf } from '../core/devices'
-import { errorCode } from '../core/decode'
-import { mobile, type Agent, type Group, type Host, type Thread } from '../core'
+import { errorCode, formatAgentName } from '../core/decode'
+import { mobile, type Agent, type Group, type Host, type Thread, type Upload } from '../core'
 import { stage } from '../stage'
-import { cancelDictation, dictation, observeShortcut } from '../system'
+import { cancelDictation, dictation, observeImagePaste, observeShortcut, type ImagePasteEvent } from '../system'
+import {
+  ATTACHMENT_ENCODED_CAP,
+  createDismissWaiter,
+  encodedUploadsBytes,
+  formatAttachmentError,
+  type AttachmentSource,
+  type DismissWaiter,
+} from './attachmentFlow'
+import { encodeLocalPickedAssets, pickAttachmentFiles } from './composer'
 import { TopSyncBar } from './chatLoading'
 import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
@@ -105,6 +120,7 @@ export const ThreadRow = memo(function ThreadRow({
   query = '',
   staleText,
   reveal = false,
+  hideOwner = false,
 }: {
   host: Host
   thread: Thread
@@ -114,6 +130,7 @@ export const ThreadRow = memo(function ThreadRow({
   query?: string
   staleText?: string
   reveal?: boolean
+  hideOwner?: boolean
 }) {
   const { open, selection } = useFlow()
   const { t, c, feedback, reduceMotion } = useKit()
@@ -122,13 +139,14 @@ export const ThreadRow = memo(function ThreadRow({
   const title = x.title || t('新对话', 'New conversation')
   const pending = pendingByConversation(h.pending).get(x.id)
   const preview = threadPreview(x, pending, query)
-  const owner = (!indent || !!query) && source(h, x)
+  const owner = !hideOwner && (!indent || !!query) && source(h, x)
   const showDevice = (duplicate || multi) && h.label
   const resolvedStale = staleText !== undefined ? staleText : freshness(h, t)
+  const agentLabel = formatAgentName(x.agent)
   const label = join(
     x.pinned && t('已置顶', 'Pinned'),
     owner && owner !== title && owner,
-    !duplicate && (!owner || x.agent !== 'Kivio Agent') && x.agent !== owner && x.agent,
+    !duplicate && (!owner || agentLabel !== 'Kivio Agent') && agentLabel !== owner && agentLabel,
     showDevice,
     resolvedStale,
   )
@@ -138,7 +156,6 @@ export const ThreadRow = memo(function ThreadRow({
   const last = Boolean(resolvedStale) && h.status !== 'online' && (attention || working) && t('上次', 'Last')
   const status = attention || (working && t('工作中', 'Working'))
   const bot = x.botId ? resolveEntryBot(h, { thread: x }) : undefined
-  const fadedLead = !working && !attention && !x.unread
   const handleIntent = useCallback(() => mobile.prefetch(h.key, x.id), [h.key, x.id])
   const handlePress = useCallback(
     () => open({ name: 'chat', hostId: h.key, conversationId: x.id }),
@@ -169,23 +186,19 @@ export const ThreadRow = memo(function ThreadRow({
       <Row
         title={title}
         directory={status ? 'attention' : 'recent'}
-        titleLines={2}
+        titleLines={1}
         preview={preview}
-        previewLines={pending || query ? 2 : 1}
+        previewLines={query ? 2 : 1}
         leadingWidth={24}
         leading={
           !indent ? (
             bot ? (
-              <View style={{ opacity: fadedLead ? 0.52 : 1 }}>
-                <BotFace bot={bot} size={24} />
-              </View>
+              <BotFace bot={bot} size={24} />
             ) : x.botId ? (
-              <View style={{ opacity: fadedLead ? 0.52 : 1 }}>
-                <Avatar id={x.botId} size={24} />
-              </View>
+              <Avatar id={x.botId} size={24} />
             ) : (
               <View style={[styles.centered, { width: 24, height: 24 }]}>
-                <ProjectBadge name={owner || title} size={22} faded={fadedLead} />
+                <ProjectBadge name={owner || title} size={22} />
               </View>
             )
           ) : undefined
@@ -207,11 +220,11 @@ export const ThreadRow = memo(function ThreadRow({
           last ? (
             <Txt kind="meta">{join(last, status)}</Txt>
           ) : working ? (
-            <RunStatus value="Working" since={x.updatedAt} />
+            <RunStatus value="Working" since={x.updatedAt} showLabel />
           ) : attention ? (
             <Txt
               kind="meta"
-              style={{ color: isApproval ? c.warning : c.indigo, fontWeight: '500' }}
+              style={{ color: c.warning, fontWeight: '500' }}
             >
               {attention}
             </Txt>
@@ -707,6 +720,7 @@ function NewConversationInputCapsule({
   busy,
   compact,
   viewport,
+  header,
   onChangeText,
   onFocusChange,
   children,
@@ -715,6 +729,7 @@ function NewConversationInputCapsule({
   busy: boolean
   compact: boolean
   viewport: number
+  header?: ReactNode
   onChangeText: (v: string) => void
   onFocusChange: (focused: boolean) => void
   children: ReactNode
@@ -737,6 +752,7 @@ function NewConversationInputCapsule({
         paddingBottom: 4,
       }}
     >
+      {header}
       <TextInput
         autoComplete="off"
         importantForAutofill="no"
@@ -808,10 +824,33 @@ export function NewConversation({
   const id = 'new:' + JSON.stringify([projectId, setId])
   const [userAgent, select] = useState<string>()
   const [choice, choose] = useState<Agent['models'][number]>()
-  const [picker, show] = useState<'run' | 'project'>()
+  const [picker, show] = useState<'run' | 'project' | 'add'>()
+  const [pickerDismissing, setPickerDismissing] = useState(false)
+  const [uploads, setUploads] = useState<Upload[]>([])
+  const [attaching, setAttaching] = useState(false)
+  const [hasClipboardImage, setHasClipboardImage] = useState(false)
+  const attachSeqRef = useRef(0)
+  const pickingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const uploadsRef = useRef(uploads)
+  uploadsRef.current = uploads
+  const dismissWaiterRef = useRef<DismissWaiter | null>(null)
+  if (!dismissWaiterRef.current) dismissWaiterRef.current = createDismissWaiter()
+  const active = useIsFocused()
   const { run, busy } = useAction()
   const [error, fail] = useState('')
   const list = useAgentCatalog(h, projectId)
+  const canUpload = stage >= 2 && h.writable && h.capabilities.attachmentUploads !== false
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      ++attachSeqRef.current
+      pickingRef.current = false
+      dismissWaiterRef.current?.cancel()
+    }
+  }, [])
 
   // Remember the active project/set so tapping the Compose FAB returns here in one tap.
   useEffect(() => {
@@ -828,8 +867,30 @@ export function NewConversation({
     select(undefined)
     choose(undefined)
     showPath(false)
+    setUploads([])
+    ++attachSeqRef.current
+    pickingRef.current = false
+    setAttaching(false)
     fail('')
   }, [h.key, projectId, setId])
+
+  useEffect(() => {
+    if (picker !== 'add' || !canUpload) {
+      setHasClipboardImage(false)
+      return
+    }
+    let cancelled = false
+    void Clipboard.hasImageAsync()
+      .then((has) => {
+        if (!cancelled) setHasClipboardImage(has)
+      })
+      .catch(() => {
+        if (!cancelled) setHasClipboardImage(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [picker, canUpload])
 
   useFocusEffect(
     useCallback(() => {
@@ -878,8 +939,93 @@ export function NewConversation({
       flow.replace({ name: 'chat', hostId: h.key, conversationId })
     })
 
-  const ready = h.writable && !!group && !list.busy && !list.failure && !staleModel && !!text.trim()
-  const canSend = ready && !!agent && !agent.unavailable && !needsLookup && !recovered && !recording
+  const ready =
+    h.writable && !!group && !list.busy && !list.failure && !staleModel && (!!text.trim() || uploads.length > 0)
+  const canSend = ready && !!agent && !agent.unavailable && !needsLookup && !recovered && !recording && !attaching
+
+  const attachNew = useCallback(
+    async (source: AttachmentSource) => {
+      if (pickingRef.current || !canUpload || busy || attaching) return
+      const op = ++attachSeqRef.current
+      pickingRef.current = true
+      fail('')
+      try {
+        if (picker === 'add') {
+          await dismissWaiterRef.current!.wait({
+            isOpen: true,
+            platform: Platform.OS,
+            beginHide: () => setPickerDismissing(true),
+            onSettled: () => {
+              if (!mountedRef.current) return
+              setPickerDismissing(false)
+              show(undefined)
+            },
+          })
+          if (!mountedRef.current || attachSeqRef.current !== op) return
+        }
+        setAttaching(true)
+        const base = uploadsRef.current
+        const added = await pickAttachmentFiles(source, encodedUploadsBytes(base))
+        if (!mountedRef.current || attachSeqRef.current !== op || !added.length) return
+        const next = [...uploadsRef.current, ...added]
+        if (encodedUploadsBytes(next) > ATTACHMENT_ENCODED_CAP) throw new Error('SIZE')
+        setUploads(next)
+        if (source === 'clipboard') feedback('confirm')
+      } catch (e) {
+        if (!mountedRef.current || attachSeqRef.current !== op) return
+        fail(formatAttachmentError(e, source, t, problem))
+      } finally {
+        if (attachSeqRef.current === op) {
+          pickingRef.current = false
+          if (mountedRef.current) setAttaching(false)
+        }
+      }
+    },
+    [attaching, busy, canUpload, feedback, picker, t],
+  )
+
+  const handleNativeImagePaste = useCallback(
+    async (event: ImagePasteEvent) => {
+      if (pickingRef.current || busy || attaching) return
+      if (!canUpload) {
+        fail(t('当前电脑不支持附件，请更新电脑端。', 'Update the computer to send attachments.'))
+        return
+      }
+      const op = ++attachSeqRef.current
+      pickingRef.current = true
+      fail('')
+      setAttaching(true)
+      try {
+        if (event.error) throw new Error(event.error)
+        const incoming = event.files ?? []
+        if (!incoming.length) return
+        const added = await encodeLocalPickedAssets(incoming, encodedUploadsBytes(uploadsRef.current))
+        if (!mountedRef.current || attachSeqRef.current !== op || !added.length) return
+        const next = [...uploadsRef.current, ...added]
+        if (encodedUploadsBytes(next) > ATTACHMENT_ENCODED_CAP) throw new Error('SIZE')
+        setUploads(next)
+        feedback('confirm')
+      } catch (e) {
+        if (!mountedRef.current || attachSeqRef.current !== op) return
+        fail(formatAttachmentError(e, 'clipboard', t, problem))
+      } finally {
+        if (attachSeqRef.current === op) {
+          pickingRef.current = false
+          if (mountedRef.current) setAttaching(false)
+        }
+      }
+    },
+    [attaching, busy, canUpload, feedback, t],
+  )
+  const handleNativeImagePasteRef = useRef(handleNativeImagePaste)
+  handleNativeImagePasteRef.current = handleNativeImagePaste
+
+  useEffect(() => {
+    if (!active) return
+    return observeImagePaste((event) => {
+      void handleNativeImagePasteRef.current(event)
+    })
+  }, [active])
 
   const projectSpring = useScalePress(reduceMotion, 0.97)
   const modelSpring = useScalePress(reduceMotion, 0.97)
@@ -927,6 +1073,7 @@ export function NewConversation({
         providerId: model?.providerId,
       })
       const currentText = await flush()
+      const sentUploads = uploadsRef.current.slice()
       const conversationId = await mobile.create(h.key, {
         projectId,
         setId,
@@ -934,30 +1081,36 @@ export function NewConversation({
         model: model?.id,
         providerId: model?.providerId,
       })
-      const moved = await moveFirstMessage(mobile, h, id, conversationId, currentText)
-      if (!moved) {
-        if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
-        notice(
-          t(
-            '对话已创建。草稿有变化，请核对后手动发送。',
-            'Conversation created. Drafts changed. Review before sending.',
-          ),
-        )
-        return
+      if (currentText) {
+        const moved = await moveFirstMessage(mobile, h, id, conversationId, currentText)
+        if (!moved) {
+          if (sentUploads.length) {
+            void mobile.draftUploads(h.key, conversationId, sentUploads, null).catch(() => {})
+          }
+          if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
+          notice(
+            t(
+              '对话已创建。草稿有变化，请核对后手动发送。',
+              'Conversation created. Drafts changed. Review before sending.',
+            ),
+          )
+          return
+        }
       }
+      setUploads([])
       const msgId = createClientMessageId()
       const outboxKey = localOutboxScope(h.key, h.environmentId, conversationId)
       beginLocalSend(outboxKey, {
         messageId: msgId,
         text: currentText,
-        uploads: [],
+        uploads: sentUploads,
         createdAt: Date.now(),
       })
       void mobile.draft(h.key, conversationId, '').catch(() => {})
       if (flow.isVisible()) flow.replace({ name: 'chat', hostId: h.key, conversationId })
       let discardImmediate = false
       void mobile
-        .send(h.key, conversationId, currentText, [], undefined, undefined, msgId)
+        .send(h.key, conversationId, currentText, sentUploads, undefined, undefined, msgId)
         .catch((err) => {
           const code = errorCode(err) || (err instanceof Error ? err.message : '')
           if (code === 'UNKNOWN') return
@@ -967,7 +1120,10 @@ export function NewConversation({
             snap?.chats[conversationId]?.messages.some((m) => m.id === msgId)
           if (!recorded) {
             discardImmediate = true
-            replaceLiveDraft(snap ?? h, conversationId, currentText, false)
+            if (currentText) replaceLiveDraft(snap ?? h, conversationId, currentText, false)
+            if (sentUploads.length) {
+              void mobile.draftUploads(h.key, conversationId, sentUploads, snap?.uploads[conversationId] ?? null).catch(() => {})
+            }
             notice(problem(err, t))
           }
         })
@@ -1331,21 +1487,23 @@ export function NewConversation({
           }}
         >
           {!!error && (
-            <Txt kind="meta" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 6 }}>
+            <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityRole="alert" style={{ color: c.danger, paddingHorizontal: 6 }}>
               {error}
             </Txt>
           )}
           {!h.writable && (
-            <Txt kind="meta" style={{ paddingHorizontal: 6 }}>
-              {t(
-                '当前只能保留草稿，连接并取得写入权限后再发送。',
-                'Draft only. Reconnect with write access to send.',
-              )}
+            <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 6 }}>
+              {t('只读模式 · 仅可保留草稿', 'Read-only · draft only')}
             </Txt>
           )}
           {recording && (
-            <Txt kind="meta" style={{ paddingHorizontal: 6, color: c.danger }}>
-              {t('本机听写中，点方块取消', 'Dictating on device. Tap stop to cancel.')}
+            <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 6, color: c.danger }}>
+              {t('听写中 · 点停止取消', 'Dictating · tap stop')}
+            </Txt>
+          )}
+          {attaching && (
+            <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 6 }}>
+              {t('正在准备附件…', 'Preparing attachments…')}
             </Txt>
           )}
           <NewConversationInputCapsule
@@ -1353,6 +1511,56 @@ export function NewConversation({
             busy={busy}
             compact={compact}
             viewport={viewport}
+            header={
+              uploads.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  directionalLockEnabled
+                  keyboardShouldPersistTaps="handled"
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 2 }}
+                >
+                  {uploads.map((f, i) => (
+                    <View
+                      key={`${f.name}-${i}`}
+                      style={[
+                        styles.row,
+                        {
+                          backgroundColor: c.surface,
+                          borderRadius: 11,
+                          borderCurve: 'continuous',
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: c.border,
+                          paddingLeft: 8,
+                          paddingRight: 2,
+                          gap: 6,
+                          maxWidth: 192,
+                        },
+                      ]}
+                    >
+                      {f.mimeType.startsWith('image/') ? (
+                        <Image
+                          source={{ uri: 'data:' + f.mimeType + ';base64,' + f.base64 }}
+                          style={{ width: 28, height: 28, borderRadius: 6, flexShrink: 0 }}
+                        />
+                      ) : (
+                        <FileText size={15} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
+                      )}
+                      <Txt numberOfLines={1} kind="meta" style={{ flexShrink: 1, fontSize: 12.5 }}>
+                        {f.name}
+                      </Txt>
+                      <IconButton
+                        icon={X}
+                        size={14}
+                        label={t('移除', 'Remove') + ' ' + f.name}
+                        disabled={busy || attaching}
+                        onPress={() => setUploads((prev) => prev.filter((_, idx) => idx !== i))}
+                      />
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : undefined
+            }
             onChangeText={handleTextChange}
             onFocusChange={handleFocusChange}
           >
@@ -1361,13 +1569,30 @@ export function NewConversation({
                 styles.row,
                 {
                   justifyContent: 'space-between',
-                  paddingStart: 4,
+                  paddingStart: 2,
                   paddingEnd: 0,
                   gap: 6,
                 },
               ]}
             >
-              <Animated.View style={{ flexShrink: 1, transform: [{ scale: modelSpring.scale }] }}>
+              <View style={[styles.row, { flex: 1, minWidth: 0, gap: 4 }]}>
+                {canUpload && (
+                  <IconButton
+                    compact
+                    icon={Plus}
+                    size={19}
+                    color={c.secondary}
+                    label={t('添加附件', 'Add attachment')}
+                    disabled={busy || attaching}
+                    onPress={() => {
+                      feedback('select')
+                      Keyboard.dismiss()
+                      setPickerDismissing(false)
+                      show('add')
+                    }}
+                  />
+                )}
+                <Animated.View style={{ flexShrink: 1, transform: [{ scale: modelSpring.scale }] }}>
                 <Pressable
                   accessibilityRole="button"
                   hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
@@ -1431,6 +1656,7 @@ export function NewConversation({
                   )}
                 </Pressable>
               </Animated.View>
+              </View>
 
               <View style={[styles.row, { gap: 0 }]}>
                 {stage >= 2 && (
@@ -1532,6 +1758,28 @@ export function NewConversation({
               />
             </View>
           )}
+        </Sheet>
+      )}
+
+      {picker === 'add' && (
+        <Sheet
+          visible={!pickerDismissing}
+          onDismiss={() => dismissWaiterRef.current?.notifyDismissed()}
+          title={t('添加到消息', 'Add to message')}
+          close={() => {
+            setPickerDismissing(false)
+            show(undefined)
+          }}
+        >
+          <Row title={t('相册', 'Photos')} icon={Images} onPress={() => void attachNew('photos')} />
+          <Row title={t('拍照', 'Take photo')} icon={Camera} onPress={() => void attachNew('camera')} />
+          <Row title={t('选取文件', 'Choose file')} icon={FileText} onPress={() => void attachNew('files')} />
+          <Row
+            title={t('粘贴剪贴板图片', 'Paste clipboard image')}
+            subtitle={hasClipboardImage ? t('剪贴板中有图片', 'Image ready in clipboard') : undefined}
+            icon={ClipboardPaste}
+            onPress={() => void attachNew('clipboard')}
+          />
         </Sheet>
       )}
 

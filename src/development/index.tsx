@@ -155,13 +155,13 @@ export default function Development(props: Props) {
           }
           renderItem={({ item }) => (
             <SurfaceCard style={{ marginHorizontal: 20, marginTop: 12, padding: 14, gap: 10 }}>
-              <View style={[styles.row, { justifyContent: 'space-between' }]}>
-                <Txt kind="mono" style={{ flex: 1, fontWeight: '600', color: c.text }}>
+              <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+                <Txt kind="mono" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0, fontWeight: '600', color: c.text }}>
                   {item.name}
                 </Txt>
                 <RunStatus value={item.status} />
               </View>
-              <Txt kind="meta">
+              <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail">
                 {join(stamp(item.at, true), t('只读输出摘要', 'Read-only excerpt'))}
               </Txt>
               <View

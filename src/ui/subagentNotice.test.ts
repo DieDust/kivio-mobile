@@ -464,3 +464,18 @@ Side question from the orchestrator; your work continues after this reply.
     '<system-notice> literal in delivery.rs',
   )
 })
+
+test('parses child subagent question wakeup notice cleanly with thread_id extraction', () => {
+  const raw =
+    'Delegated task task_q_9 is blocked on a question and cannot continue until it is answered. Use ask_user or open thread_id="conv_child_42" to respond.'
+  const parsed = parseSubagentNotice(raw, { role: 'user' })
+  assert.equal(parsed?.kind, 'delegation_wake')
+  if (parsed?.kind === 'delegation_wake') {
+    assert.equal(parsed.taskId, 'task_q_9')
+    assert.equal(parsed.threadId, 'conv_child_42')
+    assert.equal(parsed.waitingForAnswer, true)
+  }
+  assert.equal(isSystemOrSubagentNotice({ id: 'm_q', role: 'user', content: raw }), true)
+  assert.equal(summarizeSubagentNotice(raw, true), '子代理等待回答提问')
+  assert.equal(summarizeSubagentNotice(raw, false), 'Subagent waiting for answer')
+})

@@ -20,13 +20,26 @@ export type ShortcutAction =
   | 'tab:Tasks'
   | 'tab:Settings'
 
+export type PastedImageAsset = {
+  uri: string
+  name: string
+  mimeType: string
+  size?: number
+}
+
+export type ImagePasteEvent = {
+  files?: PastedImageAsset[]
+  error?: 'SIZE' | 'UNREADABLE'
+}
+
 type Status = 'available' | 'denied' | 'granted' | 'unsupported'
 const native = requireNativeModule<{
   haptic?(confirm: boolean): Promise<void>
   addListener?(
-    name: 'commandPalette' | 'shortcut',
-    listener: (payload?: { action?: string }) => void,
+    name: 'commandPalette' | 'shortcut' | 'imagePaste',
+    listener: (payload?: Record<string, unknown>) => void,
   ): { remove(): void }
+  setImagePasteEnabled?(enabled: boolean): Promise<void>
   navigationAppearance(dark: boolean, followSystem?: boolean): Promise<void>
   dictation(): Promise<string>
   cancelDictation(): Promise<void>
@@ -57,7 +70,9 @@ function syncShortcutBridge() {
   if (needed && !shortcutSub) {
     shortcutSub =
       Platform.OS === 'ios'
-        ? native.addListener?.('shortcut', (payload) => dispatchShortcut(payload?.action))
+        ? native.addListener?.('shortcut', (payload) =>
+            dispatchShortcut(typeof payload?.action === 'string' ? payload.action : undefined),
+          )
         : DeviceEventEmitter.addListener('KivioShortcut', (action: unknown) => {
             if (typeof action === 'string') dispatchShortcut(action)
           })
@@ -107,6 +122,69 @@ export function observeCommands(show: () => void) {
 export function observeCompletion(accept: () => void) {
   const sub = DeviceEventEmitter.addListener('KivioAcceptCompletion', accept)
   return () => sub.remove()
+}
+
+const imagePasteStack: Array<(event: ImagePasteEvent) => void> = []
+let imagePasteSub: { remove(): void } | undefined
+
+function parseImagePasteEvent(payload?: Record<string, unknown>): ImagePasteEvent | null {
+  if (!payload) return null
+  const rawFiles = Array.isArray(payload.files) ? payload.files : undefined
+  if (rawFiles?.length) {
+    const files: PastedImageAsset[] = []
+    for (const item of rawFiles) {
+      if (!item || typeof item !== 'object') continue
+      const row = item as Record<string, unknown>
+      if (typeof row.uri !== 'string' || !row.uri) continue
+      files.push({
+        uri: row.uri,
+        name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : 'pasted-image.png',
+        mimeType:
+          typeof row.mimeType === 'string' && row.mimeType.startsWith('image/')
+            ? row.mimeType
+            : 'image/png',
+        size: typeof row.size === 'number' && Number.isFinite(row.size) ? row.size : undefined,
+      })
+    }
+    if (files.length) return { files }
+  }
+  if (payload.error === 'SIZE' || payload.error === 'UNREADABLE') {
+    return { error: payload.error }
+  }
+  return null
+}
+
+function syncImagePasteBridge() {
+  if (Platform.OS !== 'android') return
+  const active = imagePasteStack.length > 0
+  if (active && !imagePasteSub) {
+    imagePasteSub = native.addListener?.('imagePaste', (payload) => {
+      if (AppState.currentState !== 'active') return
+      const parsed = parseImagePasteEvent(payload)
+      if (!parsed) return
+      imagePasteStack.at(-1)?.(parsed)
+    })
+    void native.setImagePasteEnabled?.(true).catch(() => {})
+  } else if (!active && imagePasteSub) {
+    imagePasteSub.remove()
+    imagePasteSub = undefined
+    void native.setImagePasteEnabled?.(false).catch(() => {})
+  } else if (active) {
+    // Re-scan newly mounted EditText views when a new composer subscribes.
+    void native.setImagePasteEnabled?.(true).catch(() => {})
+  }
+}
+
+/** LIFO native rich-content image paste observer (Android EditText Paste / Ctrl+V / Gboard image chip). */
+export function observeImagePaste(handler: (event: ImagePasteEvent) => void) {
+  if (Platform.OS !== 'android') return () => {}
+  imagePasteStack.push(handler)
+  syncImagePasteBridge()
+  return () => {
+    const idx = imagePasteStack.lastIndexOf(handler)
+    if (idx >= 0) imagePasteStack.splice(idx, 1)
+    syncImagePasteBridge()
+  }
 }
 export function setNavigationAppearance(dark: boolean, followSystem = false) {
   if (Platform.OS === 'android' || Platform.OS === 'ios') {

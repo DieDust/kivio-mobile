@@ -93,7 +93,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
                 </Txt>
                 <View style={{ backgroundColor: c.card, borderRadius: 10, padding: 10 }}>
                   <Txt kind="mono" selectable>
-                    {latest.content || t('（空）', '(Empty)')}
+                    {latest.content || t('空', 'Empty')}
                   </Txt>
                 </View>
               </View>

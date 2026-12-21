@@ -251,8 +251,9 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
       {(truncated || !online || failed || exit !== undefined) && (
         <View
           style={[
-            styles.wrap,
+            styles.row,
             {
+              gap: 8,
               paddingHorizontal: 20,
               paddingVertical: 6,
               backgroundColor: '#1d1e22',
@@ -261,11 +262,11 @@ export function Terminal({ dock, online }: { dock: Dock; online: boolean }) {
             },
           ]}
         >
-          <Txt kind="meta" style={{ color: '#ff877a', flex: 1 }}>
+          <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ color: '#ff877a', flex: 1, minWidth: 0 }}>
             {!online
               ? t('已离线', 'Offline')
               : failed
-                ? t('连接中断，未重放按键', 'Disconnected. Input was not replayed.')
+                ? t('连接中断 · 未重放按键', 'Disconnected · input not replayed')
                 : exit !== undefined
                   ? 'Exit ' + exit
                   : t('早期输出已截断', 'Earlier output truncated')}

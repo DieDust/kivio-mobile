@@ -698,7 +698,7 @@ export function Pair() {
               <Field
                 label={
                   step.scanned && step.code
-                    ? t('配对码（已扫码填入）', 'Pairing code from QR')
+                    ? t('配对码 · 已扫码填入', 'Pairing code · from QR')
                     : t('配对码', 'Pairing code')
                 }
                 placeholder={t('在电脑上生成', 'From your computer')}
@@ -1468,9 +1468,9 @@ function RouteOption({
         >
           <Icon size={18} strokeWidth={1.8} color={inspected ? c.accent : c.secondary} />
         </View>
-        <View style={{ flex: 1, gap: 3 }}>
-          <View style={[styles.wrap, { gap: 6 }]}>
-            <Txt kind="label" style={{ fontWeight: inspected ? '600' : '500', color: c.text }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+          <View style={[styles.row, { gap: 6, minWidth: 0 }]}>
+            <Txt kind="label" numberOfLines={1} ellipsizeMode="tail" style={{ fontWeight: inspected ? '600' : '500', color: c.text, flexShrink: 1, minWidth: 0 }}>
               {name}
             </Txt>
             {inUse && (
@@ -1628,9 +1628,9 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 <Txt kind="title" selectable>
                   {h.label}
                 </Txt>
-                <View style={[styles.wrap, { gap: 8 }]}>
+                <View style={[styles.row, { gap: 8, minWidth: 0 }]}>
                   <ConnectionStatus host={h} variant="pill" />
-                  <Txt kind="meta">
+                  <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0 }}>
                     {join(
                       h.kind === 'link'
                         ? 'Kivio Link'
@@ -1771,7 +1771,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
               onPress={() => remove(false)}
             />
             <Txt kind="meta">
-              {t('清除本机缓存与草稿，保留电脑端授权记录。', 'Clears local cache and drafts without revoking on Mac.')}
+              {t('清除本机缓存与草稿，保留电脑端授权记录。', 'Clears local cache and drafts without revoking on the computer.')}
             </Txt>
           </View>
           <View style={{ gap: 6 }}>
@@ -2053,8 +2053,8 @@ export function NetworkProxy() {
         key: draftKey,
         ok: true,
         text: t(
-          `连通正常 · ${outcome.latencyMs} ms${targetBypassed ? '（规则已绕过代理直连）' : ''}`,
-          `Connected · ${outcome.latencyMs} ms${targetBypassed ? ' (bypassed proxy)' : ''}`,
+          `连通正常 · ${outcome.latencyMs} ms${targetBypassed ? ' · 已绕过代理' : ''}`,
+          `Connected · ${outcome.latencyMs} ms${targetBypassed ? ' · bypassed proxy' : ''}`,
         ),
       })
     } catch (e) {
@@ -2266,6 +2266,8 @@ export function NetworkProxy() {
               >
                 <Txt
                   kind="meta"
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
                   style={{
                     color: testOutcome.ok ? c.success : c.danger,
                     fontWeight: '500',

@@ -1,11 +1,11 @@
 import type { Host as Registration, Transport, TransportEvent } from '../../modules/kivio-transport'
 import type { ChatProtocolEvent } from '../generated/chatProtocol'
 import { observeFiles } from './files'
-import type { Agent, Chat, FileLocation, FileResult, Host, Pending } from './types'
+import type { Agent, Chat, FileLocation, FileResult, Host, Pending, Subagent } from './types'
 import { check, errorCode, object, reason, retryAfterSeconds, str, record, id, type Row } from './decode'
 import { applyDirectory, orderThreads, pins, type Pins, type Shell } from './directory'
 import {
-  delegationRows,
+  delegationProjection,
   applyEvent,
   appendHistory,
   eventValue,
@@ -39,9 +39,107 @@ const drop = () => {}
 const failure = (code: string) => Object.assign(new Error(code), { code })
 const snapshotKey = (key: string) => 'mobile.1.' + key + '.cache'
 const previewLifetime = 3000
-function settleCachedChat(c: Chat): Chat {
+const IN_FLIGHT_CACHED_SUBAGENT_STATUSES = new Set([
+  'queued',
+  'running',
+  'steering',
+  'waiting_for_children',
+  'pending',
+  'started',
+])
+
+export function settleCachedSubagent(a: Subagent): Subagent {
+  const isInFlight = IN_FLIGHT_CACHED_SUBAGENT_STATUSES.has(a.status.trim().toLowerCase())
+  if (!a.cancellable && !a.waitingForInput && !isInFlight) return a
+  return {
+    ...a,
+    ...(isInFlight ? { status: 'unknown' } : {}),
+    cancellable: false,
+    waitingForInput: false,
+  }
+}
+
+const KIVIO_CACHE_TOOL_RE =
+  /(?:^|(?:__|[./_]))(?:bot_send|schedule|kivio_schedule_webhook|create_threads|kivio_thread_launch|kivio_thread_transfer|send_to_user|tool_call|user_steer|user_follow_up)$/i
+
+const CACHED_STRUCTURED_KEYS = [
+  'kivioMcpResult',
+  'botDirectMessage',
+  'kivioMessage',
+  'type',
+  'text',
+  'sessionUpdate',
+  'toolCallId',
+  'title',
+  'name',
+  'toolName',
+  'status',
+  'deliveryState',
+  'toBotName',
+  'subject',
+  'body',
+  'targetEnvironmentId',
+  'targetConversationId',
+  'replyTo',
+] as const
+
+function compactToolForCache(
+  tool: NonNullable<Chat['messages'][number]['tools']>[number],
+  stripArtifact: (ar: NonNullable<Chat['historyArtifacts']>[number]) => Omit<NonNullable<Chat['historyArtifacts']>[number], 'dataUrl'>,
+) {
+  const { name, id, status, source, serverId, serverName, artifacts, htmlRender, arguments: rawArgs, structured } = tool
+  const isKivioOrReceiptTool =
+    Boolean(
+      (serverId && /^(?:kivio[-_]server|kivio)$/i.test(serverId)) ||
+        (serverName && /^(?:kivio[-_]server|kivio)$/i.test(serverName)) ||
+        KIVIO_CACHE_TOOL_RE.test(name) ||
+        (structured &&
+          ('kivioMcpResult' in structured ||
+            'botDirectMessage' in structured ||
+            'kivioMessage' in structured ||
+            structured.type === 'user_steer' ||
+            structured.type === 'user_follow_up')),
+    )
+  let boundedArgs: string | undefined
+  if (isKivioOrReceiptTool && typeof rawArgs === 'string' && rawArgs.length > 0 && rawArgs.length <= 4096) {
+    boundedArgs = rawArgs
+  }
+  let boundedStructured: Record<string, unknown> | undefined
+  if (isKivioOrReceiptTool && structured) {
+    const picked: Record<string, unknown> = {}
+    for (const k of CACHED_STRUCTURED_KEYS) {
+      if (k in structured && structured[k] !== undefined) picked[k] = structured[k]
+    }
+    if (Object.keys(picked).length > 0) {
+      try {
+        if (JSON.stringify(picked).length <= 4096) boundedStructured = picked
+      } catch {
+        // Ignore unserializable metadata
+      }
+    }
+  }
+  return {
+    name,
+    id,
+    status,
+    ...(source ? { source } : {}),
+    ...(serverId ? { serverId } : {}),
+    ...(serverName ? { serverName } : {}),
+    ...(htmlRender ? { htmlRender } : {}),
+    ...(boundedArgs ? { arguments: boundedArgs } : {}),
+    ...(boundedStructured ? { structured: boundedStructured } : {}),
+    ...(artifacts?.length ? { artifacts: artifacts.slice(0, 16).map(stripArtifact) } : {}),
+  }
+}
+
+export function settleCachedChat(c: Chat): Chat {
   const hasStreaming = c.messages.some((m) => m.streaming)
-  const hasCancellable = c.subagents.some((a) => a.cancellable)
+  const hasInFlightSubagent = c.subagents.some(
+    (a) =>
+      a.cancellable ||
+      a.waitingForInput ||
+      IN_FLIGHT_CACHED_SUBAGENT_STATUSES.has(a.status.trim().toLowerCase()),
+  )
   if (
     !c.runId &&
     !c.statusNote &&
@@ -49,7 +147,7 @@ function settleCachedChat(c: Chat): Chat {
     !c.compacting &&
     !c.cliConnectingAgent &&
     !hasStreaming &&
-    !hasCancellable
+    !hasInFlightSubagent
   ) {
     return c
   }
@@ -63,9 +161,7 @@ function settleCachedChat(c: Chat): Chat {
   } = c
   return {
     ...rest,
-    subagents: hasCancellable
-      ? c.subagents.map((a) => (a.cancellable ? { ...a, cancellable: false } : a))
-      : c.subagents,
+    subagents: hasInFlightSubagent ? c.subagents.map(settleCachedSubagent) : c.subagents,
     messages: hasStreaming
       ? c.messages.map(({ streaming: _streaming, ...m }) => m)
       : c.messages,
@@ -120,6 +216,7 @@ export class Session {
   private restricted?: 'login' | 'approval' | 'mismatch'
   private access?: string
   private timers = new Map<string, Timer>()
+  private reloadForce = new Set<string>()
   private windows = new Map<string, Window>()
   private projections = new WeakMap<Window, symbol>()
   private opening = new Map<string, { buffer: ChatProtocolEvent[]; busy: Promise<void>; retry: boolean }>()
@@ -263,18 +360,32 @@ export class Session {
           hookWarning: _hookWarning,
           restoredQueuedTexts: _restoredQueuedTexts,
           subagents,
+          delegationParent,
           todos,
           plan,
           goal,
           contextUsage,
           compactions,
+          historyArtifacts,
+          agentHandoffs,
+          forkedFrom,
+          movedTo,
+          linkOrigin,
           ...persisted
         } = c
+        const stripArtifact = (a: NonNullable<Chat['historyArtifacts']>[number]) => ({
+          ...(a.id ? { id: a.id } : {}),
+          name: a.name,
+          mimeType: a.mimeType,
+          ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),
+          ...(a.path ? { path: a.path.slice(0, 1024) } : {}),
+        })
         return [
           c.id,
           {
             ...persisted,
-            subagents: subagents.map((a) => (a.cancellable ? { ...a, cancellable: false } : a)),
+            subagents: subagents.map(settleCachedSubagent),
+            ...(delegationParent ? { delegationParent } : {}),
             ...(todos?.length ? { todos: todos.slice(0, 40) } : {}),
             ...(plan
               ? {
@@ -315,10 +426,18 @@ export class Session {
                   })),
                 }
               : {}),
-            messages: c.messages.slice(-48).map(({ artifacts: _artifacts, streaming: _streaming, segments: _segments, ...m }) => ({
+            ...(historyArtifacts?.length
+              ? { historyArtifacts: historyArtifacts.slice(0, 64).map(stripArtifact) }
+              : {}),
+            ...(agentHandoffs?.length ? { agentHandoffs: agentHandoffs.slice(-16) } : {}),
+            ...(forkedFrom ? { forkedFrom } : {}),
+            ...(movedTo ? { movedTo } : {}),
+            ...(linkOrigin ? { linkOrigin } : {}),
+            messages: c.messages.slice(-48).map(({ streaming: _streaming, segments: _segments, ...m }) => ({
               ...m,
               ...(m.reasoning ? { reasoning: m.reasoning.slice(0, 8192) } : {}),
-              tools: m.tools?.map(({ name, id, status }) => ({ name, id, status })),
+              ...(m.artifacts?.length ? { artifacts: m.artifacts.slice(0, 24).map(stripArtifact) } : {}),
+              tools: m.tools?.map((tool) => compactToolForCache(tool, stripArtifact)),
               attachments: m.attachments?.map(({ name, mimeType }) =>
                 mimeType ? { name, mimeType } : { name },
               ),
@@ -443,6 +562,7 @@ export class Session {
     this.recoveringEvents = []
     this.timers.forEach(clearTimeout)
     this.timers.clear()
+    this.reloadForce.clear()
     this.recovering = false
     this.refreshJob = undefined
     ++this.inboxSeq
@@ -460,8 +580,19 @@ export class Session {
       if (!this.needsIntervention) void this.connect()
     } else {
       this.suspend()
-      if (!this.needsIntervention)
-        this.patch({ status: 'offline', full: false, writable: false, canStop: false, inboxReady: false })
+      if (!this.needsIntervention) {
+        const settledChats = Object.fromEntries(
+          Object.entries(this.state.chats).map(([cid, chat]) => [cid, settleCachedChat(chat)]),
+        )
+        this.patch({
+          status: 'offline',
+          full: false,
+          writable: false,
+          canStop: false,
+          inboxReady: false,
+          chats: settledChats,
+        })
+      }
       if (active) void this.expire()
     }
   }
@@ -564,6 +695,12 @@ export class Session {
         lastInboxSync: undefined,
       })
     }
+    const settledChats =
+      status === 'offline'
+        ? Object.fromEntries(
+            Object.entries(this.state.chats).map(([cid, chat]) => [cid, settleCachedChat(chat)]),
+          )
+        : undefined
     this.patch({
       status,
       full: false,
@@ -571,6 +708,7 @@ export class Session {
       canStop: false,
       inboxReady: false,
       error: reason(error),
+      ...(settledChats ? { chats: settledChats } : {}),
     })
     void this.expire()
     if (status === 'approval') {
@@ -1396,14 +1534,30 @@ export class Session {
   private publishChat(w: Window) {
     const cid = w.chat.id
     if (this.windows.get(cid) !== w) return
+    const batchKey = 'batch:' + cid
+    if (this.timers.has(batchKey)) {
+      clearTimeout(this.timers.get(batchKey))
+      this.timers.delete(batchKey)
+    }
     const chats = { ...this.state.chats, [cid]: w.chat }
     for (const key of Object.keys(chats))
       if (Object.keys(chats).length > 12 && !this.windows.has(key)) delete chats[key]
     this.patch({ chats })
     this.persist()
   }
-  private reload(cid: string, force = true) {
-    this.timer('load:' + cid, 120, () => void this.open(cid, undefined, force, false).catch(drop))
+  private reload(cid: string, force = true, delay = 120) {
+    const replace = (force && !this.reloadForce.has(cid)) || delay < 120
+    if (force) this.reloadForce.add(cid)
+    this.timer(
+      'load:' + cid,
+      delay,
+      () => {
+        const useForce = force || this.reloadForce.has(cid)
+        this.reloadForce.delete(cid)
+        void this.open(cid, undefined, useForce, false).catch(drop)
+      },
+      replace,
+    )
   }
   private receive(event: ChatProtocolEvent) {
     const cid = event.conversationId
@@ -1459,7 +1613,7 @@ export class Session {
       this.reload(cid, event.type === 'stream_attempt_discarded' || event.type === 'conversation_updated')
     if (state === 'settled') {
       this.publishChat(w)
-      this.reload(cid)
+      this.reload(cid, true, 40)
     }
     if (state === 'changed')
       this.timer('batch:' + cid, 40, () => {
@@ -1565,6 +1719,17 @@ export class Session {
         }
       }
       check(w && this.live(g), 'STALE')
+      const priorChat = old?.chat ?? this.state.chats[cid]
+      const priorSubagents = priorChat?.subagents
+      if (!w.chat.subagents.length && priorSubagents?.length) {
+        const retained = priorSubagents.filter((a) => Boolean(a.currentTaskId || a.parentMessageId))
+        if (retained.length) {
+          w.chat = { ...w.chat, subagents: retained }
+        }
+      }
+      if (!w.chat.delegationParent && priorChat?.delegationParent) {
+        w.chat = { ...w.chat, delegationParent: priorChat.delegationParent }
+      }
       if (viewingNow) {
         const hasUnread =
           this.state.threads.some((t) => t.id === cid && t.unread) ||
@@ -1603,12 +1768,32 @@ export class Session {
     const request = Symbol()
     this.projections.set(w, request)
     const rpc = this.request()
-    const children = delegationRows(await rpc('chat_get_delegation_projection', { conversationId: cid }), cid)
+    const { children, parent } = delegationProjection(
+      await rpc('chat_get_delegation_projection', { conversationId: cid }),
+      cid,
+    )
     check(this.windows.get(cid) === w && this.projections.get(w) === request, 'STALE')
-    if (children.length || w.chat.subagents.some((a) => a.currentTaskId)) {
-      const ids = new Set(children.flatMap((a) => [a.id, a.currentTaskId]))
-      const remaining = w.chat.subagents.filter((a) => !a.currentTaskId && !ids.has(a.id))
-      w.chat = { ...w.chat, subagents: [...remaining, ...children] }
+    const prevParent = w.chat.delegationParent
+    const parentChanged =
+      prevParent?.conversationId !== parent?.conversationId ||
+      prevParent?.title !== parent?.title ||
+      prevParent?.agentName !== parent?.agentName ||
+      prevParent?.agentId !== parent?.agentId
+    const childrenChanged = children.length > 0 || w.chat.subagents.some((a) => a.currentTaskId)
+    if (childrenChanged || parentChanged) {
+      const nextSubagents = childrenChanged
+        ? (() => {
+            const ids = new Set(children.flatMap((a) => [a.id, a.currentTaskId]))
+            const remaining = w.chat.subagents.filter((a) => !a.currentTaskId && !ids.has(a.id))
+            return [...remaining, ...children]
+          })()
+        : w.chat.subagents
+      const { delegationParent: _prevParent, ...restChat } = w.chat
+      w.chat = {
+        ...restChat,
+        subagents: nextSubagents,
+        ...(parent ? { delegationParent: parent } : {}),
+      }
       this.publishChat(w)
       if (this.focus === cid && children.some((a) => a.cancellable))
         this.timer('subagents:' + cid, 5000, () => {

@@ -193,6 +193,14 @@ test('search and manual group order isolate matching names on two hosts, includi
     cleanPreviewText('已通读本地 [portal/src/](file:///Users/zmair/portal/src/) 中的 **核心代码** 与 `App.tsx`'),
     '已通读本地 portal/src/ 中的 核心代码 与 App.tsx',
   )
+  assert.equal(
+    cleanPreviewText('### 蜂窝 ↔ Wi-Fi 切网恢复与回执'),
+    '蜂窝 ↔ Wi-Fi 切网恢复与回执',
+  )
+  assert.equal(
+    cleanPreviewText('11:50 巡检完毕： - **反向隧道*...'),
+    '11:50 巡检完毕： - 反向隧道...',
+  )
   const extTurn = botTurn(
     '请避免宽表格。\n<external_message platform="qq" thread="qq:c:123">\n你好\n</external_message>',
     (zh) => zh,

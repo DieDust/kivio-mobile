@@ -110,6 +110,8 @@ function run(value: unknown, task: Task): TaskRun {
     error: str(r.error ?? r.skipKind),
     conversationId: str(r.conversationId),
     messageId: str(r.assistantMessageId ?? r.userMessageId),
+    userMessageId: str(r.userMessageId),
+    assistantMessageId: str(r.assistantMessageId),
     steps,
   }
 }
@@ -224,6 +226,23 @@ export function connectors(raw: unknown, botId: string): Connector[] {
       status: id(object(r.health).status),
       platform: id(r.platform),
     }))
+}
+
+export async function directMessages(
+  rpc: RPC,
+  input: { botId: string; peerBotId: string; messageId?: string; limit?: number },
+): Promise<Collaboration[]> {
+  const botId = id(input.botId)
+  const peerBotId = id(input.peerBotId)
+  const raw = await rpc('bot_dm_page', {
+    botId,
+    peerBotId,
+    ...(input.messageId ? { messageId: input.messageId } : {}),
+    limit: input.limit ?? 50,
+  })
+  const page = object(raw)
+  const list = rows(page.messages ?? []).map(exchange)
+  return list.sort((a, b) => a.createdAt - b.createdAt)
 }
 
 export async function collaborations(rpc: RPC, botId: string): Promise<Collaboration[]> {

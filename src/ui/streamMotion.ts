@@ -1,4 +1,4 @@
-import type { Message, Pending, RetryStatus } from '../core/types'
+import type { Message, MessageSegment, Pending, RetryStatus } from '../core/types'
 
 export type Translate = (zh: string, en: string) => string
 export type MessageTool = NonNullable<Message['tools']>[number]
@@ -210,6 +210,9 @@ export function friendlyToolLabel(
   if (/browser|navigate|click|playwright/.test(leaf)) {
     return { zhVerb: '正在操作浏览器', enVerb: 'Using browser', noun: t('操作浏览器', 'Browser'), known: true }
   }
+  if (/^mcp[\s_-]*tool$/i.test(leaf)) {
+    return { zhVerb: '正在调用 MCP 工具', enVerb: 'Calling MCP tool', noun: t('MCP 工具', 'MCP tool'), known: false }
+  }
 
   const clean = cleanRawToolName(rawName)
   return {
@@ -307,6 +310,15 @@ function extractPartialTargetField(prefix: string): string | undefined {
   return unescaped ? unescaped.replace(/\s+/g, ' ').slice(0, 96) : undefined
 }
 
+const BOILERPLATE_TOOL_DETAIL_RE = /^tool[\s_-]*call$/i
+
+function cleanConciseDetail(candidate: string | undefined): string | undefined {
+  if (!candidate) return undefined
+  const trimmed = candidate.trim()
+  if (!trimmed || BOILERPLATE_TOOL_DETAIL_RE.test(trimmed)) return undefined
+  return trimmed
+}
+
 /**
  * Extracts a clean 1-line target summary (command, file path, search query, URL) for collapsed
  * work-log rows. Never leaks raw `{...}` JSON syntax or `_meta` envelopes (even on partial streams),
@@ -318,28 +330,28 @@ export function extractConciseToolDetail(rawArgs?: string, toolName?: string): s
     // If toolName itself is a full shell command line, surface the tail arguments cleanly.
     const nameTrimmed = toolName?.trim() || ''
     if (/^(?:\/|[a-z]:\\|mnt\/)/i.test(nameTrimmed) && /\s/.test(nameTrimmed)) {
-      return nameTrimmed.replace(/\s+/g, ' ').slice(0, 96)
+      return cleanConciseDetail(nameTrimmed.replace(/\s+/g, ' ').slice(0, 96))
     }
     return undefined
   }
   if (raw.startsWith('{') || raw.startsWith('[')) {
     if (raw.startsWith('{')) {
       if (raw.length > 16_384) {
-        return extractPartialTargetField(raw.slice(0, 2048))
+        return cleanConciseDetail(extractPartialTargetField(raw.slice(0, 2048)))
       }
       try {
         const parsed = JSON.parse(raw) as unknown
         if (isRecordObj(parsed)) {
-          return findSummaryField(parsed)
+          return cleanConciseDetail(findSummaryField(parsed))
         }
       } catch {
         // Partial streaming JSON: scan only the leading 2KB prefix and NEVER fall back to raw `{"_meta":...`.
-        return extractPartialTargetField(raw.slice(0, 2048))
+        return cleanConciseDetail(extractPartialTargetField(raw.slice(0, 2048)))
       }
     }
     return undefined
   }
-  return raw.replace(/\s+/g, ' ').slice(0, 96)
+  return cleanConciseDetail(raw.replace(/\s+/g, ' ').slice(0, 96))
 }
 
 /**
@@ -395,6 +407,83 @@ export interface TurnActivity {
   hasReasoning: boolean
   /** True when the inverted list header should show an in-stream indicator (before a streaming row exists). */
   needsHeaderIndicator: boolean
+}
+
+/**
+ * Flattens status/notice copy to a crisp single line and removes parenthetical wrappers
+ * (`(...)` / `（...）`), replacing inline parens with clean `·` separators.
+ */
+export function sanitizeStatusText(raw?: string): string | undefined {
+  if (!raw) return undefined
+  let s = raw.replace(/\s+/g, ' ').trim()
+  if (!s) return undefined
+  // Unwrap parenthesized segments: `Foo (bar)` -> `Foo · bar`, `(bar)` -> `bar`
+  s = s.replace(/\s*[(（]\s*([^()（）]+?)\s*[)）]/g, (_m, inner: string, offset: number) => {
+    const cleanInner = inner.trim()
+    if (!cleanInner) return ''
+    return offset === 0 ? cleanInner : ` · ${cleanInner}`
+  })
+  // Strip any stray unbalanced parentheses
+  s = s.replace(/[()（）]/g, '')
+  // Collapse redundant dot separators and whitespace
+  s = s
+    .replace(/\s*·\s*(?:·\s*)+/g, ' · ')
+    .replace(/^(?:\s*·\s*)+|(?:\s*·\s*)+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return s || undefined
+}
+
+const EMBEDDED_RETRY_RE =
+  /(?:·\s*)?(?:\bretry(?:ing)?\b|\battempt\b|重试中?|第\s*\d+\s*次重试)\s*[(（]?\s*\d+\s*\/\s*\d+\s*[)）]?/gi
+const STANDALONE_RATIO_PAREN_RE = /[(（]\s*\d+\s*\/\s*\d+\s*[)）]/g
+
+/**
+ * Formats a retry phase into a concise, single-line, parenthesis-free label with zero
+ * counter repetition — stripping host-appended `· retry X/Y` suffixes and collapsing
+ * generic transport/connection interruptions to `Retrying X/Y`.
+ */
+export function formatRetryStatusLabel(
+  retryStatus: RetryStatus,
+  statusNote: string | undefined,
+  t: Translate,
+): string {
+  const hasCount = retryStatus.maxRetries > 0
+  const baseRetry = hasCount
+    ? t(`重试 ${retryStatus.attempt}/${retryStatus.maxRetries}`, `Retrying ${retryStatus.attempt}/${retryStatus.maxRetries}`)
+    : t('重试中…', 'Retrying…')
+
+  const rawReason = retryStatus.reason?.trim() || statusNote?.trim() || ''
+  if (!rawReason) return baseRetry
+
+  const stripped = rawReason
+    .replace(EMBEDDED_RETRY_RE, '')
+    .replace(STANDALONE_RATIO_PAREN_RE, '')
+  const cleaned = sanitizeStatusText(stripped)
+  if (!cleaned) return baseRetry
+
+  let shortTag: string | undefined
+  if (/429|rate[\s_-]*limit|too many requests|quota|限流|速率限制|请求过于频繁/i.test(cleaned)) {
+    shortTag = t('限流', 'Rate limited')
+  } else if (/503|529|overload|capacity|temporarily unavailable|server busy|繁忙|过载|暂不可用/i.test(cleaned)) {
+    shortTag = t('服务繁忙', 'Overloaded')
+  } else if (/timeout|timed[\s_-]*out|deadline|超时/i.test(cleaned)) {
+    shortTag = t('超时', 'Timeout')
+  } else if (
+    /\b(?:connection|network|stream|socket|eof|reset|broken pipe|interrupted|disconnected|transport)\b|连接|中断|断开|网络/i.test(
+      cleaned,
+    )
+  ) {
+    // Generic connection interruption is already conveyed cleanly by `Retrying 3/10 · 4s`.
+    return baseRetry
+  } else if (!/^(?:retry|retrying|重试|重试中)[.…]*$/i.test(cleaned) && Array.from(cleaned).length <= 24) {
+    shortTag = cleaned
+  }
+
+  if (!shortTag) return baseRetry
+  return hasCount
+    ? t(`${shortTag} · 重试 ${retryStatus.attempt}/${retryStatus.maxRetries}`, `${shortTag} · retry ${retryStatus.attempt}/${retryStatus.maxRetries}`)
+    : t(`${shortTag} · 重试中…`, `${shortTag} · retrying…`)
 }
 
 export function deriveTurnActivity({
@@ -476,17 +565,9 @@ export function deriveTurnActivity({
   }
 
   if (retryStatus) {
-    const label =
-      retryStatus.maxRetries > 0
-        ? t(
-            `重试中 (${retryStatus.attempt}/${retryStatus.maxRetries})`,
-            `Retrying (${retryStatus.attempt}/${retryStatus.maxRetries})`,
-          )
-        : t('正在重试…', 'Retrying…')
     return {
       phase: 'retry',
-      label,
-      detail: statusNote?.trim() || retryStatus.reason?.trim() || undefined,
+      label: formatRetryStatusLabel(retryStatus, statusNote, t),
       retryAtMs: retryStatus.retryAtMs,
       activeTool: activeTools.at(-1),
       activeToolCount: activeTools.length,
@@ -498,10 +579,15 @@ export function deriveTurnActivity({
   }
 
   if (compacting) {
+    const label = t('正在压缩上下文', 'Compacting context')
+    const cleanedNote = sanitizeStatusText(statusNote)
     return {
       phase: 'compacting',
-      label: t('正在压缩上下文', 'Compacting context'),
-      detail: statusNote?.trim() || undefined,
+      label,
+      detail:
+        cleanedNote && cleanedNote.toLowerCase() !== label.toLowerCase() && Array.from(cleanedNote).length <= 28
+          ? cleanedNote
+          : undefined,
       activeTool: activeTools.at(-1),
       activeToolCount: activeTools.length,
       totalToolCount: tools.length,
@@ -512,7 +598,7 @@ export function deriveTurnActivity({
   }
 
   if (cliConnectingAgent?.trim()) {
-    const name = cliConnectingAgent.trim()
+    const name = sanitizeStatusText(cliConnectingAgent) || cliConnectingAgent.trim()
     return {
       phase: 'connecting',
       label: t(`正在连接 ${name}`, `Starting ${name}`),
@@ -530,7 +616,7 @@ export function deriveTurnActivity({
     const info = friendlyToolLabel(activeTool.name, t)
     const label =
       activeTools.length > 1
-        ? t(`${info.zhVerb} 等 ${activeTools.length} 项`, `${info.enVerb} (+${activeTools.length - 1})`)
+        ? t(`${info.zhVerb} · +${activeTools.length - 1}`, `${info.enVerb} · +${activeTools.length - 1}`)
         : t(info.zhVerb, info.enVerb)
     return {
       phase: 'tool',
@@ -548,7 +634,7 @@ export function deriveTurnActivity({
     return {
       phase: 'writing',
       label: t('正在回复', 'Writing'),
-      detail: statusNote?.trim() || undefined,
+      detail: sanitizeStatusText(statusNote),
       activeToolCount: 0,
       totalToolCount: tools.length,
       hasStreamingMessage,
@@ -557,8 +643,9 @@ export function deriveTurnActivity({
     }
   }
 
-  const label = statusNote?.trim()
-    ? statusNote.trim()
+  const cleanedNote = sanitizeStatusText(statusNote)
+  const label = cleanedNote
+    ? cleanedNote
     : hasReasoning
       ? t('正在思考', 'Thinking')
       : streamingMsg && tools.length > 0
@@ -612,9 +699,14 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
   const head = nl >= 0 ? text.slice(0, nl + 1) : ''
   let tail = nl >= 0 ? text.slice(nl + 1) : text
 
-  // 1. Unfinished markdown link at tail: `[label](https://...` or `[label](file:///...` -> `label`
+  // 0. Unfinished bare heading hash prefix on tail line (`#`..`######` before space arrives)
+  if (/^[ \t]{0,3}#{1,6}$/.test(tail)) {
+    return head.endsWith('\n') ? head.slice(0, -1) : head
+  }
+
+  // 1. Unfinished markdown link at tail: `[label](https://...`, `[label](file:///...`, `[label](artifact:...` -> `label`
   tail = tail.replace(
-    /\[([^\]\n]{1,240})\]\((?:https?:\/\/|file:\/\/|sandbox:|\/|[A-Za-z]:[\\/])[^\s()]*$/i,
+    /\[([^\]\n]{1,240})\]\(<?(?:https?:\/\/|file:\/\/|sandbox:|artifact:|\/|[A-Za-z]:[\\/])[^\s()]*$/i,
     '$1',
   )
   // Strip bare trailing `[label](` before URL starts
@@ -649,6 +741,89 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
   }
 
   return head + tail
+}
+
+/**
+ * Strips a trailing partial closing fence line (`\n\`` or `\n\`\``) inside an active
+ * unclosed code block so the code card never bounces +1/-1 line right before closing.
+ */
+export function trimStreamingCodeBody(body: string): string {
+  if (!body) return body
+  return body.replace(/\r?\n[ \t]{0,3}(?:\x60{1,2}|~{1,2})[ \t]*$/, '')
+}
+
+export type InterleavedTurnBlock =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'work'; id: string; tools: NonNullable<Message['tools']>; reasoning?: string }
+
+export function buildInterleavedTurnBlocks(
+  segments: readonly MessageSegment[] | undefined,
+  tools: Message['tools'],
+  reasoning: string | undefined,
+): InterleavedTurnBlock[] | null {
+  if (!segments?.length || !tools?.length) return null
+  const toolById = new Map(tools.map((t) => [t.id, t]))
+  const placedTools = new Set<string>()
+  const blocks: InterleavedTurnBlock[] = []
+  const hasSegmentReasoning = segments.some((s) => s.kind === 'reasoning' && Boolean(s.text?.trim()))
+  let fallbackReasoningAttached = hasSegmentReasoning || !reasoning?.trim()
+
+  for (const seg of segments) {
+    if (seg.kind === 'text') {
+      const txt = seg.text ?? ''
+      if (!txt.trim()) continue
+      const prev = blocks.at(-1)
+      if (prev?.kind === 'text') {
+        prev.text = `${prev.text}${txt}`
+      } else {
+        blocks.push({ kind: 'text', id: seg.id, text: txt })
+      }
+    } else if (seg.kind === 'tool' && seg.toolCallId) {
+      const matched = toolById.get(seg.toolCallId)
+      if (!matched || placedTools.has(matched.id)) continue
+      placedTools.add(matched.id)
+      const attachReasoning = !fallbackReasoningAttached ? reasoning : undefined
+      fallbackReasoningAttached = true
+      const prev = blocks.at(-1)
+      if (prev?.kind === 'work') {
+        prev.tools.push(matched)
+        if (attachReasoning && !prev.reasoning) prev.reasoning = attachReasoning
+      } else {
+        blocks.push({
+          kind: 'work',
+          id: seg.id,
+          tools: [matched],
+          ...(attachReasoning ? { reasoning: attachReasoning } : {}),
+        })
+      }
+    } else if (seg.kind === 'reasoning') {
+      const text = seg.text?.trim() ? seg.text : !fallbackReasoningAttached ? reasoning : undefined
+      if (text?.trim()) {
+        if (!seg.text?.trim()) fallbackReasoningAttached = true
+        const prev = blocks.at(-1)
+        if (prev?.kind === 'work') {
+          prev.reasoning = prev.reasoning ? `${prev.reasoning}\n\n${text}` : text
+        } else {
+          blocks.push({ kind: 'work', id: seg.id, tools: [], reasoning: text })
+        }
+      }
+    }
+  }
+
+  // Switch to interleaved layout whenever text genuinely precedes a tool/work block
+  // (including when an initial reasoning block sits at index 0 before `[text, work, text]`).
+  const firstTextIdx = blocks.findIndex((b) => b.kind === 'text')
+  if (firstTextIdx < 0) return null
+  const hasWorkAfterText = blocks.some((b, idx) => b.kind === 'work' && idx > firstTextIdx)
+  if (!hasWorkAfterText) return null
+
+  const leftover = tools.filter((t) => !placedTools.has(t.id))
+  if (leftover.length) {
+    const lastWork = [...blocks].reverse().find((b): b is Extract<InterleavedTurnBlock, { kind: 'work' }> => b.kind === 'work')
+    if (lastWork) lastWork.tools.push(...leftover)
+    else blocks.push({ kind: 'work', id: 'seg_work_tail', tools: leftover })
+  }
+  return blocks
 }
 
 export interface AutoHistoryParams {

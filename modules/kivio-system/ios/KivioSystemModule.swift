@@ -15,7 +15,8 @@ public final class KivioSystemModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("KivioSystem")
-    Events("commandPalette", "shortcut")
+    Events("commandPalette", "shortcut", "imagePaste")
+    AsyncFunction("setImagePasteEnabled") { (_: Bool) in }
     OnStartObserving {
       self.shortcut = NotificationCenter.default.addObserver(
         forName: .init("KivioCommandPalette"), object: nil, queue: .main

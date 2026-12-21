@@ -4,6 +4,7 @@ import * as Clipboard from 'expo-clipboard'
 import {
   Archive,
   ArchiveRestore,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   Copy,
   Eraser,
   FileText,
+  GitBranch,
   ListTodo,
   Pause,
   Pencil,
@@ -34,8 +36,11 @@ import {
   type GoalState,
   type Host,
   type PlanState,
+  type Subagent,
   type TodoItem,
 } from '../core'
+import { formatNativeSubagentStatus, isDelegationLive } from './delegationUi'
+import { formatSubagentStatus, normalizeSubagentStatus } from './subagentNotice'
 import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
 import { FocusablePressable as Pressable } from './gestures'
 import { Button, RevealMotion, Row, Sheet, SurfaceCard, Txt, styles, useKit, useRotation, useScalePress } from './kit'
@@ -114,7 +119,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
     <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4, gap: 6 }}>
       <View style={[styles.row, { gap: 10 }]}>
         <View style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
-        <Animated.View style={{ transform: [{ scale: pillSpring.scale }] }}>
+        <Animated.View style={{ maxWidth: '78%', transform: [{ scale: pillSpring.scale }] }}>
           <Pressable
             disabled={!expandable}
             hitSlop={expandable ? { top: 8, bottom: 8, left: 6, right: 6 } : undefined}
@@ -132,6 +137,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
               styles.row,
               {
                 gap: 5,
+                maxWidth: '100%',
                 paddingHorizontal: 10,
                 paddingVertical: 4,
                 borderRadius: 999,
@@ -147,7 +153,12 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
             ) : (
               <Sparkles size={12} strokeWidth={1.85} color={c.indigo} />
             )}
-            <Txt kind="meta" style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'] }}>
+            <Txt
+              kind="meta"
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={{ fontSize: 11.5, color: c.secondary, fontVariant: ['tabular-nums'], flexShrink: 1, minWidth: 0 }}
+            >
               {label}
             </Txt>
             {expandable && (
@@ -378,7 +389,12 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
               }}
             >
               <FileText size={13} strokeWidth={1.85} color={plan?.mode === 'plan' ? c.accent : c.secondary} />
-              <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: plan?.mode === 'plan' ? c.accent : c.text }}>
+              <Txt
+                kind="meta"
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={{ fontSize: 12.5, fontWeight: '500', color: plan?.mode === 'plan' ? c.accent : c.text }}
+              >
                 {plan?.mode === 'plan' ? t('规划模式', 'Plan mode') : t('执行方案', 'Plan')}
               </Txt>
               <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
@@ -389,7 +405,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
 
       {sheet === 'todos' && todos && (
         <Sheet
-          title={t(`代理待办 (${todoDone}/${todoTotal})`, `Checklist (${todoDone}/${todoTotal})`)}
+          title={t(`代理待办 · ${todoDone}/${todoTotal}`, `Checklist · ${todoDone}/${todoTotal}`)}
           close={() => setSheet(null)}
         >
           <View style={[styles.pad, { gap: 10 }]}>
@@ -575,7 +591,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 <Button
                   variant="secondary"
                   disabled={controlBusy}
-                  label={plan.mode === 'plan' ? t('切回执行模式 (Act)', 'Switch to Act mode') : t('切到规划模式 (Plan)', 'Switch to Plan mode')}
+                  label={plan.mode === 'plan' ? t('切回执行模式', 'Switch to Act mode') : t('切到规划模式', 'Switch to Plan mode')}
                   onPress={() => {
                     if (!hostKey || !conversationId || !mobile.setPlanMode) return
                     const nextMode = plan.mode === 'plan' ? 'act' : 'plan'
@@ -929,7 +945,7 @@ export function GoalSetupSheet({
   }
 
   return (
-    <Sheet title={isEdit ? t('编辑持久目标', 'Edit goal') : t('启动持久目标 (/goal)', 'Start goal (/goal)')} close={close}>
+    <Sheet title={isEdit ? t('编辑持久目标', 'Edit goal') : t('启动持久目标', 'Start goal')} close={close}>
       <View style={[styles.pad, { gap: 12 }]}>
         <Txt kind="meta" style={{ color: c.secondary }}>
           {t(
@@ -962,27 +978,66 @@ export function GoalSetupSheet({
   )
 }
 
+export type NativeSubagentEntry = {
+  id: string
+  displayName: string
+  status: string
+  generation: number
+  activity?: string
+  model?: string
+  revivable?: boolean
+}
+
+type TranscriptEntry = {
+  id: string
+  kind: string
+  role: string
+  content: string
+  timestamp?: number
+}
+
 export function SubagentHubSheet({
   hostKey,
   conversationId,
   writable,
   online,
+  hasActiveRun = false,
+  delegations = [],
+  initialNativeAgents,
+  initialSelectedId,
+  onOpenConversation,
+  onCancelDelegation,
   close,
 }: {
   hostKey: string
   conversationId: string
   writable: boolean
   online: boolean
+  hasActiveRun?: boolean
+  delegations?: readonly Subagent[]
+  initialNativeAgents?: readonly NativeSubagentEntry[]
+  initialSelectedId?: string | null
+  onOpenConversation?: (conversationId: string) => void
+  onCancelDelegation?: (taskId: string, name: string) => void
   close: () => void
 }) {
-  const { c, dark, t, feedback, notice } = useKit()
-  const [agents, setAgents] = useState<
-    { id: string; displayName: string; status: string; generation: number; activity?: string; model?: string }[]
-  >([])
-  const [loading, setLoading] = useState(true)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const { c, dark, t, zh, feedback, notice } = useKit()
+  const [agents, setAgents] = useState<NativeSubagentEntry[]>(() =>
+    initialNativeAgents ? [...initialNativeAgents] : [],
+  )
+  const [loading, setLoading] = useState(() => !initialNativeAgents && Boolean(online && mobile.subagentRoster))
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null)
+  const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(initialSelectedId ?? null)
+  const [transcripts, setTranscripts] = useState<
+    Record<string, { loading: boolean; entries: TranscriptEntry[]; error?: string }>
+  >({})
   const [message, setMessage] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+
+  const delegatedThreads = useMemo(
+    () => delegations.filter((d) => Boolean(d.threadId || d.currentTaskId)),
+    [delegations],
+  )
 
   const refresh = useCallback(() => {
     if (!mobile.subagentRoster || !online) {
@@ -994,22 +1049,68 @@ export function SubagentHubSheet({
       .subagentRoster(hostKey, conversationId)
       .then((res) => {
         setAgents(res.agents)
-        setSelectedId((prev) => (prev && res.agents.some((a) => a.id === prev) ? prev : res.agents[0]?.id ?? null))
+        setSelectedId((prev) => {
+          if (prev && res.agents.some((a) => a.id === prev)) return prev
+          if (initialSelectedId && res.agents.some((a) => a.id === initialSelectedId)) return initialSelectedId
+          return res.agents[0]?.id ?? null
+        })
       })
       .catch((err) => notice(problem(err, t)))
       .finally(() => setLoading(false))
-  }, [hostKey, conversationId, online, notice, t])
+  }, [hostKey, conversationId, online, initialSelectedId, notice, t])
 
   useEffect(() => {
     refresh()
   }, [refresh])
 
+  const loadTranscript = useCallback(
+    (ag: NativeSubagentEntry) => {
+      if (!online || !mobile.subagentTranscript) return
+      setTranscripts((prev) => ({
+        ...prev,
+        [ag.id]: { loading: true, entries: prev[ag.id]?.entries ?? [] },
+      }))
+      void mobile
+        .subagentTranscript(hostKey, conversationId, ag.id, ag.generation)
+        .then((page) => {
+          setTranscripts((prev) => ({
+            ...prev,
+            [ag.id]: { loading: false, entries: page.entries.slice(-8) },
+          }))
+        })
+        .catch((err) => {
+          setTranscripts((prev) => ({
+            ...prev,
+            [ag.id]: { loading: false, entries: prev[ag.id]?.entries ?? [], error: problem(err, t) },
+          }))
+        })
+    },
+    [hostKey, conversationId, online, t],
+  )
+
+  useEffect(() => {
+    if (!expandedTranscriptId) return
+    const target = agents.find((a) => a.id === expandedTranscriptId)
+    if (!target || transcripts[target.id]) return
+    loadTranscript(target)
+  }, [expandedTranscriptId, agents, transcripts, loadTranscript])
+
+  const selectedAgent = useMemo(
+    () => (selectedId ? agents.find((a) => a.id === selectedId) : undefined),
+    [agents, selectedId],
+  )
+  const canMessageSelected = Boolean(
+    writable && online && selectedAgent && selectedAgent.revivable !== false && mobile.sendSubagent,
+  )
+
   const sendIrc = () => {
-    if (!selectedId || !message.trim() || !mobile.sendSubagent || busyId) return
-    setBusyId(selectedId)
+    if (!selectedAgent || selectedAgent.revivable === false || !message.trim() || !mobile.sendSubagent || busyId) {
+      return
+    }
+    setBusyId(selectedAgent.id)
     feedback('confirm')
     void mobile
-      .sendSubagent(hostKey, conversationId, selectedId, message.trim())
+      .sendSubagent(hostKey, conversationId, selectedAgent.id, message.trim())
       .then(() => {
         setMessage('')
         notice(t('已向子代理发送消息', 'Message sent to subagent'))
@@ -1019,100 +1120,274 @@ export function SubagentHubSheet({
       .finally(() => setBusyId(null))
   }
 
+  const hasDelegations = delegatedThreads.length > 0
+  const hasNativeAgents = agents.length > 0
+  const isEmpty = !loading && !hasDelegations && !hasNativeAgents
+
   return (
     <Sheet title={t('子代理协作', 'Subagents')} close={close} tall>
       <View style={[styles.pad, { gap: 12 }]}>
-        {loading ? (
+        {loading && !hasDelegations && !hasNativeAgents && (
           <Txt kind="meta" style={{ color: c.muted }}>
             {t('正在同步子代理状态…', 'Loading subagents…')}
           </Txt>
-        ) : agents.length === 0 ? (
+        )}
+        {isEmpty && (
           <Txt kind="meta" style={{ color: c.muted }}>
-            {t('当前对话暂无活跃或可唤醒的子代理。', 'No subagents have been spawned in this conversation yet.')}
+            {t('当前对话暂无子代理或委派子任务。', 'No subagents or delegated threads in this conversation.')}
           </Txt>
-        ) : (
-          <>
+        )}
+        {hasDelegations && (
+          <View style={{ gap: 8 }}>
+            {hasNativeAgents && (
+              <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+                {t(`委派子对话 · ${delegatedThreads.length}`, `Delegated threads · ${delegatedThreads.length}`)}
+              </Txt>
+            )}
+            {delegatedThreads.map((d) => {
+              const live = isDelegationLive(d, online, hasActiveRun)
+              const norm = normalizeSubagentStatus(d.status)
+              const offlineStale =
+                !online && (norm === 'running' || Boolean(d.waitingForInput) || Boolean(d.cancellable))
+              const effectiveStatus = live ? 'running' : norm === 'running' ? 'unknown' : norm
+              const statusText =
+                live && d.waitingForInput
+                  ? t('需要回答', 'Needs input')
+                  : offlineStale
+                    ? t('离线暂存', 'Offline')
+                    : formatSubagentStatus(effectiveStatus, zh)
+              const canOpen = Boolean(d.threadId && d.threadId !== conversationId && onOpenConversation)
+              const canCancel = Boolean(online && writable && d.cancellable && d.currentTaskId && onCancelDelegation)
+              return (
+                <SurfaceCard
+                  key={`${d.id}:${d.currentTaskId ?? ''}`}
+                  style={{
+                    padding: 12,
+                    gap: 6,
+                    borderColor: live && d.waitingForInput ? c.warning : c.border,
+                    borderWidth: live && d.waitingForInput ? 1 : StyleSheet.hairlineWidth,
+                  }}
+                >
+                  <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+                    <Pressable
+                      accessibilityRole={canOpen ? 'button' : 'text'}
+                      disabled={!canOpen}
+                      onPress={() => {
+                        if (!d.threadId || !onOpenConversation) return
+                        feedback('select')
+                        close()
+                        onOpenConversation(d.threadId)
+                      }}
+                      style={{ flex: 1, gap: 3 }}
+                    >
+                      <View style={[styles.row, { gap: 6 }]}>
+                        {live ? (
+                          <ThinkingOrb size={12} color={d.waitingForInput ? c.warning : c.accent} />
+                        ) : (
+                          <GitBranch size={13} strokeWidth={1.85} color={norm === 'failed' ? c.danger : c.muted} />
+                        )}
+                        <Txt kind="label" numberOfLines={1} style={{ flex: 1 }}>
+                          {d.name}
+                        </Txt>
+                      </View>
+                      <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ color: live && d.waitingForInput ? c.warning : c.secondary }}>
+                        {join(statusText, d.runtime, d.model, d.activity)}
+                      </Txt>
+                    </Pressable>
+                    <View style={[styles.row, { gap: 6, flexShrink: 0 }]}>
+                      {canCancel && d.currentTaskId && (
+                        <Button
+                          variant="secondary"
+                          icon={Square}
+                          label={t('停止', 'Stop')}
+                          onPress={() => onCancelDelegation?.(d.currentTaskId!, d.name)}
+                        />
+                      )}
+                      {canOpen && d.threadId && (
+                        <Button
+                          variant={live && d.waitingForInput ? 'primary' : 'secondary'}
+                          icon={ArrowUpRight}
+                          label={live && d.waitingForInput ? t('回答', 'Reply') : t('打开', 'Open')}
+                          onPress={() => {
+                            feedback('select')
+                            close()
+                            onOpenConversation?.(d.threadId!)
+                          }}
+                        />
+                      )}
+                    </View>
+                  </View>
+                </SurfaceCard>
+              )
+            })}
+          </View>
+        )}
+        {hasNativeAgents && (
+          <View style={{ gap: 8 }}>
+            {hasDelegations && (
+              <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
+                {t(`内置子代理 · ${agents.length}`, `Native subagents · ${agents.length}`)}
+              </Txt>
+            )}
             {agents.map((ag) => {
               const selected = ag.id === selectedId
-              const isRunning = ag.status === 'running'
+              const isRunning = online && ag.status === 'running'
+              const isTranscriptOpen = expandedTranscriptId === ag.id
+              const tr = transcripts[ag.id]
+              const statusLabel = formatNativeSubagentStatus(ag.status, zh)
               return (
                 <SurfaceCard
                   key={ag.id}
                   style={{
                     padding: 12,
-                    gap: 6,
+                    gap: 8,
                     borderColor: selected ? c.accent : c.border,
                     borderWidth: selected ? 1 : StyleSheet.hairlineWidth,
                   }}
                 >
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityState={{ expanded: isTranscriptOpen }}
                     onPress={() => {
                       feedback('select')
                       setSelectedId(ag.id)
+                      const nextExpanded = isTranscriptOpen ? null : ag.id
+                      setExpandedTranscriptId(nextExpanded)
+                      if (nextExpanded) loadTranscript(ag)
                     }}
                     style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}
                   >
                     <View style={{ flex: 1, gap: 2 }}>
-                      <Txt kind="label" numberOfLines={1}>
-                        {ag.displayName}
-                      </Txt>
-                      <Txt kind="meta" numberOfLines={2} style={{ color: c.secondary }}>
-                        {join(ag.status, ag.model, ag.activity)}
+                      <View style={[styles.row, { gap: 6 }]}>
+                        {isRunning && <ThinkingOrb size={12} color={c.sky} />}
+                        <Txt kind="label" numberOfLines={1} style={{ flex: 1 }}>
+                          {ag.displayName}
+                        </Txt>
+                      </View>
+                      <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ color: c.secondary }}>
+                        {join(
+                          statusLabel,
+                          ag.revivable === false ? t('不可唤醒', 'Not resumable') : undefined,
+                          ag.model,
+                          ag.activity,
+                        )}
                       </Txt>
                     </View>
-                    {isRunning && writable && online && !!mobile.killSubagent && (
-                      <Button
-                        variant="secondary"
-                        icon={Square}
-                        disabled={busyId === ag.id}
-                        label={t('停止', 'Kill')}
-                        onPress={() => {
-                          if (!mobile.killSubagent) return
-                          setBusyId(ag.id)
-                          feedback('confirm')
-                          void mobile
-                            .killSubagent(hostKey, conversationId, ag.id, ag.generation)
-                            .then(() => {
-                              notice(t('已中止子代理当前回合', 'Subagent stopped'))
-                              refresh()
-                            })
-                            .catch((err) => notice(problem(err, t)))
-                            .finally(() => setBusyId(null))
-                        }}
+                    <View style={[styles.row, { gap: 6, flexShrink: 0 }]}>
+                      {isRunning && writable && online && !!mobile.killSubagent && (
+                        <Button
+                          variant="secondary"
+                          icon={Square}
+                          disabled={busyId === ag.id}
+                          label={t('停止', 'Kill')}
+                          onPress={() => {
+                            if (!mobile.killSubagent) return
+                            setBusyId(ag.id)
+                            feedback('confirm')
+                            void mobile
+                              .killSubagent(hostKey, conversationId, ag.id, ag.generation)
+                              .then(() => {
+                                notice(t('已中止子代理当前回合', 'Subagent stopped'))
+                                refresh()
+                              })
+                              .catch((err) => notice(problem(err, t)))
+                              .finally(() => setBusyId(null))
+                          }}
+                        />
+                      )}
+                      <ChevronRight
+                        size={14}
+                        strokeWidth={2}
+                        color={c.muted}
+                        style={isTranscriptOpen ? { transform: [{ rotate: '90deg' }] } : undefined}
                       />
-                    )}
+                    </View>
                   </Pressable>
+                  {isTranscriptOpen && (
+                    <View
+                      style={{
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderColor: c.border,
+                        paddingTop: 8,
+                        gap: 6,
+                      }}
+                    >
+                      {tr?.loading ? (
+                        <Txt kind="meta" style={{ color: c.muted }}>
+                          {t('正在加载子代理记录…', 'Loading transcript…')}
+                        </Txt>
+                      ) : tr?.error ? (
+                        <Txt kind="meta" style={{ color: c.danger }}>
+                          {tr.error}
+                        </Txt>
+                      ) : tr?.entries.length ? (
+                        tr.entries.map((entry) => (
+                          <View
+                            key={entry.id}
+                            style={{
+                              padding: 8,
+                              borderRadius: 8,
+                              backgroundColor: c.surface,
+                              gap: 2,
+                            }}
+                          >
+                            <Txt kind="meta" style={{ fontSize: 11, fontWeight: '600', color: c.muted }}>
+                              {entry.role === 'user'
+                                ? t('指令', 'Prompt')
+                                : entry.role === 'assistant'
+                                  ? ag.displayName
+                                  : entry.role}
+                            </Txt>
+                            <Txt kind="meta" selectable numberOfLines={6} style={{ color: c.text, lineHeight: 18 }}>
+                              {entry.content}
+                            </Txt>
+                          </View>
+                        ))
+                      ) : (
+                        <Txt kind="meta" style={{ color: c.muted }}>
+                          {t('暂无最近输出记录。', 'No recent transcript entries.')}
+                        </Txt>
+                      )}
+                    </View>
+                  )}
                 </SurfaceCard>
               )
             })}
-            {writable && online && selectedId && !!mobile.sendSubagent && (
+            {writable && online && selectedAgent && !!mobile.sendSubagent && (
               <View style={{ gap: 8, paddingTop: 4 }}>
-                <Txt kind="meta" style={{ fontWeight: '600', color: c.secondary }}>
-                  {t(`发送代理消息 (agent://${selectedId})`, `Message subagent (agent://${selectedId})`)}
+                <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ fontWeight: '600', color: c.secondary }}>
+                  {t(`发送给 ${selectedAgent.displayName}`, `Message ${selectedAgent.displayName}`)}
                 </Txt>
-                <SurfaceCard style={{ padding: 10 }}>
-                  <TextInput
-                    multiline
-                    value={message}
-                    onChangeText={setMessage}
-                    maxLength={8000}
-                    placeholder={t('向选中的子代理发送补充指令或唤醒它…', 'Send instructions or wake the selected subagent…')}
-                    placeholderTextColor={c.muted}
-                    keyboardAppearance={dark ? 'dark' : 'light'}
-                    style={[styles.body, { color: c.text, fontSize: 14.5, minHeight: 60, textAlignVertical: 'top', padding: 0 }]}
-                  />
-                </SurfaceCard>
-                <Button
-                  variant="primary"
-                  icon={Send}
-                  disabled={!message.trim() || Boolean(busyId)}
-                  label={t('发送给子代理', 'Send to subagent')}
-                  onPress={sendIrc}
-                />
+                {selectedAgent.revivable === false ? (
+                  <Txt kind="meta" style={{ color: c.muted }}>
+                    {t('该子代理已结束且不可唤醒，无法继续发送消息。', 'This subagent has ended and cannot be resumed.')}
+                  </Txt>
+                ) : (
+                  <>
+                    <SurfaceCard style={{ padding: 10 }}>
+                      <TextInput
+                        multiline
+                        value={message}
+                        onChangeText={setMessage}
+                        maxLength={8000}
+                        placeholder={t('向选中的子代理发送补充指令或唤醒它…', 'Send instructions or wake the selected subagent…')}
+                        placeholderTextColor={c.muted}
+                        keyboardAppearance={dark ? 'dark' : 'light'}
+                        style={[styles.body, { color: c.text, fontSize: 14.5, minHeight: 60, textAlignVertical: 'top', padding: 0 }]}
+                      />
+                    </SurfaceCard>
+                    <Button
+                      variant="primary"
+                      icon={Send}
+                      disabled={!canMessageSelected || !message.trim() || Boolean(busyId)}
+                      label={t('发送给子代理', 'Send to subagent')}
+                      onPress={sendIrc}
+                    />
+                  </>
+                )}
               </View>
             )}
-          </>
+          </View>
         )}
       </View>
     </Sheet>

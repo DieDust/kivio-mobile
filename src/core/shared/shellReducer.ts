@@ -256,10 +256,31 @@ export function reuseUnchangedThreadShells(
   return reusedAny ? { ...next, threads } : next
 }
 
+function isRunningStatus(status: string | undefined): boolean {
+  return status === 'running' || status === 'preparing' || (status !== undefined && status.startsWith('waiting_for_'))
+}
+
+function resolveThreadStatus(rawStatus: string | undefined, isRunning: boolean | undefined): string | undefined {
+  if (isRunning === true) {
+    return isRunningStatus(rawStatus) ? rawStatus : 'running'
+  }
+  if (isRunning === false) {
+    return rawStatus !== undefined && !isRunningStatus(rawStatus) ? rawStatus : 'idle'
+  }
+  return rawStatus
+}
+
 export function applyShellThreadPatch(
   existing: ShellThreadRow,
   patch: ShellThreadPatch,
 ): ShellThreadRow {
+  const patchRec = patch as Record<string, unknown>
+  const patchRunning =
+    typeof patchRec.isRunning === 'boolean'
+      ? patchRec.isRunning
+      : typeof patchRec.is_running === 'boolean'
+        ? patchRec.is_running
+        : undefined
   let mutated: Record<string, unknown> | undefined
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue
@@ -267,6 +288,19 @@ export function applyShellThreadPatch(
     mutated[key] = value
   }
   if (!mutated) return existing
+  if (patchRunning !== undefined) {
+    const resolved = resolveThreadStatus(
+      typeof patchRec.status === 'string' ? patchRec.status : undefined,
+      patchRunning,
+    )
+    if (resolved !== undefined) mutated.status = resolved
+    if (!patchRunning && patch.waitKind === undefined) mutated.waitKind = null
+    delete mutated.isRunning
+    delete mutated.is_running
+  } else if (typeof patch.status === 'string') {
+    delete mutated.isRunning
+    delete mutated.is_running
+  }
   const candidate = mutated as unknown as ShellThreadRow
   return sameShallowJson(existing, candidate) ? existing : candidate
 }
@@ -592,14 +626,7 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
       : typeof rec.is_running === 'boolean'
         ? rec.is_running
         : undefined
-  const status =
-    typeof rec.status === 'string'
-      ? rec.status
-      : isRunning !== undefined
-        ? isRunning
-          ? 'running'
-          : 'idle'
-        : undefined
+  const status = resolveThreadStatus(typeof rec.status === 'string' ? rec.status : undefined, isRunning)
   const rawWaitKind = rec.waitKind ?? rec.wait_kind
   const waitKind =
     rawWaitKind === 'approval' || rawWaitKind === 'consent' || rawWaitKind === 'input'
@@ -880,10 +907,11 @@ export function normalizeShellStoredEvent(raw: unknown): ShellStreamDeltaEvent |
       if (!aggregateId) return { kind: 'cursor', sequence }
       if (isDeleted) return { kind: 'bot.removed', sequence, botId: aggregateId }
       if (rowRec && (isPlainRecord(rowRec.bot) || typeof rowRec.name === 'string')) {
+        const merged = isPlainRecord(rowRec.bot) ? { ...rowRec, ...rowRec.bot } : rowRec
         return {
           kind: 'bot.updated',
           sequence,
-          bot: { id: aggregateId, ...rowRec } as unknown as ShellBotRow,
+          bot: { id: aggregateId, ...merged } as unknown as ShellBotRow,
         }
       }
       return { kind: 'cursor', sequence }

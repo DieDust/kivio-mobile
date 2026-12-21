@@ -2,7 +2,9 @@ import { resourceKey } from '../core/devices'
 import type { Host, Group, Pending, Thread } from '../core/types'
 import { needsAuth } from './feed'
 import { folded, matchesTerms, searchTerms, type WorkspaceFilter } from './filters'
-import { summarizeSubagentNotice } from './subagentNotice'
+import { cleanPreviewText, stripPreviewMarkdown } from './previewText'
+
+export { cleanPreviewText, stripPreviewMarkdown }
 
 const byArray = new WeakMap<{ id: string; name: string }[], Map<string, string>>()
 function nameFor(items: { id: string; name: string }[], id?: string) {
@@ -112,27 +114,6 @@ export function pendingByConversation(pending: Pending[]) {
     pendingIndex.set(pending, index)
   }
   return index
-}
-
-export function stripPreviewMarkdown(input: string) {
-  return input
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|sandbox:|\/|[A-Za-z]:[\\/])[^)\n]*\)?/gi, '$1')
-    .replace(/`([^`\n]+)`/g, '$1')
-    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-export function cleanPreviewText(input: string) {
-  const notice = summarizeSubagentNotice(input)
-  if (notice !== undefined) {
-    return stripPreviewMarkdown(notice)
-  }
-  const external = input.match(/<(?:external_message|peer_bot_message|peer_bot_reply)(?:\s[^>]*)?>([\s\S]*?)(?:<\/(?:external_message|peer_bot_message|peer_bot_reply)>|$)/i)
-  if (external) {
-    return stripPreviewMarkdown(external[1] ?? '')
-  }
-  return stripPreviewMarkdown(input)
 }
 
 export function threadPreview(thread: Thread, pending?: Pending, query = '') {

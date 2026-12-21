@@ -167,10 +167,12 @@ export function PushControls() {
             >
               <View style={[styles.row, { gap: 12 }]}>
                 <Machine size={20} color={c.muted} />
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Txt kind="label">{h.label}</Txt>
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <Txt kind="label" numberOfLines={1} ellipsizeMode="tail">{h.label}</Txt>
                   <Txt
                     kind="meta"
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
                     accessibilityLiveRegion="polite"
                     style={{
                       color: status === 'failed' ? c.danger : status === 'enabled' ? c.success : c.muted,

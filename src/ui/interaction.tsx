@@ -723,14 +723,14 @@ export const Question = memo(function Question({
               {locked ? (
                 <>
                   <Check size={17} strokeWidth={2} color={c.success} />
-                  <Txt accessibilityLiveRegion="polite" style={{ flex: 1 }}>
-                    {t('已提交，等待电脑确认', 'Submitted. Awaiting confirmation.')}
+                  <Txt numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ flex: 1, minWidth: 0 }}>
+                    {t('已提交 · 等待电脑确认', 'Submitted · awaiting confirmation')}
                   </Txt>
                 </>
               ) : isInput ? (
                 <>
                   {questions.length > 1 && (
-                    <Txt kind="meta" accessibilityLiveRegion="polite" style={{ flex: 1 }}>
+                    <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ flex: 1, minWidth: 0 }}>
                       {incomplete.length
                         ? t('还需 ' + incomplete.length + ' 题', incomplete.length + ' left')
                         : t('已就绪', 'Ready')}

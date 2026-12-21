@@ -33,6 +33,36 @@ export function integer(value: unknown): number {
   check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
   return value
 }
+const FRIENDLY_AGENT_NAMES: Record<string, string> = {
+  builtin: 'Kivio Agent',
+  chat: 'Kivio Chat',
+  antigravity: 'Antigravity',
+  claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  claude_code: 'Claude Code',
+  codex: 'Codex',
+  gemini: 'Gemini CLI',
+  'gemini-cli': 'Gemini CLI',
+  gemini_cli: 'Gemini CLI',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  hermes: 'Hermes',
+  grok: 'Grok CLI',
+  'grok-cli': 'Grok CLI',
+  grok_cli: 'Grok CLI',
+  kimi: 'Kimi Code',
+  'kimi-code': 'Kimi Code',
+  kimi_code: 'Kimi Code',
+  dsh: 'dsh',
+}
+
+export function formatAgentName(raw?: string): string | undefined {
+  const clean = raw?.trim()
+  if (!clean) return undefined
+  const key = clean.toLowerCase()
+  return Object.hasOwn(FRIENDLY_AGENT_NAMES, key) ? FRIENDLY_AGENT_NAMES[key] : clean
+}
+
 export function agent(value: unknown): string | undefined {
   if (!record(value)) return
   switch (value.kind) {
@@ -41,7 +71,7 @@ export function agent(value: unknown): string | undefined {
     case 'chat':
       return 'Kivio Chat'
     case 'external':
-      return str(value.externalAgentId ?? value.external_agent_id)
+      return formatAgentName(str(value.externalAgentId ?? value.external_agent_id))
   }
 }
 export function errorCode(error: unknown) {

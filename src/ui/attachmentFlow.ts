@@ -1,6 +1,6 @@
 import type { Upload } from '../core/types'
 
-export type AttachmentSource = 'camera' | 'photos' | 'files'
+export type AttachmentSource = 'camera' | 'photos' | 'files' | 'clipboard'
 
 export const ATTACHMENT_ENCODED_CAP = 16 * 1024 * 1024 - 8192
 export const ATTACHMENT_FILE_READ_TIMEOUT_MS = 30_000
@@ -84,6 +84,35 @@ export function normalizePickedImage(
     mimeType,
     size: asset.fileSize ?? undefined,
   }
+}
+
+export function extractBase64FromImageDataUrl(uri: string): string | null {
+  const match = /^data:image\/[^;]+;base64,([\s\S]+)$/i.exec(uri.trim())
+  if (!match) return null
+  const clean = match[1]!.replace(/\s+/g, '')
+  return clean.length > 0 ? clean : null
+}
+
+export function clipboardImageToUpload(
+  dataUrl: string,
+  options?: {
+    existingEncodedBytes?: number
+    capBytes?: number
+    index?: number
+  },
+): Upload {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(dataUrl.trim())
+  if (!match) throw new Error('NO_CLIPBOARD_IMAGE')
+  const mimeType = match[1]!.toLowerCase()
+  const base64 = match[2]!.replace(/\s+/g, '')
+  if (!base64) throw new Error('NO_CLIPBOARD_IMAGE')
+  const ext = extensionForImageMime(mimeType)
+  const index = options?.index ?? 0
+  const name = index > 0 ? `pasted-image-${index + 1}.${ext}` : `pasted-image.${ext}`
+  const cap = options?.capBytes ?? ATTACHMENT_ENCODED_CAP
+  const total = (options?.existingEncodedBytes ?? 0) + base64.length + name.length * 4
+  if (total > cap) throw new Error('SIZE')
+  return { name, mimeType, base64 }
 }
 
 export function normalizePickedDocument(
@@ -280,11 +309,16 @@ export function formatAttachmentError(
       ? t('请允许 Kivio 访问相机权限后重试。', 'Allow Kivio to access the camera in Settings and try again.')
       : t('请允许 Kivio 访问相册权限后重试。', 'Allow Kivio to access your photos in Settings and try again.')
   }
+  if (message === 'NO_CLIPBOARD_IMAGE') {
+    return t('剪贴板中没有图片。', 'No image in clipboard.')
+  }
   if (message === 'EMPTY') {
     return t('所选文件为空，无法添加。', 'Selected file is empty and cannot be attached.')
   }
   if (message === 'UNREADABLE') {
-    return t('无法读取所选文件，请重新选择。', 'Could not read the selected file. Please choose it again.')
+    return source === 'clipboard'
+      ? t('无法读取剪贴板图片，请重新复制后重试。', 'Could not read the clipboard image. Copy it again and retry.')
+      : t('无法读取所选文件，请重新选择。', 'Could not read the selected file. Please choose it again.')
   }
   if (message === 'TIMEOUT') {
     return t(

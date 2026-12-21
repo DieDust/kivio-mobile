@@ -7,18 +7,23 @@ import {
   SHIMMER_CYCLE_MS,
   SHIMMER_SWEEP_MS,
   StreamPacer,
+  buildInterleavedTurnBlocks,
   cleanToolArgumentsForDisplay,
   deriveTurnActivity,
   extractConciseToolDetail,
+  formatRetryStatusLabel,
   friendlyToolLabel,
   isToolActive,
   reasoningSummary,
   reasoningTail,
   safeTextPrefix,
+  sanitizeStatusText,
   sanitizeStreamingInlineMarkdown,
   shimmerProgressAt,
   shouldLoadOlderHistory,
+  trimStreamingCodeBody,
 } from './streamMotion'
+import { partitionTimelineSubagents } from './optimisticTimeline'
 
 const zh = (z: string, _e: string) => z
 const en = (_z: string, e: string) => e
@@ -256,9 +261,55 @@ test('deriveTurnActivity supports retry, compacting, connecting, and reasoning p
     t: zh,
   })
   assert.equal(retry.phase, 'retry')
-  assert.equal(retry.label, '重试中 (2/5)')
-  assert.equal(retry.detail, '429 rate limit')
+  assert.equal(retry.label, '限流 · 重试 2/5')
+  assert.equal(retry.detail, undefined)
   assert.equal(retry.retryAtMs, 2_000_000)
+
+  // Host often appends `· retry 3/10` onto generic connection reasons — never duplicate or use parentheses
+  const hostConnRetry = deriveTurnActivity({
+    runId: 'r1',
+    messages: [],
+    pending: [],
+    statusNote: 'Connection interrupted · retry 3/10',
+    retryStatus: { attempt: 3, maxRetries: 10, retryAtMs: 3_000_000, reason: 'Connection interrupted · retry 3/10' },
+    t: en,
+  })
+  assert.equal(hostConnRetry.phase, 'retry')
+  assert.equal(hostConnRetry.label, 'Retrying 3/10')
+  assert.equal(hostConnRetry.detail, undefined)
+  assert.ok(!/[()（）]/.test(hostConnRetry.label))
+
+  const zhConnRetry = deriveTurnActivity({
+    runId: 'r1',
+    messages: [],
+    pending: [],
+    statusNote: '请求中断（重试 3/10）',
+    retryStatus: { attempt: 3, maxRetries: 10, retryAtMs: 3_000_000, reason: '请求中断（重试 3/10）' },
+    t: zh,
+  })
+  assert.equal(zhConnRetry.label, '重试 3/10')
+  assert.equal(zhConnRetry.detail, undefined)
+
+  // Multi-tool label uses `· +N` without parentheses
+  const multiTool = deriveTurnActivity({
+    runId: 'r1',
+    messages: [
+      msg({
+        id: 'a1',
+        role: 'assistant',
+        streaming: true,
+        tools: [
+          { id: 't1', name: 'read_file', status: 'running' },
+          { id: 't2', name: 'grep_search', status: 'running' },
+        ],
+      }),
+    ],
+    pending: [],
+    t: en,
+  })
+  assert.equal(multiTool.phase, 'tool')
+  assert.equal(multiTool.label, 'Searching code · +1')
+  assert.ok(!/[()（）]/.test(multiTool.label))
 
   const compacting = deriveTurnActivity({
     runId: 'r1',
@@ -289,6 +340,42 @@ test('deriveTurnActivity supports retry, compacting, connecting, and reasoning p
   assert.equal(reasoning.phase, 'thinking')
   assert.equal(reasoning.hasReasoning, true)
   assert.equal(reasoning.needsHeaderIndicator, false)
+})
+
+test('sanitizeStatusText and formatRetryStatusLabel produce crisp single-line parenthesis-free labels', () => {
+  assert.equal(sanitizeStatusText('Line 1\n  Line 2 (detail)'), 'Line 1 Line 2 · detail')
+  assert.equal(sanitizeStatusText('重试中（3/10）'), '重试中 · 3/10')
+  assert.equal(sanitizeStatusText('(429)  rate limit'), '429 rate limit')
+  assert.equal(sanitizeStatusText('   '), undefined)
+
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 3, maxRetries: 10, retryAtMs: 0, reason: 'Connection interrupted · retry 3/10' }, undefined, en),
+    'Retrying 3/10',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 1, maxRetries: 5, retryAtMs: 0, reason: '429 Too Many Requests' }, undefined, en),
+    'Rate limited · retry 1/5',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 2, maxRetries: 6, retryAtMs: 0, reason: '529 overloaded_error' }, undefined, en),
+    'Overloaded · retry 2/6',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 2, maxRetries: 6, retryAtMs: 0, reason: '503 服务繁忙' }, undefined, zh),
+    '服务繁忙 · 重试 2/6',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 1, maxRetries: 3, retryAtMs: 0, reason: 'Request timed out' }, undefined, en),
+    'Timeout · retry 1/3',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 2, maxRetries: 4, retryAtMs: 0, reason: 'Upstream 502 (edge)' }, undefined, en),
+    'Upstream 502 · edge · retry 2/4',
+  )
+  assert.equal(
+    formatRetryStatusLabel({ attempt: 2, maxRetries: 4, retryAtMs: 0, reason: 'A very long raw upstream error message that should be dropped cleanly' }, undefined, en),
+    'Retrying 2/4',
+  )
 })
 
 test('reasoningTail and reasoningSummary format live and folded reasoning cleanly', () => {
@@ -813,4 +900,267 @@ test('builtin thinking_level, delegationRows parentMessageId, and goal criterion
   )
   assert.equal(cached.chats.conv_builtin?.subagents[0]?.parentMessageId, 'msg_550e8400-e29b-41d4-a716-446655440000')
   assert.equal(cached.chats.conv_builtin?.reasoningEffort, 'medium')
+})
+
+test('long reply (>512B) run_completed with empty full never wipes streamed body, settles tools/subagents, and keeps stable message id', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 1,
+      conversation: {
+        id: 'c_long',
+        title: 'Long Stream',
+        revision: 1,
+        updated_at: 1_700_000_000_000,
+        messages: [
+          {
+            id: 'msg_user_1',
+            role: 'user',
+            content: '请详细分析整套流式渲染管线',
+            timestamp: 1_700_000_000,
+          },
+        ],
+      },
+    },
+    'c_long',
+  )
+
+  const base = {
+    protocolVersion: 1 as const,
+    scope: 'run' as const,
+    conversationId: 'c_long',
+    runId: 'run_long',
+    messageId: 'msg_assistant_1',
+    baseRevision: 1,
+  }
+
+  assert.equal(applyEvent(win, { ...base, seq: 1, type: 'run_started', recovery: null }), 'changed')
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 2,
+      type: 'status_note_updated',
+      note: '上游拥塞，正在重试',
+      retry: { attempt: 1, maxRetries: 3, retryAtMs: 1_700_000_005_000, reason: '429' },
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.retryStatus?.attempt, 1)
+
+  // First non-empty delta clears stale retryStatus/statusNote automatically (matches Rust fold_snapshot)
+  const longBody = '这是一段超过 512 字节的完整流式正文。'.repeat(24)
+  assert.ok(Buffer.byteLength(longBody, 'utf8') > 512)
+  assert.equal(
+    applyEvent(win, { ...base, seq: 3, type: 'text_delta', delta: longBody, segment: null }),
+    'changed',
+  )
+  assert.equal(win.chat.retryStatus, undefined)
+  assert.equal(win.chat.statusNote, undefined)
+
+  // Active tool and in-turn subagent during the run
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 4,
+      type: 'tool_updated',
+      tool: {
+        id: 'tc_1',
+        name: 'read_file',
+        source: 'native',
+        serverId: null,
+        status: 'running',
+        argumentsPreview: '{"path":"src/core/chat.ts"}',
+        resultPreview: null,
+        error: null,
+        startedAt: null,
+        completedAt: null,
+        durationMs: null,
+        round: 1,
+        sensitive: false,
+        artifacts: [],
+        traceId: null,
+        spanId: null,
+        structuredContent: null,
+      },
+    }),
+    'changed',
+  )
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 5,
+      type: 'subagent_updated',
+      parentToolCallId: 'tc_1',
+      taskId: 'sub_1',
+      name: 'Researcher',
+      model: 'gpt-5',
+      depth: 1,
+      status: 'running',
+      preview: 'Reading files',
+      steps: ['Reading files'],
+    }),
+    'changed',
+  )
+
+  // Desktop `terminal_content` sends `full: ""` for answers > 512 bytes!
+  assert.equal(
+    applyEvent(win, { ...base, seq: 6, type: 'run_completed', full: '', conversationRevision: 2 }),
+    'settled',
+  )
+
+  assert.equal(win.chat.messages.length, 2)
+  const settledMsg = win.chat.messages[1]!
+  assert.equal(settledMsg.id, 'msg_assistant_1')
+  assert.equal(settledMsg.streaming, false)
+  assert.equal(settledMsg.content, longBody)
+  assert.equal(settledMsg.tools?.[0]?.status, 'completed')
+
+  // In-turn subagent is settled and anchored to msg_assistant_1, never leaking to headerSubagents
+  assert.equal(win.chat.subagents[0]?.parentMessageId, 'msg_assistant_1')
+  assert.equal(win.chat.subagents[0]?.status, 'completed')
+  const placement = partitionTimelineSubagents({
+    subagents: win.chat.subagents,
+    invertedMessages: win.chat.messages.slice().reverse(),
+    activeRunId: win.chat.runId,
+  })
+  assert.equal(placement.headerSubagents.length, 0)
+  assert.equal(placement.byMessageId.get('msg_assistant_1')?.length, 1)
+})
+
+test('recover preserves streamed body on terminal snapshot with empty full and stream_attempt_discarded truncates in-place', () => {
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 0,
+      conversation: {
+        id: 'c_rec',
+        title: 'Recover',
+        revision: 1,
+        updated_at: 1_700_000_000_000,
+        messages: [],
+      },
+    },
+    'c_rec',
+  )
+
+  const base = {
+    protocolVersion: 1 as const,
+    scope: 'run' as const,
+    conversationId: 'c_rec',
+    runId: 'r_rec',
+    messageId: 'm_rec',
+    baseRevision: 1,
+  }
+  assert.equal(applyEvent(win, { ...base, seq: 1, type: 'run_started', recovery: null }), 'changed')
+  assert.equal(applyEvent(win, { ...base, seq: 2, type: 'text_delta', delta: '保留前缀🚀丢弃尾部', segment: null }), 'changed')
+  assert.equal(
+    applyEvent(win, {
+      ...base,
+      seq: 3,
+      type: 'stream_attempt_discarded',
+      textChars: 4,
+      reasoningChars: 0,
+      segmentIds: [],
+      toolIds: [],
+    }),
+    'changed',
+  )
+  assert.equal(win.chat.messages[0]?.content, '保留前缀🚀')
+  assert.equal(applyEvent(win, { ...base, seq: 4, type: 'text_delta', delta: '重试成功正文', segment: null }), 'changed')
+  assert.equal(win.chat.messages[0]?.content, '保留前缀🚀重试成功正文')
+
+  // Snapshot recovery when terminal.full is "" (>512B contract) keeps snapshot/existing content
+  const ok = recover(win, {
+    protocolVersion: 1,
+    conversationRevision: 2,
+    missingRunIds: [],
+    runs: [
+      {
+        kind: 'snapshot',
+        snapshot: {
+          protocolVersion: 1,
+          conversationId: 'c_rec',
+          runId: 'r_rec',
+          messageId: 'm_rec',
+          lastSeq: 5,
+          baseRevision: 1,
+          recovery: null,
+          status: 'completed',
+          content: '保留前缀🚀重试成功正文（完整快照）',
+          reasoning: '',
+          segments: [],
+          tools: [],
+          contextUsage: null,
+          subagents: [],
+          compaction: null,
+          todoState: null,
+          planState: null,
+          pendingInteractions: [],
+          warnings: [],
+          statusNote: null,
+          terminal: { type: 'run_completed', full: '', conversationRevision: 2 },
+        },
+      },
+    ],
+  })
+  assert.equal(ok, true)
+  assert.equal(win.chat.messages[0]?.content, '保留前缀🚀重试成功正文（完整快照）')
+  assert.equal(win.chat.messages[0]?.streaming, false)
+})
+
+test('buildInterleavedTurnBlocks keeps layout stable when reasoning precedes [text, tool, text] across stream and settled', () => {
+  const tools = [{ id: 'tool_1', name: 'read_file', status: 'completed' }]
+  const segments = [
+    { id: 'seg_r1', kind: 'reasoning' as const, phase: 'tool_loop', order: 1, text: '先检查配置文件' },
+    { id: 'seg_t1', kind: 'text' as const, phase: 'tool_loop', order: 2, text: '我先读取配置看下。' },
+    { id: 'seg_tool_1', kind: 'tool' as const, phase: 'tool_loop', order: 3, toolCallId: 'tool_1' },
+    { id: 'seg_r2', kind: 'reasoning' as const, phase: 'synthesis', order: 4, text: '确认字段无误' },
+    { id: 'seg_t2', kind: 'text' as const, phase: 'answer', order: 5, text: '检查完成，一切正常。' },
+  ]
+  const blocks = buildInterleavedTurnBlocks(segments, tools, '先检查配置文件\n确认字段无误')
+  assert.ok(blocks)
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ['work', 'text', 'work', 'text'],
+  )
+  assert.equal(blocks[0]?.kind === 'work' ? blocks[0].reasoning : '', '先检查配置文件')
+  assert.equal(blocks[1]?.kind === 'text' ? blocks[1].text : '', '我先读取配置看下。')
+  assert.equal(blocks[2]?.kind === 'work' ? blocks[2].reasoning : '', '确认字段无误')
+  assert.equal(blocks[3]?.kind === 'text' ? blocks[3].text : '', '检查完成，一切正常。')
+
+  // Standard [work, text] turn without text-before-work stays non-interleaved (null)
+  const simple = buildInterleavedTurnBlocks(
+    [
+      { id: 'seg_r1', kind: 'reasoning', phase: 'tool_loop', order: 1, text: '思考' },
+      { id: 'seg_tool_1', kind: 'tool', phase: 'tool_loop', order: 2, toolCallId: 'tool_1' },
+      { id: 'seg_t2', kind: 'text', phase: 'answer', order: 3, text: '直接给出最终结论。' },
+    ],
+    tools,
+    '思考',
+  )
+  assert.equal(simple, null)
+})
+
+test('sanitizeStreamingInlineMarkdown and trimStreamingCodeBody suppress unfinished artifact links, bare hashes, and partial closing fences', () => {
+  assert.equal(
+    sanitizeStreamingInlineMarkdown('已静默记录到 [inspections.md](artifact:art_b275c8ee'),
+    '已静默记录到 inspections.md',
+  )
+  assert.equal(sanitizeStreamingInlineMarkdown('第一段\n###'), '第一段')
+  assert.equal(sanitizeStreamingInlineMarkdown('### 标题'), '### 标题')
+  assert.equal(trimStreamingCodeBody('const a = 1;\n``'), 'const a = 1;')
+  assert.equal(trimStreamingCodeBody('const a = 1;\n  ~ '), 'const a = 1;')
+  assert.equal(trimStreamingCodeBody('const a = 1;\nreturn a;'), 'const a = 1;\nreturn a;')
+})
+
+test('friendlyToolLabel and extractConciseToolDetail suppress boilerplate MCP tool call detail', () => {
+  const en = (_z: string, e: string) => e
+  const zh = (z: string, _e: string) => z
+  assert.equal(friendlyToolLabel('MCP Tool', en).noun, 'MCP tool')
+  assert.equal(friendlyToolLabel('MCP Tool', zh).noun, 'MCP 工具')
+  assert.equal(extractConciseToolDetail(JSON.stringify({ description: 'tool call' }), 'MCP Tool'), undefined)
+  assert.equal(extractConciseToolDetail('tool call', 'MCP Tool'), undefined)
+  assert.equal(extractConciseToolDetail(JSON.stringify({ query: 'health check' }), 'MCP Tool'), 'health check')
 })

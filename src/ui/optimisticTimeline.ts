@@ -365,10 +365,20 @@ export function projectOptimisticTimeline({
 const EMPTY_SUBAGENTS_MAP: ReadonlyMap<string, readonly Subagent[]> = new Map()
 const EMPTY_SUBAGENTS: readonly Subagent[] = Object.freeze([])
 
-function isLiveSubagent(agent: Subagent, activeRunId?: string): boolean {
+export function isLiveSubagent(agent: Subagent, activeRunId?: string, online = true): boolean {
+  if (!online) return false
+  if (agent.currentTaskId) {
+    return Boolean(agent.cancellable || agent.waitingForInput)
+  }
   if (agent.cancellable || agent.waitingForInput) return true
-  if (['queued', 'running', 'steering', 'waiting_for_children'].includes(agent.status)) return true
-  if (!agent.currentTaskId && Boolean(activeRunId)) return true
+  if (
+    ['queued', 'running', 'steering', 'waiting_for_children', 'pending', 'started'].includes(
+      agent.status.trim().toLowerCase(),
+    ) &&
+    Boolean(activeRunId)
+  ) {
+    return true
+  }
   return false
 }
 
@@ -423,10 +433,12 @@ export function partitionTimelineSubagents({
   subagents = [],
   invertedMessages = [],
   activeRunId,
+  online = true,
 }: {
   subagents?: readonly Subagent[]
   invertedMessages?: readonly Message[]
   activeRunId?: string
+  online?: boolean
 }): {
   byMessageId: ReadonlyMap<string, readonly Subagent[]>
   headerSubagents: readonly Subagent[]
@@ -449,7 +461,7 @@ export function partitionTimelineSubagents({
   }
 
   for (const agent of subagents) {
-    const live = isLiveSubagent(agent, activeRunId)
+    const live = isLiveSubagent(agent, activeRunId, online)
     if (agent.parentMessageId) {
       if (presentIds.has(agent.parentMessageId)) {
         attach(agent.parentMessageId, agent)

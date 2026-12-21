@@ -65,6 +65,13 @@ module.exports = (config) => {
       val inWebView = currentFocus is android.webkit.WebView
       val primaryMod = event.isCtrlPressed || event.isMetaPressed
       if (!inWebView && primaryMod) {
+        if (
+          event.keyCode == android.view.KeyEvent.KEYCODE_V &&
+          currentFocus is android.widget.EditText &&
+          app.kivio.system.KivioSystemModule.tryHandleImagePasteShortcut(this, event.repeatCount == 0)
+        ) {
+          return true
+        }
         val shortcut = when (event.keyCode) {
           android.view.KeyEvent.KEYCODE_K -> "commandPalette"
           android.view.KeyEvent.KEYCODE_N -> "newConversation"
@@ -84,6 +91,13 @@ module.exports = (config) => {
         }
       }
       if (!inWebView && event.hasNoModifiers()) {
+        if (
+          event.keyCode == android.view.KeyEvent.KEYCODE_PASTE &&
+          currentFocus is android.widget.EditText &&
+          app.kivio.system.KivioSystemModule.tryHandleImagePasteShortcut(this, event.repeatCount == 0)
+        ) {
+          return true
+        }
         val eventName = when {
           event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE -> "KivioShortcut"
           event.keyCode == android.view.KeyEvent.KEYCODE_TAB
@@ -102,7 +116,7 @@ module.exports = (config) => {
     }
     return super.dispatchKeyEvent(event)
   }`
-    if (!c.modResults.contents.includes('"KivioShortcut"')) {
+    if (!c.modResults.contents.includes('tryHandleImagePasteShortcut')) {
       const legacy = /  override fun dispatchKeyEvent\(event: android\.view\.KeyEvent\): Boolean \{[\s\S]*?return super\.dispatchKeyEvent\(event\)\n  \}/
       if (legacy.test(c.modResults.contents)) {
         c.modResults.contents = c.modResults.contents.replace(legacy, dispatchBlock)

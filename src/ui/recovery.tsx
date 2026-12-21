@@ -129,19 +129,16 @@ export function Outstanding() {
 
 export function deliveryLabel(d: Delivery, t: Translate) {
   return {
-    queued: t('等待连接', 'Waiting for connection'),
-    paused: t('已暂停，请检查后再发送', 'Paused. Review before sending.'),
-    sending: t('正在提交', 'Submitting'),
-    unknown: t('送达状态待核对', 'Delivery unconfirmed'),
+    queued: t('待连接', 'Queued'),
+    paused: t('已暂停 · 请检查', 'Paused · review needed'),
+    sending: t('提交中', 'Submitting'),
+    unknown: t('待核对', 'Unconfirmed'),
     accepted: d.error
       ? d.command === 'chat_stop_run'
-        ? t(
-            '已停止，请在电脑上核对停止标记和目标状态。',
-            'Stopped. Check the stop marker and goal on your computer.',
-          )
-        : t('电脑已接收，本轮执行失败', 'Accepted by computer. Turn failed.')
-      : t('电脑已接收', 'Accepted by computer'),
-    rejected: t('电脑已拒绝', 'Rejected by computer'),
+        ? t('已停止 · 请在电脑核对', 'Stopped · check computer')
+        : t('已接收 · 本轮失败', 'Accepted · turn failed')
+      : t('已接收', 'Accepted'),
+    rejected: t('已拒绝', 'Rejected'),
   }[d.state]
 }
 
@@ -259,8 +256,10 @@ export function Receipt({ d, full = false }: { d: Delivery; full?: boolean }) {
       >
         <Txt
           kind="meta"
+          numberOfLines={1}
+          ellipsizeMode="tail"
           accessibilityLiveRegion={full ? 'none' : 'polite'}
-          style={{ color, textAlign: full ? 'left' : 'right', flexShrink: 1 }}
+          style={{ color, textAlign: full ? 'left' : 'right', flexShrink: 1, minWidth: 0 }}
         >
           {join(deliveryLabel(d, t), stamp(d.createdAt, full))}
         </Txt>

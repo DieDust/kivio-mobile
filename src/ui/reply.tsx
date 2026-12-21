@@ -1,17 +1,33 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Alert, Image, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
+import { AlertCircle, Check, CheckSquare, ChevronRight, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
-import { createReader, fileLink, imageLink, tableRows, webLink, type Block, type FileLink, type ImageLink } from './markdown'
+import {
+  artifactLink,
+  createReader,
+  fileLink,
+  imageLink,
+  isErrorDetailsFence,
+  parseBoldInlineSegments,
+  streamingTableRows,
+  tableRows,
+  webLink,
+  type ArtifactLink,
+  type Block,
+  type FileLink,
+  type ImageLink,
+} from './markdown'
 import { formatCodeLanguage, highlightCode, syntaxTokenStyles } from './codeHighlight'
-import { AttachmentImageTile, CodePreviewSheet, ImageLightBox } from './richMedia'
+import { AttachmentImageTile, CodePreviewSheet, ImageLightBox, isImageName } from './richMedia'
 import { StreamingCursor, ThinkingOrb } from './chatLoading'
-import { sanitizeStreamingInlineMarkdown } from './streamMotion'
+import { sanitizeStreamingInlineMarkdown, trimStreamingCodeBody } from './streamMotion'
+import type { Artifact } from '../core'
 
 export const ReplyFileHandlerContext = createContext<((link: FileLink) => void) | undefined>(undefined)
 export const ReplyImageContext = createContext<{ hostId: string; conversationId: string; online: boolean } | undefined>(undefined)
+export const ReplyArtifactsContext = createContext<ReadonlyMap<string, Artifact> | undefined>(undefined)
 
 const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
@@ -85,7 +101,7 @@ const replyStyles = StyleSheet.create({
 })
 
 const INLINE_MD_RE =
-  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
+  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|<?artifact:[a-z0-9_./:-]{1,200}>?|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*(?:\x60[^\x60\n]+\x60|[^*\n])+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
 
 function hasInlineMarkdownSyntax(text: string): boolean {
   return text.includes('*') || text.includes('\x60') || text.includes('[') || text.includes('~')
@@ -146,6 +162,8 @@ const InlineImageLinkText = memo(function InlineImageLinkText({
   onOpenLightBox: (box: { uri: string; title?: string }) => void
 }) {
   const { c, t, feedback } = useKit()
+  const artifactsById = useContext(ReplyArtifactsContext)
+  const resolved = img.kind === 'artifact' && img.artifactId ? artifactsById?.get(img.artifactId) : undefined
   return (
     <Text
       accessibilityRole="button"
@@ -153,6 +171,16 @@ const InlineImageLinkText = memo(function InlineImageLinkText({
         feedback('select')
         if (img.kind === 'web' || img.kind === 'data') {
           onOpenLightBox({ uri: img.src, title: img.alt })
+        } else if (resolved?.dataUrl) {
+          onOpenLightBox({ uri: resolved.dataUrl, title: img.alt || resolved.name })
+        } else if (resolved?.path) {
+          onOpenFile({
+            label: resolved.name || img.alt || 'image',
+            path: resolved.path,
+            displayName: resolved.name || img.alt || 'image',
+            isDir: false,
+            rawTarget: resolved.path,
+          })
         } else if (img.path) {
           onOpenFile({
             label: img.alt || 'image',
@@ -168,7 +196,7 @@ const InlineImageLinkText = memo(function InlineImageLinkText({
       <View pointerEvents="none" collapsable={false} style={replyStyles.inlineIconWrap}>
         <ImageIcon size={13.5} strokeWidth={1.9} color={c.accent} />
       </View>
-      {'\u2009' + (img.alt || t('图片', 'Image'))}
+      {'\u2009' + (img.alt || resolved?.name || t('图片', 'Image'))}
     </Text>
   )
 })
@@ -183,6 +211,7 @@ const FormattedSpan = memo(function FormattedSpan({
 }: RichSpanProps) {
   const { c, dark, t, feedback, notice } = useKit()
   const onOpenFile = useContext(ReplyFileHandlerContext)
+  const artifactsById = useContext(ReplyArtifactsContext)
   const [inlineLightBox, setInlineLightBox] = useState<{ uri: string; title?: string } | null>(null)
   const open = useCallback(
     (url: string) =>
@@ -207,6 +236,46 @@ const FormattedSpan = memo(function FormattedSpan({
         .catch(() => notice(t('复制失败', 'Could not copy')))
     },
     [feedback, onOpenFile, notice, t],
+  )
+  const openArtifact = useCallback(
+    (al: ArtifactLink) => {
+      feedback('select')
+      const resolved = artifactsById?.get(al.artifactId)
+      if (resolved) {
+        if (resolved.dataUrl && isImageName(resolved.name, resolved.mimeType) && !resolved.path) {
+          setInlineLightBox({ uri: resolved.dataUrl, title: resolved.name || al.label })
+          return
+        }
+        if (resolved.path && onOpenFile) {
+          onOpenFile({
+            label: resolved.name || al.label,
+            path: resolved.path,
+            displayName: resolved.name || al.label,
+            isDir: false,
+            rawTarget: resolved.path,
+          })
+          return
+        }
+      }
+      if (
+        onOpenFile &&
+        !al.label.includes('..') &&
+        (/[./\\]/.test(al.label) || /\.[a-z0-9]{1,10}$/i.test(al.label))
+      ) {
+        onOpenFile({
+          label: al.label,
+          path: al.label,
+          displayName: al.label,
+          isDir: /[\\/]$/.test(al.label),
+          rawTarget: al.rawTarget,
+        })
+        return
+      }
+      Clipboard.setStringAsync(resolved?.name || al.label)
+        .then(() => notice(t('已复制名称 · ', 'Copied · ') + (resolved?.name || al.label)))
+        .catch(() => notice(t('复制失败', 'Could not copy')))
+    },
+    [artifactsById, feedback, onOpenFile, notice, t],
   )
   const parts = useMemo(() => text.split(INLINE_MD_RE), [text])
   const headingStyle = headingLevel
@@ -248,12 +317,30 @@ const FormattedSpan = memo(function FormattedSpan({
             }
             return part
           }
-          if (part.startsWith('**'))
+          if (part.startsWith('**')) {
+            const boldParts = parseBoldInlineSegments(part.slice(2, -2))
             return (
               <Text key={i} style={[replyStyles.bold, { color: c.text }]}>
-                {part.slice(2, -2)}
+                {boldParts.map((seg, j) =>
+                  seg.kind === 'code' ? (
+                    <Text
+                      key={j}
+                      style={[
+                        styles.mono,
+                        replyStyles.inlineCode,
+                        replyStyles.bold,
+                        { backgroundColor: inlineCodeBg, color: c.text },
+                      ]}
+                    >
+                      {'\u2009' + seg.value + '\u2009'}
+                    </Text>
+                  ) : (
+                    seg.value
+                  ),
+                )}
               </Text>
             )
+          }
           if (part.startsWith('~~'))
             return (
               <Text key={i} style={[replyStyles.strike, { color: c.muted }]}>
@@ -315,6 +402,28 @@ const FormattedSpan = memo(function FormattedSpan({
                   )}
                 </View>
                 {'\u2009' + fl.displayName + lineSuffix}
+              </Text>
+            )
+          }
+          const al = artifactLink(part)
+          if (al) {
+            const resolved = artifactsById?.get(al.artifactId)
+            const isImg = resolved ? isImageName(resolved.name, resolved.mimeType) : false
+            return (
+              <Text
+                key={i}
+                accessibilityRole="button"
+                onPress={() => openArtifact(al)}
+                style={[replyStyles.fileLabel, { color: c.accent }]}
+              >
+                <View pointerEvents="none" collapsable={false} style={replyStyles.inlineIconWrap}>
+                  {isImg ? (
+                    <ImageIcon size={13.5} strokeWidth={1.9} color={c.accent} />
+                  ) : (
+                    <FileText size={13.5} strokeWidth={1.9} color={c.accent} />
+                  )}
+                </View>
+                {'\u2009' + (al.label || resolved?.name || al.artifactId)}
               </Text>
             )
           }
@@ -403,7 +512,10 @@ function splitListSegments(raw: string): TextSegment[] {
     const trimmed = line.trim()
     if (trimmed.startsWith('![')) {
       const img = imageLink(trimmed)
-      if (img && (img.kind === 'web' || img.kind === 'data' || (img.kind === 'host' && !!img.path))) {
+      if (
+        img &&
+        (img.kind === 'web' || img.kind === 'data' || img.kind === 'artifact' || (img.kind === 'host' && !!img.path))
+      ) {
         flushParagraph()
         segments.push({ kind: 'image', image: img })
         continue
@@ -444,6 +556,7 @@ const StandaloneMarkdownImage = memo(function StandaloneMarkdownImage({ image }:
   const { detailWidth } = useLayoutMetrics()
   const imgCtx = useContext(ReplyImageContext)
   const onOpenFile = useContext(ReplyFileHandlerContext)
+  const artifactsById = useContext(ReplyArtifactsContext)
   const [open, setOpen] = useState(false)
   const [ratio, setRatio] = useState<number | undefined>(undefined)
   useEffect(() => {
@@ -462,6 +575,58 @@ const StandaloneMarkdownImage = memo(function StandaloneMarkdownImage({ image }:
     return { imgW: Math.max(96, Math.round(maxH * clamped)), imgH: maxH }
   }, [ratio, maxW, maxH])
   const hostTileSize = Math.min(260, Math.max(150, Math.min(detailWidth, 780) - 96))
+
+  if (image.kind === 'artifact') {
+    const resolved = image.artifactId ? artifactsById?.get(image.artifactId) : undefined
+    const baseName = image.alt || resolved?.name || t('图片', 'Image')
+    if (resolved && imgCtx && (resolved.dataUrl || resolved.path)) {
+      return (
+        <AttachmentImageTile
+          hostId={imgCtx.hostId}
+          conversationId={imgCtx.conversationId}
+          name={baseName}
+          path={resolved.path}
+          inlineUri={resolved.dataUrl}
+          online={imgCtx.online}
+          size={hostTileSize}
+          onFallbackPress={
+            resolved.path && onOpenFile
+              ? () =>
+                  onOpenFile({
+                    label: baseName,
+                    path: resolved.path!,
+                    displayName: baseName,
+                    isDir: false,
+                    rawTarget: resolved.path!,
+                  })
+              : undefined
+          }
+        />
+      )
+    }
+    return (
+      <View
+        style={{
+          alignSelf: 'flex-start',
+          paddingHorizontal: 11,
+          paddingVertical: 7,
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          backgroundColor: c.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: c.border,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+        }}
+      >
+        <ImageIcon size={13.5} strokeWidth={1.85} color={c.muted} />
+        <Txt kind="meta" numberOfLines={1} style={{ color: c.secondary }}>
+          {baseName}
+        </Txt>
+      </View>
+    )
+  }
 
   if (image.kind === 'host' && image.path) {
     const baseName = image.alt || image.path.split(/[\\/]/).filter(Boolean).pop() || t('图片', 'Image')
@@ -633,12 +798,13 @@ function measureCellDisplayUnits(raw: string): number {
   return units
 }
 
-function computeTableColumnWidths(rows: string[][], fontScale: number): number[] {
+function computeTableColumnWidths(rows: string[][], fontScale: number, streaming = false): number[] {
   const colCount = rows[0]?.length ?? 0
   if (!colCount) return []
   const scale = Math.max(1, fontScale)
   const minW = Math.ceil(92 * scale)
   const maxW = Math.ceil(220 * scale)
+  const step = streaming ? Math.ceil(24 * scale) : 1
   const widths = new Array<number>(colCount)
   for (let j = 0; j < colCount; j++) {
     let maxUnits = 0
@@ -649,15 +815,16 @@ function computeTableColumnWidths(rows: string[][], fontScale: number): number[]
       if (u > maxUnits) maxUnits = u
     }
     const raw = Math.ceil((28 + maxUnits * 8.5) * scale)
-    widths[j] = Math.max(minW, Math.min(maxW, raw))
+    const quantized = step > 1 ? Math.ceil(raw / step) * step : raw
+    widths[j] = Math.max(minW, Math.min(maxW, quantized))
   }
   return widths
 }
 
-const Table = memo(function Table({ rows }: { rows: string[][] }) {
+const Table = memo(function Table({ rows, active = false }: { rows: string[][]; active?: boolean }) {
   const { c } = useKit()
   const { fontScale } = useWindowDimensions()
-  const colWidths = useMemo(() => computeTableColumnWidths(rows, fontScale), [rows, fontScale])
+  const colWidths = useMemo(() => computeTableColumnWidths(rows, fontScale, active), [rows, fontScale, active])
   const fallbackColWidth = Math.ceil(128 * Math.max(1, fontScale))
   return (
     <ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator={false}>
@@ -710,6 +877,83 @@ const QuotePart = memo(function QuotePart({ body, showCursor }: { body: string; 
   )
 })
 
+const ErrorDetailsDisclosure = memo(function ErrorDetailsDisclosure({ body }: { body: string }) {
+  const { c, t, feedback, notice } = useKit()
+  const [open, setOpen] = useState(false)
+  const trimmed = body.trim()
+  const copy = useCallback(() => {
+    if (!trimmed) return
+    Clipboard.setStringAsync(trimmed)
+      .then(() => {
+        feedback('confirm')
+        notice(t('已复制错误详情', 'Error details copied'))
+      })
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }, [trimmed, feedback, notice, t])
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+        onPress={() => {
+          feedback('select')
+          setOpen((v) => !v)
+        }}
+        style={({ pressed }) => [
+          styles.row,
+          {
+            alignSelf: 'flex-start',
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 999,
+            borderCurve: 'continuous',
+            backgroundColor: pressed ? c.hover : c.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+          },
+        ]}
+      >
+        <AlertCircle size={13} strokeWidth={1.85} color={c.muted} />
+        <Txt kind="meta" style={{ fontSize: 12.5, fontWeight: '500', color: c.secondary }}>
+          {t('查看错误详情', 'Error details')}
+        </Txt>
+        <ChevronRight
+          size={12.5}
+          strokeWidth={2}
+          color={c.muted}
+          style={open ? { transform: [{ rotate: '90deg' }] } : undefined}
+        />
+      </Pressable>
+      {open && !!trimmed && (
+        <View
+          style={{
+            backgroundColor: c.surface,
+            borderRadius: 10,
+            borderCurve: 'continuous',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: c.border,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            gap: 8,
+          }}
+        >
+          <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
+            <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted }}>
+              {t('诊断信息', 'Diagnostics')}
+            </Txt>
+            <IconButton icon={Copy} size={13.5} compact color={c.muted} label={t('复制', 'Copy')} onPress={copy} />
+          </View>
+          <Txt kind="mono" selectable style={{ fontSize: 12, lineHeight: 17.5, color: c.secondary }}>
+            {trimmed}
+          </Txt>
+        </View>
+      )}
+    </View>
+  )
+})
+
 const CodePart = memo(function CodePart({ block, active = false }: { block: Block; active?: boolean }) {
   const { c, dark, t, feedback, notice } = useKit()
   const [copied, setCopied] = useState(false)
@@ -721,30 +965,34 @@ const CodePart = memo(function CodePart({ block, active = false }: { block: Bloc
     return () => clearTimeout(timer)
   }, [copied])
 
+  const displayBody = useMemo(
+    () => (active ? trimStreamingCodeBody(block.body) : block.body),
+    [active, block.body],
+  )
   const langLower = (block.language || '').trim().toLowerCase()
   const previewKind: 'html' | 'svg' | undefined =
     block.kind === 'code' && !active
-      ? langLower === 'svg' || (langLower === 'xml' && /<svg[\s>]/i.test(block.body))
+      ? langLower === 'svg' || (langLower === 'xml' && /<svg[\s>]/i.test(displayBody))
         ? 'svg'
         : langLower === 'html'
           ? 'html'
           : undefined
       : undefined
   const tokens = useMemo(
-    () => (block.kind === 'code' && !active ? highlightCode(block.body, block.language) : null),
-    [block.kind, block.body, block.language, active],
+    () => (block.kind === 'code' && !active ? highlightCode(displayBody, block.language) : null),
+    [block.kind, displayBody, block.language, active],
   )
   const tokenStyles = syntaxTokenStyles(dark)
 
   const copy = useCallback(() => {
-    Clipboard.setStringAsync(block.body)
+    Clipboard.setStringAsync(displayBody)
       .then(() => {
         setCopied(true)
         feedback('confirm')
         notice(t('已复制', 'Copied'))
       })
       .catch(() => notice(t('复制失败', 'Could not copy')))
-  }, [block.body, feedback, notice, t])
+  }, [displayBody, feedback, notice, t])
 
   const toggleWrap = useCallback(() => {
     feedback('select')
@@ -771,7 +1019,7 @@ const CodePart = memo(function CodePart({ block, active = false }: { block: Bloc
               tok.text
             )
           })
-        : block.body}
+        : displayBody}
     </Txt>
   )
 
@@ -863,12 +1111,15 @@ const TablePart = memo(function TablePart({
   active?: boolean
   showCursor?: boolean
 }) {
-  const rows = useMemo(() => tableRows(block.body), [block.body])
+  const rows = useMemo(
+    () => (active ? (streamingTableRows(block.body) ?? tableRows(block.body)) : tableRows(block.body)),
+    [block.body, active],
+  )
   if (rows) {
-    if (!showCursor) return <Table rows={rows} />
+    if (!showCursor) return <Table rows={rows} active={active} />
     return (
       <View style={replyStyles.blockStack}>
-        <Table rows={rows} />
+        <Table rows={rows} active={active} />
         <View style={replyStyles.cursorRow}>
           <StreamingCursor />
         </View>
@@ -901,7 +1152,10 @@ const Part = memo(function Part({
     )
   }
   if (block.kind === 'table') return <TablePart block={block} active={active} showCursor={showCursor} />
-  if (block.kind === 'code') return <CodePart block={block} active={active} />
+  if (block.kind === 'code') {
+    if (isErrorDetailsFence(block.language)) return <ErrorDetailsDisclosure body={block.body} />
+    return <CodePart block={block} active={active} />
+  }
   const renderedBody = active ? sanitizeStreamingInlineMarkdown(block.body) : block.body
   if (block.kind === 'quote') return <QuotePart body={renderedBody} showCursor={showCursor} />
   if (block.kind === 'heading') {

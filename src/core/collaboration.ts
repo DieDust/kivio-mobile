@@ -5,13 +5,21 @@ import type { RPC } from './journal'
 import { isPlain } from './journal'
 
 export function exchange(r: Row): Collaboration {
+  const purpose = str(r.purpose)
+  const senderName = str(r.senderBotName ?? r.senderName)
+  const recipientName = str(r.recipientBotName ?? r.recipientName)
+  const targetEnvironmentId = str(r.targetEnvironmentId ?? r.environmentId)
   return {
-    id: id(r.messageId),
-    sender: id(r.senderBotId),
-    recipient: id(r.recipientBotId),
-    status: id(r.deliveryState),
+    id: id(r.messageId ?? r.id),
+    sender: id(r.senderBotId ?? r.sender),
+    recipient: id(r.recipientBotId ?? r.recipient),
+    status: str(r.deliveryState ?? r.status) ?? 'delivered',
     subject: str(r.subject) ?? '',
     body: str(r.body) ?? '',
+    ...(purpose ? { purpose } : {}),
+    ...(senderName ? { senderName } : {}),
+    ...(recipientName ? { recipientName } : {}),
+    ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
     conversationId: str(r.targetConversationId),
     sourceConversationId: str(r.sourceConversationId),
     replyTo: str(r.replyTo),
@@ -181,17 +189,27 @@ export async function history(rpc: RPC, botId: string): Promise<Collaboration[]>
   const page = object(await rpc('bots_transfer_host', { input: { action: 'list' } }))
   return rows(page.items)
     .filter((r) => r.botId === botId)
-    .map((r) => ({
-      id: id(r.requestId),
-      status: id(r.status),
-      subject: id(r.purpose),
-      body: '',
-      sender: botId,
-      recipient: id(r.toBotId),
-      targetEnvironmentId: id(r.environmentId),
-      sourceConversationId: id(r.homeConversationId),
-      conversationId: id(r.homeConversationId),
-      replyMessageId: r.status === 'delivered' ? str(r.replyMessageId) : undefined,
-      createdAt: time(r.createdAt),
-    }))
+    .map((r) => {
+      const purpose = str(r.purpose)
+      const subject = str(r.subject) ?? str(r.title) ?? ''
+      const body = str(r.summary) ?? str(r.body) ?? str(r.message) ?? ''
+      const targetConversationId = str(r.toHomeConversationId ?? r.targetConversationId)
+      const error = str(r.error)
+      return {
+        id: id(r.requestId),
+        status: id(r.status),
+        ...(purpose ? { purpose } : {}),
+        subject,
+        body,
+        sender: botId,
+        recipient: id(r.toBotId),
+        targetEnvironmentId: id(r.environmentId),
+        ...(targetConversationId ? { targetConversationId } : {}),
+        sourceConversationId: id(r.homeConversationId),
+        conversationId: id(r.homeConversationId),
+        replyMessageId: r.status === 'delivered' ? str(r.replyMessageId) : undefined,
+        createdAt: time(r.createdAt),
+        ...(error ? { error } : {}),
+      }
+    })
 }

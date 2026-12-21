@@ -21,7 +21,6 @@ import {
   Check,
   ChevronRight,
   CloudOff,
-  Info,
   Laptop,
   LayoutTemplate,
   ListChecks,
@@ -40,6 +39,7 @@ import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
 import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
+import { formatAgentName } from '../core/decode'
 import { observeEscape } from '../system'
 import { HtmlCardWebView } from './richMedia'
 import { useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
@@ -88,7 +88,7 @@ import {
 } from './flow'
 import { BotFace, resolveBotColor, useOpenBot, useRefresh, useResolvedBotColor } from './home'
 import { useMotionActive } from './chatLoading'
-import { directoryFeed } from './feed'
+import { directoryFeed, isBotWorking } from './feed'
 import { DirectoryList } from './directoryList'
 import { matchesTerms, searchTerms } from './filters'
 import { Exchange } from './collaboration'
@@ -115,15 +115,22 @@ function formatLinkKind(kind: string, t: Translate) {
 function findBotWork(host: Host, bot: Bot) {
   const threads = host.threads.filter((x) => x.botId === bot.id || x.id === bot.homeConversationId)
   const runningThread = threads.find((x) => x.status === 'running')
+  const working = isBotWorking(bot, runningThread)
   const threadIds = new Set(threads.map((x) => x.id))
   if (bot.homeConversationId) threadIds.add(bot.homeConversationId)
   const pending = host.pending.find((p) => threadIds.has(p.conversationId))
-  return { runningThread, pending }
+  return { runningThread, working, pending }
 }
 
-function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: boolean }) {
+function WorkingArc({ color, reduceMotion, size = 48 }: { color: string; reduceMotion: boolean; size?: number }) {
   const active = useMotionActive(!reduceMotion)
   const [spin] = useState(() => new Animated.Value(0))
+  const half = size / 2
+  const radius = half - 1.4
+  const circumference = 2 * Math.PI * radius
+  const arc = circumference * 0.34
+  const gap = circumference - arc
+
   useEffect(() => {
     if (!active) {
       spin.setValue(0)
@@ -132,7 +139,7 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
     const loop = Animated.loop(
       Animated.timing(spin, {
         toValue: 1,
-        duration: 2400,
+        duration: 1800,
         easing: Easing.linear,
         useNativeDriver: true,
         isInteraction: false,
@@ -148,10 +155,10 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
         pointerEvents="none"
         style={{
           position: 'absolute',
-          width: 48,
-          height: 48,
-          borderRadius: 24,
-          borderWidth: 1.75,
+          width: size,
+          height: size,
+          borderRadius: half,
+          borderWidth: 1.85,
           borderColor: color,
         }}
       />
@@ -163,8 +170,8 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
       pointerEvents="none"
       style={{
         position: 'absolute',
-        width: 48,
-        height: 48,
+        width: size,
+        height: size,
         transform: [
           {
             rotate: spin.interpolate({
@@ -175,15 +182,15 @@ function WorkingArc({ color, reduceMotion }: { color: string; reduceMotion: bool
         ],
       }}
     >
-      <Svg width={48} height={48} viewBox="0 0 48 48">
-        <Circle cx={24} cy={24} r={22.6} stroke={color} strokeWidth={1.6} opacity={0.22} fill="none" />
+      <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <Circle cx={half} cy={half} r={radius} stroke={color} strokeWidth={1.7} opacity={0.24} fill="none" />
         <Circle
-          cx={24}
-          cy={24}
-          r={22.6}
+          cx={half}
+          cy={half}
+          r={radius}
           stroke={color}
-          strokeWidth={1.85}
-          strokeDasharray="48 94"
+          strokeWidth={2.1}
+          strokeDasharray={`${arc.toFixed(1)} ${gap.toFixed(1)}`}
           strokeLinecap="round"
           fill="none"
         />
@@ -221,7 +228,8 @@ const BotRosterChip = memo(function BotRosterChip({
         accessibilityRole="button"
         accessibilityLabel={join(
           b.name,
-          needsYou ? t('需要你', 'Needs you') : working ? t('工作中', 'Working') : undefined,
+          working ? t('工作中', 'Working') : undefined,
+          needsYou ? t('需要你', 'Needs you') : undefined,
         )}
         disabled={disabled}
         onPressIn={springPress.onPressIn}
@@ -256,7 +264,7 @@ const BotRosterChip = memo(function BotRosterChip({
             },
           ]}
         >
-          {working && <WorkingArc color={c.sky} reduceMotion={reduceMotion} />}
+          {working && <WorkingArc size={48} color={c.sky} reduceMotion={reduceMotion} />}
           <BotFace bot={b} size={31} />
           {(needsYou || working) && (
             <View
@@ -267,7 +275,7 @@ const BotRosterChip = memo(function BotRosterChip({
                 width: 12,
                 height: 12,
                 borderRadius: 6,
-                backgroundColor: needsYou ? c.warning : c.sky,
+                backgroundColor: working ? c.sky : c.warning,
                 borderWidth: 2,
                 borderColor: c.bg,
               }}
@@ -328,11 +336,12 @@ export function Bots() {
       .map((e) => {
         const raw = e.bot!.preview
         const turn = raw && botTurn(raw, t)
-        const { runningThread, pending } = findBotWork(e.host, e.bot!)
+        const { runningThread, working, pending } = findBotWork(e.host, e.bot!)
         const previewText = turn ? turn.body || turn.title : raw
         return {
           ...e,
           runningThread,
+          working,
           pending,
           preview: previewText ? cleanPreviewText(previewText) : undefined,
           body: turn ? turn.body : undefined,
@@ -352,7 +361,7 @@ export function Bots() {
             e.bot!.agent,
             e.host.label,
             e.items ? '待处理 Needs you' : undefined,
-            e.runningThread ? '工作中 Working' : undefined,
+            e.working ? '工作中 Working' : undefined,
             e.bot!.paused ? '已暂停 Paused' : undefined,
           ),
         )
@@ -361,12 +370,24 @@ export function Bots() {
 
   const multi = hosts.length > 1
   const urgentBot = useMemo(() => (!query ? entries.find((e) => !!e.items || !!e.pending) : undefined), [entries, query])
+  const urgentNeedsItemLoad = Boolean(
+    urgentBot && !urgentBot.pending && urgentBot.items && urgentBot.host.status === 'online' && urgentBot.bot?.id,
+  )
+  const urgentItems = useLoad(
+    () => mobile.items(urgentBot!.host.key, urgentBot!.bot!.id),
+    [urgentBot?.host.key, urgentBot?.bot?.id, urgentBot?.items],
+    urgentNeedsItemLoad,
+  )
+  const urgentNeedsYouItem = useMemo(
+    () => urgentItems.data?.find((item) => item.status === 'needs_you'),
+    [urgentItems.data],
+  )
 
   const hostPillLabel = selectedHost
     ? selectedHost.label
     : multi
       ? t(`${onlineCount} 台在线`, `${onlineCount} online`)
-      : hosts[0]?.label || t('电脑', 'Mac')
+      : hosts[0]?.label || t('电脑', 'Computer')
 
   const handleOpenBot = useCallback(
     (h: Host, b: Bot) => {
@@ -424,7 +445,7 @@ export function Bots() {
               const b = e.bot!
               const h = e.host
               const tint = botTint(resolveBotColor(b, hosts), b.avatar || b.id, dark)
-              const working = !!e.runningThread && !e.items
+              const working = e.working
               const needsYou = !!e.items
               return (
                 <BotRosterChip
@@ -447,13 +468,14 @@ export function Bots() {
           {urgentBot && (
             <BotQuickDecisionCard
               entry={urgentBot}
+              needsYouItem={urgentNeedsYouItem}
               busy={busy}
               onOpen={handleOpenUrgent}
             />
           )}
         </View>
       ) : undefined,
-    [query, entries, c.border, hosts, dark, busy, handleOpenBot, handleOpenProfile, urgentBot, handleOpenUrgent],
+    [query, entries, c.border, hosts, dark, busy, handleOpenBot, handleOpenProfile, urgentBot, urgentNeedsYouItem, handleOpenUrgent],
   )
   const listEmpty = useMemo(
     () => (
@@ -493,8 +515,8 @@ export function Bots() {
       const duplicate = needsDeviceName(h, hosts, (other) => other.bots.some((bot) => bot.name === b.name))
       const showHost = (duplicate || multi) && h.label
       const stale = conn.quietFreshness(h, t)
-      const working = !!e.runningThread && !e.items
-      const message = query && e.body ? join(e.preview, e.body) : e.preview || b.agent || t('点击开始对话', 'Tap to chat')
+      const working = e.working
+      const message = query && e.body ? join(e.preview, e.body) : e.preview || formatAgentName(b.agent) || t('点击开始对话', 'Tap to chat')
       const selected =
         showingChat(selection, h.key, b.homeConversationId) ||
         (selection?.name === 'bot' && selection.hostId === h.key && selection.id === b.id)
@@ -610,6 +632,7 @@ export function Bots() {
 
 const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
   entry,
+  needsYouItem,
   busy,
   onOpen,
 }: {
@@ -620,6 +643,7 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
     pending?: Host['pending'][number]
     preview?: string
   }
+  needsYouItem?: BotItem
   busy: boolean
   onOpen: () => void
 }) {
@@ -633,16 +657,23 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
   const p = entry.pending
   const question = p?.questions?.[0]
   const itemCount = entry.items || 1
-  const prompt =
-    question?.prompt?.trim() ||
-    p?.title?.trim() ||
-    entry.preview ||
-    t(`${itemCount} 个工作事项等待你确认`, `${pluralEn(itemCount, 'item')} waiting for your decision`)
-  const options = question?.options?.slice(0, 2) || []
+  const itemPrompt =
+    needsYouItem?.question?.asks?.[0]?.question?.trim() ||
+    needsYouItem?.title?.trim() ||
+    undefined
+  const prompt = p
+    ? question?.prompt?.trim() ||
+      p.title?.trim() ||
+      t('有新的提问等待你的回复', 'New question waiting for your reply')
+    : itemPrompt ||
+      t(`${itemCount} 个工作事项待你确认`, `${pluralEn(itemCount, 'item needs', 'items need')} your review`)
+  const options = p ? question?.options?.slice(0, 2) || [] : []
   const kindLabel =
     p?.kind === 'approval' || p?.kind === 'consent'
       ? t('待你批准', 'Approval needed')
-      : t('需要你回答', 'Needs your answer')
+      : p
+        ? t('需要你回答', 'Needs your answer')
+        : t('待你确认', 'Needs your review')
 
   return (
     <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
@@ -671,8 +702,8 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
           })}
         >
         <View style={[styles.row, { gap: 6 }]}>
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.warning }} />
-          <Txt kind="meta" style={{ flex: 1, color: c.warning, fontWeight: '600' }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.warning, flexShrink: 0 }} />
+          <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0, color: c.warning, fontWeight: '600' }}>
             {join(b.name, kindLabel)}
           </Txt>
           <ChevronRight size={15} strokeWidth={1.75} color={c.muted} />
@@ -738,12 +769,13 @@ const BotMessageRow = memo(function BotMessageRow({
   onOpenBot: (h: Host, b: Bot) => void
   onOpenProfile: (hostKey: string, botId: string) => void
 }) {
-  const { c, t } = useKit()
+  const { c, t, reduceMotion } = useKit()
   const handleOpen = useCallback(() => onOpenBot(h, b), [onOpenBot, h, b])
   const handleProfile = useCallback(() => onOpenProfile(h.key, b.id), [onOpenProfile, h.key, b.id])
   const intent = b.homeConversationId ? () => mobile.prefetch(h.key, b.homeConversationId!) : undefined
   const press = usePress(handleOpen, intent)
   const suffix = join(hostLabel, b.paused && t('已暂停', 'Paused'), stale)
+  const subtitleLine = join(suffix, message)
 
   return (
     <View style={{ position: 'relative' }}>
@@ -753,7 +785,6 @@ const BotMessageRow = memo(function BotMessageRow({
           alignItems: 'center',
           marginHorizontal: 8,
           marginVertical: 1,
-          paddingEnd: 2,
           borderRadius: 16,
           borderCurve: 'continuous',
           backgroundColor: selected ? c.soft : undefined,
@@ -783,9 +814,9 @@ const BotMessageRow = memo(function BotMessageRow({
               flex: 1,
               gap: 12,
               paddingStart: 12,
-              paddingEnd: 6,
+              paddingEnd: 12,
               paddingVertical: 11,
-              minHeight: 64,
+              minHeight: 62,
               alignItems: 'center',
               borderRadius: 16,
               borderCurve: 'continuous',
@@ -795,6 +826,7 @@ const BotMessageRow = memo(function BotMessageRow({
           ]}
         >
         <View style={[styles.centered, { width: 40, height: 40, opacity: b.paused ? 0.48 : 1 }]}>
+          {working && <WorkingArc size={44} color={c.sky} reduceMotion={reduceMotion} />}
           <BotFace bot={b} size={38} />
           {(items > 0 || working) && (
             <View
@@ -805,7 +837,7 @@ const BotMessageRow = memo(function BotMessageRow({
                 width: 11,
                 height: 11,
                 borderRadius: 5.5,
-                backgroundColor: items > 0 ? c.warning : c.sky,
+                backgroundColor: working ? c.sky : c.warning,
                 borderWidth: 2,
                 borderColor: c.bg,
               }}
@@ -813,7 +845,7 @@ const BotMessageRow = memo(function BotMessageRow({
           )}
         </View>
 
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, gap: 3 }}>
           <View style={[styles.row, { gap: 8 }]}>
             <Txt
               numberOfLines={1}
@@ -828,40 +860,41 @@ const BotMessageRow = memo(function BotMessageRow({
               {b.name}
             </Txt>
             {working ? (
-              <RunStatus value="Working" since={workingSince} />
+              <View style={{ flexShrink: 0 }}>
+                <RunStatus value="Working" since={workingSince} showLabel />
+              </View>
             ) : b.updatedAt ? (
               <Txt kind="meta">{stamp(b.updatedAt)}</Txt>
             ) : null}
           </View>
-          {!!suffix && (
-            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.muted }}>
-              {suffix}
-            </Txt>
-          )}
 
           <View style={[styles.row, { gap: 8 }]}>
             <Txt
               numberOfLines={query ? 2 : 1}
+              ellipsizeMode="tail"
               style={{
                 flex: 1,
-                fontSize: 13.5,
-                lineHeight: 19,
-                color: unread || items > 0 ? c.text : c.secondary,
+                fontSize: 13,
+                lineHeight: 18,
+                color: unread || items > 0 ? c.secondary : c.muted,
               }}
             >
-              {message}
+              {subtitleLine}
             </Txt>
             {items > 0 ? (
               <View
                 style={{
-                  paddingHorizontal: 7,
-                  paddingVertical: 1.5,
-                  borderRadius: 999,
+                  minWidth: 19,
+                  height: 19,
+                  paddingHorizontal: 6,
+                  borderRadius: 9.5,
+                  justifyContent: 'center',
+                  alignItems: 'center',
                   backgroundColor: c.warningSoft,
                 }}
               >
                 <Txt kind="meta" style={{ fontSize: 11.5, lineHeight: 15, color: c.warning, fontWeight: '600' }}>
-                  {t(`待办 ${items}`, `${items}`)}
+                  {items > 99 ? '99+' : items}
                 </Txt>
               </View>
             ) : unread ? (
@@ -885,13 +918,6 @@ const BotMessageRow = memo(function BotMessageRow({
           </View>
         </View>
         </Pressable>
-        <IconButton
-          icon={Info}
-          size={17}
-          color={c.muted}
-          label={join(b.name, t('Bot 资料', 'Bot profile'))}
-          onPress={handleProfile}
-        />
       </View>
       {!selected && (
         <View
@@ -955,6 +981,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
       </>
     )
   const tint = botTint(resolvedBotColor, bot.avatar || bot.id, dark)
+  const { runningThread, working: botWorking } = findBotWork(h, bot)
   const attention = items.data?.filter((x) => x.status === 'needs_you') || []
   const others = items.data?.filter((x) => x.status !== 'needs_you') || []
   const threads = h.threads
@@ -982,7 +1009,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
         data={threads}
         contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingHorizontal: extraPad }}
         keyExtractor={(x) => x.id}
-        renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} staleText={stale} />}
+        renderItem={({ item }) => <ThreadRow host={h} thread={item} multi={false} staleText={stale} hideOwner />}
         refreshControl={
           <RefreshControl
             colors={[c.accent]}
@@ -1032,18 +1059,26 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                       borderRadius: 30,
                       backgroundColor: tint.halo,
                       borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: c.border,
+                      borderColor: botWorking ? 'transparent' : c.border,
                     },
                   ]}
                 >
+                  {botWorking && <WorkingArc size={62} color={c.sky} reduceMotion={reduceMotion} />}
                   <BotFace bot={bot} size={42} />
                 </View>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Txt kind="headline" style={{ fontSize: 20, lineHeight: 26 }}>
-                    {bot.name}
-                  </Txt>
-                  <Txt kind="meta">
-                    {join(bot.agent || 'Kivio Bot', h.label, bot.paused && t('已暂停', 'Paused'))}
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <View style={[styles.row, { gap: 8 }]}>
+                    <Txt kind="headline" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, fontSize: 20, lineHeight: 26 }}>
+                      {bot.name}
+                    </Txt>
+                    {botWorking && (
+                      <View style={{ flexShrink: 0 }}>
+                        <RunStatus value="Working" since={runningThread?.updatedAt} showLabel />
+                      </View>
+                    )}
+                  </View>
+                  <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail">
+                    {join(formatAgentName(bot.agent) || 'Kivio Bot', h.label, bot.paused && t('已暂停', 'Paused'))}
                   </Txt>
                 </View>
               </View>
@@ -1176,7 +1211,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                       </Txt>
                     )}
                     {jobs.data?.map((job) => (
-                      <Exchange key={job.id} host={h} job={job} />
+                      <Exchange key={job.id} host={h} job={job} botId={id} onRetried={jobs.reload} />
                     ))}
                   </RevealMotion>
                 )}
@@ -1490,6 +1525,7 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
   const [comment, set] = useState('')
   const { run, busy } = useAction()
   const extraPad = useReadingExtraPad()
+  const insets = useSafeAreaInsets()
   return (
     <>
       <Header
@@ -1501,7 +1537,10 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
       <TopSyncBar inline visible={conn.anySyncBar} />
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.pad, { paddingHorizontal: 20 + extraPad }]}
+        contentContainerStyle={[
+          styles.pad,
+          { paddingHorizontal: 20 + extraPad, paddingBottom: 28 + insets.bottom },
+        ]}
         refreshControl={
           <RefreshControl
             colors={[c.accent]}
@@ -1518,9 +1557,14 @@ export function BotItemView({ host: h, botId, id }: { host: Host; botId: string;
               <Txt kind="headline" style={{ fontSize: 19, lineHeight: 26 }} selectable>
                 {item.title}
               </Txt>
-              <View style={styles.wrap}>
+              <View style={[styles.row, { gap: 6, minWidth: 0 }]}>
                 <RunStatus value={item.status} />
-                <Txt kind="meta">{stamp(item.updatedAt, true)}</Txt>
+                <Txt kind="meta" style={{ color: c.muted }}>
+                  ·
+                </Txt>
+                <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ flexShrink: 1, minWidth: 0 }}>
+                  {stamp(item.updatedAt, true)}
+                </Txt>
               </View>
             </View>
             {!!item.description && <Txt selectable>{item.description}</Txt>}
