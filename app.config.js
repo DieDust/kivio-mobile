@@ -1,6 +1,6 @@
-const build = Number(process.env.KIVIO_BUILD || 18)
+const build = Number(process.env.KIVIO_BUILD || 19)
 if (!Number.isSafeInteger(build) || build <= 0) throw new Error('Invalid build number')
-// Preserve exact marketing version strings for historical builds 1..17; build 18+ reads package.json.
+// Preserve exact marketing version strings for historical builds 1..18; build 19+ reads package.json.
 const LEGACY_BUILD_VERSIONS = {
   1: '0.1.0',
   2: '0.2.0',
@@ -19,6 +19,7 @@ const LEGACY_BUILD_VERSIONS = {
   15: '1.0.8',
   16: '1.0.9',
   17: '1.0.10',
+  18: '1.0.11',
 }
 const version = LEGACY_BUILD_VERSIONS[build] || require('./package.json').version
 const apns = process.env.KIVIO_APNS_ENVIRONMENT
