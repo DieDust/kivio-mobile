@@ -623,7 +623,7 @@ extension Hub {
       } else {
         throw Fault("MISMATCH")
       }
-      try await self.check(stream)
+      try self.check(stream)
       let res = try await wire.json(
         base, "/api/v1/environments/" + environment + "/connect",
         ["clientProofKeyThumbprint": key.thumbprint], key: key, token: owner.text("access"),

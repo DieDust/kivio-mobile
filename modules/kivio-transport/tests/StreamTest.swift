@@ -318,7 +318,9 @@ private extension Hub {
     let learnedRow = hosts1.first { $0.flag("learned") }!
     let linkId = try linkRow.text("id")
     let learnedId = try learnedRow.text("id")
-    precondition(try linkRow.text("subjectId") == learnedRow.text("subjectId"))
+    let linkSubjectId = try linkRow.text("subjectId")
+    let learnedSubjectId = try learnedRow.text("subjectId")
+    precondition(linkSubjectId == learnedSubjectId)
     precondition(linkRow["presence"] as? String == "online")
     precondition(learnedRow["presence"] as? String == "online")
     precondition((cat1["account"] as? Row)?["userId"] as? String == "user-1")
