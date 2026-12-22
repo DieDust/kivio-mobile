@@ -74,11 +74,20 @@ function parseArtifacts(raw: unknown): Artifact[] | undefined {
 
 function parseHtmlRender(raw: unknown, status: string): HtmlRenderRef | undefined {
   if (!/^(?:completed|done|success)$/i.test(status)) return undefined
-  if (!record(raw) || raw.type !== 'html_render') return undefined
-  const attachmentId = str(raw.attachmentId ?? raw.attachment_id)
+  if (!record(raw)) return undefined
+  const target =
+    raw.type === 'html_render'
+      ? raw
+      : record(raw.htmlRender)
+        ? raw.htmlRender
+        : record(raw.kivioMcpResult) && raw.kivioMcpResult.type === 'html_render'
+          ? raw.kivioMcpResult
+          : undefined
+  if (!target) return undefined
+  const attachmentId = str(target.attachmentId ?? target.attachment_id)
   if (!attachmentId || !/^htmlrender-[0-9a-fA-F-]{8,64}$/.test(attachmentId)) return undefined
-  const title = str(raw.title)?.trim() || 'HTML'
-  const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.min(2000, Math.max(80, Math.round(raw.height))) : 360
+  const title = str(target.title)?.trim() || 'HTML'
+  const height = typeof target.height === 'number' && Number.isFinite(target.height) ? Math.min(2000, Math.max(80, Math.round(target.height))) : 360
   return { attachmentId, title, height }
 }
 
@@ -240,11 +249,19 @@ function isKivioServerName(value?: string): boolean {
   return Boolean(value && /^(?:kivio[-_]server|kivio)$/i.test(value.trim()))
 }
 
+function hasKivioEnvelopeServer(raw: Record<string, unknown>): boolean {
+  for (const candidate of [raw.rawInput, raw.args]) {
+    if (!record(candidate) || typeof candidate.CommandLine === 'string') continue
+    if (isKivioServerName(str(candidate.ServerName))) return true
+  }
+  return false
+}
+
 function sanitizeStructuredValue(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return undefined
   if (typeof value === 'boolean' || typeof value === 'number') return value
   if (typeof value === 'string') return value.length > 8192 ? value.slice(0, 8192) : value
-  if (depth >= 5) return undefined
+  if (depth >= 7) return undefined
   if (Array.isArray(value)) {
     const out: unknown[] = []
     for (let i = 0; i < Math.min(value.length, 32); i++) {
@@ -285,12 +302,19 @@ function parseReceiptStructured(
     'kivioMessage' in raw ||
     raw.type === 'user_steer' ||
     raw.type === 'user_follow_up'
+  const isCallMcpWrapper =
+    str(raw.name) === 'call_mcp_tool' ||
+    str(raw.toolName) === 'call_mcp_tool' ||
+    toolName === 'call_mcp_tool' ||
+    /^MCP Tool\s+/i.test(toolName)
   const isKivioOrReceiptTool =
     hasExplicitReceipt ||
     isKivioServerName(serverId) ||
     isKivioServerName(serverName) ||
+    (isCallMcpWrapper && hasKivioEnvelopeServer(raw)) ||
     RECEIPT_TOOL_NAME_RE.test(toolName) ||
     ((raw.sessionUpdate === 'tool_call' || raw.sessionUpdate === 'tool_call_update') &&
+      !isCallMcpWrapper &&
       /kivio|bot_send|schedule|tool_call|use_tool|execute/i.test(
         `${toolName} ${str(raw.name) ?? ''} ${str(raw.toolName) ?? ''} ${str(raw.title) ?? ''} ${str(raw.toolCallId) ?? ''}`,
       ))

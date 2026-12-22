@@ -11,11 +11,13 @@ import {
   cleanToolArgumentsForDisplay,
   deriveTurnActivity,
   extractConciseToolDetail,
+  extractConciseToolDetailForTool,
   formatRetryStatusLabel,
   friendlyToolLabel,
   isToolActive,
   reasoningSummary,
   reasoningTail,
+  resolveToolDisplay,
   safeTextPrefix,
   sanitizeStatusText,
   sanitizeStreamingInlineMarkdown,
@@ -1163,4 +1165,109 @@ test('friendlyToolLabel and extractConciseToolDetail suppress boilerplate MCP to
   assert.equal(extractConciseToolDetail(JSON.stringify({ description: 'tool call' }), 'MCP Tool'), undefined)
   assert.equal(extractConciseToolDetail('tool call', 'MCP Tool'), undefined)
   assert.equal(extractConciseToolDetail(JSON.stringify({ query: 'health check' }), 'MCP Tool'), 'health check')
+})
+
+test('resolveToolDisplay unwraps agy 1.6.1 call_mcp_tool, classic Kivio MCP, third-party MCP, and htmlRender cleanly', () => {
+  // 1. MCP Tool tool_search on Kivio-server matches mcp__Kivio-server__tool_search
+  const agySearch = {
+    id: 't_search',
+    name: 'MCP Tool tool_search',
+    source: 'external_cli',
+    status: 'running',
+    structured: {
+      sessionUpdate: 'tool_call',
+      name: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'Kivio-server',
+        ToolName: 'tool_search',
+        Arguments: { query: 'html_render' },
+      },
+    },
+  }
+  const classicSearch = {
+    id: 't_classic_search',
+    name: 'mcp__Kivio-server__tool_search',
+    serverId: 'Kivio-server',
+    status: 'completed',
+    arguments: JSON.stringify({ query: 'html_render' }),
+  }
+  const agySearchRes = resolveToolDisplay(agySearch)
+  const classicSearchRes = resolveToolDisplay(classicSearch)
+  assert.equal(agySearchRes.effectiveName, 'tool_search')
+  assert.equal(agySearchRes.isKivioMcp, true)
+  assert.deepEqual(friendlyToolLabel(agySearchRes.effectiveName, zh), friendlyToolLabel(classicSearchRes.effectiveName, zh))
+  assert.equal(friendlyToolLabel(agySearchRes.effectiveName, zh).zhVerb, '正在搜索工具')
+  assert.equal(friendlyToolLabel(agySearchRes.effectiveName, en).enVerb, 'Searching tools')
+  assert.equal(extractConciseToolDetailForTool(agySearch, agySearchRes), 'html_render')
+  assert.equal(extractConciseToolDetailForTool(classicSearch, classicSearchRes), 'html_render')
+
+  // 2. MCP Tool tool_call -> inner Kivio tool matches mcp__Kivio-server__*
+  const agyToolCall = {
+    id: 't_tc',
+    name: 'MCP Tool tool_call',
+    source: 'external_cli',
+    status: 'running',
+    structured: {
+      sessionUpdate: 'tool_call',
+      name: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'Kivio-server',
+        ToolName: 'tool_call',
+        Arguments: { name: 'kivio_web_search', arguments: { query: 'React Native 0.88' } },
+      },
+    },
+  }
+  const agyTcRes = resolveToolDisplay(agyToolCall)
+  assert.equal(agyTcRes.effectiveName, 'kivio_web_search')
+  assert.equal(agyTcRes.isKivioMcp, true)
+  assert.deepEqual(friendlyToolLabel(agyTcRes.effectiveName, en), friendlyToolLabel('mcp__Kivio-server__kivio_web_search', en))
+  assert.equal(extractConciseToolDetailForTool(agyToolCall, agyTcRes), 'React Native 0.88')
+
+  // Live streaming activity uses the unwrapped tool label
+  const liveActivity = deriveTurnActivity({
+    runId: 'r_agy',
+    messages: [msg({ id: 'a_agy', role: 'assistant', streaming: true, tools: [agyToolCall] })],
+    pending: [],
+    t: zh,
+  })
+  assert.equal(liveActivity.phase, 'tool')
+  assert.equal(liveActivity.label, '正在检索网页')
+
+  // 3. MCP Tool tool_call carrying htmlRender displays Render HTML + title even when structured was replaced
+  const agyHtmlTool = {
+    id: 't_html',
+    name: 'MCP Tool tool_call',
+    source: 'external_cli',
+    status: 'completed',
+    htmlRender: {
+      attachmentId: 'htmlrender-12345678-1234-1234-1234-123456789abc',
+      title: '季度趋势看板',
+      height: 1360,
+    },
+  }
+  const agyHtmlRes = resolveToolDisplay(agyHtmlTool)
+  assert.equal(agyHtmlRes.effectiveName, 'html_render')
+  assert.equal(agyHtmlRes.isKivioMcp, true)
+  assert.equal(friendlyToolLabel(agyHtmlRes.effectiveName, zh).zhVerb, '正在渲染页面')
+  assert.equal(friendlyToolLabel(agyHtmlRes.effectiveName, en).enVerb, 'Rendering HTML')
+  assert.equal(extractConciseToolDetailForTool(agyHtmlTool, agyHtmlRes), '季度趋势看板')
+
+  // 4. Third-party MCP call_mcp_tool unwraps cleanly from arguments without marking isKivioMcp
+  const stitchTool = {
+    id: 't_stitch',
+    name: 'MCP Tool create_project',
+    source: 'external_cli',
+    status: 'completed',
+    arguments: JSON.stringify({
+      ServerName: 'stitch',
+      ToolName: 'create_project',
+      Arguments: { title: 'Dashboard Mockup' },
+    }),
+  }
+  const stitchRes = resolveToolDisplay(stitchTool)
+  assert.equal(stitchRes.effectiveName, 'create_project')
+  assert.equal(stitchRes.serverName, 'stitch')
+  assert.equal(stitchRes.isKivioMcp, false)
+  assert.equal(friendlyToolLabel(stitchRes.effectiveName, en).noun, 'create project')
+  assert.equal(extractConciseToolDetailForTool(stitchTool, stitchRes), 'Dashboard Mockup')
 })

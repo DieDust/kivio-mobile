@@ -10,6 +10,7 @@ import {
   FileText,
   Globe,
   Search,
+  Sparkles,
   Terminal,
   Wrench,
   type LucideIcon,
@@ -22,26 +23,24 @@ import { useElapsed } from './motionClock'
 import { ShimmerLabel, ThinkingOrb } from './chatLoading'
 import {
   cleanToolArgumentsForDisplay,
-  extractConciseToolDetail,
+  extractConciseToolDetailForTool,
   friendlyToolLabel,
   isToolActive,
   reasoningTail,
+  resolveToolDisplay,
 } from './streamMotion'
 
 type ToolItem = NonNullable<Message['tools']>[number]
 
 function toolGlyph(name: string): LucideIcon {
   const n = name.toLowerCase()
+  if (/(?:html_render|html_preview|kivio_preview)/.test(n)) return Sparkles
   if (/(?:bash|shell|exec|terminal|command|run|powershell|pwsh|cmd|\/mnt\/|\/bin\/|\/usr\/)/.test(n)) return Terminal
   if (/(?:edit|write|patch|replace|apply|save|create)/.test(n)) return FileCode
   if (/(?:read|view|open|cat|file|doc)/.test(n)) return FileText
   if (/(?:search|grep|glob|find|list|ls|lookup)/.test(n)) return Search
   if (/(?:web|fetch|http|url|browser|crawl|link)/.test(n)) return Globe
   return Wrench
-}
-
-function conciseToolDetail(tool: ToolItem): string | undefined {
-  return extractConciseToolDetail(tool.arguments, tool.name)
 }
 
 function isToolFailed(tool: ToolItem): boolean {
@@ -93,26 +92,34 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const chevronStyle = useRotation(open, reduceMotion, '0deg', '90deg')
   const failed = isToolFailed(tool)
   const active = isToolActive(tool)
+  const resolved = useMemo(() => resolveToolDisplay(tool), [tool])
   const { Icon, verb, detail } = useMemo(() => {
-    const info = friendlyToolLabel(tool.name, t)
+    const info = friendlyToolLabel(resolved.effectiveName, t)
     const nextVerb = info.known ? t(info.zhVerb, info.enVerb) : info.noun
-    const rawDetail = conciseToolDetail(tool)
+    const rawDetail = extractConciseToolDetailForTool(tool, resolved)
     const nextDetail =
       rawDetail && rawDetail.trim().toLowerCase() !== nextVerb.trim().toLowerCase()
         ? rawDetail
         : undefined
     return {
-      Icon: toolGlyph(tool.name),
+      Icon: toolGlyph(resolved.effectiveName),
       verb: nextVerb,
       detail: nextDetail,
     }
-  }, [tool.name, tool.arguments, t])
-  const hasRawArgs = Boolean(tool.arguments?.trim())
+  }, [tool, resolved, t])
+  const hasRawArgs = Boolean(
+    tool.arguments?.trim() || (resolved.innerArgs && Object.keys(resolved.innerArgs).length > 0),
+  )
   const hasPayload = Boolean(hasRawArgs || tool.output || tool.error)
   // Lazily parse & format full arguments only when the user actually expands this tool row.
   const cleanedArgs = useMemo(
-    () => (open && hasRawArgs ? cleanToolArgumentsForDisplay(tool.arguments) : undefined),
-    [open, hasRawArgs, tool.arguments],
+    () =>
+      open && hasRawArgs
+        ? resolved.innerArgs && Object.keys(resolved.innerArgs).length > 0
+          ? cleanToolArgumentsForDisplay(JSON.stringify(resolved.innerArgs))
+          : cleanToolArgumentsForDisplay(tool.arguments)
+        : undefined,
+    [open, hasRawArgs, resolved.innerArgs, tool.arguments],
   )
 
   const toggle = useCallback(() => {
@@ -205,7 +212,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
           >
           <View style={[styles.wrap, { justifyContent: 'space-between', gap: 6 }]}>
             <Txt kind="mono" selectable style={{ fontSize: 12, fontWeight: '600', color: c.text, flexShrink: 1 }}>
-              {tool.name}
+              {resolved.effectiveName}
             </Txt>
             <RunStatus value={tool.status} />
           </View>
@@ -399,13 +406,14 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   if (!hasReasoning && totalTools === 0) return null
 
   const latestActive = activeTools.at(-1)
-  const latestInfo = latestActive ? friendlyToolLabel(latestActive.name, t) : undefined
+  const latestResolved = latestActive ? resolveToolDisplay(latestActive) : undefined
+  const latestInfo = latestResolved ? friendlyToolLabel(latestResolved.effectiveName, t) : undefined
   const liveToolVerb = latestInfo
     ? activeTools.length > 1
       ? t(`${latestInfo.zhVerb} · +${activeTools.length - 1}`, `${latestInfo.enVerb} · +${activeTools.length - 1}`)
       : t(latestInfo.zhVerb, latestInfo.enVerb)
     : undefined
-  const liveToolDetail = latestActive ? conciseToolDetail(latestActive) : undefined
+  const liveToolDetail = latestActive ? extractConciseToolDetailForTool(latestActive, latestResolved) : undefined
   const finishedCount = Math.max(0, totalTools - activeTools.length)
   const liveStepCounter = totalTools > 1 ? `${Math.min(totalTools, finishedCount + 1)}/${totalTools}` : undefined
   const liveTail = isLiveInitialThinking ? reasoningTail(trimmedReasoning, 1) : ''

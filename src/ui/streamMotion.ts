@@ -135,7 +135,9 @@ function cleanRawToolName(rawName: string): string {
     ? firstToken.split(/[\\/]/).filter(Boolean).pop() || firstToken
     : trimmed
   const stripped = pathLeaf
-    .replace(/^mcp__[^_]+__/i, '')
+    .replace(/^mcp\s+tool\s+/i, '')
+    .replace(/^mcp__(?:[^_]|_(?!_))+__/i, '')
+    .replace(/^(?:mcp_)?kivio[-_]server(?:__|[./_])/i, '')
     .replace(/^[a-z0-9_.-]+:/i, '')
     .replace(/\.(?:exe|cmd|bat|ps1|sh)$/i, '')
   const normalized = (stripped || pathLeaf).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -153,7 +155,9 @@ export function friendlyToolLabel(
   const trimmed = rawName.trim()
   const lower = trimmed.toLowerCase()
   const leaf = lower
-    .replace(/^mcp__[^_]+__/, '')
+    .replace(/^mcp\s+tool\s+/, '')
+    .replace(/^mcp__(?:[^_]|_(?!_))+__/, '')
+    .replace(/^(?:mcp_)?kivio[-_]server(?:__|[./_])/, '')
     .replace(/^[a-z0-9_.-]+:/, '')
     .trim()
 
@@ -184,6 +188,15 @@ export function friendlyToolLabel(
   ) {
     return { zhVerb: '正在执行命令', enVerb: 'Running command', noun: t('执行命令', 'Run command'), known: true }
   }
+  if (leaf === 'tool_search') {
+    return { zhVerb: '正在搜索工具', enVerb: 'Searching tools', noun: t('搜索工具', 'Search tools'), known: true }
+  }
+  if (leaf === 'html_render') {
+    return { zhVerb: '正在渲染页面', enVerb: 'Rendering HTML', noun: t('渲染页面', 'Render HTML'), known: true }
+  }
+  if (leaf === 'html_preview') {
+    return { zhVerb: '正在预览页面', enVerb: 'Previewing HTML', noun: t('预览页面', 'Preview HTML'), known: true }
+  }
   if (
     /^(grep_search|grep|grep_files|rg|ripgrep|find_by_name|find_files|file_search|glob|search_files|search_code|code_search)$/.test(
       leaf,
@@ -195,7 +208,11 @@ export function friendlyToolLabel(
   if (/^(list_dir|list_directory|list_files|ls|tree|dir)$/.test(leaf)) {
     return { zhVerb: '正在查看目录', enVerb: 'Listing files', noun: t('查看目录', 'List files'), known: true }
   }
-  if (/^(search_web|web_search|read_url_content|web_fetch|fetch_url|tavily_search|tavily_extract)$/.test(leaf)) {
+  if (
+    /^(search_web|web_search|read_url_content|web_fetch|fetch_url|tavily_search|tavily_extract|kivio_web_search|kivio_web_fetch)$/.test(
+      leaf,
+    )
+  ) {
     return { zhVerb: '正在检索网页', enVerb: 'Searching web', noun: t('检索网页', 'Web search'), known: true }
   }
   if (/^(ask_user|ask_question|request_user_input)$/.test(leaf)) {
@@ -239,14 +256,179 @@ const SUMMARY_ARG_KEYS = [
   'uri',
   'toolSummary',
   'description',
+  'title',
   'action',
 ] as const
 
-const ENVELOPE_WRAPPER_KEYS = ['input', 'arguments', 'args', 'params', 'parameters'] as const
+const ENVELOPE_WRAPPER_KEYS = ['input', 'arguments', 'Arguments', 'args', 'params', 'parameters'] as const
 const META_NOISE_KEYS = new Set(['_meta', 'meta', 'metadata', 'protocolVersion', 'requestId', 'callId'])
 
 function isRecordObj(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+function parseJsonRecord(v: unknown): Record<string, unknown> | undefined {
+  if (isRecordObj(v)) return v
+  if (typeof v !== 'string') return undefined
+  const trimmed = v.trim()
+  if (!trimmed.startsWith('{') || trimmed.length > 16_384) return undefined
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    return isRecordObj(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isKivioServerString(v: unknown): boolean {
+  return typeof v === 'string' && /^(?:kivio[-_]server|kivio)$/i.test(v.trim())
+}
+
+export interface ResolvedToolDisplay {
+  effectiveName: string
+  innerArgs?: Record<string, unknown>
+  serverName?: string
+  isKivioMcp: boolean
+}
+
+/**
+ * Unwraps Antigravity CLI `call_mcp_tool` envelopes and Kivio `tool_call` dispatchers
+ * so work-log rows and live activity indicators display the actual inner tool name, icon,
+ * and concise target detail consistently across native, classic MCP, and external CLI turns.
+ */
+export function resolveToolDisplay(tool: MessageTool): ResolvedToolDisplay {
+  const rawName = (tool.name || '').trim()
+  const structured = isRecordObj(tool.structured) ? tool.structured : undefined
+  const parsedArgs = parseJsonRecord(tool.arguments)
+
+  const serverHint = tool.serverName ?? tool.serverId
+  const baseIsKivio = Boolean(
+    tool.htmlRender ||
+      isKivioServerString(tool.serverId) ||
+      isKivioServerString(tool.serverName) ||
+      /^(?:Run |Running |Calling )?(?:mcp__|mcp_)?kivio(?:[-_]server)?(?:__|[./])/i.test(rawName),
+  )
+
+  const isCallMcpWrapper =
+    structured?.name === 'call_mcp_tool' ||
+    structured?.toolName === 'call_mcp_tool' ||
+    rawName === 'call_mcp_tool' ||
+    /^MCP Tool\s+/i.test(rawName)
+
+  if (isCallMcpWrapper) {
+    const rawInput =
+      isRecordObj(structured?.rawInput) && Object.keys(structured.rawInput).length > 0
+        ? structured.rawInput
+        : undefined
+    const argsObj =
+      isRecordObj(structured?.args) && Object.keys(structured.args).length > 0
+        ? structured.args
+        : undefined
+    const envelope = rawInput ?? argsObj ?? parsedArgs
+    if (envelope && typeof envelope.CommandLine !== 'string') {
+      const envServer = typeof envelope.ServerName === 'string' && envelope.ServerName.trim() ? envelope.ServerName.trim() : undefined
+      const envTool = typeof envelope.ToolName === 'string' && envelope.ToolName.trim() ? envelope.ToolName.trim() : undefined
+      if (envTool) {
+        let effectiveName = envTool
+        let innerArgs = parseJsonRecord(envelope.Arguments)
+        const isKivioMcp = Boolean(tool.htmlRender || isKivioServerString(envServer))
+        if (effectiveName.toLowerCase() === 'tool_call') {
+          const dispatchedName =
+            innerArgs && typeof innerArgs.name === 'string' && innerArgs.name.trim() ? innerArgs.name.trim() : undefined
+          if (dispatchedName) {
+            effectiveName = dispatchedName
+            innerArgs = parseJsonRecord(innerArgs?.arguments) ?? innerArgs
+          } else if (tool.htmlRender) {
+            effectiveName = 'html_render'
+          }
+        }
+        return {
+          effectiveName,
+          ...(innerArgs ? { innerArgs } : {}),
+          ...(envServer ? { serverName: envServer } : {}),
+          isKivioMcp,
+        }
+      }
+    }
+    if (tool.htmlRender) {
+      return { effectiveName: 'html_render', isKivioMcp: true, ...(serverHint ? { serverName: serverHint } : {}) }
+    }
+    const stripped = rawName.replace(/^MCP Tool\s+/i, '').trim()
+    if (stripped) {
+      if (stripped.toLowerCase() === 'tool_call') {
+        const dispatched =
+          parsedArgs && typeof parsedArgs.name === 'string' && parsedArgs.name.trim()
+            ? parsedArgs.name.trim()
+            : undefined
+        if (dispatched) {
+          return {
+            effectiveName: dispatched,
+            innerArgs: parseJsonRecord(parsedArgs?.arguments) ?? parsedArgs,
+            ...(serverHint ? { serverName: serverHint } : {}),
+            isKivioMcp: baseIsKivio,
+          }
+        }
+      }
+      return {
+        effectiveName: stripped,
+        ...(parsedArgs ? { innerArgs: parsedArgs } : {}),
+        ...(serverHint ? { serverName: serverHint } : {}),
+        isKivioMcp: baseIsKivio,
+      }
+    }
+  }
+
+  if (tool.htmlRender) {
+    return {
+      effectiveName: 'html_render',
+      ...(parsedArgs ? { innerArgs: parsedArgs } : {}),
+      ...(serverHint ? { serverName: serverHint } : {}),
+      isKivioMcp: true,
+    }
+  }
+
+  const leaf = rawName
+    .replace(/^(?:Run |Running |Calling )/i, '')
+    .replace(/^mcp__(?:[^_]|_(?!_))+__/i, '')
+    .replace(/^(?:mcp_)?kivio[-_]server(?:__|[./_])/i, '')
+    .replace(/^[a-z0-9_.-]+:/i, '')
+    .trim()
+
+  if (leaf.toLowerCase() === 'tool_call') {
+    const candidate =
+      (isRecordObj(structured?.rawInput) ? structured.rawInput : undefined) ??
+      (isRecordObj(structured?.args) ? structured.args : undefined) ??
+      parsedArgs
+    if (candidate && typeof candidate.name === 'string' && candidate.name.trim()) {
+      return {
+        effectiveName: candidate.name.trim(),
+        innerArgs: parseJsonRecord(candidate.arguments) ?? candidate,
+        ...(serverHint ? { serverName: serverHint } : {}),
+        isKivioMcp: baseIsKivio,
+      }
+    }
+  }
+
+  return {
+    effectiveName: rawName,
+    ...(serverHint ? { serverName: serverHint } : {}),
+    isKivioMcp: baseIsKivio,
+  }
+}
+
+export function extractConciseToolDetailForTool(
+  tool: MessageTool,
+  resolved?: ResolvedToolDisplay,
+): string | undefined {
+  if (tool.htmlRender?.title) {
+    return cleanConciseDetail(tool.htmlRender.title)
+  }
+  const info = resolved ?? resolveToolDisplay(tool)
+  if (info.innerArgs) {
+    const fromInner = cleanConciseDetail(findSummaryField(info.innerArgs))
+    if (fromInner) return fromInner
+  }
+  return extractConciseToolDetail(tool.arguments, info.effectiveName)
 }
 
 function findSummaryField(obj: Record<string, unknown>, depth = 0): string | undefined {
@@ -613,7 +795,7 @@ export function deriveTurnActivity({
 
   if (activeTools.length > 0) {
     const activeTool = activeTools[activeTools.length - 1]!
-    const info = friendlyToolLabel(activeTool.name, t)
+    const info = friendlyToolLabel(resolveToolDisplay(activeTool).effectiveName, t)
     const label =
       activeTools.length > 1
         ? t(`${info.zhVerb} · +${activeTools.length - 1}`, `${info.enVerb} · +${activeTools.length - 1}`)

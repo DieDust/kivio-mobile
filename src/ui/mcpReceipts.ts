@@ -266,6 +266,28 @@ function kivioMcpInvocation(tool: MessageTool): Invocation | null {
       }
       return null
     }
+    if (
+      structured.name === 'call_mcp_tool' ||
+      structured.toolName === 'call_mcp_tool' ||
+      /^MCP Tool\s+/i.test(rawName)
+    ) {
+      const rawInput =
+        isObj(structured.rawInput) && Object.keys(structured.rawInput).length > 0 ? structured.rawInput : undefined
+      const argsObj =
+        isObj(structured.args) && Object.keys(structured.args).length > 0 ? structured.args : undefined
+      const envelope = asRecord(rawInput ?? argsObj ?? getArgs())
+      if (typeof envelope.CommandLine !== 'string') {
+        if (isKivioServer(envelope.ServerName)) {
+          if (typeof envelope.ToolName === 'string' && envelope.ToolName.trim()) {
+            return makeInvocation(envelope.ToolName.trim(), parsedRecord(envelope.Arguments))
+          }
+          return null
+        }
+        if (typeof envelope.ServerName === 'string' && envelope.ServerName.trim()) {
+          return null
+        }
+      }
+    }
   }
   const candidates = acp ? [rawName, structured.name, structured.toolName] : [rawName]
   const matchedName =
@@ -372,7 +394,7 @@ function directMessageReceipt(
   const structured = asRecord(tool.structured)
   const hostResult = asRecord(structured.kivioMcpResult)
   if (!structured.botDirectMessage && !hostResult.botDirectMessage) {
-    if (!call && !/bot_send|tool_call|use_tool|write/i.test(tool.name || '')) return null
+    if (!call && !/bot_send|tool_call|call_mcp_tool|use_tool|write/i.test(tool.name || '')) return null
     call ??= kivioMcpInvocation(tool)
     if (call?.name !== 'bot_send') return null
   }

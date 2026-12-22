@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { appendHistory, isRetiredBotRelay, readWindow } from '../core/chat'
 import { readCache } from '../core/cache'
+import { compactToolForCache } from '../core/session'
 import * as work from '../core/work'
 import type { CompactionMarker, Host, Message, Task } from '../core/types'
 import { botPreview, parseBotTurn, unwrapCodexQuestionReply } from './botTurn'
@@ -1050,4 +1051,420 @@ test('remote_bot_send receipts, Gemini dispatcher fallback, cross-device collab_
   )
   assert.equal(cached.chats.c1?.messages[0]?.tools?.[0]?.serverName, 'Kivio')
   assert.equal(cached.chats.c1?.messages[0]?.tools?.[0]?.htmlRender?.attachmentId, 'att_1')
+})
+
+test('agy 1.6.1 call_mcp_tool -> Kivio-server -> tool_call receipts, html_render, and offline cache round-trip', () => {
+  const makeAgyEnvelope = (
+    toolName: string,
+    argsPayload: Record<string, unknown>,
+    serverName = 'Kivio-server',
+  ) => ({
+    ServerName: serverName,
+    ToolName: toolName,
+    Arguments: argsPayload,
+  })
+
+  const botSendEnv = makeAgyEnvelope('tool_call', {
+    name: 'bot_send',
+    arguments: {
+      action: 'send',
+      to: 'OpsBot',
+      subject: '发布巡检',
+      body: '请确认灰度状态。',
+      purpose: 'question',
+    },
+  })
+  const scheduleEnv = makeAgyEnvelope('tool_call', {
+    name: 'schedule',
+    arguments: {
+      action: 'create',
+      name: '每日构建巡检',
+      schedule: { kind: 'cron', expr: '0 9 * * *' },
+    },
+  })
+  const createThreadsEnv = makeAgyEnvelope('tool_call', {
+    name: 'create_threads',
+    arguments: {
+      threads: [
+        { title: '前端构建排查', prompt: 'Check mobile build' },
+        { title: '后端日志分析', prompt: 'Check API logs' },
+      ],
+    },
+  })
+  const directBotSendEnv = makeAgyEnvelope('bot_send', {
+    action: 'reply',
+    request_id: 'req_agy_1',
+    body: '已完成检查。',
+  })
+  const thirdPartyEnv = makeAgyEnvelope(
+    'schedule',
+    { action: 'create', name: 'External Calendar Event' },
+    'google-calendar',
+  )
+  const commandLineGuardEnv = {
+    CommandLine: 'echo hello',
+    ServerName: 'Kivio-server',
+    ToolName: 'bot_send',
+    Arguments: { action: 'send', to: 'OpsBot' },
+  }
+
+  const win = readWindow(
+    {
+      success: true,
+      history_start: 0,
+      history_total: 1,
+      conversation: {
+        id: 'conv_agy',
+        revision: 3,
+        title: 'Antigravity CLI 会话',
+        updated_at: 1_700_000_000_000,
+        agent_runtime: { kind: 'external', externalAgentId: 'antigravity' },
+        messages: [
+          {
+            id: 'm_agy_1',
+            role: 'assistant',
+            content: '已为你调度任务并渲染报表。',
+            timestamp: 1_700_000_000_000,
+            tool_calls: [
+              {
+                id: 'tc_agy_bot_send',
+                name: 'MCP Tool tool_call',
+                source: 'external_cli',
+                status: 'completed',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'call_bot_send_1',
+                  title: 'MCP Tool tool_call',
+                  kind: 'execute',
+                  name: 'call_mcp_tool',
+                  args: botSendEnv,
+                  rawInput: botSendEnv,
+                  status: 'completed',
+                  interrupted: false,
+                  kivioMcpResult: {
+                    receiptKind: 'work_request',
+                    toBotId: 'bot_ops',
+                    toBotName: 'OpsBot',
+                    status: 'queued',
+                    messageId: 'msg_agy_bot_1',
+                    targetConversationId: 'conv_ops',
+                  },
+                },
+              },
+              {
+                id: 'tc_agy_schedule',
+                name: 'MCP Tool tool_call',
+                source: 'external_cli',
+                status: 'completed',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'call_sched_1',
+                  title: 'MCP Tool tool_call',
+                  kind: 'execute',
+                  name: 'call_mcp_tool',
+                  args: scheduleEnv,
+                  rawInput: scheduleEnv,
+                  status: 'completed',
+                  interrupted: false,
+                  kivioMcpResult: {
+                    created: { id: 'task_agy_1', name: '每日构建巡检', nextRunAt: '09:00' },
+                  },
+                },
+              },
+              {
+                id: 'tc_agy_threads',
+                name: 'MCP Tool tool_call',
+                source: 'external_cli',
+                status: 'completed',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'call_threads_1',
+                  title: 'MCP Tool tool_call',
+                  kind: 'execute',
+                  name: 'call_mcp_tool',
+                  args: createThreadsEnv,
+                  rawInput: createThreadsEnv,
+                  status: 'completed',
+                  interrupted: false,
+                  kivioMcpResult: {
+                    threads: [
+                      { index: 0, id: 'task_t1', thread_id: 'conv_sub_1' },
+                      { index: 1, id: 'task_t2', thread_id: 'conv_sub_2' },
+                    ],
+                  },
+                },
+              },
+              {
+                id: 'tc_agy_direct_reply',
+                name: 'MCP Tool bot_send',
+                source: 'external_cli',
+                status: 'completed',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'call_reply_1',
+                  title: 'MCP Tool bot_send',
+                  kind: 'execute',
+                  name: 'call_mcp_tool',
+                  args: directBotSendEnv,
+                  rawInput: directBotSendEnv,
+                  status: 'completed',
+                  interrupted: false,
+                  kivioMcpResult: {
+                    receiptKind: 'work_reply',
+                    requestId: 'req_agy_1',
+                    messageId: 'msg_reply_agy_1',
+                    replyKind: 'completed',
+                    targetConversationId: 'conv_parent',
+                    targetBotName: 'OpsBot',
+                  },
+                },
+              },
+              {
+                id: 'tc_agy_html_render',
+                name: 'MCP Tool tool_call',
+                source: 'external_cli',
+                status: 'completed',
+                arguments: JSON.stringify(
+                  makeAgyEnvelope('tool_call', {
+                    name: 'html_render',
+                    arguments: { title: '发布指标看板', html: '<div>ok</div>' },
+                  }),
+                ),
+                structured_content: {
+                  type: 'html_render',
+                  attachmentId: 'htmlrender-12345678-1234-1234-1234-123456789abc',
+                  title: '发布指标看板',
+                  height: 1360,
+                },
+              },
+              {
+                id: 'tc_agy_html_render_nested',
+                name: 'MCP Tool tool_call',
+                source: 'external_cli',
+                status: 'completed',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  name: 'call_mcp_tool',
+                  rawInput: makeAgyEnvelope('tool_call', {
+                    name: 'html_render',
+                    arguments: { title: '嵌套卡片' },
+                  }),
+                  htmlRender: {
+                    attachmentId: 'htmlrender-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                    title: '嵌套卡片',
+                    height: 1360,
+                  },
+                },
+              },
+              {
+                id: 'tc_agy_third_party',
+                name: 'MCP Tool schedule',
+                source: 'external_cli',
+                status: 'completed',
+                arguments: JSON.stringify(thirdPartyEnv),
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'call_cal_1',
+                  title: 'MCP Tool schedule',
+                  kind: 'execute',
+                  name: 'call_mcp_tool',
+                  args: thirdPartyEnv,
+                  rawInput: thirdPartyEnv,
+                  status: 'completed',
+                },
+              },
+              {
+                id: 'tc_agy_cmdline_guard',
+                name: 'MCP Tool bot_send',
+                source: 'external_cli',
+                status: 'running',
+                structured_content: {
+                  sessionUpdate: 'tool_call',
+                  name: 'call_mcp_tool',
+                  rawInput: commandLineGuardEnv,
+                  args: commandLineGuardEnv,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    'conv_agy',
+  )
+
+  const tools = win.chat.messages[0]!.tools!
+  const [tBotSend, tSched, tThreads, tDirectReply, tHtml, tHtmlNested, tThirdParty, tCmdGuard] = tools
+
+  // 1. chat.ts preserves structured for Kivio call_mcp_tool and drops structured for third-party / CommandLine
+  assert.ok(tBotSend?.structured?.rawInput)
+  assert.ok(tSched?.structured?.rawInput)
+  assert.ok(tThreads?.structured?.rawInput)
+  assert.equal(tThirdParty?.structured, undefined)
+  assert.equal(tCmdGuard?.structured, undefined)
+
+  // 2. html_render parses cleanly (both top-level type: 'html_render' and nested htmlRender)
+  assert.deepEqual(tHtml?.htmlRender, {
+    attachmentId: 'htmlrender-12345678-1234-1234-1234-123456789abc',
+    title: '发布指标看板',
+    height: 1360,
+  })
+  assert.deepEqual(tHtmlNested?.htmlRender, {
+    attachmentId: 'htmlrender-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    title: '嵌套卡片',
+    height: 1360,
+  })
+
+  // 3. mcpReceipts extracts receipts for bot_send, schedule, create_threads (with titles!), direct reply; ignores third-party/html_render
+  const botReceipt = extractToolReceipt(tBotSend!)
+  assert.equal(botReceipt?.resource, 'bot-send')
+  if (botReceipt?.resource === 'bot-send') {
+    assert.equal(botReceipt.toBotName, 'OpsBot')
+    assert.equal(botReceipt.subject, '发布巡检')
+    assert.equal(botReceipt.body, '请确认灰度状态。')
+    assert.equal(botReceipt.purpose, 'question')
+  }
+
+  const schedReceipt = extractToolReceipt(tSched!)
+  assert.equal(schedReceipt?.resource, 'schedule')
+  if (schedReceipt?.resource === 'schedule') {
+    assert.equal(schedReceipt.action, 'create')
+    assert.equal(schedReceipt.phase, 'confirmed')
+    assert.equal(schedReceipt.title, '每日构建巡检')
+    assert.equal(schedReceipt.taskId, 'task_agy_1')
+  }
+
+  const threadsReceipt = extractToolReceipt(tThreads!)
+  assert.equal(threadsReceipt?.resource, 'conversation')
+  if (threadsReceipt?.resource === 'conversation') {
+    assert.equal(threadsReceipt.rows.length, 2)
+    assert.equal(threadsReceipt.rows[0]?.title, '前端构建排查')
+    assert.equal(threadsReceipt.rows[1]?.title, '后端日志分析')
+    assert.equal(threadsReceipt.rows[0]?.kind === 'created' ? threadsReceipt.rows[0].conversationId : '', 'conv_sub_1')
+  }
+
+  const replyReceipt = extractToolReceipt(tDirectReply!)
+  assert.equal(replyReceipt?.resource, 'bot-work-reply')
+  if (replyReceipt?.resource === 'bot-work-reply') {
+    assert.equal(replyReceipt.requestId, 'req_agy_1')
+    assert.equal(replyReceipt.body, '已完成检查。')
+  }
+
+  assert.equal(extractToolReceipt(tHtml!), null)
+  assert.equal(extractToolReceipt(tThirdParty!), null)
+  assert.equal(extractToolReceipt(tCmdGuard!), null)
+
+  // Also test CommandLine guard directly even if structured was injected
+  assert.equal(
+    extractToolReceipt({
+      id: 'tc_direct_guard',
+      name: 'MCP Tool bot_send',
+      source: 'external_cli',
+      status: 'running',
+      structured: {
+        sessionUpdate: 'tool_call',
+        name: 'call_mcp_tool',
+        rawInput: commandLineGuardEnv,
+      },
+    }),
+    null,
+  )
+
+  const part = partitionTurnTools(tools)
+  assert.deepEqual(
+    part.receipts.map((r) => r.receipt.resource),
+    ['bot-send', 'schedule', 'conversation', 'bot-work-reply'],
+  )
+  assert.deepEqual(
+    part.workTools.map((t) => t.id),
+    ['tc_agy_html_render', 'tc_agy_html_render_nested', 'tc_agy_third_party', 'tc_agy_cmdline_guard'],
+  )
+
+  // 4. session.ts compactToolForCache + cache.ts readCache preserve rawInput/args offline and still decode receipts!
+  const stripArtifact = (a: { id?: string; name: string; mimeType: string; sizeBytes?: number; path?: string }) => ({
+    ...(a.id ? { id: a.id } : {}),
+    name: a.name,
+    mimeType: a.mimeType,
+    ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),
+    ...(a.path ? { path: a.path } : {}),
+  })
+  const compactedTools = tools.map((t) => compactToolForCache(t, stripArtifact))
+  const cached = readCache(
+    {
+      schema: 1,
+      key: 'h1',
+      environmentId: 'env_1',
+      lastSync: 1000,
+      unread: 0,
+      shell: { sequence: 1, projects: [], sets: [], bots: [], threads: [] },
+      tasks: [],
+      notices: [],
+      pending: [],
+      chats: {
+        conv_agy: {
+          id: 'conv_agy',
+          title: 'Antigravity CLI 会话',
+          hasMore: false,
+          revision: 3,
+          updatedAt: 1000,
+          subagents: [],
+          messages: [
+            {
+              id: 'm_agy_1',
+              role: 'assistant',
+              content: '已为你调度任务并渲染报表。',
+              createdAt: 1000,
+              tools: compactedTools,
+            },
+          ],
+        },
+      },
+    },
+    'h1',
+    'env_1',
+  )
+  const restoredTools = cached.chats.conv_agy!.messages[0]!.tools!
+  assert.equal(extractToolReceipt(restoredTools[0]!)?.resource, 'bot-send')
+  assert.equal(extractToolReceipt(restoredTools[1]!)?.resource, 'schedule')
+  const restoredThreads = extractToolReceipt(restoredTools[2]!)
+  assert.equal(restoredThreads?.resource, 'conversation')
+  if (restoredThreads?.resource === 'conversation') {
+    assert.equal(restoredThreads.rows[0]?.title, '前端构建排查')
+  }
+  assert.equal(restoredTools[4]?.htmlRender?.height, 1360)
+  assert.equal(restoredTools[6]?.structured, undefined)
+
+  // 5. Deduplication under the 4096B cap: if rawInput + args combined > 4096B, drop duplicate args while keeping rawInput
+  const mediumBody = 'A'.repeat(1800)
+  const mediumEnv = makeAgyEnvelope('tool_call', {
+    name: 'bot_send',
+    arguments: { action: 'send', to: 'OpsBot', subject: 'Medium', body: mediumBody },
+  })
+  const compactedMedium = compactToolForCache(
+    {
+      id: 'tc_medium',
+      name: 'MCP Tool tool_call',
+      source: 'external_cli',
+      status: 'completed',
+      structured: {
+        sessionUpdate: 'tool_call',
+        name: 'call_mcp_tool',
+        rawInput: mediumEnv,
+        args: mediumEnv,
+        kivioMcpResult: {
+          receiptKind: 'work_request',
+          toBotId: 'bot_ops',
+          toBotName: 'OpsBot',
+          status: 'queued',
+          messageId: 'msg_med_1',
+        },
+      },
+    },
+    stripArtifact,
+  )
+  assert.ok(compactedMedium.structured)
+  assert.ok(JSON.stringify(compactedMedium.structured).length <= 4096)
+  assert.ok('rawInput' in compactedMedium.structured!)
+  assert.ok(!('args' in compactedMedium.structured!))
+  assert.equal(extractToolReceipt(compactedMedium)?.resource, 'bot-send')
 })
