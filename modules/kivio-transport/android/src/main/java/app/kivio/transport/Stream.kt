@@ -67,6 +67,7 @@ internal class Stream(
   private var renewal: ScheduledFuture<*>? = null
   private lateinit var environment: String
   private lateinit var session: String
+  private var pendingScopes: String? = null
   @Volatile private var socket: WebSocket? = null
   @Volatile private var handshakeFailure = "NETWORK"
   private var receivedAt = clock()
@@ -75,6 +76,10 @@ internal class Stream(
   private var probeId = 0L
   private var replyTimeout = 18_000L
   @Volatile var workspaceWatch = false
+    private set
+  @Volatile var openedSessionId: String? = null
+    private set
+  @Volatile var openedScopes: String? = null
     private set
   @Volatile var active = false
     private set
@@ -87,7 +92,9 @@ internal class Stream(
     checkCurrent()
     replyTimeout = if (host.isLink()) 30_000L else 18_000L
     environment = host.text("environmentId")
-    session = host.getJSONObject("grant").text("sessionId")
+    val grant = host.getJSONObject("grant")
+    session = grant.text("sessionId")
+    pendingScopes = grant.optJSONArray("scopes")?.toString()
     val target = endpoint(host.text("base"), "/ws/v1")
     val proof = host.key().proof(target, "GET", ticket)
     val request = Request.Builder().url(target.newBuilder()
@@ -182,6 +189,8 @@ internal class Stream(
           if (!webSocket.send(json("type" to "listen", "event" to name).toString())) fail("NETWORK")
         }
         workspaceWatch = frame.opt("workspaceWatch") == true
+        openedSessionId = session
+        openedScopes = pendingScopes
         active = true
         ready.countDown()
         return
@@ -217,5 +226,14 @@ internal class Stream(
     private val EVENTS = listOf("device-notifications-changed", "bots-changed", "scheduled-tasks-changed",
       "automation-run", "automation-changed", "bot-peer-changed", "bot-direct-message-changed",
       "chat-protocol-channel-reset", "subagent-irc")
+  }
+}
+
+internal fun ensureStreamMatchesGrant(stream: Stream, grant: JSONObject) {
+  if (stream.active && (stream.openedSessionId != grant.optString("sessionId") ||
+    stream.openedScopes != grant.optJSONArray("scopes")?.toString())) {
+    // Link grants are new sessions. Require another verified hello first.
+    stream.stop()
+    fail("STALE")
   }
 }

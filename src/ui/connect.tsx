@@ -13,6 +13,7 @@ import {
   Keyboard,
   Linking,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -312,7 +313,12 @@ export function Pair() {
     if (id !== stepId.current || !flow.isVisible()) return
     try {
       const parsed = parsePairingUrl(data)
-      move({ kind: 'review', address: parsed.base, code: parsed.code })
+      move({
+        kind: 'review',
+        address: parsed.base,
+        code: parsed.code,
+        tlsFingerprint: parsed.tlsFingerprint,
+      })
     } catch (e) {
       move({ kind: 'choose' }, problem(e, t))
     }
@@ -340,9 +346,10 @@ export function Pair() {
     }
     const address = httpsAddress(step.address)
     if (!address) return
+    const tlsFingerprint = step.kind === 'review' ? step.tlsFingerprint : undefined
     void run(async () => {
       fail('')
-      const target = await transport.probe(address)
+      const target = await transport.probe(address, tlsFingerprint)
       if (id !== stepId.current) return
       move({
         kind: 'confirm',
@@ -350,6 +357,7 @@ export function Pair() {
         target,
         code: step.kind === 'review' ? step.code : '',
         scanned: step.kind === 'review',
+        tlsFingerprint,
       })
     }, failHere)
   }
@@ -359,7 +367,12 @@ export function Pair() {
       async () => {
         Keyboard.dismiss()
         fail('')
-        const paired = await transport.pair(step.address, step.code.trim(), step.target.environmentId)
+        const paired = await transport.pair(
+          step.address,
+          step.code.trim(),
+          step.target.environmentId,
+          step.tlsFingerprint,
+        )
         if (id === stepId.current) {
           move({ kind: 'choose' })
           if (flow.isVisible()) flow.root()
@@ -591,6 +604,11 @@ export function Pair() {
                   <Txt kind="mono" selectable style={{ fontWeight: '600' }}>
                     {step.address}
                   </Txt>
+                  {step.tlsFingerprint && (
+                    <Txt kind="meta" style={{ color: c.secondary }}>
+                      {t('已附带局域网 TLS 证书指纹锚定', 'Pinned LAN TLS certificate fingerprint included')}
+                    </Txt>
+                  )}
                 </SurfaceCard>
               )}
               {edited &&
@@ -677,7 +695,11 @@ export function Pair() {
                       }}
                     >
                       <Txt kind="meta" style={{ fontSize: 11, lineHeight: 15, color: c.accent, fontWeight: '600' }}>
-                        {isTailscaleHttpsAddress(step.address) ? 'Tailscale HTTPS' : 'HTTPS Direct'}
+                        {isTailscaleHttpsAddress(step.address)
+                          ? 'Tailscale HTTPS'
+                          : step.tlsFingerprint
+                            ? t('局域网 HTTPS', 'LAN HTTPS')
+                            : 'HTTPS Direct'}
                       </Txt>
                     </View>
                   </View>
@@ -874,7 +896,12 @@ export function LinkAccount() {
         }
         active.current = auth.id
         const href =
-          url + '/api/v1/auth/' + provider + '/start?user_code=' + encodeURIComponent(auth.userCode)
+          url +
+          '/api/v1/auth/' +
+          provider +
+          '/start?user_code=' +
+          encodeURIComponent(auth.userCode) +
+          (provider === 'google' ? '&prompt=select_account' : '')
         const expires = Date.now() + auth.expiresIn * 1000
         setGrant({ auth, url: href, expiresAt: expires })
         await Linking.openURL(href).catch(() =>
@@ -903,8 +930,9 @@ export function LinkAccount() {
       }
       if (id !== attempt.current) return
       active.current = ''
+      const refreshing = refreshConnection()
       if (flow.isVisible()) flow.root()
-      await refreshConnection()
+      await refreshing
     } catch (e) {
       if (id === attempt.current) fail(problem(e, t))
     } finally {
@@ -1184,6 +1212,11 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const logout = useAction()
   const { busy, run } = useAction()
   const [proxySummary, setProxySummary] = useState<NetworkProxyConfig>(DEFAULT_NETWORK_PROXY)
+  useFocusEffect(
+    useCallback(() => {
+      void mobile.refreshDirectory?.().catch(() => {})
+    }, []),
+  )
   useEffect(() => {
     let active = true
     getNetworkProxy()
@@ -1198,11 +1231,21 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
       proxyListeners.delete(onUpdate)
     }
   }, [])
+  const accountExpired = state.error === 'LOGIN' || state.error === 'REVOKED'
+  const ignoredCount = state.ignoredCount ?? 0
   return (
     <>
       <Header title={t('设置', 'Settings')} onBack={asTab ? undefined : back} />
       <ScrollView
         ref={scroll}
+        refreshControl={
+          <RefreshControl
+            colors={[c.accent]}
+            tintColor={c.accent}
+            refreshing={busy}
+            onRefresh={() => run(() => mobile.refresh())}
+          />
+        }
         contentContainerStyle={[
           layout.settings,
           { paddingBottom: !asTab ? 36 + insets.bottom : (rail ? 24 : 96) + insets.bottom },
@@ -1210,13 +1253,35 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
       >
         <Section title={t('账号', 'Account')} />
         {state.account ? (
-          <Row
-            full
-            title={state.account.email || 'Kivio Link'}
-            subtitle={state.account.relay}
-            icon={Link2}
-            iconColor={c.secondary}
-          />
+          <>
+            <Row
+              full
+              title={state.account.email || 'Kivio Link'}
+              subtitle={state.account.relay}
+              icon={Link2}
+              iconColor={accountExpired ? c.danger : c.secondary}
+              right={
+                accountExpired ? (
+                  <Txt kind="meta" numberOfLines={1} style={{ color: c.danger, fontWeight: '500' }}>
+                    {t('登录已过期', 'Sign-in expired')}
+                  </Txt>
+                ) : undefined
+              }
+            />
+            <Row
+              title={accountExpired ? t('重新登录', 'Sign in again') : t('切换账号', 'Switch account')}
+              subtitle={
+                accountExpired
+                  ? t('登录已过期，请重新登录账号', 'Session expired. Sign in again.')
+                  : t('更换或重新授权 Kivio Link 账号', 'Sign in with a different Kivio Link account')
+              }
+              icon={RefreshCw}
+              iconColor={accountExpired ? c.danger : c.accent}
+              chevron
+              selected={selection?.name === 'link' || undefined}
+              onPress={() => open({ name: 'link' })}
+            />
+          </>
         ) : (
           <Row
             title={t('使用 Kivio Link', 'Use Kivio Link')}
@@ -1231,7 +1296,11 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           count={state.hosts.length}
           action={
             state.hosts.length || state.account
-              ? { label: t('刷新', 'Refresh'), busy, onPress: () => run(() => mobile.refresh()) }
+              ? {
+                  label: t('刷新', 'Refresh'),
+                  busy,
+                  onPress: () => run(() => mobile.refresh()),
+                }
               : undefined
           }
         />
@@ -1248,7 +1317,9 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
                   ? 'Kivio Link'
                   : isTailscaleHttpsAddress(h.base)
                     ? t('Tailscale 直连', 'Tailscale Direct')
-                    : t('独立直连', 'Direct'),
+                    : h.tlsFingerprint
+                      ? t('局域网 HTTPS', 'LAN HTTPS')
+                      : t('独立直连', 'Direct'),
               h.os && platform(h.os),
               h.status !== 'online' &&
                 h.lastSync &&
@@ -1259,6 +1330,19 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
             onPress={() => open({ name: 'device', hostId: h.key })}
           />
         ))}
+        {state.account && ignoredCount > 0 && (
+          <Row
+            title={t('恢复已隐藏的电脑', 'Restore hidden computers')}
+            subtitle={t(
+              '已隐藏 ' + ignoredCount + ' 台电脑，点击恢复显示',
+              ignoredCount + ' hidden — tap to restore',
+            )}
+            icon={RefreshCw}
+            iconColor={c.accent}
+            disabled={busy}
+            onPress={() => run(() => mobile.refresh({ resetIgnored: true }))}
+          />
+        )}
         <Row
           title={t('扫码直接配对', 'Pair directly')}
           icon={QrCode}
@@ -1405,7 +1489,9 @@ function RouteOption({
       ? 'Kivio Link'
       : isTailscaleHttpsAddress(route.base)
         ? 'Tailscale HTTPS'
-        : 'HTTPS'
+        : route.tlsFingerprint
+          ? t('局域网 HTTPS', 'LAN HTTPS')
+          : 'HTTPS'
   const press = usePress(
     onSelect
       ? () => {
@@ -1551,21 +1637,37 @@ export function DeviceDetails({ host: h }: { host: Host }) {
   }, [h.key, reduceMotion, detailEnter])
   function remove(revoke: boolean) {
     const title = revoke ? t('撤销授权', 'Revoke access') : t('从此设备移除', 'Remove from device')
+    const cloudManaged = h.kind === 'link' || h.learned === true
     Alert.alert(
       title,
       h.label +
         '\n' +
-        (revoke
-          ? t('将向电脑请求撤销这条线路的授权。', 'Request revocation of this route on the computer.')
-          : t(
-              '仅从此设备移除这条线路，不会向电脑请求撤销授权。',
-              'Remove this route from this device without revoking it on the computer.',
-            )) +
+        (cloudManaged
+          ? revoke
+            ? t(
+                '将撤销此电脑的访问授权并在此手机上隐藏。之后可在「恢复已隐藏的电脑」中重新显示。',
+                'Revoke access on this computer and hide it on this phone. You can restore it anytime via Restore hidden computers.',
+              )
+            : t(
+                '将从此手机移除并隐藏此电脑，不会撤销电脑端授权。之后可在「恢复已隐藏的电脑」中重新显示。',
+                'Remove and hide this computer on this phone without revoking it. You can restore it anytime via Restore hidden computers.',
+              )
+          : revoke
+            ? t('将向电脑请求撤销这条线路的授权。', 'Request revocation of this route on the computer.')
+            : t(
+                '仅从此设备移除这条线路，不会向电脑请求撤销授权。',
+                'Remove this route from this device without revoking it on the computer.',
+              )) +
         '\n' +
-        t(
-          '只清除这条线路的缓存、待发消息和草稿。',
-          'Only this route’s cache, queued messages and drafts will be deleted.',
-        ),
+        (cloudManaged
+          ? t(
+              '将清除此电脑在手机上的缓存、待发消息和草稿。',
+              'This computer’s cache, queued messages and drafts on this phone will be deleted.',
+            )
+          : t(
+              '只清除这条线路的缓存、待发消息和草稿。',
+              'Only this route’s cache, queued messages and drafts will be deleted.',
+            )),
       [
         { text: t('取消', 'Cancel'), style: 'cancel' },
         {
@@ -1636,7 +1738,9 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                         ? 'Kivio Link'
                         : isTailscaleHttpsAddress(h.base)
                           ? 'Tailscale HTTPS'
-                          : 'HTTPS',
+                          : h.tlsFingerprint
+                            ? t('局域网 HTTPS', 'LAN HTTPS')
+                            : 'HTTPS',
                       platform(h.os),
                       h.serverVersion,
                     )}
@@ -1655,7 +1759,12 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                       '经 Tailscale MagicDNS 可信 HTTPS 端到端直连电脑。',
                       'Direct end-to-end HTTPS connection over Tailscale MagicDNS.',
                     )
-                  : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
+                  : h.tlsFingerprint
+                    ? t(
+                        '经证书指纹锚定的局域网 HTTPS 端到端直连电脑。',
+                        'Direct end-to-end LAN HTTPS connection pinned to certificate fingerprint.',
+                      )
+                    : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
             </Txt>
           </SurfaceCard>
           {h.status === 'mismatch' && <Issue message={problem('MISMATCH', t)} />}
@@ -1663,8 +1772,8 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           {h.status === 'upgrade' && <Issue message={problem('UPGRADE', t)} />}
           {h.status === 'login' || h.status === 'revoked' || h.status === 'mismatch' ? (
             <Button
-              label={t('重新授权', 'Reconnect')}
-              onPress={() => open({ name: h.kind === 'link' ? 'link' : 'pair' })}
+              label={t('重新授权', 'Reauthorize')}
+              onPress={() => open({ name: h.kind === 'link' || h.learned ? 'link' : 'pair' })}
             />
           ) : (
             <Button
@@ -1693,10 +1802,15 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 ))}
               </SurfaceCard>
               <Txt kind="meta">
-                {t(
-                  '每条线路单独授权。已打开的对话、草稿和待确认操作保留在原线路。',
-                  'Each route has independent access. Open chats, drafts and pending commands stay on their original route.',
-                )}
+                {h.kind === 'link' || h.learned
+                  ? t(
+                      'Kivio Link 与自动发现的直连线路共享同一账号授权。已打开的对话、草稿和待确认操作保留在原线路。',
+                      'Kivio Link and discovered direct routes share unified account access. Open chats, drafts and pending commands stay on their original route.',
+                    )
+                  : t(
+                      '每条线路单独授权。已打开的对话、草稿和待确认操作保留在原线路。',
+                      'Each route has independent access. Open chats, drafts and pending commands stay on their original route.',
+                    )}
               </Txt>
               {primary?.key !== h.key && h.status === 'online' && h.directoryReady && (
                 <Button
@@ -1716,7 +1830,16 @@ export function DeviceDetails({ host: h }: { host: Host }) {
         <Section
           title={
             multiple
-              ? join(h.kind === 'link' ? 'Kivio Link' : 'HTTPS', t('线路详情', 'Route details'))
+              ? join(
+                  h.kind === 'link'
+                    ? 'Kivio Link'
+                    : isTailscaleHttpsAddress(h.base)
+                      ? 'Tailscale HTTPS'
+                      : h.tlsFingerprint
+                        ? t('局域网 HTTPS', 'LAN HTTPS')
+                        : 'HTTPS',
+                  t('线路详情', 'Route details'),
+                )
               : t('诊断信息', 'Diagnostics')
           }
         />
@@ -1759,7 +1882,11 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           </SurfaceCard>
         </Animated.View>
         <Section
-          title={multiple ? t('管理此线路授权', 'Manage this route') : t('管理授权', 'Manage access')}
+          title={
+            multiple && h.kind !== 'link' && !h.learned
+              ? t('管理此线路授权', 'Manage this route')
+              : t('管理授权', 'Manage access')
+          }
         />
         <View style={[layout.group, { gap: 16 }]}>
           <View style={{ gap: 6 }}>
@@ -1997,7 +2124,7 @@ export function NetworkProxy() {
 
   // Build smart probe targets: Link relay if signed in, paired Direct HTTPS hosts, and fallback Link.
   const probeTargets = (() => {
-    const out: { base: string; kind: 'link' | 'direct'; label: string }[] = []
+    const out: { base: string; kind: 'link' | 'direct'; label: string; tlsFingerprint?: string }[] = []
     const seen = new Set<string>()
     if (directory.account?.relay) {
       seen.add(directory.account.relay)
@@ -2014,6 +2141,7 @@ export function NetworkProxy() {
           base: r.base,
           kind: 'direct',
           label: r.label || r.base.replace(/^https:\/\//i, ''),
+          tlsFingerprint: r.tlsFingerprint,
         })
       }
     }
@@ -2046,7 +2174,12 @@ export function NetworkProxy() {
     setTesting(true)
     setTestOutcome(null)
     try {
-      const outcome = await testNetworkProxy(normalizedDraft, activeTarget.base, activeTarget.kind)
+      const outcome = await testNetworkProxy(
+        normalizedDraft,
+        activeTarget.base,
+        activeTarget.kind,
+        activeTarget.tlsFingerprint,
+      )
       if (!mounted.current) return
       feedback('confirm')
       setTestOutcome({

@@ -39,6 +39,7 @@ import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
 import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
+import { deviceIdentityKey, matchesDeviceFilter } from '../core/devices'
 import { formatAgentName } from '../core/decode'
 import { observeEscape } from '../system'
 import { HtmlCardWebView } from './richMedia'
@@ -301,7 +302,7 @@ const BotRosterChip = memo(function BotRosterChip({
 })
 
 export function Bots() {
-  const { hosts: rawHosts } = useDirectory()
+  const { hosts: rawHosts, ready } = useDirectory()
   const hosts = useOptimisticHosts(rawHosts)
   const conn = useStabilizedConnections(hosts)
   const { c, dark, t, feedback } = useKit()
@@ -320,9 +321,12 @@ export function Bots() {
   const query = value === null ? '' : deferred || ''
 
   const selectedHost = useMemo(
-    () => (hostFilter ? hosts.find((h) => h.key === hostFilter) : undefined),
+    () => (hostFilter ? hosts.find((h) => matchesDeviceFilter(h, hostFilter)) : undefined),
     [hosts, hostFilter],
   )
+  useEffect(() => {
+    if (ready && hostFilter && !selectedHost) setHostFilter(null)
+  }, [ready, hostFilter, selectedHost])
   const scopedHosts = useMemo(() => (selectedHost ? [selectedHost] : hosts), [hosts, selectedHost])
   const onlineCount = useMemo(
     () => hosts.filter((h) => conn.displayFor(h).effectiveStatus === 'online').length,
@@ -619,7 +623,7 @@ export function Bots() {
               }
               onPress={() => {
                 if (selectedHost?.key !== h.key) feedback('select')
-                setHostFilter(h.key)
+                setHostFilter(deviceIdentityKey(h))
                 setHostSheet(false)
               }}
             />

@@ -5,7 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import type { Transport, TransportEvent, Catalog, Descriptor } from '../../modules/kivio-transport'
 import { TransportError } from '../../modules/kivio-transport/error'
 import { createMobile } from './mobile'
-import { activeRouteFor, deviceIdentityKey, devices } from './devices'
+import { activeRouteFor, deviceIdentityKey, devices, matchesDeviceFilter, sameDevice } from './devices'
 import { reason, retryAfterSeconds } from './decode'
 import { Journal, baseline, canResume, submit, isPlain } from './journal'
 import { applyDirectory, orderThreads } from './directory'
@@ -56,7 +56,6 @@ const registration = (key: string, kind: 'link' | 'direct' = 'direct') => ({
   label: key,
   kind,
   base: 'https://' + key,
-  verificationCode: '',
 })
 function environment(stage = 3) {
   const store = files()
@@ -3885,4 +3884,839 @@ test('live conversation.run_started / thread.patched / bot.updated deltas toggle
   e.failures.add('A')
   await e.start()
   assert.equal(e.host('A').bots.find((b) => b.id === 'bot_radar')?.runningCount, 2)
+})
+
+test('cloud-learned direct routes group with Link before pin, reject mismatch, and purge cleanly on logout/LOGIN/remove', async (t) => {
+  const store = files()
+  const linkRoute = {
+    id: 'link-1',
+    environmentId: 'env-1',
+    label: 'MacBook Pro',
+    kind: 'link' as const,
+    base: 'https://link.example/t/env-1',
+    subjectId: 'shared-dpop-jkt',
+  }
+  const learnedRoute = {
+    id: 'learned-1',
+    environmentId: 'env-1',
+    label: 'MacBook Pro',
+    kind: 'direct' as const,
+    learned: true,
+    base: 'https://mac.tail.ts.net',
+    subjectId: 'shared-dpop-jkt',
+  }
+  const manualRoute = {
+    id: 'manual-1',
+    environmentId: 'env-2',
+    label: 'Home Server',
+    kind: 'direct' as const,
+    base: 'https://home.example',
+    subjectId: 'manual-dpop-jkt',
+  }
+  let catalog: Catalog = {
+    hosts: [linkRoute, learnedRoute, manualRoute],
+    account: { email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  const descriptors = new Map<string, Descriptor>([
+    [
+      'link-1',
+      {
+        environmentId: 'env-1',
+        hostKeyId: 'pin-env-1',
+        subjectId: 'shared-dpop-jkt',
+        label: 'MacBook Pro',
+        serverVersion: '4.0',
+        protocolVersion: 1,
+        platform: { os: 'darwin', arch: 'arm64' },
+        scopes: ['environment:full'],
+        capabilities: { commandReceipts: true, commandStatusLookup: true },
+      },
+    ],
+    [
+      'manual-1',
+      {
+        environmentId: 'env-2',
+        hostKeyId: 'pin-env-2',
+        subjectId: 'manual-dpop-jkt',
+        label: 'Home Server',
+        serverVersion: '4.0',
+        protocolVersion: 1,
+        platform: { os: 'linux', arch: 'x64' },
+        scopes: ['environment:full'],
+        capabilities: { commandReceipts: true, commandStatusLookup: true },
+      },
+    ],
+  ])
+  const resetIgnoredCalls: boolean[] = []
+  let onFrame: (e: TransportEvent) => void = () => {}
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async (resetIgnored = false) => {
+      resetIgnoredCalls.push(resetIgnored)
+      return catalog
+    },
+    logout: async () => {
+      catalog = {
+        account: null,
+        hosts: catalog.hosts.filter((h) => h.kind === 'direct' && !h.learned),
+        ignoredCount: 0,
+      }
+    },
+    remove: async (key) => {
+      const target = catalog.hosts.find((h) => h.id === key)
+      if (target && (target.kind === 'link' || target.learned)) {
+        catalog = {
+          ...catalog,
+          hosts: catalog.hosts.filter(
+            (h) => !((h.kind === 'link' || h.learned) && h.environmentId === target.environmentId),
+          ),
+          ignoredCount: (catalog.ignoredCount ?? 0) + 1,
+        }
+      } else {
+        catalog = { ...catalog, hosts: catalog.hosts.filter((h) => h.id !== key) }
+      }
+      return true
+    },
+    onEvent(fn) {
+      onFrame = fn
+      return () => {
+        onFrame = () => {}
+      }
+    },
+    async connect(key, g) {
+      if (key === 'learned-1') throw Object.assign(new Error(), { code: 'NETWORK' })
+      return descriptors.get(key)!
+    },
+    async disconnect() {},
+    async subscribe(k, g) {
+      onFrame({ id: k, generation: g, frame: initial })
+    },
+    async shell() {
+      return initial
+    },
+    async rpc(_k, _g, cmd) {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => m.stop())
+  await m.start()
+  await wait(25)
+
+  // learned-1 is offline without hostKeyId while link-1 is online with pin-env-1 ->
+  // MUST group into ONE computer row for env-1 (total 2 hosts: env-1 and manual env-2)
+  const snap = m.snapshot()
+  assert.equal(snap.routes?.length, 3)
+  assert.equal(snap.hosts.length, 2)
+  assert.equal(snap.hosts.filter((h) => h.environmentId === 'env-1').length, 1)
+  assert.equal(snap.hosts.find((h) => h.environmentId === 'env-1')?.key, 'link-1')
+
+  // Direct deviceIdentityKey / sameDevice checks: unverified learned groups with Link,
+  // mismatched pin never merges, unverified manual direct never merges with Link
+  const rLink = snap.routes!.find((r) => r.key === 'link-1')!
+  const rLearned = snap.routes!.find((r) => r.key === 'learned-1')!
+  assert.equal(sameDevice(rLink, rLearned), true)
+  assert.equal(
+    deviceIdentityKey({ ...rLink, hostKeyId: undefined }),
+    deviceIdentityKey({ ...rLearned, hostKeyId: undefined }),
+  )
+  assert.equal(sameDevice(rLink, { ...rLearned, hostKeyId: 'pin-EVIL' }), false)
+  assert.equal(
+    devices([rLink, { ...rLearned, hostKeyId: 'pin-EVIL' }]).length,
+    2,
+  )
+  assert.equal(
+    sameDevice(rLink, { ...rLearned, learned: undefined, key: 'unverified-manual', hostKeyId: undefined }),
+    false,
+  )
+
+  // LOGIN error locks BOTH link-1 AND learned-1 (not manual-1), then logout clears BOTH & error
+  const origRefresh = native.refreshLink!
+  native.refreshLink = async () => {
+    throw Object.assign(new Error(), { code: 'LOGIN' })
+  }
+  await assert.rejects(m.refresh())
+  assert.equal(m.snapshot().error, 'LOGIN')
+  assert.equal(m.snapshot().routes?.find((r) => r.key === 'link-1')?.status, 'login')
+  assert.equal(m.snapshot().routes?.find((r) => r.key === 'learned-1')?.status, 'login')
+  assert.equal(m.snapshot().routes?.find((r) => r.key === 'manual-1')?.status, 'online')
+
+  await m.logout()
+  assert.equal(m.snapshot().account, null)
+  assert.equal(m.snapshot().error, undefined)
+  assert.equal(m.snapshot().routes?.length, 1)
+  assert.equal(m.snapshot().hosts.length, 1)
+  assert.equal(m.snapshot().hosts[0]?.key, 'manual-1')
+
+  // Re-login & test sibling removal + resetIgnored propagation
+  catalog = {
+    hosts: [linkRoute, learnedRoute, manualRoute],
+    account: { email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  native.refreshLink = origRefresh
+  await m.refresh()
+  await wait(20)
+  assert.equal(m.snapshot().routes?.length, 3)
+
+  // Removing link-1 drops BOTH link-1 and learned-1 cleanly with zero zombie routes
+  await m.remove('link-1', false)
+  assert.equal(m.snapshot().routes?.length, 1)
+  assert.equal(m.snapshot().routes?.[0]?.key, 'manual-1')
+  assert.equal(m.snapshot().ignoredCount, 1)
+
+  // Refresh with resetIgnored forwards resetIgnored=true to native
+  await m.refresh({ resetIgnored: true })
+  assert.equal(resetIgnoredCalls.at(-1), true)
+})
+
+test('persisted restricted:login recovers automatically on refreshLink success and syncs renamed labels', async (t) => {
+  const { mobile, start, host, native, store, descriptors } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  assert.equal(host('A').status, 'online')
+
+  // Simulate persisted {"restricted":"login"} on disk and locked session
+  const baseRefresh = native.refreshLink!
+  native.refreshLink = async () => {
+    throw Object.assign(new Error(), { code: 'LOGIN' })
+  }
+  await assert.rejects(mobile.refresh())
+  assert.equal(host('A').status, 'login')
+  assert.ok(store.saved.get('mobile.1.A.cache')?.includes('"restricted":"login"'))
+
+  // Now simulate token recovery + renamed computer label in cloud catalog
+  const baseCatalog = await native.catalog!()
+  const renamed: Catalog = {
+    ...baseCatalog,
+    hosts: baseCatalog.hosts.map((h) => (h.id === 'A' ? { ...h, label: 'Mac Studio Renamed' } : h)),
+  }
+  descriptors.get('A')!.label = 'Mac Studio Renamed'
+  native.catalog = async () => renamed
+  native.refreshLink = async () => renamed
+
+  await mobile.refresh()
+  await wait(25)
+  assert.equal(host('A').status, 'online')
+  assert.equal(host('A').label, 'Mac Studio Renamed')
+
+  // Label rename on an already-online session syncs immediately from refreshDirectory without reconnect
+  const renamedAgain: Catalog = {
+    ...renamed,
+    hosts: renamed.hosts.map((h) => (h.id === 'A' ? { ...h, label: 'Mac Studio v2' } : h)),
+  }
+  native.refreshLink = async () => renamedAgain
+  await mobile.refreshDirectory?.({ force: true })
+  assert.equal(host('A').label, 'Mac Studio v2')
+
+  // Cold restart with persisted {"restricted":"login"} also recovers when refreshLink succeeds
+  mobile.stop()
+  await store.write('mobile.1.A.cache', JSON.stringify({ restricted: 'login' }))
+  await start()
+  await wait(25)
+  assert.equal(host('A').status, 'online')
+  native.refreshLink = baseRefresh
+})
+
+test('single-flight refreshLink coalescing, debounced foreground refreshDirectory, and 10s/30s periodic discovery', async (t) => {
+  const store = files()
+  let catalog: Catalog = {
+    hosts: [],
+    account: { email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  let refreshCalls = 0
+  const gateRefresh = gate()
+  let useGate = false
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async () => {
+      refreshCalls++
+      if (useGate) await gateRefresh.wait
+      return catalog
+    },
+    onEvent: () => () => {},
+    connect: async () => ({
+      environmentId: 'env-1',
+      label: 'New Mac',
+      serverVersion: '4.0',
+      protocolVersion: 1,
+      platform: { os: 'darwin', arch: 'arm64' },
+      scopes: ['environment:full'],
+      capabilities: { commandReceipts: true, commandStatusLookup: true },
+    }),
+    disconnect: async () => {},
+    subscribe: async () => {},
+    shell: async () => initial,
+    rpc: async (_k, _g, cmd) => {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => {
+    gateRefresh.open()
+    m.stop()
+  })
+
+  await m.start()
+  assert.equal(refreshCalls, 1)
+
+  // Immediate refreshDirectory within 5s debounce window is skipped
+  t.mock.timers.tick(2_000)
+  await m.refreshDirectory?.()
+  assert.equal(refreshCalls, 1)
+
+  // After >= 5s, refreshDirectory runs once
+  t.mock.timers.tick(3_500)
+  await m.refreshDirectory?.()
+  assert.equal(refreshCalls, 2)
+
+  // Concurrent refresh() + refreshDirectory() coalesce into ONE refreshLink call
+  useGate = true
+  t.mock.timers.tick(6_000)
+  const p1 = m.refresh()
+  const p2 = m.refreshDirectory?.({ force: true })
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 3)
+  gateRefresh.open()
+  await Promise.all([p1, p2])
+  useGate = false
+
+  // Explicit mobile.refresh() STILL runs refreshLink even if foreground hasn't flipped yet (post-OAuth return)
+  m.setActive(false, true)
+  await m.refresh()
+  assert.equal(refreshCalls, 4)
+
+  // Periodic foreground discovery: 10s when hosts is empty
+  m.setActive(true, true)
+  await new Promise<void>((r) => setImmediate(r))
+  const beforeEmptyPoll = refreshCalls
+  // Simulate a new computer appearing on the Link account
+  catalog = {
+    ...catalog,
+    hosts: [registration('env-1', 'link')],
+  }
+  t.mock.timers.tick(10_000)
+  await new Promise<void>((r) => setImmediate(r))
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, beforeEmptyPoll + 1)
+  assert.equal(m.snapshot().hosts.length, 1)
+
+  // Now hosts is non-empty -> polling interval widens to 30s (no poll at 10s, polls at 30s)
+  const afterFound = refreshCalls
+  t.mock.timers.tick(10_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, afterFound)
+  t.mock.timers.tick(20_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, afterFound + 1)
+})
+
+test('presence offline -> online wakes backed-off sessions, preserves authoritative Link label, keeps userId identity and deviceIdentityKey filter', async (t) => {
+  const store = files()
+  let hostOnline = false
+  let connectAttempts = 0
+  const resetIgnoredCalls: boolean[] = []
+  let catalog: Catalog = {
+    hosts: [
+      {
+        id: 'link-b',
+        environmentId: 'env-b',
+        label: 'Link Studio',
+        kind: 'link',
+        presence: 'offline',
+        base: 'https://link.example/t/env-b',
+        subjectId: 'jkt-b',
+      },
+    ],
+    account: { userId: 'usr-1', email: 'old@example.test', relay: 'https://link.example' },
+    ignoredCount: 1,
+  }
+  let onFrame: (e: TransportEvent) => void = () => {}
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async (resetIgnored = false) => {
+      resetIgnoredCalls.push(resetIgnored)
+      return catalog
+    },
+    onEvent(fn) {
+      onFrame = fn
+      return () => {
+        onFrame = () => {}
+      }
+    },
+    async connect(key, g) {
+      connectAttempts++
+      if (!hostOnline) throw Object.assign(new Error(), { code: 'NETWORK' })
+      return {
+        environmentId: 'env-b',
+        hostKeyId: 'pin-b',
+        subjectId: 'jkt-b',
+        label: 'Stale Host Descriptor Label',
+        serverVersion: '4.0',
+        protocolVersion: 1,
+        platform: { os: 'darwin', arch: 'arm64' },
+        scopes: ['environment:full'],
+        capabilities: { commandReceipts: true, commandStatusLookup: true },
+      }
+    },
+    async disconnect() {},
+    async subscribe(k, g) {
+      onFrame({ id: k, generation: g, frame: initial })
+    },
+    async shell() {
+      return initial
+    },
+    async rpc(_k, _g, cmd) {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => m.stop())
+
+  await m.start()
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(m.snapshot().hosts[0]?.status, 'offline')
+  assert.equal(m.snapshot().hosts[0]?.presence, 'offline')
+  const attemptsBeforeWake = connectAttempts
+
+  // Routine refresh() defaults resetIgnored to false; explicit { resetIgnored: true } forwards true
+  await m.refresh()
+  assert.equal(resetIgnoredCalls.at(-1), false)
+  await m.refresh({ resetIgnored: true })
+  assert.equal(resetIgnoredCalls.at(-1), true)
+
+  // Now Host B comes online in Kivio Link directory -> presence offline -> online immediately wakes Session
+  // without waiting for the exponential backoff timer, and keeps authoritative Link label (not stale descriptor label).
+  hostOnline = true
+  catalog = {
+    ...catalog,
+    hosts: [{ ...catalog.hosts[0]!, presence: 'online', label: 'Authoritative Link Label' }],
+    // Same userId with updated email must NOT wipe sessions
+    account: { userId: 'usr-1', email: 'new@example.test', relay: 'https://link.example' },
+  }
+  await m.refreshDirectory?.({ force: true })
+  await new Promise<void>((r) => setImmediate(r))
+  await new Promise<void>((r) => setImmediate(r))
+  assert.ok(connectAttempts > attemptsBeforeWake)
+  assert.equal(m.snapshot().hosts[0]?.status, 'online')
+  assert.equal(m.snapshot().hosts[0]?.presence, 'online')
+  assert.equal(m.snapshot().hosts[0]?.label, 'Authoritative Link Label')
+
+  // deviceIdentityKey filter stability across link <-> learned route switch and unpinned -> pinned transition
+  const linkView = m.snapshot().hosts[0]!
+  const learnedView = { ...linkView, key: 'learned-b', kind: 'direct' as const, learned: true }
+  const unpinnedFilter = deviceIdentityKey({ ...linkView, hostKeyId: undefined })
+  assert.equal(matchesDeviceFilter(linkView, unpinnedFilter), true)
+  assert.equal(matchesDeviceFilter(learnedView, unpinnedFilter), true)
+  const pinnedFilter = deviceIdentityKey(linkView)
+  assert.equal(matchesDeviceFilter(learnedView, pinnedFilter), true)
+
+  // Changing userId on the same relay & email DOES treat account as changed and drops old sessions
+  catalog = {
+    ...catalog,
+    hosts: [],
+    account: { userId: 'usr-2', email: 'new@example.test', relay: 'https://link.example' },
+  }
+  await m.refreshDirectory?.({ force: true })
+  assert.equal(m.snapshot().hosts.length, 0)
+})
+
+test('devices() ranks approval above unreachable offline/connecting sibling routes and matchesDeviceFilter is symmetric', () => {
+  const baseHost = {
+    environmentId: 'env-1',
+    label: 'MacBook',
+    machine: 'arm64',
+    os: 'darwin',
+    full: false,
+    writable: false,
+    canStop: false,
+    capabilities: {},
+    projects: [],
+    sets: [],
+    threads: [],
+    bots: [],
+    pending: [],
+    notices: [],
+    unread: 0,
+    notificationsEnabled: false,
+    tasks: [],
+    chats: {},
+    drafts: {},
+    uploads: {},
+    deliveries: [],
+  }
+  const linkApproval = {
+    ...baseHost,
+    key: 'link-1',
+    base: 'https://link.example/t/env-1',
+    kind: 'link' as const,
+    status: 'approval' as const,
+  }
+  const learnedOfflineWithSync = {
+    ...baseHost,
+    key: 'learned-1',
+    base: 'https://mac.tail.ts.net',
+    kind: 'direct' as const,
+    learned: true,
+    status: 'offline' as const,
+    lastSync: 1_700_000_000_000,
+    hostKeyId: 'pin-1',
+  }
+  const learnedConnecting = {
+    ...baseHost,
+    key: 'learned-2',
+    base: 'https://mac2.tail.ts.net',
+    kind: 'direct' as const,
+    learned: true,
+    status: 'connecting' as const,
+  }
+  const learnedOnline = {
+    ...baseHost,
+    key: 'learned-3',
+    base: 'https://mac3.tail.ts.net',
+    kind: 'direct' as const,
+    learned: true,
+    status: 'online' as const,
+    directoryReady: true,
+    hostKeyId: 'pin-1',
+  }
+
+  // Approval link route must beat offline (even with lastSync) and connecting sibling routes
+  assert.equal(devices([learnedOfflineWithSync, linkApproval])[0]?.key, 'link-1')
+  assert.equal(devices([linkApproval, learnedOfflineWithSync])[0]?.key, 'link-1')
+  assert.equal(devices([learnedConnecting, linkApproval])[0]?.key, 'link-1')
+  // Online sibling route still beats approval
+  assert.equal(devices([linkApproval, learnedOnline])[0]?.key, 'learned-3')
+
+  // Symmetric matchesDeviceFilter: pinned [env, hostKeyId] matches unpinned cloud sibling
+  const pinnedFilter = deviceIdentityKey(learnedOfflineWithSync)
+  assert.equal(matchesDeviceFilter(linkApproval, pinnedFilter), true)
+  assert.equal(matchesDeviceFilter({ ...linkApproval, status: 'mismatch' }, pinnedFilter), false)
+  // Must NOT match a single-element [key] filter even if key == environmentId
+  assert.equal(matchesDeviceFilter(linkApproval, JSON.stringify(['env-1'])), false)
+})
+
+test('failed refreshDirectory does not consume debounce window and unknown remove does not abort in-flight sync', async (t) => {
+  const store = files()
+  let failRefresh = true
+  let refreshCalls = 0
+  const gateRefresh = gate()
+  let useGate = false
+  const catalog: Catalog = {
+    hosts: [registration('A', 'link')],
+    account: { userId: 'u1', email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async () => {
+      refreshCalls++
+      if (useGate) await gateRefresh.wait
+      if (failRefresh) throw Object.assign(new Error('network'), { code: 'NETWORK' })
+      return catalog
+    },
+    onEvent: () => () => {},
+    connect: async () => ({
+      environmentId: 'A',
+      label: 'A',
+      serverVersion: '4.0',
+      protocolVersion: 1,
+      platform: { os: 'darwin', arch: 'arm64' },
+      scopes: ['environment:full'],
+      capabilities: { commandReceipts: true, commandStatusLookup: true },
+    }),
+    disconnect: async () => {},
+    subscribe: async () => {},
+    shell: async () => initial,
+    rpc: async (_k, _g, cmd) => {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => {
+    gateRefresh.open()
+    m.stop()
+  })
+
+  await m.start()
+  assert.equal(refreshCalls, 1)
+
+  // First refresh failed -> immediate retry within <5s MUST NOT be debounced away
+  failRefresh = false
+  t.mock.timers.tick(500)
+  await m.refreshDirectory?.()
+  assert.equal(refreshCalls, 2)
+
+  // Calling remove() on a nonexistent key must fail BEFORE mutating epoch / aborting in-flight sync
+  useGate = true
+  t.mock.timers.tick(6_000)
+  const inflight = m.refreshDirectory?.({ force: true })
+  await new Promise<void>((r) => setImmediate(r))
+  await assert.rejects(m.remove('nonexistent-key', false))
+  gateRefresh.open()
+  await inflight
+  assert.equal(refreshCalls, 3)
+  assert.equal(m.snapshot().hosts.length, 1)
+})
+
+test('SSE directory watcher coalesces 200ms bursts, runs mid-flight follow-up, relaxes poll to 120s, and tears down on background/logout', async (t) => {
+  const store = files()
+  const fp = 'sha256:' + 'ab'.repeat(32)
+  let catalog: Catalog = {
+    hosts: [
+      { ...registration('link-a', 'link'), environmentId: 'env-a', presence: 'online' },
+      {
+        ...registration('lan-a', 'direct'),
+        environmentId: 'env-a',
+        base: 'https://192.168.1.50:3774',
+        learned: true,
+        tlsFingerprint: fp,
+        presence: 'online',
+      },
+    ],
+    account: { userId: 'u1', email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  const sseToggles: boolean[] = []
+  let onLinkDir: ((ev: { connected?: boolean; reason?: string; unsupported?: boolean }) => void) | undefined
+  let refreshCalls = 0
+  let refreshGate: ReturnType<typeof gate> | undefined
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async () => {
+      refreshCalls++
+      if (refreshGate) await refreshGate.wait
+      return catalog
+    },
+    logout: async () => {
+      catalog = { hosts: [], account: null, ignoredCount: 0 }
+    },
+    setLinkEventsActive: async (active) => {
+      sseToggles.push(active)
+    },
+    onLinkDirectoryChanged: (handler) => {
+      onLinkDir = handler
+      return () => {
+        onLinkDir = undefined
+      }
+    },
+    onEvent: () => () => {},
+    connect: async (id) => ({
+      environmentId: 'env-a',
+      label: id,
+      serverVersion: '4.0',
+      protocolVersion: 1,
+      platform: { os: 'darwin', arch: 'arm64' },
+      scopes: ['environment:full'],
+      capabilities: { commandReceipts: true, commandStatusLookup: true },
+    }),
+    disconnect: async () => {},
+    subscribe: async () => {},
+    shell: async () => initial,
+    rpc: async (_k, _g, cmd) => {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => {
+    refreshGate?.open()
+    m.stop()
+  })
+
+  await m.start()
+  await new Promise<void>((r) => setImmediate(r))
+  // Learned LAN HTTPS host retains its tlsFingerprint in state routes
+  const lanRoute = m.snapshot().routes?.find((h) => h.key === 'lan-a')
+  assert.equal(lanRoute?.tlsFingerprint, fp)
+  assert.equal(lanRoute?.learned, true)
+  // Foreground + connected + logged-in activates native SSE watcher
+  assert.deepEqual(sseToggles, [true])
+  assert.equal(refreshCalls, 1)
+
+  // SSE connected event relaxes periodic polling from 30s to 120s without triggering extra refresh
+  onLinkDir?.({ connected: true, reason: 'connected' })
+  t.mock.timers.tick(60_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 1)
+
+  // Burst of multiple directory_changed events within 200ms coalesces into a single refresh
+  onLinkDir?.({ connected: true, reason: 'tunnel_online' })
+  t.mock.timers.tick(50)
+  onLinkDir?.({ connected: true, reason: 'descriptor_updated' })
+  t.mock.timers.tick(50)
+  onLinkDir?.({ connected: true, reason: 'preferences_updated' })
+  assert.equal(refreshCalls, 1)
+  t.mock.timers.tick(100)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 2)
+
+  // Mid-flight event during an in-flight syncCloudDirectory triggers exactly one follow-up sync
+  refreshGate = gate()
+  onLinkDir?.({ connected: true, reason: 'tunnel_offline' })
+  t.mock.timers.tick(200)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 3)
+  // Fire another event while refresh #3 is still blocked in flight
+  onLinkDir?.({ connected: true, reason: 'tunnel_online' })
+  t.mock.timers.tick(200)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 3)
+  // Release refresh #3 -> finally immediately triggers follow-up refresh #4
+  const activeGate = refreshGate
+  refreshGate = undefined
+  activeGate.open()
+  await new Promise<void>((r) => setImmediate(r))
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 4)
+
+  // Reaching 120s while SSE is connected triggers one fallback poll
+  t.mock.timers.tick(120_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 5)
+
+  // Legacy relay unsupported SSE falls back cleanly to 30s polling
+  onLinkDir?.({ connected: false, unsupported: true })
+  t.mock.timers.tick(30_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 6)
+
+  // Backgrounding immediately disables SSE watcher; returning to foreground re-enables it
+  m.setActive(false, true)
+  assert.deepEqual(sseToggles, [true, false])
+  m.setActive(true, true)
+  assert.deepEqual(sseToggles, [true, false, true])
+
+  // Logout immediately disables SSE watcher
+  await m.logout()
+  assert.deepEqual(sseToggles, [true, false, true, false])
+})
+
+test('SSE disconnected event restores 30s fallback polling and short-background refreshDirectory re-arms SSE', async (t) => {
+  const store = files()
+  const catalog: Catalog = {
+    hosts: [{ ...registration('link-a', 'link'), environmentId: 'env-a', presence: 'online' }],
+    account: { userId: 'u1', email: 'alice@example.test', relay: 'https://link.example' },
+    ignoredCount: 0,
+  }
+  const sseToggles: boolean[] = []
+  let onLinkDir:
+    | ((ev: { type?: 'connected' | 'directory_changed' | 'disconnected'; connected?: boolean; reason?: string; unsupported?: boolean }) => void)
+    | undefined
+  let refreshCalls = 0
+  const native: Partial<Transport> = {
+    ...store,
+    catalog: async () => catalog,
+    refreshLink: async () => {
+      refreshCalls++
+      return catalog
+    },
+    setLinkEventsActive: async (active) => {
+      sseToggles.push(active)
+    },
+    onLinkDirectoryChanged: (handler) => {
+      onLinkDir = handler
+      return () => {
+        onLinkDir = undefined
+      }
+    },
+    onEvent: () => () => {},
+    connect: async (id) => ({
+      environmentId: 'env-a',
+      label: id,
+      serverVersion: '4.0',
+      protocolVersion: 1,
+      platform: { os: 'darwin', arch: 'arm64' },
+      scopes: ['environment:full'],
+      capabilities: { commandReceipts: true, commandStatusLookup: true },
+    }),
+    disconnect: async () => {},
+    subscribe: async () => {},
+    shell: async () => initial,
+    rpc: async (_k, _g, cmd) => {
+      if (cmd === 'device_notifications') return { items: [], unread: 0, notificationsEnabled: false }
+      if (cmd === 'device_pending_interactions') return []
+      if (cmd === 'scheduled_tasks_snapshot') return { tasks: [], liveRuns: [] }
+      if (cmd === 'automation_list') return []
+      if (cmd === 'chat_get_conversation_pins') return { pins: {} }
+      return {}
+    },
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const m = createMobile(native as Transport, randomUUID, 3)
+  t.after(() => m.stop())
+
+  await m.start()
+  await new Promise<void>((r) => setImmediate(r))
+  assert.deepEqual(sseToggles, [true])
+  assert.equal(refreshCalls, 1)
+
+  // SSE connects -> polling relaxes to 120s
+  onLinkDir?.({ type: 'connected', connected: true, reason: 'connected' })
+  t.mock.timers.tick(60_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 1)
+
+  // Native pauses SSE on short background (< BACKGROUND_GRACE_MS) and emits { type: 'disconnected' }
+  // while JS never called setActive(false). Polling must immediately revert from 120s to 30s.
+  onLinkDir?.({ type: 'disconnected' })
+  t.mock.timers.tick(30_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 2)
+
+  // Returning to foreground within BACKGROUND_GRACE_MS calls refreshDirectory() without setActive(false).
+  // Even within the 5s directory debounce window, refreshDirectory() MUST unconditionally re-arm native SSE!
+  t.mock.timers.tick(1_000)
+  await m.refreshDirectory?.()
+  assert.deepEqual(sseToggles, [true, true])
+
+  // Once native reconnects SSE and emits { type: 'connected' }, polling relaxes back to 120s
+  onLinkDir?.({ type: 'connected' })
+  t.mock.timers.tick(60_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 2)
+  t.mock.timers.tick(60_000)
+  await new Promise<void>((r) => setImmediate(r))
+  assert.equal(refreshCalls, 3)
 })

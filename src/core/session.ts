@@ -73,6 +73,8 @@ const CACHED_STRUCTURED_KEYS = [
   'title',
   'name',
   'toolName',
+  'rawInput',
+  'args',
   'status',
   'deliveryState',
   'toBotName',
@@ -83,23 +85,39 @@ const CACHED_STRUCTURED_KEYS = [
   'replyTo',
 ] as const
 
-function compactToolForCache(
+function isKivioServerName(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:kivio[-_]server|kivio)$/i.test(value.trim())
+}
+
+function hasKivioEnvelopeServer(structured: Record<string, unknown>): boolean {
+  for (const candidate of [structured.rawInput, structured.args]) {
+    if (!record(candidate) || typeof candidate.CommandLine === 'string') continue
+    if (isKivioServerName(candidate.ServerName)) return true
+  }
+  return false
+}
+
+export function compactToolForCache(
   tool: NonNullable<Chat['messages'][number]['tools']>[number],
   stripArtifact: (ar: NonNullable<Chat['historyArtifacts']>[number]) => Omit<NonNullable<Chat['historyArtifacts']>[number], 'dataUrl'>,
 ) {
   const { name, id, status, source, serverId, serverName, artifacts, htmlRender, arguments: rawArgs, structured } = tool
-  const isKivioOrReceiptTool =
-    Boolean(
-      (serverId && /^(?:kivio[-_]server|kivio)$/i.test(serverId)) ||
-        (serverName && /^(?:kivio[-_]server|kivio)$/i.test(serverName)) ||
-        KIVIO_CACHE_TOOL_RE.test(name) ||
-        (structured &&
-          ('kivioMcpResult' in structured ||
-            'botDirectMessage' in structured ||
-            'kivioMessage' in structured ||
-            structured.type === 'user_steer' ||
-            structured.type === 'user_follow_up')),
-    )
+  const isCallMcpWrapper =
+    name === 'call_mcp_tool' ||
+    /^MCP Tool\s+/i.test(name) ||
+    Boolean(structured && (structured.name === 'call_mcp_tool' || structured.toolName === 'call_mcp_tool'))
+  const isKivioOrReceiptTool = Boolean(
+    isKivioServerName(serverId) ||
+      isKivioServerName(serverName) ||
+      (structured && isCallMcpWrapper && hasKivioEnvelopeServer(structured)) ||
+      KIVIO_CACHE_TOOL_RE.test(name) ||
+      (structured &&
+        ('kivioMcpResult' in structured ||
+          'botDirectMessage' in structured ||
+          'kivioMessage' in structured ||
+          structured.type === 'user_steer' ||
+          structured.type === 'user_follow_up')),
+  )
   let boundedArgs: string | undefined
   if (isKivioOrReceiptTool && typeof rawArgs === 'string' && rawArgs.length > 0 && rawArgs.length <= 4096) {
     boundedArgs = rawArgs
@@ -112,7 +130,24 @@ function compactToolForCache(
     }
     if (Object.keys(picked).length > 0) {
       try {
-        if (JSON.stringify(picked).length <= 4096) boundedStructured = picked
+        if (JSON.stringify(picked).length <= 4096) {
+          boundedStructured = picked
+        } else if ('rawInput' in picked && 'args' in picked) {
+          const { args: _dupArgs, ...deduped } = picked
+          if (JSON.stringify(deduped).length <= 4096) {
+            boundedStructured = deduped
+          } else {
+            const { rawInput: _dropInput, ...core } = deduped
+            if (Object.keys(core).length > 0 && JSON.stringify(core).length <= 4096) {
+              boundedStructured = core
+            }
+          }
+        } else if ('rawInput' in picked || 'args' in picked) {
+          const { rawInput: _dropInput, args: _dropArgs, ...core } = picked
+          if (Object.keys(core).length > 0 && JSON.stringify(core).length <= 4096) {
+            boundedStructured = core
+          }
+        }
       } catch {
         // Ignore unserializable metadata
       }
@@ -174,6 +209,9 @@ function blank(r: Registration): Host {
     label: r.label,
     base: r.base,
     kind: r.kind,
+    ...(r.learned ? { learned: true } : {}),
+    ...(r.tlsFingerprint ? { tlsFingerprint: r.tlsFingerprint } : {}),
+    ...(r.presence ? { presence: r.presence } : {}),
     machine: r.platform?.machine ?? 'unknown',
     os: r.platform?.os ?? 'unknown',
     hostKeyId: r.hostKeyId,
@@ -214,6 +252,7 @@ export class Session {
   private full = false
   private priorWrite = false
   private restricted?: 'login' | 'approval' | 'mismatch'
+  private loginCleared = false
   private access?: string
   private timers = new Map<string, Timer>()
   private reloadForce = new Set<string>()
@@ -307,7 +346,45 @@ export class Session {
     }
   }
   lock() {
+    this.loginCleared = false
     this.lost(failure('LOGIN'))
+  }
+  updateLabel(label: string) {
+    if (this.retired || !label || label === this.state.label) return
+    this.patch({ label })
+  }
+  updatePresence(presence?: 'online' | 'offline') {
+    if (this.retired || presence === this.state.presence) return
+    this.patch({ presence })
+  }
+  updateTlsFingerprint(tlsFingerprint?: string) {
+    if (this.retired || tlsFingerprint === this.state.tlsFingerprint) return
+    this.patch({ tlsFingerprint })
+  }
+  wakeIfOffline() {
+    if (this.retired || !this.foreground || !this.connected || this.restoring || this.connecting) return
+    if (this.state.status === 'offline' && !this.needsIntervention) {
+      this.attempt = 0
+      void this.connect()
+    }
+  }
+  clearLoginRestrictionAndConnect() {
+    if (this.retired) return
+    this.loginCleared = true
+    if (this.restoring) {
+      if (this.restricted === 'login') {
+        this.restricted = undefined
+        this.storage = this.storage.then(() => this.native.removeFile(snapshotKey(this.key))).catch(drop)
+        this.patch({ status: this.foreground && this.connected ? 'connecting' : 'offline', error: undefined })
+      }
+      return
+    }
+    if (this.restricted !== 'login' && this.state.status !== 'login') return
+    this.restricted = undefined
+    this.attempt = 0
+    this.storage = this.storage.then(() => this.native.removeFile(snapshotKey(this.key))).catch(drop)
+    this.patch({ status: this.foreground && this.connected ? 'connecting' : 'offline', error: undefined })
+    if (this.foreground && this.connected) void this.connect()
   }
   private patch(values: Partial<Host>) {
     if (this.retired) return
@@ -493,6 +570,10 @@ export class Session {
         cached.restricted === 'approval' ||
         cached.restricted === 'mismatch'
       ) {
+        if (cached.restricted === 'login' && this.loginCleared) {
+          this.storage = this.storage.then(() => this.native.removeFile(snapshotKey(this.key))).catch(drop)
+          return
+        }
         this.restricted = cached.restricted
         this.patch({ status: cached.restricted })
         return
@@ -671,6 +752,7 @@ export class Session {
               ? 'login'
               : 'offline'
     if (status === 'login' || status === 'approval' || status === 'mismatch') {
+      if (status === 'login') this.loginCleared = false
       this.restricted = status
       this.windows.clear()
       this.directory = undefined
@@ -810,13 +892,17 @@ export class Session {
         capabilities.commandStatusLookup === true
       this.priorWrite = writable
       this.restricted = undefined
+      this.loginCleared = false
       this.patch({
         status: 'online',
         full: this.full,
         writable,
         canStop: writable && capabilities.conditionalChatStop === true,
         hostKeyId: d.hostKeyId,
-        label: d.label,
+        label:
+          (this.state.kind === 'link' || this.state.learned === true) && this.state.label
+            ? this.state.label
+            : d.label,
         machine: d.platform.machine ?? 'unknown',
         os: d.platform.os,
         serverVersion: d.serverVersion,

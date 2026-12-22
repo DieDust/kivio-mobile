@@ -88,8 +88,10 @@ export default function App() {
             mobile.setActive(true, connected)
           } else {
             // Verify live sockets with a lightweight heartbeat without tearing down
-            // healthy connections or flashing an offline state.
+            // healthy connections or flashing an offline state, and refresh the cloud
+            // directory (debounced) so newly linked computers appear immediately.
             mobile.probe?.()
+            void mobile.refreshDirectory?.().catch(() => {})
           }
         }
         if (canPublish) publish(mobile.snapshot(), true)

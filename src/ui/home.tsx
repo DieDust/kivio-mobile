@@ -22,6 +22,7 @@ import { DirectoryList } from './directoryList'
 import { matchesTerms, searchTerms } from './filters'
 import { FocusablePressable as Pressable } from './gestures'
 import { mobile, type Bot, type Host } from '../core'
+import { deviceIdentityKey, matchesDeviceFilter } from '../core/devices'
 import { TopSyncBar } from './chatLoading'
 import { pluralEn } from './motion'
 import {
@@ -868,9 +869,12 @@ export function Home() {
   const conn = useStabilizedConnections(optimisticHosts)
 
   const selectedHost = useMemo(
-    () => (hostFilter ? optimisticHosts.find((h) => h.key === hostFilter) : undefined),
+    () => (hostFilter ? optimisticHosts.find((h) => matchesDeviceFilter(h, hostFilter)) : undefined),
     [optimisticHosts, hostFilter],
   )
+  useEffect(() => {
+    if (state.ready && hostFilter && !selectedHost) setHostFilter(null)
+  }, [state.ready, hostFilter, selectedHost])
   const scopedHosts = useMemo(
     () => (selectedHost ? [selectedHost] : optimisticHosts),
     [optimisticHosts, selectedHost],
@@ -1263,7 +1267,11 @@ export function Home() {
                     : c.muted
               }
               title={h.label}
-              subtitle={freshness(h, t) || undefined}
+              subtitle={
+                h.status !== 'online' && h.lastSync
+                  ? t(stamp(h.lastSync) + ' 更新', 'Updated ' + stamp(h.lastSync))
+                  : undefined
+              }
               selected={selectedHost?.key === h.key}
               chevron={false}
               right={
@@ -1274,7 +1282,7 @@ export function Home() {
               }
               onPress={() => {
                 if (selectedHost?.key !== h.key) feedback('select')
-                setHostFilter(h.key)
+                setHostFilter(deviceIdentityKey(h))
                 setHostSheet(false)
               }}
             />

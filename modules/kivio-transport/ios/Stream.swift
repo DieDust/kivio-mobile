@@ -61,6 +61,8 @@ final class Stream {
   let generation: String
   var socket: URLSessionWebSocketTask?
   var ready = false
+  var openedSessionId: String?
+  var openedScopes: [String]?
   var reader: Task<Void, Never>?
   var heartbeat: Task<Void, Never>?
   var renewal: Task<Void, Never>?
@@ -146,7 +148,7 @@ extension Hub {
     guard sessions[session.host] === session else { return }
     let notify = session.ready
     close(session.host)
-    if revoked { _ = try? forget(session.host) }
+    if revoked { _ = try? forget(session.host, ignoreEnvironment: false) }
     if notify {
       let value = revoked ? "session_revoked" : "disconnected"
       emit?(
@@ -155,20 +157,65 @@ extension Hub {
     }
   }
 
-  private func fresh(_ session: Stream, force: Bool = false) async throws -> Row {
+  private func ensureStreamMatchesGrant(_ session: Stream, _ grant: Row) throws {
+    if session.ready
+      && (session.openedSessionId != (grant["sessionId"] as? String)
+        || session.openedScopes != (grant["scopes"] as? [String]))
+    {
+      ended(session)
+      throw Fault("STALE")
+    }
+  }
+
+  func fresh(_ session: Stream, force: Bool = false, staleAccess: String? = nil) async throws -> Row {
     try check(session)
     let id = session.host
+    let initial = try device(id)
+    let cloudManaged = isCloudManaged(initial)
+    let env = (initial["environmentId"] as? String) ?? ""
+    let proof = (initial["proof"] as? String) ?? ""
+    let rotationKey = cloudManaged ? "cloud:\(env):\(proof)" : id
+    var waitedTag: String?
+    while let current = rotations[rotationKey], current.tag != waitedTag {
+      waitedTag = current.tag
+      if current.hostId == id {
+        _ = try await current.task.value
+      } else {
+        do {
+          _ = try await current.task.value
+        } catch let fault as Fault
+          where fault.code == "REVOKED" || fault.code == "LOGIN" || fault.code == "APPROVAL"
+        {
+          throw fault
+        } catch {
+          // Sibling route transport/stale failure — let this route try its own base.
+        }
+      }
+      try check(session)
+      let refreshed = try device(id)
+      if let g = refreshed["grant"] as? Row, try g.int("expires") > now() + 120,
+        !force || (staleAccess != nil && g["access"] as? String != staleAccess)
+      {
+        try ensureStreamMatchesGrant(session, g)
+        return refreshed
+      }
+    }
+    try check(session)
     let host = try device(id)
     let previous = host["grant"] as? Row
-    if !force, let previous, try previous.int("expires") > now() + 120 { return host }
-    if let current = rotations[id] {
-      _ = try await current.1.value
-      try check(session)
-      return try device(id)
+    if let previous, try previous.int("expires") > now() + 120,
+      !force || (staleAccess != nil && previous["access"] as? String != staleAccess)
+    {
+      try ensureStreamMatchesGrant(session, previous)
+      return host
     }
     let tag = identifier()
-    let cloudManaged = isCloudManaged(host)
     let task = Task { () throws -> Row in
+      defer {
+        if self.rotations[rotationKey]?.tag == tag {
+          self.rotations.removeValue(forKey: rotationKey)
+        }
+      }
       let next: Row
       do {
         if cloudManaged {
@@ -186,24 +233,32 @@ extension Hub {
       if !cloudManaged && previous?["sessionId"] as? String != next["sessionId"] as? String {
         throw Fault("MISMATCH")
       }
-      try update { hosts, _ in hosts[id]?["grant"] = next }
-      try check(session)
-      if session.ready && (previous?["sessionId"] as? String != next["sessionId"] as? String
-        || previous?["scopes"] as? [String] != next["scopes"] as? [String]) {
-        ended(session)
-        throw Fault("STALE")
+      try update { hosts, _ in
+        hosts[id]?["grant"] = next
+        if cloudManaged {
+          for (oid, other) in hosts
+          where oid != id && isCloudManaged(other)
+            && other["environmentId"] as? String == env
+            && other["proof"] as? String == proof
+          {
+            hosts[oid]?["grant"] = next
+          }
+        }
       }
+      try check(session)
+      try ensureStreamMatchesGrant(session, next)
       return try device(id)
     }
-    rotations[id] = (tag, task)
-    defer { if rotations[id]?.0 == tag { rotations.removeValue(forKey: id) } }
+    rotations[rotationKey] = (tag: tag, hostId: id, task: task)
+    defer { if rotations[rotationKey]?.tag == tag { rotations.removeValue(forKey: rotationKey) } }
     return try await task.value
   }
 
   private func ticket(_ host: Row) async throws -> String {
     try await wire.json(
       host.text("base"), "/api/v1/auth/ws-ticket", [:],
-      key: Proof(stored: host.text("proof")), token: host.row("grant").text("access")
+      key: Proof(stored: host.text("proof")), token: host.row("grant").text("access"),
+      tlsFingerprint: try optTlsFingerprint(host)
     ).text("ticket")
   }
 
@@ -214,13 +269,16 @@ extension Hub {
     do {
       let initial = try device(id)
       let env = try initial.text("environmentId")
-      var descriptor = try await wire.probe(initial.text("base"), expected: env)
+      let tlsFingerprint = try optTlsFingerprint(initial)
+      var descriptor = try await wire.probe(
+        initial.text("base"), expected: env, tlsFingerprint: tlsFingerprint)
       var host = try await fresh(session)
+      let usedAccess = (host["grant"] as? Row)?["access"] as? String
       let auth: String
       do { auth = try await ticket(host) } catch let error as Fault where error.code == "SESSION" {
         try check(session)
         // Session expiry alone does not imply revocation of a direct grant.
-        host = try await fresh(session, force: true)
+        host = try await fresh(session, force: true, staleAccess: usedAccess)
         auth = try await ticket(host)
       }
       try check(session)
@@ -229,7 +287,7 @@ extension Hub {
       try check(session)
       descriptor["hostKeyId"] = pin
       descriptor["subjectId"] = try Proof(stored: host.text("proof")).thumbprint
-      let socket = try wire.socket(host, ticket: auth)
+      let socket = try wire.socket(host, ticket: auth, tlsFingerprint: tlsFingerprint)
       session.socket = socket
       socket.resume()
       let timeout = Task {
@@ -258,6 +316,8 @@ extension Hub {
       }
       session.started(hello, link: initial["kind"] as? String == "link")
       descriptor["workspaceWatch"] = session.workspaceWatch
+      session.openedSessionId = try grant.text("sessionId")
+      session.openedScopes = grant["scopes"] as? [String]
       session.ready = true
       session.reader = Task { await receive(session, socket) }
       session.heartbeat = Task { await tick(session, socket) }
@@ -389,7 +449,8 @@ extension Hub {
     do {
       let response = try await wire.request(
         host.text("base"), path, body: payload,
-        key: Proof(stored: host.text("proof")), token: token, binary: payload != nil)
+        key: Proof(stored: host.text("proof")), token: token, binary: payload != nil,
+        tlsFingerprint: try optTlsFingerprint(host))
       try check(session)
       return response
     } catch let error as Fault where error.code == "SESSION" || error.code == "REVOKED" {
@@ -399,9 +460,30 @@ extension Hub {
         if !revoked {
           // Invalidate only the bearer. A reconnect will rotate it without
           // replaying the failed RPC or changing the proof key.
-          var grant = try host.row("grant")
-          grant["expires"] = 0
-          try update { hosts, _ in hosts[session.host]?["grant"] = grant }
+          try update { hosts, _ in
+            guard let currentHost = hosts[session.host],
+              var grant = currentHost["grant"] as? Row,
+              grant["access"] as? String == token
+            else { return }
+            grant["expires"] = 0
+            hosts[session.host]?["grant"] = grant
+            if isCloudManaged(currentHost) {
+              let env = (currentHost["environmentId"] as? String) ?? ""
+              let proof = (currentHost["proof"] as? String) ?? ""
+              for (oid, other) in hosts
+              where oid != session.host && isCloudManaged(other)
+                && other["environmentId"] as? String == env
+                && other["proof"] as? String == proof
+              {
+                if var siblingGrant = other["grant"] as? Row,
+                  siblingGrant["access"] as? String == token
+                {
+                  siblingGrant["expires"] = 0
+                  hosts[oid]?["grant"] = siblingGrant
+                }
+              }
+            }
+          }
         }
         ended(session, revoked: revoked)
         if revoked { throw Fault("REVOKED", error.status) }

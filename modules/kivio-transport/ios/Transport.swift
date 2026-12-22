@@ -19,10 +19,17 @@ actor Hub {
   var devices: Directory = [:]
   var pending: Row?
   var authEpoch = identifier()
-  var refreshing: (String, Task<Row, Error>)?
-  var rotations: [String: (String, Task<Row, Error>)] = [:]
+  var refreshing: (tag: String, accountId: String, task: Task<Row, Error>)?
+  var rotations: [String: (tag: String, hostId: String, task: Task<Row, Error>)] = [:]
   var sessions: [String: Stream] = [:]
-  var discovery = identifier()
+  var discoveryTask: (tag: String, accountId: String, resetIgnored: Bool, task: Task<Row, Error>)?
+  var linkEventsDesired = false
+  var appInForeground = true
+  var sseActive = false
+  var sseGeneration = 0
+  var sseAttempt = 0
+  var sseTask: Task<Void, Never>?
+  var sseUnsupportedAccountId: String?
   var emit: ((String, Row) -> Void)?
 
   init(files: Vault = Vault(), wire: Wire = Wire(), hooks: PushHooks = .system) {
@@ -34,8 +41,10 @@ actor Hub {
   func start(_ emitter: @escaping (String, Row) -> Void) { emit = emitter }
   func stop() {
     emit = nil
+    stopLinkEvents(clearDesire: true)
     for session in sessions.values { session.cancel() }
     sessions.removeAll()
+    wire.close()
   }
 
   func load() throws {
@@ -73,26 +82,44 @@ actor Hub {
     return host
   }
 
-  func create(kind: String, base: String, env: String, label: String) throws -> Row {
+  func create(kind: String, base: String, env: String, label: String, proof: String? = nil) throws -> Row {
     try [
       "id": identifier(), "kind": kind, "base": base, "environmentId": env, "label": label,
-      "proof": Proof().stored,
+      "proof": proof ?? Proof().stored,
     ]
   }
 
   func exposed(_ host: Row) throws -> Row {
     var result: Row = [:]
-    for key in ["id", "environmentId", "label", "kind", "base", "platform", "hostKeyId"] {
+    for key in ["id", "environmentId", "label", "kind", "base", "hostKeyId"] {
       result[key] = host[key]
+    }
+    if let platform = optPlatform(host) { result["platform"] = platform }
+    if host.flag("learned") { result["learned"] = true }
+    if let fp = host["tlsFingerprint"] as? String, !fp.isEmpty {
+      result["tlsFingerprint"] = fp
+    }
+    if let presence = host["presence"] as? String, ["online", "offline"].contains(presence) {
+      result["presence"] = presence
     }
     result["subjectId"] = try Proof(stored: host.text("proof")).thumbprint
     return result
   }
 
   func catalog() throws -> Row {
-    var data: Row = ["account": NSNull(), "hosts": try devices.values.map(exposed)]
+    var data: Row = [
+      "account": NSNull(),
+      "hosts": try devices.values.map(exposed),
+      "ignoredCount": (account?["ignored"] as? [String])?.count ?? 0,
+    ]
     if let account {
-      data["account"] = try ["email": account.text("email"), "relay": account.text("relay")]
+      var info: Row = try ["email": account.text("email"), "relay": account.text("relay")]
+      if let userId = account["user"] as? String,
+        !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        info["userId"] = userId
+      }
+      data["account"] = info
     }
     return data
   }
@@ -101,10 +128,12 @@ actor Hub {
     let origin = try secureBase(params.text("base"))
     let env = try params.text("expectedEnvironmentId")
     let code = try params.text("code").trimmingCharacters(in: .whitespacesAndNewlines)
+    let tlsFingerprint = try optTlsFingerprint(params)
     guard code.range(of: "^[A-Za-z0-9_-]{16}([A-Za-z0-9_-]{8})?$", options: .regularExpression) != nil
     else { throw Fault("PAIRING") }
-    let descriptor = try await wire.probe(origin, expected: env)
+    let descriptor = try await wire.probe(origin, expected: env, tlsFingerprint: tlsFingerprint)
     var entry = try create(kind: "direct", base: origin, env: env, label: descriptor.text("label"))
+    if let tlsFingerprint { entry["tlsFingerprint"] = tlsFingerprint }
     entry["platform"] = descriptor["platform"]
     entry["grant"] = try await wire.issue(entry, code)
     let pin = try await wire.hostKey(entry)
@@ -123,19 +152,23 @@ actor Hub {
   }
 
   @discardableResult
-  func forget(_ id: String) throws -> Row {
+  func forget(_ id: String, ignoreEnvironment: Bool = false) throws -> [Row] {
     let host = try device(id)
     let owner = account
     close(id)
     var siblingGone: Directory = [:]
+    var removed = [host]
     try update { hosts, link in
       if isCloudManaged(host) {
         let env = try host.text("environmentId")
-        var ignored = link?["ignored"] as? [String] ?? []
-        if !ignored.contains(env) { ignored.append(env) }
-        link?["ignored"] = ignored
+        if ignoreEnvironment {
+          var ignored = link?["ignored"] as? [String] ?? []
+          if !ignored.contains(env) { ignored.append(env) }
+          link?["ignored"] = ignored
+        }
         for (oid, other) in hosts where oid != id && isCloudManaged(other) && other["environmentId"] as? String == env {
           siblingGone[oid] = other
+          removed.append(other)
           hosts.removeValue(forKey: oid)
         }
       }
@@ -146,16 +179,29 @@ actor Hub {
       retirePush(other, owner)
     }
     retirePush(host, owner)
-    return host
+    return removed
   }
 
   func remove(_ id: String, revoke: Bool) async throws -> Bool {
-    let old = try forget(id)
+    let removed = try forget(id, ignoreEnvironment: true)
     if !revoke { return false }
-    let result = try? await wire.json(
-      old.text("base"), "/api/v1/auth/logout", [:],
-      key: Proof(stored: old.text("proof")), token: old.row("grant").text("access"))
-    return result?.flag("ok") ?? false
+    var confirmedAccess = Set<String>()
+    var ok = false
+    for record in removed {
+      guard let grant = record["grant"] as? Row,
+        let access = try? grant.text("access"),
+        !confirmedAccess.contains(access)
+      else { continue }
+      let result = try? await wire.json(
+        record.text("base"), "/api/v1/auth/logout", [:],
+        key: Proof(stored: record.text("proof")), token: access,
+        tlsFingerprint: try? optTlsFingerprint(record))
+      if result?.flag("ok") == true {
+        confirmedAccess.insert(access)
+        ok = true
+      }
+    }
+    return ok
   }
 
   func response(_ action: String, input: String) async -> String {
@@ -208,6 +254,7 @@ actor Hub {
       try files.writeAuthFile("network-proxy", value: try raw(next.row))
       try wire.configureProxy(next)
       for active in Array(sessions.values) { ended(active, revoked: false) }
+      restartLinkEventsIfActive()
       return next.row
     case "networkProxyTest":
       let candidate = try NetworkProxyConfig.from(p)
@@ -220,11 +267,16 @@ actor Hub {
       } else {
         target = "https://link.kivio-desktop.xyz/api/v1/status"
       }
-      let latencyMs = try await wire.testProxy(candidate, target: target)
+      let latencyMs = try await wire.testProxy(
+        candidate, target: target, tlsFingerprint: try optTlsFingerprint(p))
       return ["latencyMs": latencyMs]
-    case "fetchPreview": return try await wire.fetchPreview(base(), p.text("path"))
+    case "fetchPreview":
+      return try await wire.fetchPreview(
+        base(), p.text("path"), tlsFingerprint: try optTlsFingerprint(p))
+    case "setLinkEventsActive":
+      setLinkEventsActive(p.flag("active"))
     case "verificationCode": return try Proof(stored: device(id).text("proof")).verification
-    case "probe": return try await wire.probe(base())
+    case "probe": return try await wire.probe(base(), tlsFingerprint: try optTlsFingerprint(p))
     case "pair": return try await pair(p)
     case "remove": return try await remove(id, revoke: p.flag("revoke"))
     case "linkStatus": return try await status(base())
@@ -234,7 +286,7 @@ actor Hub {
       if pending?["id"] as? String == id { resetAuth() }
     case "login": try await login(base(), p)
     case "logout": try logout()
-    case "refreshLink": return try await discover()
+    case "refreshLink": return try await discover(resetIgnored: p.flag("resetIgnored"))
     case "connect": return try await connect(id, generation)
     case "disconnect":
       if sessions[id]?.generation == generation { close(id) }

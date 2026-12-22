@@ -93,8 +93,17 @@ extension Hub {
     }
     var removed = false
     if let owner {
-      let reply = try? await apple(
-        host, owner: owner, args: ["action": "remove", "route": route], config: hooks.permission())
+      let config = await hooks.permission()
+      let reply: Row?
+      if let ownerId = owner["id"] as? String, account?["id"] as? String == ownerId {
+        reply = try? await withRelayAuth(expectedAccountId: ownerId) { freshOwner in
+          try await apple(
+            host, owner: freshOwner, args: ["action": "remove", "route": route], config: config)
+        }
+      } else {
+        reply = try? await apple(
+          host, owner: owner, args: ["action": "remove", "route": route], config: config)
+      }
       removed = reply?.flag("removed") == true
     }
     let args: Row = ["nativeUnifiedPush": true, "linkManaged": true, "endpoint": route]
@@ -136,8 +145,11 @@ extension Hub {
     }
     var request: Row = ["action": "status"]
     request["route"] = push?["route"]
-    guard let owner = try? await identity(),
-      let status = try? await apple(host, owner: owner, args: request, config: config)
+    let statusRequest = request
+    guard
+      let status = try? await withRelayAuth({ owner in
+        try await apple(host, owner: owner, args: statusRequest, config: config)
+      })
     else { return result }
     try check(stream)
     guard status.flag("available") else {
@@ -221,7 +233,7 @@ extension Hub {
   private func registerApple(_ session: Stream, token: String, options: Row) async throws {
     let id = session.host
     let config = await hooks.permission()
-    let owner = try await identity()
+    let expectedAccountId = try await identity().text("id")
     try check(session)
     let host = try device(id)
     let grant = try host.row("grant")
@@ -238,7 +250,10 @@ extension Hub {
     let previous = host["push"] as? Row
     var request: Row = ["action": "status"]
     request["route"] = previous?["route"]
-    let status = try await apple(host, owner: owner, args: request, config: config)
+    let statusRequest = request
+    let status = try await withRelayAuth(expectedAccountId: expectedAccountId) { owner in
+      try await apple(host, owner: owner, args: statusRequest, config: config)
+    }
     guard status.flag("available") else { throw Fault("DENIED") }
     let seconds = leaseSeconds(host, status)
     let preflight: Row = ["nativeUnifiedPush": true, "linkManaged": true]
@@ -275,12 +290,14 @@ extension Hub {
     }
     try update { hosts, _ in hosts[id]?["push"] = settings }
     do {
-      let answer = try await apple(
-        host, owner: owner,
-        args: [
-          "action": "register", "endpoint": token,
-          "zh": options.flag("zh"), "lease": lease,
-        ], config: config)
+      let answer = try await withRelayAuth(expectedAccountId: expectedAccountId) { owner in
+        try await apple(
+          host, owner: owner,
+          args: [
+            "action": "register", "endpoint": token,
+            "zh": options.flag("zh"), "lease": lease,
+          ], config: config)
+      }
       let route = try answer.text("route")
       guard answer.flag("available"), route.hasPrefix("urn:kivio:push:"),
         UUID(uuidString: String(route.dropFirst("urn:kivio:push:".count))) != nil
@@ -472,12 +489,28 @@ extension Hub {
       return NSNull()
     case "syncPushNotices":
       let id = try p.text("id")
-      guard let host = devices[id], let settings = host["push"] as? Row else { return NSNull() }
+      guard let host = devices[id] else { return NSNull() }
+      var targets = [Row]()
+      if let settings = host["push"] as? Row {
+        targets.append(settings)
+      } else if isCloudManaged(host), let env = host["environmentId"] as? String {
+        let pin = host["hostKeyId"] as? String
+        for other in devices.values
+        where other["kind"] as? String == "link"
+          && other["environmentId"] as? String == env
+        {
+          if let pin, let otherPin = other["hostKeyId"] as? String, otherPin != pin { continue }
+          if let settings = other["push"] as? Row { targets.append(settings) }
+        }
+      }
+      guard !targets.isEmpty else { return NSNull() }
       var routes = Set<String>()
-      if let activeRoute = settings["route"] as? String { routes.insert(activeRoute) }
-      for (priorRoute, expiry) in (settings["previousRoutes"] as? [String: Int] ?? [:])
-      where expiry > now() {
-        routes.insert(priorRoute)
+      for settings in targets {
+        if let activeRoute = settings["route"] as? String { routes.insert(activeRoute) }
+        for (priorRoute, expiry) in (settings["previousRoutes"] as? [String: Int] ?? [:])
+        where expiry > now() {
+          routes.insert(priorRoute)
+        }
       }
       let keep = Set((p["unreadNoticeIds"] as? [String]) ?? [])
       await hooks.syncNotices(routes, keep)

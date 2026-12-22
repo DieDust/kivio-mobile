@@ -4,7 +4,9 @@ import { connectionResult, newConnection, type PairTarget } from './connectionSt
 import { useDirectory } from './flow'
 import { useKit } from './kit'
 
-const Refresh = createContext<(paired?: PairTarget) => Promise<void>>(() => mobile.refresh())
+const Refresh = createContext<(paired?: PairTarget, resetIgnored?: boolean) => Promise<void>>(() =>
+  mobile.refresh(),
+)
 const Searching = createContext(false)
 export const useConnectionRefresh = () => useContext(Refresh)
 export const useDiscovering = () => useContext(Searching)
@@ -15,13 +17,13 @@ export function FirstConnectionProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0)
   const [searching, search] = useState(false)
   const [attempt, track] = useState<ReturnType<typeof newConnection>>()
-  const refresh = useCallback(async (paired?: PairTarget) => {
+  const refresh = useCallback(async (paired?: PairTarget, resetIgnored?: boolean) => {
     const before = mobile.snapshot()
     const request = ++generation.current
     track(undefined)
     search(true)
     try {
-      await mobile.refresh()
+      await mobile.refresh(resetIgnored ? { resetIgnored: true } : undefined)
       if (request === generation.current) track(newConnection(before, mobile.snapshot(), paired))
     } finally {
       if (request === generation.current) search(false)

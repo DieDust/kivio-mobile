@@ -117,6 +117,7 @@
 
     @MainActor
     public func applicationDidEnterBackground(_ application: UIApplication) {
+      Task { await Hub.shared.setAppForeground(false) }
       endBackgroundKeepalive(application)
       backgroundTaskId = application.beginBackgroundTask(withName: "kivio-keepalive") { [weak self, weak application] in
         Task { @MainActor in
@@ -128,6 +129,13 @@
 
     @MainActor
     public func applicationWillEnterForeground(_ application: UIApplication) {
+      Task { await Hub.shared.setAppForeground(true) }
+      endBackgroundKeepalive(application)
+    }
+
+    @MainActor
+    public func applicationDidBecomeActive(_ application: UIApplication) {
+      Task { await Hub.shared.setAppForeground(true) }
       endBackgroundKeepalive(application)
     }
 

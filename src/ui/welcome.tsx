@@ -8,7 +8,7 @@ import { Demo } from './demo'
 import { DevicesArt } from './devicesArt'
 import { useConnectionRefresh, useDiscovering } from './firstConnection'
 import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
-import { ConnectionStatus, freshness, machine, useAction, useDirectory, useFlow } from './flow'
+import { ConnectionStatus, machine, stamp, useAction, useDirectory, useFlow } from './flow'
 import { Button, EASE_OUT, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
 
 export function CopyCodeButton({ code }: { code: string }) {
@@ -328,7 +328,7 @@ function AwaitingAccess() {
             title={host.label}
             subtitle={
               host.status === 'offline' && host.lastSync
-                ? freshness(host, t)
+                ? t(stamp(host.lastSync) + ' 更新', 'Updated ' + stamp(host.lastSync))
                 : host.base.replace(/^https:\/\//i, '')
             }
             right={<ConnectionStatus host={host} variant="pill" />}
@@ -353,7 +353,7 @@ function AwaitingAccess() {
 export function Welcome() {
   const { c, t, reduceMotion } = useKit()
   const { open } = useFlow()
-  const { hosts, account, error } = useDirectory()
+  const { hosts, account, error, ignoredCount } = useDirectory()
   const { height, fontScale } = useWindowDimensions()
   const compact = height < 720 || fontScale > 1.15
   const [sheet, show] = useState<'guide' | 'demo'>()
@@ -404,7 +404,7 @@ export function Welcome() {
   }, [heroVisible, reduceMotion, copyEnter, actionsEnter])
   const connect = () => {
     close()
-    if (signedIn) void run(() => refresh())
+    if (signedIn) void run(() => refresh(undefined, (ignoredCount ?? 0) > 0))
     else open({ name: 'link' })
   }
   const help = signedIn

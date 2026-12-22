@@ -5,8 +5,15 @@ import type { Descriptor } from '../../modules/kivio-transport'
 export type PairStep =
   | { kind: 'choose' | 'scan' }
   | { kind: 'manual'; address: string }
-  | { kind: 'review'; address: string; code: string }
-  | { kind: 'confirm'; address: string; code: string; scanned: boolean; target: Descriptor }
+  | { kind: 'review'; address: string; code: string; tlsFingerprint?: string }
+  | {
+      kind: 'confirm'
+      address: string
+      code: string
+      scanned: boolean
+      target: Descriptor
+      tlsFingerprint?: string
+    }
 
 export function previousPairStep(step: PairStep): PairStep | undefined {
   if (step.kind === 'choose') return

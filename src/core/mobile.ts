@@ -38,7 +38,7 @@ function validCatalog(catalog: Catalog) {
     id(h.environmentId)
     id(h.label)
     check(h.kind === 'link' || h.kind === 'direct')
-    check(h.kind === 'direct' || catalog.account)
+    check((h.kind === 'direct' && !h.learned) || catalog.account)
   }
   return catalog
 }
@@ -62,20 +62,134 @@ export function isSupportedPastedImageMime(mimeType: string): boolean {
 }
 
 export function createMobile(native: Transport, uuid: () => string, stage: number): Mobile {
-  let state: State = { ready: false, hosts: [], account: null }
-  let sequence = 0
+  let state: State = { ready: false, hosts: [], account: null, ignoredCount: 0 }
+  let epoch = 0
   let foreground = true
   let connected = true
   let network: string | undefined
   let detach: (() => void) | undefined
+  let detachLinkEvents: (() => void) | undefined
+  let sseDesired = false
+  let sseConnected = false
+  let sseUnsupported = false
+  let sseDebounceTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingFollowUpSync = false
+  let lastDirectorySyncAt: number | undefined
+  let inFlightCloudRefresh: { epoch: number; resetIgnored: boolean; promise: Promise<void> } | undefined
+  let discoveryTimer: ReturnType<typeof setTimeout> | undefined
+  let discoveryIntervalMs = 0
   const hosts = new Map<string, Session>()
   const closing = new Map<string, Promise<void>>()
   const listeners = new Set<() => void>()
   const preferredByDevice = new Map<string, string>()
   const flapCooldownUntilByRoute = new Map<string, number>()
   const wasOnlineByRoute = new Map<string, boolean>()
+  const lastPresenceByEnv = new Map<string, 'online' | 'offline'>()
+  const revocationRefreshAt = new Map<string, number>()
   let primaryRouteKeys = new Set<string>()
   const ROUTE_FLAP_COOLDOWN_MS = 60_000
+  const DIRECTORY_RESUME_DEBOUNCE_MS = 5_000
+  const DIRECTORY_POLL_EMPTY_MS = 10_000
+  const DIRECTORY_POLL_IDLE_MS = 30_000
+  const DIRECTORY_POLL_SSE_MS = 120_000
+  const SSE_COALESCE_MS = 200
+  const REVOCATION_REFRESH_COOLDOWN_MS = 10_000
+  const isCloudManaged = (s: Session) => s.state.kind === 'link' || s.state.learned === true
+
+  function clearDiscoveryTimer() {
+    if (discoveryTimer !== undefined) {
+      clearTimeout(discoveryTimer)
+      discoveryTimer = undefined
+      discoveryIntervalMs = 0
+    }
+  }
+
+  function clearSseDebounceTimer() {
+    if (sseDebounceTimer !== undefined) {
+      clearTimeout(sseDebounceTimer)
+      sseDebounceTimer = undefined
+    }
+  }
+
+  function shouldWatchLinkEvents() {
+    return Boolean(detach && foreground && connected && state.account && state.error !== 'LOGIN')
+  }
+
+  function syncLinkEventsWatcher(forceDisable = false) {
+    const shouldWatch = !forceDisable && shouldWatchLinkEvents()
+    if (shouldWatch === sseDesired) return
+    sseDesired = shouldWatch
+    if (!shouldWatch) {
+      sseConnected = false
+      clearSseDebounceTimer()
+      pendingFollowUpSync = false
+    }
+    void native.setLinkEventsActive?.(shouldWatch)?.catch(ignored)
+  }
+
+  function scheduleSseRefresh() {
+    if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') return
+    if (sseDebounceTimer !== undefined) return
+    const currentEpoch = epoch
+    sseDebounceTimer = setTimeout(() => {
+      sseDebounceTimer = undefined
+      if (
+        currentEpoch !== epoch ||
+        !detach ||
+        !foreground ||
+        !connected ||
+        !state.account ||
+        state.error === 'LOGIN'
+      ) {
+        return
+      }
+      if (inFlightCloudRefresh && inFlightCloudRefresh.epoch === currentEpoch) {
+        pendingFollowUpSync = true
+        return
+      }
+      void syncCloudDirectory(currentEpoch, { force: true }).catch((error) => {
+        if (currentEpoch !== epoch) return
+        if (errorCode(error) === 'LOGIN') {
+          for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+          update({ ready: true, error: 'LOGIN' })
+        }
+      })
+    }, SSE_COALESCE_MS)
+  }
+
+  function scheduleDiscovery() {
+    syncLinkEventsWatcher()
+    if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') {
+      clearDiscoveryTimer()
+      return
+    }
+    const desired = sseConnected
+      ? DIRECTORY_POLL_SSE_MS
+      : hosts.size === 0
+        ? DIRECTORY_POLL_EMPTY_MS
+        : DIRECTORY_POLL_IDLE_MS
+    if (discoveryTimer !== undefined && discoveryIntervalMs === desired) return
+    clearDiscoveryTimer()
+    discoveryIntervalMs = desired
+    discoveryTimer = setTimeout(() => {
+      discoveryTimer = undefined
+      discoveryIntervalMs = 0
+      if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') return
+      const currentEpoch = epoch
+      void syncCloudDirectory(currentEpoch, { force: true })
+        .catch((error) => {
+          if (currentEpoch !== epoch) return
+          if (errorCode(error) === 'LOGIN') {
+            for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+            update({ ready: true, error: 'LOGIN' })
+          }
+        })
+        .finally(() => {
+          scheduleDiscovery()
+        })
+    }, desired)
+  }
+
   function update(patch: Partial<State> = {}) {
     const now = Date.now()
     const routes = Array.from(hosts.values(), (s) => s.view())
@@ -100,6 +214,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     const promoted = [...nextPrimaryKeys].filter((k) => !primaryRouteKeys.has(k))
     primaryRouteKeys = nextPrimaryKeys
     state = { ...state, ...patch, routes, hosts: nextHosts }
+    scheduleDiscovery()
     for (const listener of listeners) listener()
     for (const k of promoted) hosts.get(k)?.onPromotedToPrimary()
   }
@@ -131,6 +246,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     if (!s) return
     const devKey = deviceIdentityKey(s.state)
     if (preferredByDevice.get(devKey) === key) preferredByDevice.delete(devKey)
+    for (const [k, v] of preferredByDevice) if (v === key) preferredByDevice.delete(k)
     flapCooldownUntilByRoute.delete(key)
     wasOnlineByRoute.delete(key)
     primaryRouteKeys.delete(key)
@@ -146,7 +262,24 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       update,
       () => {
         if (hosts.get(r.id) !== s) return
-        void drop(r.id).catch(() => update({ error: '无法清除旧数据' }))
+        const cloud = r.kind === 'link' || r.learned === true
+        const env = r.environmentId
+        const siblingKeys = cloud
+          ? [...hosts.values()]
+              .filter((peer) => peer !== s && isCloudManaged(peer) && peer.state.environmentId === env)
+              .map((peer) => peer.key)
+          : []
+        void Promise.all([drop(r.id), ...siblingKeys.map((k) => drop(k))])
+          .then(() => {
+            if (!cloud || !state.account || !foreground || !connected) return
+            const now = Date.now()
+            const last = revocationRefreshAt.get(env) ?? 0
+            if (now - last < REVOCATION_REFRESH_COOLDOWN_MS) return
+            revocationRefreshAt.set(env, now)
+            const currentEpoch = epoch
+            void syncCloudDirectory(currentEpoch, { force: true }).catch(ignored)
+          })
+          .catch(() => update({ error: '无法清除旧数据' }))
       },
       (pin) =>
         ![...hosts.values()].some(
@@ -174,47 +307,164 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       update({ error: '旧授权分区仍在清理，请重新连接' }),
     )
   }
-  async function apply(c: Catalog, refresh: boolean) {
-    const accountChanged =
-      state.account?.relay !== c.account?.relay || state.account?.email !== c.account?.email
+  async function apply(c: Catalog, refresh: boolean, fromCloudRefresh = false) {
+    const sameAccountIdentity =
+      state.account?.userId && c.account?.userId
+        ? state.account.userId === c.account.userId
+        : state.account?.email === c.account?.email
+    const accountChanged = state.account?.relay !== c.account?.relay || !sameAccountIdentity
+    if (accountChanged) {
+      lastPresenceByEnv.clear()
+      sseConnected = false
+      sseUnsupported = false
+      clearSseDebounceTimer()
+      pendingFollowUpSync = false
+    }
+    const nextPresenceByEnv = new Map<string, 'online' | 'offline'>()
+    for (const r of c.hosts) {
+      if ((r.kind === 'link' || r.learned === true) && (r.presence === 'online' || r.presence === 'offline')) {
+        if (!nextPresenceByEnv.has(r.environmentId) || r.presence === 'online') {
+          nextPresenceByEnv.set(r.environmentId, r.presence)
+        }
+      }
+    }
+    const wokenEnvs = new Set<string>()
+    if (fromCloudRefresh) {
+      for (const [env, nextPresence] of nextPresenceByEnv) {
+        if (nextPresence === 'online' && lastPresenceByEnv.get(env) === 'offline') {
+          wokenEnvs.add(env)
+        }
+      }
+    }
+    for (const [env, nextPresence] of nextPresenceByEnv) {
+      lastPresenceByEnv.set(env, nextPresence)
+    }
+    for (const env of [...lastPresenceByEnv.keys()]) {
+      if (
+        !nextPresenceByEnv.has(env) &&
+        !c.hosts.some((h) => h.environmentId === env && (h.kind === 'link' || h.learned === true))
+      ) {
+        lastPresenceByEnv.delete(env)
+      }
+    }
     const stale = [...hosts.values()].filter(
       (s) =>
-        (s.state.kind === 'link' && accountChanged) ||
+        (isCloudManaged(s) && accountChanged) ||
         !c.hosts.some(
           (h) =>
             h.id === s.key &&
             h.environmentId === s.state.environmentId &&
             h.kind === s.state.kind &&
+            Boolean(h.learned) === Boolean(s.state.learned) &&
             h.subjectId === s.subjectId,
         ),
     )
     const cleared = stale.map((s) => drop(s.key))
     for (const r of c.hosts) {
       const s = hosts.get(r.id)
-      if (!s) attach(r)
-      else if (refresh) {
-        if (s.state.status === 'online') {
-          void s.resync()
-          void s.tasks().catch(ignored)
-          void s.inbox().catch(ignored)
-        } else if (s.state.status !== 'connecting') void s.connect()
+      if (!s) {
+        attach(r)
+        if (fromCloudRefresh && c.account && (r.kind === 'link' || r.learned === true)) {
+          hosts.get(r.id)?.clearLoginRestrictionAndConnect()
+        }
+      } else {
+        if (r.label !== s.state.label) s.updateLabel(r.label)
+        if (r.presence !== s.state.presence) s.updatePresence(r.presence)
+        if (r.tlsFingerprint !== s.state.tlsFingerprint) s.updateTlsFingerprint(r.tlsFingerprint)
+        if (fromCloudRefresh && c.account && isCloudManaged(s)) {
+          s.clearLoginRestrictionAndConnect()
+          if (wokenEnvs.has(r.environmentId)) s.wakeIfOffline()
+        } else if (refresh) {
+          if (s.state.status === 'online') {
+            void s.resync()
+            void s.tasks().catch(ignored)
+            void s.inbox().catch(ignored)
+          } else if (s.state.status !== 'connecting') void s.connect()
+        }
       }
     }
-    update({ account: c.account, ready: true, error: undefined })
+    const ignoredCount =
+      typeof c.ignoredCount === 'number'
+        ? c.ignoredCount
+        : c.account
+          ? (state.ignoredCount ?? 0)
+          : 0
+    update({ account: c.account, ignoredCount, ready: true, error: undefined })
     await Promise.all(cleared)
   }
-  async function refresh(refreshSessions = true) {
-    const n = ++sequence
+  async function syncCloudDirectory(
+    currentEpoch: number,
+    options?: { force?: boolean; resetIgnored?: boolean },
+  ) {
+    const force = options?.force ?? false
+    const resetIgnored = options?.resetIgnored ?? false
+    if (currentEpoch !== epoch) return
+    if (!force && (!foreground || !connected)) return
+    if (
+      inFlightCloudRefresh &&
+      inFlightCloudRefresh.epoch === currentEpoch &&
+      (!resetIgnored || inFlightCloudRefresh.resetIgnored)
+    ) {
+      return inFlightCloudRefresh.promise
+    }
+    const prior = inFlightCloudRefresh && inFlightCloudRefresh.epoch === currentEpoch
+      ? inFlightCloudRefresh.promise
+      : undefined
+    const run = (async () => {
+      if (prior) {
+        await prior.catch(ignored)
+        if (currentEpoch !== epoch) return
+      }
+      const cloud = validCatalog(await native.refreshLink(resetIgnored))
+      if (currentEpoch !== epoch) return
+      lastDirectorySyncAt = Date.now()
+      await apply(cloud, false, true)
+    })()
+    const entry = { epoch: currentEpoch, resetIgnored, promise: run }
+    inFlightCloudRefresh = entry
+    try {
+      await run
+    } finally {
+      if (inFlightCloudRefresh === entry) inFlightCloudRefresh = undefined
+      if (
+        pendingFollowUpSync &&
+        currentEpoch === epoch &&
+        detach &&
+        foreground &&
+        connected &&
+        state.account &&
+        state.error !== 'LOGIN'
+      ) {
+        pendingFollowUpSync = false
+        void syncCloudDirectory(currentEpoch, { force: true }).catch((error) => {
+          if (currentEpoch !== epoch) return
+          if (errorCode(error) === 'LOGIN') {
+            for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+            update({ ready: true, error: 'LOGIN' })
+          }
+        })
+      }
+    }
+  }
+  async function refresh(
+    refreshSessions = true,
+    options?: { forceCloud?: boolean; resetIgnored?: boolean },
+  ) {
+    const currentEpoch = epoch
+    const forceCloud = options?.forceCloud ?? refreshSessions
+    const resetIgnored = options?.resetIgnored ?? false
     try {
       const local = validCatalog(await native.catalog())
-      if (n !== sequence) return
-      await apply(local, refreshSessions)
-      if (!local.account || n !== sequence || !foreground || !connected) return
-      const cloud = validCatalog(await native.refreshLink())
-      if (n === sequence) await apply(cloud, false)
+      if (currentEpoch !== epoch) return
+      await apply(local, refreshSessions, false)
+      if (!local.account || currentEpoch !== epoch) return
+      if (!forceCloud && (!foreground || !connected)) return
+      await syncCloudDirectory(currentEpoch, { force: forceCloud, resetIgnored })
     } catch (error) {
-      if (n !== sequence) return
-      if (errorCode(error) === 'LOGIN') for (const s of hosts.values()) if (s.state.kind === 'link') s.lock()
+      if (currentEpoch !== epoch) return
+      if (errorCode(error) === 'LOGIN') {
+        for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+      }
       update({ ready: true, error: errorCode(error) ?? 'NETWORK' })
       throw error
     }
@@ -256,19 +506,49 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     async start() {
       if (detach) return
       detach = native.onEvent((e) => hosts.get(e.id)?.event(e))
-      await refresh().catch(ignored)
+      detachLinkEvents = native.onLinkDirectoryChanged?.((ev) => {
+        const wasConnected = sseConnected
+        if (ev?.unsupported) {
+          sseUnsupported = true
+          sseConnected = false
+        } else if (ev?.type === 'disconnected') {
+          sseConnected = false
+        } else if (ev?.type === 'connected' || ev?.type === 'directory_changed') {
+          sseUnsupported = false
+          sseConnected = ev.connected !== false
+        } else {
+          sseConnected = Boolean(ev?.connected)
+        }
+        if (wasConnected !== sseConnected) scheduleDiscovery()
+        if (ev?.type !== 'disconnected' && ev?.reason && ev.reason !== 'connected') {
+          scheduleSseRefresh()
+        }
+      })
+      await refresh(true, { forceCloud: false }).catch(ignored)
+      scheduleDiscovery()
     },
     stop() {
-      ++sequence
+      ++epoch
+      inFlightCloudRefresh = undefined
+      clearDiscoveryTimer()
+      clearSseDebounceTimer()
+      pendingFollowUpSync = false
+      sseConnected = false
+      sseUnsupported = false
+      detachLinkEvents?.()
+      detachLinkEvents = undefined
       detach?.()
       detach = undefined
+      syncLinkEventsWatcher(true)
       for (const s of hosts.values()) void retire(s, false)
       hosts.clear()
       preferredByDevice.clear()
       flapCooldownUntilByRoute.clear()
       wasOnlineByRoute.clear()
+      lastPresenceByEnv.clear()
+      revocationRefreshAt.clear()
       primaryRouteKeys.clear()
-      update({ ready: false, account: null })
+      update({ ready: false, account: null, ignoredCount: 0 })
     },
     setActive(active, reachable = true, networkType) {
       const route = reachable && networkType && networkType !== 'unknown' && networkType !== 'none'
@@ -282,8 +562,9 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       foreground = active
       connected = reachable
       hosts.forEach((s) => s.setActive(active, reachable))
+      scheduleDiscovery()
       // setActive already initiated exactly one attempt per eligible session.
-      if (active && reachable && detach) void refresh(false).catch(ignored)
+      if (active && reachable && detach) void refresh(false, { forceCloud: false }).catch(ignored)
     },
     prepareBackground() {
       hosts.forEach((s) => s.flushPendingCache())
@@ -292,7 +573,37 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (!foreground || !connected) return
       hosts.forEach((s) => s.checkRoute())
     },
-    refresh: () => refresh(),
+    refresh: (options) => refresh(true, { forceCloud: true, resetIgnored: options?.resetIgnored }),
+    async refreshDirectory(options) {
+      const force = options?.force ?? false
+      const resetIgnored = options?.resetIgnored ?? false
+      if (!detach || !foreground || !connected || !state.account) return
+      // Re-arm native SSE on every foreground return (including short-background grace windows
+      // where setActive(false) was skipped) if native paused/disconnected the stream.
+      if (shouldWatchLinkEvents() && !sseConnected && !sseUnsupported) {
+        sseDesired = true
+        void native.setLinkEventsActive?.(true)?.catch(ignored)
+      }
+      if (
+        !force &&
+        !resetIgnored &&
+        lastDirectorySyncAt !== undefined &&
+        Date.now() - lastDirectorySyncAt < DIRECTORY_RESUME_DEBOUNCE_MS
+      ) {
+        return
+      }
+      const currentEpoch = epoch
+      try {
+        await syncCloudDirectory(currentEpoch, { force: true, resetIgnored })
+      } catch (error) {
+        if (currentEpoch !== epoch) return
+        if (errorCode(error) === 'LOGIN') {
+          for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+        }
+        update({ ready: true, error: errorCode(error) ?? 'NETWORK' })
+        throw error
+      }
+    },
     loadAll: (key) => session(key).resync(true),
     selectRoute(key) {
       const next = session(key).view()
@@ -305,16 +616,42 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     },
     retry: (key) => session(key).connect(),
     async logout() {
-      ++sequence
-      const clear = [...hosts.values()].filter((s) => s.state.kind === 'link').map((s) => drop(s.key))
-      update({ account: null })
+      ++epoch
+      inFlightCloudRefresh = undefined
+      clearDiscoveryTimer()
+      clearSseDebounceTimer()
+      pendingFollowUpSync = false
+      sseConnected = false
+      sseUnsupported = false
+      state = { ...state, account: null, error: undefined, ignoredCount: 0 }
+      syncLinkEventsWatcher(true)
+      lastPresenceByEnv.clear()
+      revocationRefreshAt.clear()
+      const clear = [...hosts.values()].filter(isCloudManaged).map((s) => drop(s.key))
+      update({ account: null, error: undefined, ignoredCount: 0 })
       await Promise.all([native.logout(), ...clear])
     },
     async remove(key, revoke) {
-      ++sequence
-      session(key)
-      const clear = drop(key)
-      const [confirmed] = await Promise.all([native.remove(key, revoke), clear])
+      const target = session(key)
+      const currentEpoch = ++epoch
+      inFlightCloudRefresh = undefined
+      const env = target.state.environmentId
+      const cloud = isCloudManaged(target)
+      const toDrop = cloud
+        ? [...hosts.values()]
+            .filter((s) => s.key === key || (isCloudManaged(s) && s.state.environmentId === env))
+            .map((s) => s.key)
+        : [key]
+      const clears = toDrop.map((k) => drop(k))
+      const [confirmed] = await Promise.all([native.remove(key, revoke), ...clears])
+      if (currentEpoch === epoch) {
+        try {
+          const local = validCatalog(await native.catalog())
+          if (currentEpoch === epoch) await apply(local, false, false)
+        } catch {
+          // Best-effort catalog sync after removal
+        }
+      }
       return confirmed
     },
     prefetch(key, cid) {
@@ -964,7 +1301,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         const rel = str(signed.relativeUrl ?? signed.relative_url)
         check(rel && rel.startsWith('/api/v1/preview/signed/'))
         if (native.fetchPreview) {
-          return await native.fetchPreview(s.state.base, rel)
+          return await native.fetchPreview(s.state.base, rel, s.state.tlsFingerprint)
         }
         const target = s.state.base.replace(/\/+$/, '') + rel
         const resp = await fetch(target)

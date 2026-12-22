@@ -4,7 +4,7 @@
   public final class KivioTransportModule: Module {
     public func definition() -> ModuleDefinition {
       Name("KivioTransport")
-      Events("frame", "pushUrl")
+      Events("frame", "pushUrl", "linkDirectoryChanged")
       OnCreate { [weak self] in
         Task { @MainActor in
           KivioKeyboardCoordinator.shared.start()

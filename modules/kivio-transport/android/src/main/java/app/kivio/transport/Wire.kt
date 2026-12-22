@@ -1,5 +1,7 @@
 package app.kivio.transport
 
+import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -19,14 +21,21 @@ import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.SocketFactory
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 internal class Failure(val code: String, val status: Int = 0, val retryAfter: Int? = null) : Exception(code)
 internal fun fail(code: String, status: Int = 0, retryAfter: Int? = null): Nothing = throw Failure(code, status, retryAfter)
@@ -56,6 +65,35 @@ internal fun secureBase(input: String): String {
 
 internal fun endpoint(base: String, path: String): HttpUrl =
   (base + path).toHttpUrlOrNull()?.takeIf { it.isHttps } ?: fail("HTTPS")
+
+internal fun normalizeTlsFingerprint(raw: String): String {
+  val trimmed = raw.trim()
+  if (trimmed.length != 71 || !trimmed.startsWith("sha256:", ignoreCase = true)) fail("INVALID")
+  val hex = trimmed.substring(7)
+  if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) fail("INVALID")
+  return "sha256:" + hex.lowercase()
+}
+
+internal fun decodeTlsFingerprintBytes(raw: String): ByteArray {
+  val canonical = normalizeTlsFingerprint(raw)
+  val hex = canonical.substring(7)
+  val out = ByteArray(32)
+  for (i in 0 until 32) {
+    val hi = Character.digit(hex[i * 2], 16)
+    val lo = Character.digit(hex[i * 2 + 1], 16)
+    if (hi < 0 || lo < 0) fail("INVALID")
+    out[i] = ((hi shl 4) or lo).toByte()
+  }
+  return out
+}
+
+internal fun JSONObject.optTlsFingerprint(): String? {
+  val raw = opt("tlsFingerprint")
+  if (raw == null || raw === JSONObject.NULL) return null
+  if (raw !is String) fail("INVALID")
+  val trimmed = raw.trim()
+  return if (trimmed.isEmpty()) null else normalizeTlsFingerprint(trimmed)
+}
 
 /** Disable implicit transport retries too (including HTTP 408/503 follow-ups). */
 private class SingleUseBody(private val bytes: ByteArray) : RequestBody() {
@@ -443,10 +481,13 @@ internal fun staleRun(status: Int, error: String) =
     (status == 400 && error == "The requested automation run is no longer active")
 
 internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
+  private data class PinnedKey(val fingerprint: String, val direct: Boolean)
+
   private val proxyLock = Any()
   @Volatile private var proxyConfig: NetworkProxyConfig = NetworkProxyConfig.SYSTEM
   @Volatile private var activeClient: OkHttpClient = buildClient(NetworkProxyConfig.SYSTEM)
   @Volatile private var directClient: OkHttpClient = buildClient(NetworkProxyConfig("none", "", ""))
+  private val pinnedClients = LinkedHashMap<PinnedKey, OkHttpClient>(16, 0.75f, true)
   val client: OkHttpClient get() = activeClient
   private var socksCleanup: (() -> Unit)? = null
 
@@ -466,9 +507,12 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     } else null
     val built = buildClient(next, parsed)
     val oldClient: OkHttpClient
+    val oldPinned: List<OkHttpClient>
     val oldCleanup: (() -> Unit)?
     synchronized(proxyLock) {
       oldClient = activeClient
+      oldPinned = pinnedClients.values.toList()
+      pinnedClients.clear()
       oldCleanup = socksCleanup
       proxyConfig = next
       activeClient = built
@@ -476,6 +520,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     }
     oldCleanup?.invoke()
     runCatching { oldClient.connectionPool.evictAll() }
+    for (pinned in oldPinned) runCatching { pinned.connectionPool.evictAll() }
   }
 
   private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
@@ -507,20 +552,91 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     return builder.build()
   }
 
-  private fun clientFor(url: HttpUrl): OkHttpClient {
-    val cfg = proxyConfig
-    return if (cfg.mode == "custom" && shouldBypassProxy(url.host, cfg.bypass)) directClient else activeClient
+  private fun buildPinnedClient(base: OkHttpClient, expectedSha256: ByteArray): OkHttpClient {
+    val trustManager = object : X509TrustManager {
+      override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Client certificates not supported")
+      }
+
+      override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        if (chain.isNullOrEmpty()) throw CertificateException("Empty certificate chain")
+        val actual = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+        if (!MessageDigest.isEqual(actual, expectedSha256)) {
+          throw CertificateException("TLS fingerprint mismatch")
+        }
+      }
+
+      override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+    val sslContext = SSLContext.getInstance("TLS").apply {
+      init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+    }
+    return base.newBuilder()
+      .connectionPool(ConnectionPool(2, 5, TimeUnit.MINUTES))
+      .sslSocketFactory(sslContext.socketFactory, trustManager)
+      .hostnameVerifier { _, session ->
+        runCatching {
+          val leaf = session.peerCertificates.firstOrNull() ?: return@runCatching false
+          val actual = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+          MessageDigest.isEqual(actual, expectedSha256)
+        }.getOrDefault(false)
+      }
+      .build()
   }
 
-  fun webSocketFactory(base: String): WebSocket.Factory = clientFor(endpoint(base, "/ws/v1"))
+  private fun clientFor(url: HttpUrl, tlsFingerprint: String? = null): OkHttpClient {
+    val cfg = proxyConfig
+    val direct = cfg.mode == "custom" && shouldBypassProxy(url.host, cfg.bypass)
+    if (tlsFingerprint == null) {
+      return if (direct) directClient else activeClient
+    }
+    val canonical = normalizeTlsFingerprint(tlsFingerprint)
+    val expected = decodeTlsFingerprintBytes(canonical)
+    val key = PinnedKey(canonical, direct)
+    var evicted: OkHttpClient? = null
+    val resolved = synchronized(proxyLock) {
+      pinnedClients[key]?.let { return@synchronized it }
+      val base = if (direct) directClient else activeClient
+      val created = buildPinnedClient(base, expected)
+      if (pinnedClients.size >= MAX_PINNED_CLIENTS) {
+        val eldest = pinnedClients.entries.iterator().next()
+        evicted = eldest.value
+        pinnedClients.remove(eldest.key)
+      }
+      pinnedClients[key] = created
+      created
+    }
+    evicted?.let { runCatching { it.connectionPool.evictAll() } }
+    return resolved
+  }
+
+  fun webSocketFactory(base: String, tlsFingerprint: String? = null): WebSocket.Factory =
+    clientFor(endpoint(base, "/ws/v1"), tlsFingerprint)
+
+  fun sseCall(url: HttpUrl, token: String): Call {
+    val sseClient = clientFor(url).newBuilder()
+      .readTimeout(75, TimeUnit.SECONDS)
+      .callTimeout(0, TimeUnit.SECONDS)
+      .build()
+    val request = Request.Builder().url(url)
+      .header("X-Remote-Client", "1")
+      .header("Accept", "text/event-stream")
+      .header("Cache-Control", "no-cache")
+      .header("Authorization", "Bearer $token")
+      .get().build()
+    return sseClient.newCall(request)
+  }
 
   fun close() {
     val c1: OkHttpClient
     val c2: OkHttpClient
+    val pinned: List<OkHttpClient>
     val cleanup: (() -> Unit)?
     synchronized(proxyLock) {
       c1 = activeClient
       c2 = directClient
+      pinned = pinnedClients.values.toList()
+      pinnedClients.clear()
       cleanup = socksCleanup
       socksCleanup = null
     }
@@ -529,13 +645,17 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       runCatching { c.dispatcher.cancelAll() }
       runCatching { c.connectionPool.evictAll() }
     }
+    for (c in pinned) {
+      runCatching { c.connectionPool.evictAll() }
+    }
   }
 
   // Construct our own client. No RN/Expo inspection hooks, cookies, HTTP cache or logging.
   fun request(
     base: String, path: String, body: JSONObject? = null,
     key: ProofKey? = null, token: String? = null, link: Boolean = false,
-    binary: Boolean = false, timeoutSeconds: Long = 40, current: () -> Unit = {}
+    binary: Boolean = false, timeoutSeconds: Long = 40, tlsFingerprint: String? = null,
+    current: () -> Unit = {}
   ): RawJson {
     val url = endpoint(base, path)
     val method = if (body == null) "GET" else "POST"
@@ -550,7 +670,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     if (token != null) request.header("Authorization", (if (link) "Bearer " else "DPoP ") + token)
     if (key != null) request.header("DPoP", key.proof(url, method, token))
     current()
-    val call = clientFor(url).newCall(request.build())
+    val call = clientFor(url, tlsFingerprint).newCall(request.build())
     if (timeoutSeconds < 40) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
     call.execute().use { response ->
       current()
@@ -617,7 +737,9 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     }
   }
 
-  fun fetchPreview(base: String, path: String, timeoutSeconds: Long = 30): String {
+  fun fetchPreview(
+    base: String, path: String, timeoutSeconds: Long = 30, tlsFingerprint: String? = null
+  ): String {
     if (!path.startsWith("/api/v1/preview/signed/") || path.any { it.isWhitespace() || it.code < 32 }) {
       fail("INVALID")
     }
@@ -626,7 +748,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       .header("X-Remote-Client", "1")
       .header("Accept", "text/html, text/plain, */*")
       .get().build()
-    val call = clientFor(url).newCall(request)
+    val call = clientFor(url, tlsFingerprint).newCall(request)
     if (timeoutSeconds < 40) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
     call.execute().use { response ->
       if (response.code == 407) fail("PROXY_AUTH", 407)
@@ -641,7 +763,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     }
   }
 
-  fun testProxy(candidate: NetworkProxyConfig, target: String): Long {
+  fun testProxy(candidate: NetworkProxyConfig, target: String, tlsFingerprint: String? = null): Long {
     if (candidate.mode == "custom" && parseProxyAddress(candidate.url) == null) fail("INVALID")
     val url = target.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: fail("HTTPS")
     val probeWire = Wire(candidate)
@@ -649,7 +771,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       val request = Request.Builder().url(url)
         .header("X-Remote-Client", "1")
         .get().build()
-      val call = probeWire.clientFor(url).newCall(request)
+      val call = probeWire.clientFor(url, tlsFingerprint).newCall(request)
       call.timeout().timeout(15, TimeUnit.SECONDS)
       val start = System.nanoTime()
       call.execute().use { response ->
@@ -665,8 +787,8 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     }
   }
 
-  fun probe(base: String, expected: String? = null): JSONObject {
-    val descriptor = JSONObject(request(base, "/api/v1/descriptor").text)
+  fun probe(base: String, expected: String? = null, tlsFingerprint: String? = null): JSONObject {
+    val descriptor = JSONObject(request(base, "/api/v1/descriptor", tlsFingerprint = tlsFingerprint).text)
     val env = descriptor.text("environmentId")
     if (expected != null && env != expected) fail("MISMATCH")
     val version = descriptor.opt("protocolVersion")
@@ -691,12 +813,18 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     val scopes = grant.getJSONArray("scopes")
     if ((0 until scopes.length()).none { scopes.getString(it) == "environment:full" }) return null
     val body = json("cmd" to "device_push_key", "args" to JSONObject())
-    val result = request(host.text("base"), "/api/v1/rpc", body, host.key(), grant.text("access"), current = current)
+    val result = request(
+      host.text("base"), "/api/v1/rpc", body, host.key(), grant.text("access"),
+      tlsFingerprint = host.optTlsFingerprint(), current = current
+    )
     return hostKeyId(JSONObject(result.text).text("publicKey"))
   }
 
   /** Exchange a one-time grant, or renew only an independent direct pairing. */
-  fun issue(base: String, key: ProofKey, grant: String, renew: Boolean = false): JSONObject {
+  fun issue(
+    base: String, key: ProofKey, grant: String, renew: Boolean = false,
+    tlsFingerprint: String? = null
+  ): JSONObject {
     val request = json(
       "grant_type" to if (renew) "urn:kivio:params:oauth:grant-type:dpop-renewal" else "urn:ietf:params:oauth:grant-type:token-exchange",
       "subject_token" to grant,
@@ -704,7 +832,12 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       "requested_token_type" to ACCESS_TOKEN,
       "client_label" to "Kivio Mobile", "client_device_type" to "phone", "client_os" to "android"
     )
-    val result = JSONObject(request(base, "/oauth/token", request, key, if (renew) grant else null).text)
+    val result = JSONObject(
+      request(
+        base, "/oauth/token", request, key, if (renew) grant else null,
+        tlsFingerprint = tlsFingerprint
+      ).text
+    )
     if (result.text("token_type") != "DPoP") fail("INVALID")
     val ttl = result.getLong("expires_in")
     if (ttl !in 1L..86400L) fail("INVALID")
@@ -717,5 +850,6 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
 
   companion object {
     private const val ACCESS_TOKEN = "urn:ietf:params:oauth:token-type:access_token"
+    private const val MAX_PINNED_CLIENTS = 32
   }
 }

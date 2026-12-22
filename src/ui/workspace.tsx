@@ -21,7 +21,7 @@ import {
   Square,
   X,
 } from 'lucide-react-native'
-import { routesOf } from '../core/devices'
+import { matchesDeviceFilter, routesOf } from '../core/devices'
 import { errorCode, formatAgentName } from '../core/decode'
 import { mobile, type Agent, type Group, type Host, type Thread, type Upload } from '../core'
 import { stage } from '../stage'
@@ -421,7 +421,7 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
   const filtered = !!query || status !== 'all'
   const active = !!hostId || status !== 'all'
   const scoped = useMemo(
-    () => (hostId ? hosts.filter((h) => h.key === hostId && !needsAuth(h)) : hosts),
+    () => (hostId ? hosts.filter((h) => matchesDeviceFilter(h, hostId) && !needsAuth(h)) : hosts),
     [hosts, hostId],
   )
   const earlier = scoped.filter((h) => h.hasOlder && h.status === 'online')

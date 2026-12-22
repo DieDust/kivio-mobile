@@ -52,8 +52,13 @@ private fun Context.signal(action: String, push: JSONObject, ack: String? = null
 }
 
 /** Explicit opt-in per Link authorization. No SDK, shared preferences, boot service or token in JS. */
-internal class UnifiedPush(private val context: Context, private val files: PrivateFiles, private val wire: Wire) {
-  val relay = PushRelay(files, wire)
+internal class UnifiedPush(
+  private val context: Context,
+  private val files: PrivateFiles,
+  private val wire: Wire,
+  accounts: Accounts = Accounts(files, wire, {}, {})
+) {
+  val relay = PushRelay(files, wire, accounts)
 
   private fun rpc(host: JSONObject, cmd: String, args: JSONObject): String {
     val grant = host.getJSONObject("grant")
@@ -65,7 +70,10 @@ internal class UnifiedPush(private val context: Context, private val files: Priv
     if (managed) args.put("linkManaged", true)
     val payload = json("cmd" to cmd, "args" to args.put("nativeUnifiedPush", true))
     val token = grant.text("access")
-    return wire.request(host.text("base"), "/api/v1/rpc", payload, host.key(), token, timeoutSeconds = 6) {
+    return wire.request(
+      host.text("base"), "/api/v1/rpc", payload, host.key(), token,
+      timeoutSeconds = 6, tlsFingerprint = host.optTlsFingerprint()
+    ) {
       // Removal is bound to the old proof and route, after the local mapping was erased.
       if (removing) return@request
       val current = files.vault().host(host.text("id"))
@@ -220,14 +228,29 @@ internal class UnifiedPush(private val context: Context, private val files: Priv
     val cancelled = synchronized(files) {
       files.update { latest ->
         val host = latest.hosts().optJSONObject(hostId) ?: return@update emptyList()
-        val refs = host.optJSONObject("push")?.optJSONObject("references") ?: return@update emptyList()
+        val targets = if (host.optJSONObject("push") != null) {
+          listOf(host)
+        } else if (host.isCloudManaged()) {
+          val env = host.text("environmentId")
+          val pin = host.opt("hostKeyId") as? String
+          latest.hosts().records().filter { other ->
+            other.isLink() && other.text("environmentId") == env &&
+              other.optJSONObject("push") != null &&
+              (pin == null || (other.opt("hostKeyId") as? String).let { it == null || it == pin })
+          }
+        } else {
+          emptyList()
+        }
         val due = mutableListOf<String>()
-        for (notice in refs.keys().asSequence().toList()) {
-          if (notice in activeNotices) continue
-          val entry = refs.optJSONObject(notice) ?: continue
-          if (entry.optBoolean("dismissed")) continue
-          entry.put("dismissed", true)
-          entry.optString("ref").takeIf { it.isNotEmpty() }?.let(due::add)
+        for (target in targets) {
+          val refs = target.optJSONObject("push")?.optJSONObject("references") ?: continue
+          for (notice in refs.keys().asSequence().toList()) {
+            if (notice in activeNotices) continue
+            val entry = refs.optJSONObject(notice) ?: continue
+            if (entry.optBoolean("dismissed")) continue
+            entry.put("dismissed", true)
+            entry.optString("ref").takeIf { it.isNotEmpty() }?.let(due::add)
+          }
         }
         due
       }

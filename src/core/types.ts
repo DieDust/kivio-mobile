@@ -6,6 +6,8 @@ export interface State {
   /** All authorized paths, including those hidden by the device projection. */
   routes?: Host[]
   account: Catalog['account']
+  /** Number of Link environments explicitly hidden by the user on this device. */
+  ignoredCount?: number
   error?: string
 }
 export interface Host {
@@ -15,6 +17,9 @@ export interface Host {
   machine: string
   os: string
   kind: 'direct' | 'link'
+  learned?: boolean
+  tlsFingerprint?: string
+  presence?: 'online' | 'offline'
   base: string
   hostKeyId?: string
   directoryReady?: boolean
@@ -532,7 +537,8 @@ export interface Mobile {
   setActive(foreground: boolean, connected?: boolean, networkType?: string): void
   prepareBackground?(): void
   probe?(): void
-  refresh(): Promise<void>
+  refresh(options?: { resetIgnored?: boolean }): Promise<void>
+  refreshDirectory?(options?: { force?: boolean; resetIgnored?: boolean }): Promise<void>
   loadAll(key: string): Promise<void>
   selectRoute(key: string): void
   retry(key: string): Promise<void>

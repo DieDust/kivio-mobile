@@ -3,6 +3,7 @@ import { View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { Activity, Check, Link2, ListFilter, Mail, MessageCircleQuestion, Pin } from 'lucide-react-native'
 import type { Host } from '../core/types'
+import { deviceIdentityKey, matchesDeviceFilter } from '../core/devices'
 import { statuses, workspaceUrl, type WorkspaceFilter } from './filters'
 import { needsAuth } from './feed'
 import { Button, Row, Sheet, Txt, styles, useKit, type Translate } from './kit'
@@ -43,7 +44,7 @@ export function WorkspaceFilters({
   const [copied, result] = useState<boolean>()
   const names = statusNames(t)
   const devices = hosts.filter((h) => !needsAuth(h))
-  const available = !hostId || devices.some((h) => h.key === hostId)
+  const available = !hostId || devices.some((h) => matchesDeviceFilter(h, hostId))
   const long = filter.query.length > 128
   const copy = async () => {
     try {
@@ -88,21 +89,24 @@ export function WorkspaceFilters({
               select(undefined)
             }}
           />
-          {devices.map((h) => (
-            <Row
-              key={h.key}
-              title={h.label}
-              subtitle={deviceStatus(h, t)}
-              icon={machine(h)}
-              selected={hostId === h.key}
-              chevron={false}
-              right={hostId === h.key && <Check size={18} color={c.accent} />}
-              onPress={() => {
-                if (hostId !== h.key) feedback('select')
-                select(h.key)
-              }}
-            />
-          ))}
+          {devices.map((h) => {
+            const selected = matchesDeviceFilter(h, hostId ?? null)
+            return (
+              <Row
+                key={h.key}
+                title={h.label}
+                subtitle={deviceStatus(h, t)}
+                icon={machine(h)}
+                selected={selected}
+                chevron={false}
+                right={selected && <Check size={18} color={c.accent} />}
+                onPress={() => {
+                  if (!selected) feedback('select')
+                  select(deviceIdentityKey(h))
+                }}
+              />
+            )
+          })}
         </>
       )}
       <View style={styles.pad}>

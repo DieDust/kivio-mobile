@@ -32,14 +32,19 @@ export interface Host {
   subjectId?: string
   label: string
   kind: 'direct' | 'link'
+  /** True when this direct HTTPS route was discovered via Kivio Link rather than manual QR pairing. */
+  learned?: boolean
+  /** Optional SHA-256 leaf certificate fingerprint (`sha256:<64-hex>`) for pinned LAN HTTPS routes. */
+  tlsFingerprint?: string
   base: string
   platform?: Descriptor['platform']
-  verificationCode?: string
+  presence?: 'online' | 'offline'
 }
 
 export interface Catalog {
   hosts: Host[]
-  account: { email: string; relay: string } | null
+  account: { userId?: string; email: string; relay: string } | null
+  ignoredCount?: number
 }
 
 export interface DeviceAuth {
@@ -56,18 +61,27 @@ export interface TransportEvent {
   frame: Record<string, unknown> // server JSON, or { type: 'disconnected' | 'session_revoked' }
 }
 
+export interface LinkDirectoryEvent {
+  type?: 'connected' | 'directory_changed' | 'disconnected'
+  connected?: boolean
+  reason?: string
+  unsupported?: boolean
+}
+
 export interface Transport {
   verificationCode?(id: string): Promise<string>
   catalog(): Promise<Catalog>
-  refreshLink(): Promise<Catalog>
+  refreshLink(resetIgnored?: boolean): Promise<Catalog>
+  setLinkEventsActive?(active: boolean): Promise<void>
+  onLinkDirectoryChanged?(handler: (event: LinkDirectoryEvent) => void): () => void
   linkStatus(base: string): Promise<{ passwordAuthEnabled: boolean; providers: string[] }>
   startDeviceAuth(base: string): Promise<DeviceAuth>
   pollDeviceAuth(id: string): Promise<'pending' | 'slow_down' | 'approved'>
   cancelDeviceAuth(id: string): Promise<void>
   login(base: string, email: string, password: string): Promise<void>
   logout(): Promise<void>
-  probe(base: string): Promise<Descriptor>
-  pair(base: string, code: string, expectedEnvironmentId: string): Promise<Host>
+  probe(base: string, tlsFingerprint?: string): Promise<Descriptor>
+  pair(base: string, code: string, expectedEnvironmentId: string, tlsFingerprint?: string): Promise<Host>
   remove(id: string, revoke: boolean): Promise<boolean>
   /** Resolves after verified hello. Caller chooses unique generation per connection attempt. */
   connect(id: string, generation: string): Promise<Descriptor>
@@ -84,7 +98,7 @@ export interface Transport {
   read(key: string): Promise<string | null>
   write(key: string, value: string): Promise<void>
   removeFile(key: string): Promise<void>
-  fetchPreview?(base: string, path: string): Promise<string>
+  fetchPreview?(base: string, path: string, tlsFingerprint?: string): Promise<string>
 }
 
 type Bridge = {
@@ -92,6 +106,7 @@ type Bridge = {
   setKeyboardModalScopeDepth?(depth: number): void
   getKeyboardOverlap?(): number
   addListener(name: 'pushUrl', listener: (event: { url: string }) => void): { remove(): void }
+  addListener(name: 'linkDirectoryChanged', listener: (event: LinkDirectoryEvent) => void): { remove(): void }
   addListener(name: 'frame', listener: (event: {
     id: string
     generation: string
@@ -129,15 +144,26 @@ async function call<T>(action: string, input: object = {}): Promise<T> {
 export const transport: Transport = {
   verificationCode: id => call('verificationCode', { id }),
   catalog: () => call('catalog'),
-  refreshLink: () => call('refreshLink'),
+  refreshLink: (resetIgnored = false) => call('refreshLink', resetIgnored ? { resetIgnored: true } : {}),
+  setLinkEventsActive: active => call('setLinkEventsActive', { active }),
+  onLinkDirectoryChanged(handler) {
+    const subscription = getBridge().addListener('linkDirectoryChanged', event => {
+      handler(event ?? {})
+    })
+    return () => subscription.remove()
+  },
   linkStatus: base => call('linkStatus', { base }),
   startDeviceAuth: base => call('startDeviceAuth', { base }),
   pollDeviceAuth: id => call('pollDeviceAuth', { id }),
   cancelDeviceAuth: id => call('cancelDeviceAuth', { id }),
   login: (base, email, password) => call('login', { base, email, password }),
   logout: () => call('logout'),
-  probe: base => call('probe', { base }),
-  pair: (base, code, expectedEnvironmentId) => call('pair', { base, code, expectedEnvironmentId }),
+  probe: (base, tlsFingerprint) => call('probe', tlsFingerprint ? { base, tlsFingerprint } : { base }),
+  pair: (base, code, expectedEnvironmentId, tlsFingerprint) =>
+    call(
+      'pair',
+      tlsFingerprint ? { base, code, expectedEnvironmentId, tlsFingerprint } : { base, code, expectedEnvironmentId },
+    ),
   remove: (id, revoke) => call('remove', { id, revoke }),
   connect: (id, generation) => call('connect', { id, generation }),
   disconnect: (id, generation) => call('disconnect', { id, generation }),
@@ -155,7 +181,8 @@ export const transport: Transport = {
   read: key => call('read', { key }),
   write: (key, value) => call('write', { key, value }),
   removeFile: key => call('removeFile', { key }),
-  fetchPreview: (base, path) => call('fetchPreview', { base, path }),
+  fetchPreview: (base, path, tlsFingerprint) =>
+    call('fetchPreview', tlsFingerprint ? { base, path, tlsFingerprint } : { base, path }),
   onEvent(listener) {
     const subscription = getBridge().addListener('frame', event => {
       let frame: Record<string, unknown>
@@ -170,7 +197,7 @@ export const transport: Transport = {
   },
 }
 
-export { parsePairingUrl } from './pairing'
+export { normalizeTlsFingerprint, parsePairingUrl } from './pairing'
 
 export type NetworkProxyMode = 'system' | 'none' | 'custom'
 export type NetworkProxyConfig = {
@@ -194,11 +221,13 @@ export function testNetworkProxy(
   config: NetworkProxyConfig,
   target?: string,
   targetKind?: 'link' | 'direct',
+  tlsFingerprint?: string,
 ): Promise<NetworkProxyTestResult> {
   return call('networkProxyTest', {
     ...config,
     ...(target ? { target } : {}),
     ...(targetKind ? { targetKind } : {}),
+    ...(tlsFingerprint ? { tlsFingerprint } : {}),
   })
 }
 

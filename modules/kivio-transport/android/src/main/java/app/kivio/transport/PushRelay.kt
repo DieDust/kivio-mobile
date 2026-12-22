@@ -44,7 +44,11 @@ internal data class PushRoute(val endpoint: String, val seconds: Long?, val unti
 }
 
 /** Link manages endpoint leases. Only the opaque route and encryption key reach the host. */
-internal class PushRelay(private val files: AuthorizationStore, private val wire: Wire) {
+internal class PushRelay(
+  private val files: AuthorizationStore,
+  private val wire: Wire,
+  private val accounts: Accounts = Accounts(files, wire, {}, {})
+) {
   private fun send(host: JSONObject, account: JSONObject, body: JSONObject, current: () -> Unit): JSONObject {
     if (!host.isLink()) fail("DENIED")
     val base = account.text("relay")
@@ -56,12 +60,13 @@ internal class PushRelay(private val files: AuthorizationStore, private val wire
   }
 
   private fun request(host: JSONObject, body: JSONObject, token: String? = null): JSONObject {
-    val account = files.vault().getJSONObject("link")
-    return send(host, account, body) {
-      val vault = files.vault()
-      if (vault.optJSONObject("link")?.optString("id") != account.text("id")) fail("STALE")
-      val current = vault.host(host.text("id"))
-      if (token != null && current.optJSONObject("push")?.text("token") != token) fail("STALE")
+    return accounts.withRelayAuth { account ->
+      send(host, account, JSONObject(body.toString())) {
+        val vault = files.vault()
+        if (vault.optJSONObject("link")?.optString("id") != account.text("id")) fail("STALE")
+        val current = vault.host(host.text("id"))
+        if (token != null && current.optJSONObject("push")?.text("token") != token) fail("STALE")
+      }
     }
   }
 
@@ -114,6 +119,15 @@ internal class PushRelay(private val files: AuthorizationStore, private val wire
   fun revoke(host: JSONObject, account: JSONObject): Boolean {
     val route = host.optJSONObject("push")?.optString("endpoint") ?: return true
     if (!route.startsWith("urn:kivio:push:")) return true
-    return send(host, account, json("action" to "remove", "route" to route)) {}.opt("removed") == true
+    val accountId = account.optString("id")
+    val activeMatches = accountId.isNotEmpty() && files.vault().optJSONObject("link")?.optString("id") == accountId
+    val reply = if (activeMatches) {
+      accounts.withRelayAuth(expectedAccountId = accountId) { fresh ->
+        send(host, fresh, json("action" to "remove", "route" to route)) {}
+      }
+    } else {
+      send(host, account, json("action" to "remove", "route" to route)) {}
+    }
+    return reply.opt("removed") == true
   }
 }
