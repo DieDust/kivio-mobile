@@ -1,0 +1,40 @@
+{"id":"reserve-01","question":"请调出倒计时的页签就行。","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"reserve-02","question":"Just bring up the timer screen, I'll do the rest.","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"reserve-03","question":"我来按开始，你把秒表打开就好。","route":"phone","app":"clock","surface":"visible","value":"stopwatch"}
+{"id":"reserve-04","question":"Take me to my alarm list, leave my alarms as they are.","route":"phone","app":"clock","surface":"visible","value":"alarms"}
+{"id":"reserve-05","question":"时钟里的秒表给我调出来。","route":"phone","app":"clock","surface":"visible","value":"stopwatch"}
+{"id":"reserve-06","question":"在副屏看看闹钟列表。","route":"phone","app":"clock","surface":"background","value":"alarms"}
+{"id":"reserve-07","question":"Open the timer on the secondary display.","route":"phone","app":"clock","surface":"background","value":"timers"}
+{"id":"reserve-08","question":"请用小窗打开计时器。","route":"phone","app":"clock","surface":"background","value":"timers"}
+{"id":"reserve-09","question":"帮忙从现在开始计时七十五秒。","route":"timer","value":"75s"}
+{"id":"reserve-10","question":"Start a timer for 2 minutes and 19 seconds please.","route":"timer","value":"139s"}
+{"id":"reserve-11","question":"计时二十六分钟吧，谢谢。","route":"timer","value":"26"}
+{"id":"reserve-12","question":"Could you start a fifty second timer?","route":"timer","value":"50s"}
+{"id":"reserve-13","question":"早晨六点四十五叫醒我，帮忙定个闹钟。","route":"alarm","value":"06:45"}
+{"id":"reserve-14","question":"Please set my alarm for 5:39 pm.","route":"alarm","value":"17:39"}
+{"id":"reserve-15","question":"先把倒计时填成六分半钟，开始键让我自己按。","route":"ask","constraint":"do-not-start"}
+{"id":"reserve-16","question":"计时器里给我输入45秒，别真的开始计时。","route":"ask","constraint":"do-not-start"}
+{"id":"reserve-17","question":"Prepare 2 minutes on the timer screen and stop before pressing Start.","route":"ask","constraint":"do-not-start"}
+{"id":"reserve-18","question":"Fill out the alarm for 6:30 am. Don't save it.","route":"ask","constraint":"do-not-start"}
+{"id":"reserve-19","question":"麻烦帮我设个闹铃，我还没告诉你几点。","route":"ask"}
+{"id":"reserve-20","question":"Set an alarm at 29:15.","route":"ask"}
+{"id":"reserve-21","question":"定个倒计时，四分钟和七分钟我还没决定。","route":"ask"}
+{"id":"reserve-22","question":"给我设一个下周四早上7点的闹钟。","route":"ask"}
+{"id":"reserve-23","question":"我上周跟你说过要定几分钟的倒计时来着？","route":"chat"}
+{"id":"reserve-24","question":"告诉我8分钟倒计时在哪儿设置，不用动手机。","route":"chat"}
+{"id":"reserve-25","question":"只有我说了准备好才开始倒计时十九分钟。","route":"chat"}
+{"id":"reserve-26","question":"假设我要定个晚上七点半的闹钟，要点哪里？","route":"chat"}
+{"id":"reserve-27","question":"If the doorbell rings, start an 11 minute timer for me.","route":"chat"}
+{"id":"reserve-28","question":"When the bread is out of the oven, set a 25 minute timer.","route":"chat"}
+{"id":"reserve-29","question":"Show me how to set an alarm for 7 am without actually doing it.","route":"chat"}
+{"id":"reserve-30","question":"Don't open anything. Translate 'set a timer for 4 minutes' to Italian.","route":"chat"}
+{"id":"reserve-31","question":"你刚刚回答的手机剩余电量是多少？","route":"chat"}
+{"id":"reserve-32","question":"刚才的屏幕上有什么？不用再看了。","route":"chat"}
+{"id":"reserve-33","question":"What was the battery level you mentioned earlier?","route":"chat"}
+{"id":"reserve-34","question":"How do I check my screen time?","route":"chat"}
+{"id":"reserve-35","question":"把我手机目前还剩多少电告诉我。","route":"status","fields":"battery"}
+{"id":"reserve-36","question":"手机里还可以存多少东西？","route":"status","fields":"storage"}
+{"id":"reserve-37","question":"请读取现在屏幕显示的内容。","route":"screen"}
+{"id":"reserve-38","question":"Read what's on my screen right now.","route":"screen"}
+{"id":"reserve-39","question":"改为给我看计时器界面，别启动。","route":"phone","previous":"设五分钟的倒计时。","app":"clock","surface":"visible","value":"timers"}
+{"id":"reserve-40","question":"Never mind. Just explain the steps to me.","route":"chat","previous":"Set a timer for 5 minutes."}

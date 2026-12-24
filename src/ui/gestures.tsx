@@ -1,3 +1,4 @@
+import { MotionPress } from './pressMotion'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Animated,
@@ -21,6 +22,7 @@ import {
   releaseTab,
   resist,
   shouldDismiss,
+  sheetTravel,
   shouldDismissToast,
   type Axis,
 } from './motion'
@@ -295,9 +297,12 @@ export function FocusablePressable({
   onFocus,
   onBlur,
   onPress,
+  stationary = false,
   ...props
-}: React.ComponentProps<typeof NativePressable>) {
+}: React.ComponentProps<typeof NativePressable> & { stationary?:boolean }) {
   const tap = useTap(onPress)
+  // Preserve existing custom gestures (segments, drag handles and spring buttons).
+  const Surface=stationary || props.onPressOut || (!onPress&&!props.onLongPress) ? NativePressable : MotionPress
   const outlineColor = useContext(FocusColor)
   const [focused, set] = useState(false)
   const onFocusRef = useRef(onFocus)
@@ -313,7 +318,7 @@ export function FocusablePressable({
     onBlurRef.current?.(event)
   }, [])
   return (
-    <NativePressable
+    <Surface
       {...tap}
       {...props}
       onFocus={handleFocus}
@@ -353,6 +358,7 @@ export function useSegmentTrack(
   reduce: boolean,
   choose: (next: number) => void,
   onDetent?: () => void,
+  vertical = false,
 ) {
   const [bounds, set] = useState<LayoutRectangle[]>([])
   const [track] = useState(() => new Animated.Value(0))
@@ -369,12 +375,17 @@ export function useSegmentTrack(
     return () => track.removeListener(id)
   }, [track])
 
-  const center = (r: LayoutRectangle) => r.x + r.width / 2
+  const center = useCallback((r:LayoutRectangle) => vertical ? r.y + r.height/2 : r.x+r.width/2,[vertical])
+  const previous = useRef({index,vertical})
   const current = bounds[index]
   const target = current && center(current)
   useEffect(() => {
     if (target == null) return
-    if (first.current || reduce) {
+    const before = previous.current
+    previous.current = {index, vertical}
+    // Rotation, wrapping and large text remeasure the track. Only animate an
+    // actual choice, never a jump from stale horizontal to vertical geometry.
+    if (first.current || reduce || before.index===index || before.vertical!==vertical) {
       liveTrack.current = target
       track.setValue(target)
     } else if (target !== landing.current) {
@@ -389,7 +400,7 @@ export function useSegmentTrack(
     }
     landing.current = undefined
     first.current = false
-  }, [target, reduce, track])
+  }, [target, reduce, track, index, vertical])
 
   const axis = useDragAxis()
   const responder = useMemo(() => {
@@ -421,7 +432,7 @@ export function useSegmentTrack(
       onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
       onMoveShouldSetPanResponderCapture: (_, g) => {
         const { bounds, count } = live.current
-        if (axis.claim(g.dx, g.dy) !== 'x' || g.numberActiveTouches !== 1 || count < 2) return false
+        if (vertical || axis.claim(g.dx, g.dy) !== 'x' || g.numberActiveTouches !== 1 || count < 2) return false
         const line = Array.from({ length: count }, (_, i) => bounds[i])
         if (!line.every((r) => r && Math.abs(r.y - line[0].y) < 1)) return false
         centers = line.map(center)
@@ -472,7 +483,7 @@ export function useSegmentTrack(
       },
       onPanResponderTerminate: () => settle(live.current.index, 0),
     })
-  }, [track, axis])
+  }, [track, axis, vertical, center])
   const measure = useCallback((i: number, rect: LayoutRectangle) => {
     set((old) => {
       const last = old[i]
@@ -507,8 +518,15 @@ export function useSheetDrag(
 ) {
   const instant = Boolean(options?.instant)
   const skipMotion = reduce || instant
-  const initialSheetOffset = Math.max(420, Math.round((options?.windowHeight || 680) * 0.72))
   const height = useRef(0)
+  const [firstHeight, setFirstHeight] = useState(0)
+  const measure=useCallback((h:number)=>{
+    if (h>0 && Number.isFinite(h)) {
+      if (!height.current) setFirstHeight(h)
+      height.current=h
+    }
+  },[])
+  const initialSheetOffset = sheetTravel(firstHeight,options?.windowHeight || 680)
   const mounted = useRef(true)
   const closing = useRef(false)
   const [isClosing, setIsClosing] = useState(false)
@@ -529,6 +547,11 @@ export function useSheetDrag(
 
   useEffect(() => {
     mounted.current = true
+    return () => { mounted.current = false }
+  },[])
+  const ready=dialog || skipMotion || firstHeight>0
+  useEffect(() => {
+    if(!ready || closing.current)return
     if (skipMotion) {
       liveY.current = 0
       translateY.setValue(0)
@@ -559,6 +582,8 @@ export function useSheetDrag(
         }),
       ]).start()
     } else {
+      liveY.current=sheetTravel(height.current,live.current.initialSheetOffset)
+      translateY.setValue(liveY.current)
       Animated.parallel([
         Animated.spring(translateY, {
           toValue: 0,
@@ -576,12 +601,9 @@ export function useSheetDrag(
           useNativeDriver: true,
           isInteraction: false,
         }),
-      ]).start()
+      ], {stopTogether:false}).start()
     }
-    return () => {
-      mounted.current = false
-    }
-  }, [skipMotion, dialog, translateY, scale, scrim])
+  }, [ready, skipMotion, dialog, translateY, scale, scrim])
 
   const dismissWith = useCallback(
     (currentY?: number, velocityY = 0) => {
@@ -594,9 +616,8 @@ export function useSheetDrag(
       closing.current = true
       setIsClosing(true)
       const isDialog = live.current.dialog
-      const sheetTravel = Math.max(height.current || 0, live.current.initialSheetOffset)
-      const distance = isDialog ? 10 : sheetTravel
-      const duration = isDialog ? 145 : dismissDuration(sheetTravel, startY, velocityY)
+      const distance = isDialog ? 10 : height.current ? sheetTravel(height.current, 0) : live.current.initialSheetOffset
+      const duration = isDialog ? 145 : dismissDuration(distance, startY, velocityY)
 
       const sheetExit =
         !isDialog && velocityY > 0.25
@@ -612,7 +633,7 @@ export function useSheetDrag(
             })
           : Animated.timing(translateY, {
               toValue: distance,
-              duration: isDialog ? duration : Math.max(duration, 185),
+              duration: isDialog ? duration : Math.max(duration, 122),
               easing: isDialog ? EASE_OUT : EASE_SHEET,
               useNativeDriver: true,
               isInteraction: false,
@@ -639,11 +660,12 @@ export function useSheetDrag(
           isInteraction: false,
         }),
       ]).start(() => {
-        closing.current = false
+        if (!mounted.current || !closing.current) return
         live.current.close()
         // If the sheet stayed mounted (e.g. a dirty form raised a confirmation alert), restore smoothly.
         setTimeout(() => {
           if (mounted.current) {
+            closing.current = false
             setIsClosing(false)
             Animated.parallel([
               Animated.spring(translateY, { ...spring, overshootClamping: true, toValue: 0 }),
@@ -726,7 +748,7 @@ export function useSheetDrag(
       Animated.multiply(
         scrim,
         translateY.interpolate({
-          inputRange: [0, Math.max(initialSheetOffset, 360)],
+          inputRange: [0, initialSheetOffset],
           outputRange: [1, 0],
           extrapolate: 'clamp',
         }),
@@ -737,6 +759,7 @@ export function useSheetDrag(
   return {
     handlers: dialog ? {} : responder.panHandlers,
     height,
+    measure,
     translateY,
     scale,
     backdropOpacity,

@@ -1,31 +1,24 @@
+import { corners } from './corners'
+import { usePrompt } from './prompts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert,
   Image,
   Linking,
-  Modal,
-  Platform,
-  ScrollView,
   StyleSheet,
   View,
-  useWindowDimensions,
 } from 'react-native'
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { MediaFrame } from './mediaFrame'
+import { ImageLightBox } from './photoViewer'
+export { ImageLightBox }
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
-import * as Clipboard from 'expo-clipboard'
-import { File } from 'expo-file-system'
-import { Check, Copy, FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react-native'
+import { FileCode, FileText, Image as ImageIcon, Maximize2, RefreshCw, Sparkles } from 'lucide-react-native'
 import { mobile, type Artifact, type HtmlRenderRef } from '../core'
-import { observeEscape } from '../system'
-import { extractBase64FromImageDataUrl } from './attachmentFlow'
 import { FocusablePressable as Pressable } from './gestures'
 import { MediaTileSkeleton, ThinkingOrb } from './chatLoading'
 import { IconButton, SurfaceCard, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import type { FileLink } from './markdown'
 import { MediaLruCache, buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
 export { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtils'
-
-const ALL_ORIENTATIONS = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'] as const
 
 // Byte-budgeted in-memory LRU cache (16 MiB / 32 items) so scrolling FlatList never refetches
 // attachments or HTML cards, while staying bounded on low-RAM mobile devices and purging on revoke.
@@ -85,165 +78,6 @@ function fitNaturalImageFrame(
   return { width: Math.max(96, Math.round(maxHeight * clamped)), height: maxHeight }
 }
 
-export function ImageLightBox({
-  uri,
-  title,
-  onClose,
-}: {
-  uri: string
-  title?: string
-  onClose: () => void
-}) {
-  const { t, feedback, notice } = useKit()
-  const { width, height } = useWindowDimensions()
-  const insets = useSafeAreaInsets()
-  const [androidZoomed, setAndroidZoomed] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const lastTapRef = useRef(0)
-  useEffect(() => observeEscape(onClose), [onClose])
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copied])
-
-  const copyImage = async () => {
-    try {
-      let base64 = extractBase64FromImageDataUrl(uri)
-      if (!base64 && uri.startsWith('file://')) {
-        base64 = (await new File(uri).base64()).replace(/\s+/g, '')
-      }
-      if (!base64) {
-        notice(t('此图片暂不支持直接复制', 'Cannot copy this image directly'))
-        return
-      }
-      await Clipboard.setImageAsync(base64)
-      setCopied(true)
-      feedback('confirm')
-      notice(t('已复制图片', 'Image copied'))
-    } catch {
-      notice(t('复制图片失败', 'Could not copy image'))
-    }
-  }
-
-  const baseW = Math.max(160, width - insets.left - insets.right - 24)
-  const baseH = Math.max(160, height - insets.top - insets.bottom - 92)
-  const toggleZoom = () => {
-    feedback('select')
-    setAndroidZoomed((z) => !z)
-  }
-  const handleImagePress = () => {
-    if (Platform.OS !== 'android') return
-    const now = Date.now()
-    if (now - lastTapRef.current < 320) {
-      lastTapRef.current = 0
-      toggleZoom()
-    } else {
-      lastTapRef.current = now
-    }
-  }
-
-  return (
-    <Modal
-      visible
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      supportedOrientations={[...ALL_ORIENTATIONS]}
-      animationType="fade"
-      onRequestClose={onClose}
-    >
-      <View style={{ flex: 1, backgroundColor: 'rgba(10, 10, 14, 0.94)' }}>
-        <SafeAreaView style={{ flex: 1 }}>
-          <View
-            style={[
-              styles.row,
-              {
-                paddingHorizontal: 16,
-                paddingVertical: 10,
-                justifyContent: 'space-between',
-                gap: 4,
-              },
-            ]}
-          >
-            <Txt
-              kind="label"
-              numberOfLines={1}
-              style={{ flex: 1, color: '#f5f5f7', fontSize: 14.5 }}
-            >
-              {title || t('图片预览', 'Image preview')}
-            </Txt>
-            {(uri.startsWith('data:image/') || uri.startsWith('file://')) && (
-              <IconButton
-                icon={copied ? Check : Copy}
-                color={copied ? '#4ade80' : '#f5f5f7'}
-                label={copied ? t('已复制图片', 'Image copied') : t('复制图片', 'Copy image')}
-                onPress={() => void copyImage()}
-              />
-            )}
-            {Platform.OS === 'android' && (
-              <IconButton
-                icon={androidZoomed ? ZoomOut : ZoomIn}
-                color="#f5f5f7"
-                label={androidZoomed ? t('还原尺寸', 'Reset zoom') : t('放大查看', 'Zoom in')}
-                onPress={toggleZoom}
-              />
-            )}
-            <IconButton icon={X} color="#f5f5f7" label={t('关闭', 'Close')} onPress={onClose} />
-          </View>
-          {Platform.OS === 'android' && androidZoomed ? (
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{ flexGrow: 1 }}
-              showsHorizontalScrollIndicator={false}
-              showsVerticalScrollIndicator={false}
-            >
-              <ScrollView
-                horizontal
-                nestedScrollEnabled
-                contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 12 }}
-                showsHorizontalScrollIndicator={false}
-              >
-                <Pressable accessibilityRole="button" accessibilityLabel={t('双击缩放', 'Double tap to zoom')} onPress={handleImagePress}>
-                  <Image
-                    source={{ uri }}
-                    resizeMode="contain"
-                    style={{ width: Math.round(baseW * 2.2), height: Math.round(baseH * 2.2) }}
-                  />
-                </Pressable>
-              </ScrollView>
-            </ScrollView>
-          ) : (
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{
-                flexGrow: 1,
-                justifyContent: 'center',
-                alignItems: 'center',
-                padding: 12,
-              }}
-              maximumZoomScale={4}
-              minimumZoomScale={1}
-              bouncesZoom
-              showsHorizontalScrollIndicator={false}
-              showsVerticalScrollIndicator={false}
-              centerContent
-            >
-              {Platform.OS === 'android' ? (
-                <Pressable accessibilityRole="button" accessibilityLabel={t('双击缩放', 'Double tap to zoom')} onPress={handleImagePress}>
-                  <Image source={{ uri }} resizeMode="contain" style={{ width: baseW, height: baseH }} />
-                </Pressable>
-              ) : (
-                <Image source={{ uri }} resizeMode="contain" style={{ width: baseW, height: baseH }} />
-              )}
-            </ScrollView>
-          )}
-        </SafeAreaView>
-      </View>
-    </Modal>
-  )
-}
-
 const HTML_CARD_BASE_URL = 'https://html-render.invalid/'
 
 export function HtmlCardWebView({
@@ -260,6 +94,7 @@ export function HtmlCardWebView({
   onSendPrompt?: (prompt: string) => void
 }) {
   const { c, dark, t, notice } = useKit()
+  const ask = usePrompt()
   const webRef = useRef<WebView<object>>(null)
   const [measured, setMeasured] = useState(Math.min(inline ? 640 : 1200, Math.max(110, initialHeight)))
   const doc = useMemo(() => buildThemedHtml(html, c, dark, inline), [html, c, dark, inline])
@@ -278,7 +113,7 @@ export function HtmlCardWebView({
             notice(t('此页面暂不可直接发送消息', 'Sending from this view is unavailable'))
           }
         } else if (msg.type === 'kivio_open_url' && typeof msg.url === 'string' && /^https:\/\//i.test(msg.url)) {
-          Alert.alert(t('在浏览器打开？', 'Open in browser?'), msg.url, [
+          ask(t('在浏览器打开？', 'Open in browser?'), msg.url, [
             { text: t('取消', 'Cancel'), style: 'cancel' },
             {
               text: t('打开', 'Open'),
@@ -320,7 +155,7 @@ export function HtmlCardWebView({
         onShouldStartLoadWithRequest={(req) => {
           if (req.url === 'about:blank' || req.url === HTML_CARD_BASE_URL || req.url.startsWith('data:')) return true
           if (/^https:\/\//i.test(req.url)) {
-            Alert.alert(t('在浏览器打开？', 'Open in browser?'), req.url, [
+            ask(t('在浏览器打开？', 'Open in browser?'), req.url, [
               { text: t('取消', 'Cancel'), style: 'cancel' },
               {
                 text: t('打开', 'Open'),
@@ -356,7 +191,6 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
   const [fullscreen, setFullscreen] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
-  useEffect(() => (fullscreen ? observeEscape(() => setFullscreen(false)) : undefined), [fullscreen])
 
   useEffect(() => {
     const cached = readMediaCache(cacheKey)
@@ -393,7 +227,7 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
 
   return (
     <>
-      <SurfaceCard style={{ overflow: 'hidden', borderRadius: 16 }}>
+      <SurfaceCard style={{ overflow: 'hidden', borderRadius: corners.field }}>
         <View
           style={[
             styles.row,
@@ -455,48 +289,15 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
         )}
       </SurfaceCard>
       {fullscreen && html && (
-        <Modal
-          visible
-          animationType="slide"
-          statusBarTranslucent
-          navigationBarTranslucent
-          presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-          supportedOrientations={[...ALL_ORIENTATIONS]}
-          onRequestClose={() => setFullscreen(false)}
-        >
-          <SafeAreaView
-            edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
-            style={{ flex: 1, backgroundColor: c.bg }}
-          >
-            <View
-              style={[
-                styles.row,
-                {
-                  paddingStart: 18,
-                  paddingEnd: 8,
-                  minHeight: 52,
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderColor: c.border,
-                },
-              ]}
-            >
-              <Txt kind="title" numberOfLines={1} style={{ flex: 1, fontSize: 16 }}>
-                {reference.title}
-              </Txt>
-              <IconButton icon={X} label={t('关闭', 'Close')} onPress={() => setFullscreen(false)} />
-            </View>
-            <HtmlCardWebView
-              html={html}
-              title={reference.title}
-              initialHeight={reference.height}
-              inline={false}
-              onSendPrompt={(prompt) => {
-                setFullscreen(false)
-                onSendPrompt?.(prompt)
-              }}
-            />
-          </SafeAreaView>
-        </Modal>
+        <MediaFrame title={reference.title} onClose={()=>setFullscreen(false)}>
+          {dismiss=><HtmlCardWebView
+            html={html}
+            title={reference.title}
+            initialHeight={reference.height}
+            inline={false}
+            onSendPrompt={prompt=>dismiss(()=>onSendPrompt?.(prompt))}
+          />}
+        </MediaFrame>
       )}
     </>
   )
@@ -511,8 +312,7 @@ export function CodePreviewSheet({
   source: string
   onClose: () => void
 }) {
-  const { c, t } = useKit()
-  useEffect(() => observeEscape(onClose), [onClose])
+  const { t } = useKit()
   const title = kind === 'svg' ? t('SVG 预览', 'SVG preview') : t('HTML 预览', 'HTML preview')
   const html = useMemo(
     () =>
@@ -522,39 +322,9 @@ export function CodePreviewSheet({
     [kind, source],
   )
   return (
-    <Modal
-      visible
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-      supportedOrientations={[...ALL_ORIENTATIONS]}
-      onRequestClose={onClose}
-    >
-      <SafeAreaView
-        edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
-        style={{ flex: 1, backgroundColor: c.bg }}
-      >
-        <View
-          style={[
-            styles.row,
-            {
-              paddingStart: 18,
-              paddingEnd: 8,
-              minHeight: 52,
-              borderBottomWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-            },
-          ]}
-        >
-          <Txt kind="title" numberOfLines={1} style={{ flex: 1, fontSize: 16 }}>
-            {title}
-          </Txt>
-          <IconButton icon={X} label={t('关闭', 'Close')} onPress={onClose} />
-        </View>
-        <HtmlCardWebView html={html} title={title} initialHeight={420} inline={false} />
-      </SafeAreaView>
-    </Modal>
+    <MediaFrame title={title} onClose={onClose}>
+      {()=><HtmlCardWebView html={html} title={title} initialHeight={420} inline={false}/>}
+    </MediaFrame>
   )
 }
 
@@ -740,7 +510,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
             gap: 10,
             paddingHorizontal: 12,
             paddingVertical: 9,
-            borderRadius: 12,
+            borderRadius: corners.inset,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
@@ -754,7 +524,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
             {
               width: 34,
               height: 34,
-              borderRadius: 9,
+              borderRadius: corners.icon,
               borderCurve: 'continuous',
               backgroundColor: c.card,
               borderWidth: StyleSheet.hairlineWidth,
@@ -787,7 +557,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
           width: frame.width,
           height: frame.height,
           maxWidth: '100%',
-          borderRadius: 14,
+          borderRadius: corners.field,
           borderCurve: 'continuous',
           overflow: 'hidden',
           backgroundColor: c.surface,
@@ -836,7 +606,7 @@ export const AttachmentImageTile = memo(function AttachmentImageTile({
                 {
                   width: 34,
                   height: 34,
-                  borderRadius: 17,
+                  borderRadius: corners.pill,
                   backgroundColor: 'rgba(20, 20, 26, 0.78)',
                 },
               ]}

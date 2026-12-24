@@ -1,9 +1,13 @@
+import { corners } from '../ui/corners'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import { useIsFocused } from '@react-navigation/native'
+import { usePageBack } from '../ui/usePageBack'
+import { useKeyboardOpen, useTypingViewport } from '../ui/keyboardView'
+import { phone } from '../../modules/kivio-agent'
+import { terminalLayout } from './controls'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   AppState,
-  BackHandler,
   FlatList,
   Image,
   Platform,
@@ -27,8 +31,11 @@ import {
   RefreshCw,
   Square,
   WrapText,
+  X,
 } from 'lucide-react-native'
 import * as Clipboard from 'expo-clipboard'
+import {SourceText,sourceGutter,lineStyle} from './sourceLines'
+import { OfflineProjectFile } from '../ui/OfflineProjectFile'
 import { mobile, type FileEntry as Entry, type FileLocation, type FileResult } from '../core'
 import { FocusablePressable as Pressable } from '../ui/gestures'
 import { check, object } from '../core/decode'
@@ -37,6 +44,8 @@ import {
   Empty,
   Field,
   Header,
+  InsideSheet,
+  DetailAtRoot,
   IconButton,
   ListPaneWidth,
   Row,
@@ -64,6 +73,8 @@ import {
   type PatchFile,
 } from './diff'
 import { Terminal } from './terminal'
+import { routesOf } from '../core/devices'
+import { retryToolHost } from '../ui/quickAccess'
 import { stage } from '../stage'
 
 export type Dock = (
@@ -93,25 +104,44 @@ export default function Development(props: Props) {
   const { hostId, conversationId, initial = 'files', onBack } = props
   const { c, t, notice } = useKit()
   const insets = useSafeAreaInsets()
+  const keyboard = useKeyboardOpen()
+  const typing=useTypingViewport()
+  const {fontScale} = useWindowDimensions()
+  const inSheet = React.useContext(InsideSheet)
+  const splitRoot = React.useContext(DetailAtRoot)
+  const focusedTerminal=initial==='terminal' && terminalLayout(typing.usable,fontScale).focus
   const host = useHost(hostId)
+  const reconnect = useAction()
   const online = host?.status === 'online'
   const historical = initial === 'diff' && !!props.diffId
   const interactive = initial === 'terminal' || initial === 'preview'
   // Preserve navigation only. File data and watches stay with the socket that verified them.
   const [position, move] = useState<FilePosition>()
   const permitted = !!host?.full && !!host?.writable
+  const owner=JSON.stringify([hostId,host?.environmentId,host?.hostKeyId,conversationId])
+  const [verified,keep]=useState<{owner:string;workdir:string;cap:Record<string,unknown>}>()
   const state = useLoad(
     () => workspaceAccess(mobile.development, hostId, conversationId),
     // A verified reconnect replaces capabilities, even if React coalesced the offline state.
-    [hostId, conversationId, historical, initial === 'files' && host?.capabilities],
+    [owner, historical, initial, (initial === 'files' || interactive) && host?.capabilities],
     online && !historical && initial !== 'output' && (!interactive || permitted),
   )
-  const root = state.data?.workdir
+  // Keep the *view* while renegotiating a connection, but never trust the
+  // previous grant for input. A new peer, root or conversation resets it.
+  useEffect(()=>{
+    if(initial!=='terminal')return
+    if(state.data && !state.busy && !state.failure && online && permitted && canUseDock('terminal',state.data.cap,stage,true))
+      keep({owner,...state.data})
+    else if(state.failure||verified?.owner!==owner||(online&&!permitted))keep(undefined)
+  },[owner,initial,state.data,state.busy,state.failure,online,permitted])
+  const previous = initial==='terminal' && verified?.owner===owner && !state.failure ? verified : undefined
+  const visible = state.data ?? previous
+  const root = visible?.workdir
   const dock = useCallback<Dock>(
     (cmd, args = {}) => mobile.development(hostId, cmd, { ...args, workdir: root, conversationId }),
     [root, hostId, conversationId],
   )
-  const panel = { props, online: online && !state.busy, dock, cap: state.data?.cap ?? {} }
+  const panel = { props, online: online && !!state.data && !state.busy && !state.failure, dock, cap: visible?.cap ?? {} }
   const title = {
     files: t('项目文件', 'Project files'),
     diff: props.diffId ? t('本轮改动', 'Turn changes') : t('当前改动', 'Current changes'),
@@ -119,16 +149,12 @@ export default function Development(props: Props) {
     terminal: t('交互终端', 'Terminal'),
     preview: t('开发预览', 'Preview'),
   }[initial]
-  const goBack = useRef<(() => boolean) | null>(null)
+  const [goBack] = useState<ProjectBack>(()=>({}))
+  const stepBack = () => goBack.selection?.() || goBack.location?.() || false
   const back = () => {
-    if (!goBack.current?.()) onBack()
+    if (!stepBack()) onBack()
   }
-  useFocusEffect(
-    useCallback(() => {
-      const listener = BackHandler.addEventListener('hardwareBackPress', () => goBack.current?.() ?? false)
-      return () => listener.remove()
-    }, []),
-  )
+  usePageBack(true, stepBack)
   if (!host || ['revoked', 'login', 'approval', 'upgrade', 'mismatch'].includes(host.status))
     return <Header title={t('请重新核验设备', 'Verify access again')} onBack={onBack} />
   const chat = initial === 'output' ? host.chats[conversationId] : undefined
@@ -137,15 +163,34 @@ export default function Development(props: Props) {
     .reverse()
   const subtitle = join(
     host.label,
-    !online && (host.lastSync ? t('离线 · ', 'Offline · ') + stamp(host.lastSync, true) : t('离线', 'Offline')),
+    host.status === 'connecting' ? t('正在连接', 'Connecting')
+      : !online && (host.lastSync ? t('离线 · ', 'Offline · ') + stamp(host.lastSync, true) : t('离线', 'Offline')),
   )
+  const mergeTitle = !!(phone && !inSheet && !splitRoot && online && permitted && root &&
+    initial === 'terminal' && !state.failure && canUseDock('terminal', panel.cap, stage, true))
+  const pageHeader = focusedTerminal && online ? <View style={{height:insets.top,backgroundColor:c.bg}}/> : <Header
+        title={title}
+        subtitle={subtitle}
+        onBack={back}
+        right={host.status === 'offline' ? (
+          <Button
+            label={t('重连', 'Retry')}
+            variant="plain"
+            busy={reconnect.busy}
+            onPress={() => reconnect.run(async () => {
+              const key = retryToolHost(routesOf(mobile.snapshot()), host)
+              if (key) await mobile.retry(key)
+            })}
+          />
+        ) : undefined}
+      />
   return (
-    <View style={styles.page}>
-      <Header title={title} subtitle={subtitle} onBack={back} />
+    <View style={[styles.page, {paddingBottom: keyboard || initial==='terminal' ? 0 : insets.bottom}]}>
+      {!mergeTitle && pageHeader}
       {initial === 'output' ? (
         <FlatList
           data={tools}
-          contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
+          contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
           keyExtractor={(r, i) => r.id + i}
           ListEmptyComponent={
             <Empty
@@ -167,7 +212,7 @@ export default function Development(props: Props) {
               <View
                 style={{
                   backgroundColor: c.surface,
-                  borderRadius: 10,
+                  borderRadius: corners.inset,
                   borderCurve: 'continuous',
                   padding: 10,
                 }}
@@ -196,7 +241,8 @@ export default function Development(props: Props) {
         <Empty title={t('此操作需要电脑授予完整控制权限', 'Full access is required on this computer')} />
       ) : (
         <>
-          <Loading state={state} variant="code" label={t('正在读取文件…', 'Reading file…')} />
+          {!(initial==='terminal' && previous && !state.failure) && <Loading state={state} variant="code"
+            label={initial==='terminal'?t('正在核验终端权限…','Checking terminal access…'):t('正在读取文件…', 'Reading file…')} />}
           {!online && !root && (
             <Empty
               title={t('等待电脑重新连接', 'Waiting for reconnection')}
@@ -220,7 +266,14 @@ export default function Development(props: Props) {
             ) : initial === 'diff' ? (
               <Changes key={root} {...panel} goBack={goBack} />
             ) : initial === 'terminal' && canUseDock(initial, panel.cap, stage, permitted || !online) ? (
-              <Terminal key={root} dock={dock} online={panel.online && permitted} />
+              <Terminal key={owner+root} dock={dock} online={panel.online && permitted}
+                top={mergeTitle ? { label: host.label || host.machine, back, waiting: pageHeader } : undefined}
+                windows={/^(windows|win32)$/i.test(host.os)}
+                target={host.hostKeyId ? { phoneDock: 'terminal', hostId, conversationId,
+                  phoneEnvironment: host.environmentId, phonePeer: host.hostKeyId } : undefined}
+                connecting={host.status === 'connecting' || (online && state.busy)}
+                workspace={host.threads.find(row=>row.id===conversationId)?.title || host.label || host.machine}
+                workdir={root} quote={props.onQuote}/>
             ) : initial === 'preview' && canUseDock(initial, panel.cap, stage, permitted || !online) ? (
               <Preview {...panel} />
             ) : (
@@ -238,7 +291,11 @@ export default function Development(props: Props) {
   )
 }
 
-type Navigable = Panel & { goBack: React.MutableRefObject<(() => boolean) | null> }
+type ProjectBack = {
+  selection?: () => boolean
+  location?: () => boolean
+}
+type Navigable = Panel & { goBack: ProjectBack }
 const entryKey = (value: Entry) => value.path
 const compactHeight = Platform.OS === 'android' ? 48 : 44
 const fileLayout = (_: ArrayLike<Entry> | null | undefined, index: number) => ({
@@ -334,8 +391,12 @@ const FileEntry = React.memo(function FileEntry({
 function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: string) => void }) {
   const { c, t } = useKit()
   const segments = folder ? folder.split('/').filter(Boolean) : []
+  const trail = useRef<React.ComponentRef<typeof ScrollView>>(null)
+  if (!segments.length) return null
   return (
     <ScrollView
+      ref={trail}
+      onContentSizeChange={() => trail.current?.scrollToEnd({animated:false})}
       horizontal
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={[styles.row, { paddingHorizontal: 20, paddingBottom: 8, gap: 4 }]}
@@ -346,15 +407,14 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
         onPress={() => onSelect('')}
         style={({ pressed }) => ({
           paddingHorizontal: 9,
-          paddingVertical: 4,
-          borderRadius: 9,
+          justifyContent:'center',
+          minHeight:40,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
-          backgroundColor: !segments.length ? c.surface : pressed ? c.hover : undefined,
+          backgroundColor: pressed ? c.hover : undefined,
         })}
       >
-        <Txt kind="mono" style={{ fontSize: 12, color: !segments.length ? c.text : c.muted }}>
-          ~
-        </Txt>
+        <Folder size={17} color={c.secondary}/>
       </Pressable>
       {segments.map((seg, i) => {
         const target = segments.slice(0, i + 1).join('/')
@@ -367,9 +427,10 @@ function Breadcrumbs({ folder, onSelect }: { folder: string; onSelect: (path: st
               disabled={isLast}
               onPress={() => onSelect(target)}
               style={({ pressed }) => ({
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                borderRadius: 9,
+                paddingHorizontal: 10,
+                minHeight: 38,
+                justifyContent:'center',
+                borderRadius: corners.pill,
                 borderCurve: 'continuous',
                 backgroundColor: isLast ? c.surface : pressed ? c.hover : undefined,
               })}
@@ -439,7 +500,6 @@ function Files({
   const [query, type] = useState('')
   const [search, find] = useState('')
   const { t, c } = useKit()
-  const insets = useSafeAreaInsets()
   const { detailWidth } = useLayoutMetrics()
   const split = detailWidth >= 700
   const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
@@ -469,7 +529,7 @@ function Files({
     return () => clearTimeout(timer)
   }, [query])
   useEffect(() => {
-    goBack.current = () => {
+    goBack.location = () => {
       if (!split && file) open('')
       else if (query) type('')
       else if (folder) enter(folder.split('/').slice(0, -1).join('/'))
@@ -477,9 +537,9 @@ function Files({
       return true
     }
     return () => {
-      goBack.current = null
+      goBack.location = undefined
     }
-  }, [split, file, folder, query, enter, open])
+  }, [goBack, split, file, folder, query, enter, open])
   const listing = useFileListing(
     props.hostId,
     props.conversationId,
@@ -522,7 +582,7 @@ function Files({
             refreshing={listing.busy}
             onRefresh={online ? listing.reload : undefined}
             keyExtractor={entryKey}
-            contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
+            contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
             initialNumToRender={14}
             maxToRenderPerBatch={8}
             updateCellsBatchingPeriod={24}
@@ -565,6 +625,8 @@ function Files({
               dock={dock}
               path={file}
               quote={props.onQuote}
+              goBack={goBack}
+              project={{workdir,hostId:props.hostId,conversationId:props.conversationId}}
               online={online}
               pages={cap.filePages === true}
             />
@@ -591,6 +653,8 @@ function Files({
           dock={dock}
           path={file}
           quote={props.onQuote}
+          goBack={goBack}
+          project={{workdir,hostId:props.hostId,conversationId:props.conversationId}}
           online={online}
           pages={cap.filePages === true}
         />
@@ -605,6 +669,8 @@ async function readFile(dock: Dock, path: string, pages: boolean, offset = 0): P
 }
 
 function Document({
+  project,
+  goBack,
   dock,
   path,
   quote,
@@ -614,11 +680,14 @@ function Document({
   dock: Dock
   path: string
   quote: Props['onQuote']
+  project: {workdir:string;hostId:string;conversationId:string}
+  goBack: ProjectBack
   online: boolean
   pages: boolean
 }) {
   const { c, t, notice } = useKit()
   const { busy, run } = useAction()
+  const host=useHost(project.hostId)
   const [loaded, append] = useState<{ source: Page; pages: Page[] }>()
   const state = useLoad(async () => readFile(dock, path, pages), [dock, path, pages], online)
   const source = state.data
@@ -654,11 +723,12 @@ function Document({
           >
             <Txt kind="mono" style={{ fontSize: 12, color: c.secondary }} selectable>
               {path} ·{' '}
-              {last.next < last.size
+              {!last.binary && last.next < last.size
                 ? `${formatBytes(last.next)} / ${formatBytes(last.size)}`
                 : formatBytes(last.size)}
             </Txt>
           </View>
+          {online&&pages&&host?.full&&!first.binary&&<OfflineProjectFile host={host} project={{path,workdir:project.workdir,conversationId:project.conversationId}}/>}
           {!first.size ? (
             <Empty icon={FileCode} title={t('空文件', 'Empty file')} />
           ) : last.binary ? (
@@ -668,7 +738,7 @@ function Document({
               body={join(path.split('.').pop()?.toUpperCase(), formatBytes(first.size))}
             />
           ) : (
-            <Code lines={lines} path={path} quote={quote} revision={first} />
+            <Code goBack={goBack} lines={lines} path={path} quote={quote} revision={first} />
           )}
           {!pages && (
             <Txt kind="meta" style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
@@ -681,7 +751,7 @@ function Document({
                 busy={busy}
                 variant="secondary"
                 disabled={!online || state.busy || !!state.failure}
-                label={t('继续读取', 'Read more')}
+                label={t('继续读取', 'Read more') + ' · ' + formatBytes(last.size-last.next)}
                 onPress={() =>
                   run(async () => {
                     if (!source) return
@@ -702,7 +772,6 @@ function Document({
 
 function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const { t, c } = useKit()
-  const insets = useSafeAreaInsets()
   const { detailWidth } = useLayoutMetrics()
   const split = detailWidth >= 700
   const listWidth = Math.min(300, Math.max(240, Math.round(detailWidth * 0.34)))
@@ -722,16 +791,16 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const chosenFile = state.data?.files.find((x) => x.path === path)
   const file = chosenFile ?? (split ? state.data?.files[0] : undefined)
   useEffect(() => {
-    goBack.current = () => {
+    goBack.location = () => {
       if (split || !chosenFile) return false
       choose(undefined)
       expand(undefined)
       return true
     }
     return () => {
-      goBack.current = null
+      goBack.location = undefined
     }
-  }, [split, chosenFile])
+  }, [goBack, split, chosenFile])
   useEffect(() => {
     if (!state.busy && state.data && !chosenFile && path) choose(undefined)
   }, [state.data, state.busy, chosenFile, path])
@@ -795,6 +864,7 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
             </View>
           )}
           <Code
+            goBack={goBack}
             lines={lines}
             revision={lines}
             original={file.lines}
@@ -808,7 +878,7 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
   const fileList = (
     <FlatList
       data={state.data.files}
-      contentContainerStyle={{ paddingBottom: 24 + insets.bottom, flexGrow: 1 }}
+      contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
       keyExtractor={(x, i) => i + x.path}
       ListEmptyComponent={
         <Empty icon={FolderOpen} title={t('没有可显示的改动', 'No changes to display')} />
@@ -858,6 +928,7 @@ function Changes({ dock, props, goBack, online, cap }: Navigable) {
 }
 
 function Code({
+  goBack,
   lines,
   path,
   quote,
@@ -865,6 +936,7 @@ function Code({
   original,
 }: {
   original?: ChangeLine[]
+  goBack: ProjectBack
   lines: ChangeLine[]
   path: string
   quote: Props['onQuote']
@@ -885,9 +957,22 @@ function Code({
   const [wrap, toggle] = useState(true)
   const [range, select] = useState<{ revision: object; start: number; end?: number }>()
   const { fontScale } = useWindowDimensions()
-  const gutterWidth = Math.max(64, Math.min(140, Math.ceil(64 * fontScale)))
+  const gutterWidth = sourceGutter(fontScale)
   const start = range?.revision === revision ? range.start : undefined
   const end = range?.revision === revision ? range.end : undefined
+  const clearSelection = useCallback(() => {
+    mark(undefined)
+    select(undefined)
+  }, [])
+  const selecting = start != null || !!chosen?.size
+  useEffect(() => {
+    if (!selecting) return
+    goBack.selection = () => {
+      clearSelection()
+      return true
+    }
+    return () => { goBack.selection = undefined }
+  }, [selecting, clearSelection, goBack])
   const list = useRef<FlatList<ChangeLine>>(null)
   const hunks = useMemo(() => lines.flatMap((l, i) => (l.mark === '@' ? [i] : [])), [lines])
   const hunkAt = useMemo(() => new Map(hunks.map((line, n) => [line, n])), [hunks])
@@ -907,8 +992,6 @@ function Code({
       notice(t('已复制选区', 'Selection copied'))
     } else notice(t('无法复制选区', 'Could not copy selection'))
   }
-  const addBg = dark ? 'rgba(111, 220, 163, 0.13)' : 'rgba(11, 110, 80, 0.09)'
-  const delBg = dark ? 'rgba(255, 135, 122, 0.13)' : 'rgba(180, 46, 30, 0.09)'
 
   return (
     <View style={styles.page}>
@@ -924,7 +1007,7 @@ function Code({
           },
         ]}
       >
-        {hunks.length > 0 && (
+        {hunks.length > 1 && (
           <>
             <IconButton
               icon={ChevronUp}
@@ -951,10 +1034,13 @@ function Code({
           label={t('切换换行', 'Toggle wrapping')}
           onPress={() => toggle(!wrap)}
         />
+        {selecting && <IconButton icon={X} size={18} label={t('清除选择', 'Clear selection')} onPress={clearSelection}/>}
         {start == null ? (
           <Txt kind="meta" style={{ flexShrink: 1 }}>
             {hunks.length
-              ? t('点 @@ 选块，点行选取', 'Tap @@ for a block or select lines')
+              ? chosen?.size
+                ? t('已选 ' + chosen.size + ' 个改动块', chosen.size + ' selected')
+                : t('点 @@ 选块，点行选取', 'Tap @@ for a block or select lines')
               : t('点行选取代码', 'Tap lines to select')}
           </Txt>
         ) : (
@@ -983,29 +1069,7 @@ function Code({
           const block = hunkAt.get(index)
           const checked = block != null && !!chosen?.has(block)
           const inRange = start != null && index >= lo && index <= hi
-          const color =
-            item.mark === '+'
-              ? c.success
-              : item.mark === '-'
-                ? c.danger
-                : item.mark === '@'
-                  ? c.accent
-                  : c.text
-          const rowBg =
-            checked || inRange
-              ? c.soft
-              : item.mark === '+'
-                ? addBg
-                : item.mark === '-'
-                  ? delBg
-                  : item.mark === '@'
-                    ? c.surface
-                    : c.bg
-          const text = (
-            <Txt kind="mono" style={{ color, flex: wrap ? 1 : undefined, paddingRight: 14 }}>
-              {item.text || ' '}
-            </Txt>
-          )
+          const { color, rowBg } = lineStyle({c,dark},item,checked||inRange)
           return (
             <Pressable
               accessibilityRole={block == null ? 'button' : 'checkbox'}
@@ -1027,34 +1091,17 @@ function Code({
                 paddingVertical: 4,
               }}
             >
-              {block != null ? (
-                <View style={[styles.centered, { width: gutterWidth }]}>
-                  {checked ? (
-                    <CheckSquare color={c.accent} strokeWidth={1.85} size={18} />
-                  ) : (
-                    <Square color={c.muted} strokeWidth={1.75} size={18} />
-                  )}
-                </View>
-              ) : (
-                <Txt
-                  kind="mono"
-                  style={{
-                    width: gutterWidth,
-                    textAlign: 'right',
-                    paddingRight: 10,
-                    color: item.mark === ' ' ? c.muted : color,
-                  }}
-                >
-                  {item.right ?? item.left} {item.mark}
-                </Txt>
-              )}
-              {wrap ? (
-                text
-              ) : (
-                <ScrollView horizontal directionalLockEnabled>
-                  {text}
-                </ScrollView>
-              )}
+              <SourceText item={item} wrap={wrap} muted={c.muted} color={color} gutterWidth={gutterWidth}
+                marker={block != null ? (
+                  <View style={[styles.centered, { width: gutterWidth }]}>
+                    {checked ? (
+                      <CheckSquare color={c.accent} strokeWidth={1.85} size={18} />
+                    ) : (
+                      <Square color={c.muted} strokeWidth={1.75} size={18} />
+                    )}
+                  </View>
+                ) : undefined}
+              />
             </Pressable>
           )
         }}
@@ -1157,7 +1204,7 @@ function Preview({ dock, online }: Panel) {
         }
       />
       {online && image && (
-        <SurfaceCard style={{ borderRadius: 14, padding: 8, gap: 6 }}>
+        <SurfaceCard style={{ borderRadius: corners.field, padding: 8, gap: 6 }}>
           {image.cut && <Txt kind="meta" style={{ color: c.muted }}>{t('长页面已截断', 'Long page truncated')}</Txt>}
           <Pressable
             accessibilityRole="button"
@@ -1168,7 +1215,7 @@ function Preview({ dock, online }: Panel) {
             <Image
               source={{ uri: image.uri }}
               resizeMode="contain"
-              style={{ width: '100%', aspectRatio: image.ratio, borderRadius: 10, borderCurve: 'continuous' }}
+              style={{ width: '100%', aspectRatio: image.ratio, borderRadius: corners.inset, borderCurve: 'continuous' }}
             />
           </Pressable>
         </SurfaceCard>

@@ -1,0 +1,445 @@
+package app.kivio.agent
+
+import android.app.Activity
+import android.speech.tts.TextToSpeech
+import com.google.mlkit.vision.common.InputImage
+import android.content.Intent
+import android.provider.OpenableColumns
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import kotlin.concurrent.thread
+
+private const val PICK = 47051
+private const val EXPORT = 47052
+private const val IMAGE = 47053
+private const val RESOURCES = 47054
+
+class KivioAgentModule : Module() {
+  private val host get() = PhoneHost.get(checkNotNull(appContext.reactContext))
+  private val console = ConsoleLink()
+  private val posture = WindowPosture({ sendEvent("onWindowFold", it) }) {
+    sendEvent("onWindowImeHidden", android.os.Bundle())
+  }
+  private var voice: TextToSpeech? = null
+  private var inputStream:WakeRecognizer?=null
+  private var transcript:Promise?=null
+  private var outputStream:StreamingVoice?=null
+  // Android's RN Modal is a separate window. A menu action can reach this
+  // bridge just before the dismiss commit returns focus to the activity.
+  // Wait for that event once, still requiring a live focused window before
+  // the read and again before accepting any result. Never retry a request.
+  private fun reviewMemoryInWindow(payload:String,promise:Promise){
+    val activity=appContext.currentActivity
+    fun stale()=promise.resolve("{\"error\":\"stale\"}")
+    if(activity==null){stale();return}
+    val service=host
+    fun valid()=!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
+    fun begin(){
+      if(!valid() || appContext.currentActivity!==activity){stale();return}
+      service.reviewMemory(payload,::valid){result->promise.resolve(result)}
+    }
+    activity.runOnUiThread {
+      val view=activity.window?.decorView
+      if(view==null || !view.isAttachedToWindow || activity.isFinishing || activity.isDestroyed){
+        stale()
+      }else if(valid())begin()
+      else {
+        val observer=view.viewTreeObserver
+        val wait=object : android.view.ViewTreeObserver.OnWindowFocusChangeListener, Runnable {
+          private var ended=false
+          override fun onWindowFocusChanged(hasFocus:Boolean){if(hasFocus)run()}
+          override fun run(){
+            if(ended)return
+            ended=true
+            view.removeCallbacks(this)
+            if(observer.isAlive)observer.removeOnWindowFocusChangeListener(this)
+            begin()
+          }
+        }
+        observer.addOnWindowFocusChangeListener(wait)
+        view.postDelayed(wait,440)
+      }
+    }
+  }
+  private fun cancelInput(){
+    val previous=inputStream
+    inputStream=null
+    previous?.cancel()
+    previous?.destroy()
+    transcript?.resolve("")
+    transcript=null
+  }
+  private var picker: Promise? = null
+  private var exportText: String? = null
+
+  override fun definition() = ModuleDefinition {
+    Name("KivioAgent")
+    Events("onIncoming","onTranscript","onSpeechEnd","onWindowFold","onWindowImeHidden")
+    Function("windowFold") { posture.snapshot }
+    View(PhoneDockView::class) {
+      Prop("dockPalette") { view, value:String -> view.palette(value) }
+      Prop("dockMode") { view, value:Int -> view.mode=value }
+      Prop("dockDrag") { view, value:Float -> view.drag=value }
+      Prop("dockLeft") { view, value:Boolean -> view.fromLeft=value }
+      Prop("dockReduced") { view, value:Boolean -> view.reduced=value }
+      Prop("dockComposePressed") { view, value:Boolean -> view.composing=value }
+    }
+    View(PhoneLiquidView::class) {
+      Name("PhoneLiquid")
+      Prop("waterPalette") { view, value:String -> view.palette(value) }
+      Prop("waterPosition") { view, value:Float -> view.fraction=value }
+      Prop("waterHeld") { view, value:Boolean -> view.held=value }
+      Prop("waterBurst") { view, value:Int -> view.burst=value }
+      Prop("waterReduced") { view, value:Boolean -> view.reduced=value }
+    }
+    View(ComputerTerminal::class) {
+      Name("ComputerTerminal")
+      Events("onTerminal")
+      Prop("gridFont") { view, value:Int -> view.font=value }
+      Prop("guardWrapped") { view, value:Boolean -> view.windows=value }
+      AsyncFunction("arm") { view:ComputerTerminal, ticket:Int -> view.arm(ticket) }
+      AsyncFunction("output") { view:ComputerTerminal, data:String, reset:Boolean, cursor:Double ->
+        view.output(data,reset,cursor)
+      }
+      AsyncFunction("command") { view:ComputerTerminal, name:String, value:String, epoch:Int ->
+        view.command(name,value,epoch)
+      }
+      OnViewDestroys { view -> view.release() }
+    }
+    View(PhoneReviewView::class) {
+      Name("PhoneReview")
+      Events("onReview")
+      Prop("reviewOwner"){view,chat:String->view.owner=chat}
+      Prop("displayKey"){view,key:String->view.displayKey=key}
+    }
+    View(PhoneStageView::class) {
+      Name("PhoneStage")
+      Prop("stageTint") { view, value:Int -> view.palette(value) }
+      Prop("stageReduced") { view, value:Boolean -> view.simplify(value) }
+      Prop("stageStatus") { view, value:String -> view.stage(value) }
+    }
+    View(PhoneGoalRailView::class) {
+      Name("PhoneGoalRail")
+      Prop("goalColors") { view, colors:List<Int> -> view.colors(colors) }
+      Prop("goalReduced") { view, value:Boolean -> view.simplify(value) }
+    }
+    View(PhoneBotPhotoView::class){
+      Name("PhoneBotPhoto")
+      Prop("portrait"){view,value:String->view.idOnDevice=value}
+      Prop("play"){view,value:Int->view.play=value}
+    }
+    View(PhonePaperView::class) {
+      Name("PhonePaper")
+      Prop("paperInk") { view, value:Int -> view.tint(value) }
+    }
+    OnActivityEntersForeground {
+      posture.follow(appContext.currentActivity)
+      appContext.reactContext?.let { KivioVoiceService.checkBinding(it) }
+    }
+    OnActivityEntersBackground { posture.follow(null);cancelInput() }
+    OnCreate {
+      appContext.reactContext?.applicationContext?.let { PhoneSchedules.resume(it) }
+      posture.follow(appContext.currentActivity)
+      Incoming.listener = { sendEvent("onIncoming", android.os.Bundle()) } }
+    OnDestroy {
+      Incoming.listener = null
+      posture.close()
+      console.close()
+      cancelInput()
+      outputStream?.cancel()
+      voice?.shutdown()
+    }
+    AsyncFunction("speechSettings"){out:Boolean,promise:Promise->
+      VoiceOptions.choose(checkNotNull(appContext.currentActivity),out){promise.resolve(null)}
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("endDictation"){cancel:Boolean->
+      if(cancel)cancelInput() else inputStream?.finish()
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("streamDictation"){promise:Promise->
+      val a=checkNotNull(appContext.currentActivity)
+      check(a.hasWindowFocus() && a.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==0)
+      cancelInput()
+      outputStream?.cancel()
+      outputStream=null
+      voice?.stop()
+      val route=speechEngine(a)
+      check(route!=VoicePolicy.Engine.NONE)
+      val capture=WakeRecognizer(a.applicationContext,route)
+      inputStream=capture
+      transcript=promise
+      val main=android.os.Handler(android.os.Looper.getMainLooper())
+      var timeout:Runnable?=null
+      fun complete(value:String?){
+        if(inputStream!==capture)return
+        inputStream=null
+        transcript=null
+        timeout?.let{main.removeCallbacks(it)}
+        capture.destroy()
+        if(value==null)promise.reject("ERR_VOICE","听写暂不可用",null) else promise.resolve(value)
+      }
+      fun first(result:android.os.Bundle?)=result?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+      runCatching{
+        capture.setRecognitionListener(object:android.speech.RecognitionListener{
+          override fun onReadyForSpeech(params:android.os.Bundle?)=Unit
+          override fun onBeginningOfSpeech()=Unit
+          override fun onRmsChanged(value:Float)=Unit
+          override fun onBufferReceived(buffer:ByteArray?)=Unit
+          override fun onEndOfSpeech()=Unit
+          override fun onError(error:Int)=complete(null)
+          override fun onResults(results:android.os.Bundle?)=complete(first(results))
+          override fun onPartialResults(partial:android.os.Bundle?){
+            if(inputStream!==capture)return
+            val text=first(partial)?:return
+            sendEvent("onTranscript",android.os.Bundle().apply{putString("text",text)})
+          }
+          override fun onEvent(type:Int,params:android.os.Bundle?)=Unit
+        })
+        timeout=Runnable{complete(null)}.also{main.postDelayed(it,60000)}
+        capture.startListening(listenIntent(route==VoicePolicy.Engine.LOCAL,preferredSpeech(a)))
+      }.onFailure{complete(null)}
+      Unit
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("incoming") { Incoming.take() }
+    AsyncFunction("forgetScreen") { ticket:String ->
+      android.os.Handler(android.os.Looper.getMainLooper()).post { WakeScreen.forget(ticket) }
+      Unit
+    }
+    AsyncFunction("takeComputer") {
+      try { host.takeComputer() } finally { WorkspaceArrival.ready() }
+    }
+    AsyncFunction("computerReceipt") { key:String,outcome:String -> host.computerReceipt(key,outcome) }
+    AsyncFunction("powerDiagnostics") { promise: Promise ->
+      val activity = checkNotNull(appContext.currentActivity)
+      activity.runOnUiThread { showPowerDiagnostics(activity, promise) }
+    }
+    AsyncFunction("style") { json: String ->
+      val style = JSONObject(json)
+      val editor = checkNotNull(appContext.reactContext)
+        .getSharedPreferences("workspace-style", android.content.Context.MODE_PRIVATE).edit()
+      for (key in listOf("english","guide")) if(style.has(key))editor.putBoolean(key,style.optBoolean(key))
+      val language=style.optString("language")
+      if(language in setOf("system","zh","en"))editor.putString("language",language)
+      else if(style.has("english"))editor.remove("language")
+      for (key in listOf("bg", "ink", "faint", "line", "blue", "onBlue", "soft", "success", "card", "strong", "warning", "secondary")) {
+        if(style.has(key))runCatching{android.graphics.Color.parseColor(style.getString(key))}.onSuccess{editor.putInt(key,it)}
+      }
+      editor.apply()
+    }
+    AsyncFunction("bot") { operation:String, data:String -> host.agent(operation,data) }
+    AsyncFunction("choose") { id: String -> host.choose(id) }
+    AsyncFunction("rename") { id: String, title: String -> host.title(id,title) }
+    AsyncFunction("briefProfile") { host.briefProfile() }
+    AsyncFunction("starterPrompts") { scope:String, input:String, promise:Promise ->
+      val activity=appContext.currentActivity
+      host.starterPrompts(scope,input,{
+        activity!=null && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
+      }){result->promise.resolve(result)}
+    }
+    AsyncFunction("projectBrief") { scope:String, input:String, promise:Promise ->
+      val activity = appContext.currentActivity
+      host.projectBrief(scope, input, {
+        activity != null && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
+      }) { result -> promise.resolve(result ?: "{}") }
+    }
+    AsyncFunction("phoneProjectBrief") { scope:String, input:String, manual:Boolean, promise:Promise ->
+      val activity=appContext.currentActivity
+      host.projectBrief(scope,input,{
+        activity!=null && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
+      },manual){result->promise.resolve(result)}
+    }
+    AsyncFunction("reviewMemory") { payload:String, promise:Promise ->
+      reviewMemoryInWindow(payload,promise)
+    }
+    AsyncFunction("reviewSkill") { payload:String, promise:Promise ->
+      host.reviewSkill(payload){result->
+        if(result==null)promise.reject("STALE","技能库已更新，请重新检查",null) else promise.resolve(result)
+      }
+    }
+    AsyncFunction("pref") { name: String, value: String -> host.preference(name,value) }
+    AsyncFunction("applications") { PhoneActions.applications(checkNotNull(appContext.reactContext)) }
+    AsyncFunction("menuScope") {ConnectionPermission.menuScope(checkNotNull(appContext.reactContext))}
+    AsyncFunction("requestMenuScope") { expected:List<String>, promise:Promise ->
+      ConnectionPermission.requestMenuScope(checkNotNull(appContext.currentActivity),expected){promise.resolve(it)}
+    }
+    AsyncFunction("requestRoot") { ConnectionPermission.checkRoot(checkNotNull(appContext.reactContext)) }
+    AsyncFunction("launchTurn") { token:String ->
+      host.launchTurn(checkNotNull(appContext.currentActivity),token)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("perform") { kind: String, value: String ->
+      PhoneActions.perform(checkNotNull(appContext.currentActivity),kind,value)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("console") { mode: String, command: String ->
+      when(mode) {
+        "open" -> console.open(checkNotNull(appContext.reactContext))
+        "close" -> console.close()
+        "write" -> console.send(command)
+        "resize" -> console.resize(command)
+      }
+      if (mode == "read") console.read() else ""
+    }
+    AsyncFunction("speak") { text: String, promise: Promise ->
+      val ctx = checkNotNull(appContext.reactContext)
+      val activity = checkNotNull(appContext.currentActivity)
+      activity.runOnUiThread {
+        voice?.stop()
+        outputStream?.cancel()
+        outputStream=null
+        if (text.isBlank()) { promise.resolve(null); return@runOnUiThread }
+        if(VoiceOptions.selected(ctx,true).isNotBlank()){
+          cancelInput()
+          val playback=StreamingVoice(ctx)
+          outputStream=playback
+          playback.speak(text){ok->
+            if(outputStream===playback){
+              outputStream=null
+              sendEvent("onSpeechEnd",android.os.Bundle().apply{putBoolean("ok",ok)})
+            }
+          }
+          promise.resolve(null)
+          return@runOnUiThread
+        }
+        fun play() {
+          val result = voice?.speak(text.take(3900),TextToSpeech.QUEUE_FLUSH,null,"kivio")
+          if (result == TextToSpeech.SUCCESS) promise.resolve(null)
+          else promise.reject("ERR_VOICE","没有可用的朗读引擎",null)
+        }
+        if (voice != null) play() else voice = TextToSpeech(ctx) { status ->
+          if (status == TextToSpeech.SUCCESS) play()
+          else { voice?.shutdown(); voice = null; promise.reject("ERR_VOICE","朗读不可用",null) }
+        }
+      }
+    }
+    Function("available") { NativeAgent.available }
+    AsyncFunction("updateLauncherActions") { linked:Boolean, stage:Int, chinese:Boolean ->
+      val context = appContext.reactContext?.applicationContext
+      if (context != null) LauncherActions.update(context,linked,stage,chinese)
+    }
+    AsyncFunction("view") { host.view() }
+    AsyncFunction("effort") { id:String, value:String -> host.setEffort(id,value) }
+    AsyncFunction("taskHistory") { host.taskHistory() }
+    AsyncFunction("progress") { host.progress() }
+    AsyncFunction("start") { request: String -> host.start(request) }
+    AsyncFunction("followup") { op:String, raw:String -> host.followup(op,raw) }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stop") { host.stop() }
+    AsyncFunction("stopCurrent") { record:String -> host.stopIfCurrent(record) }
+    AsyncFunction("select") { id: String -> host.select(id) }
+    AsyncFunction("schedule"){op:String,body:String->
+      val caller = if (op == "exact") checkNotNull(appContext.currentActivity)
+        else checkNotNull(appContext.reactContext).applicationContext
+      PhoneSchedules.command(caller, op, body)
+    }
+    AsyncFunction("library"){op:String,body:String->host.library(op,body)}
+    AsyncFunction("deleteChat") { id: String -> host.delete(id) }
+    AsyncFunction("save") { name: String, text: String -> host.save(name, text) }
+    AsyncFunction("open") { name: String -> host.open(name) }
+    AsyncFunction("checkRuntime") { host.checkRuntime() }
+    AsyncFunction("provision") { promise:Promise ->
+      val context=checkNotNull(appContext.reactContext)
+      thread(name="kivio-download"){
+        try{LocalAssets.install(context,null);promise.resolve(null)}
+        catch(e:Exception){promise.reject("ERR_RESOURCE","无法下载模型，请检查网络或导入本地文件",e)}
+      }
+    }
+    AsyncFunction("taskStatus") {
+      PhoneActions.taskStatus().put("researching",host.researching()).toString()
+    }
+    AsyncFunction("resourceProgress") {LocalAssets.progress}
+    AsyncFunction("document") { saved: String, promise: Promise ->
+      val activity = checkNotNull(appContext.currentActivity)
+      val image = saved == ":image"
+      val resource=saved==":resource"
+      val history=saved.startsWith(":chats:")
+      val text = when{
+        saved.isEmpty() || image || resource->null
+        history->host.exportChats(org.json.JSONArray(saved.removePrefix(":chats:")))
+        else->host.open(saved)
+      }
+      activity.runOnUiThread {
+        if (picker != null) {
+          promise.reject("ERR_PICKER", "已有文件操作", null)
+          return@runOnUiThread
+        }
+        val intent = Intent(if (text == null) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT)
+          .addCategory(Intent.CATEGORY_OPENABLE).setType(if (image) "image/*" else if (text == null) "*/*" else "text/markdown")
+        if (text != null) intent.putExtra(Intent.EXTRA_TITLE, if(history)"Kivio 对话.md" else saved)
+        exportText = text
+        picker = promise
+        try {
+          activity.startActivityForResult(intent, if(resource) RESOURCES else if (image) IMAGE else if (text == null) PICK else EXPORT)
+        } catch (_: Exception) {
+          picker = null
+          exportText = null
+          promise.reject("ERR_PICKER", "无法打开系统文件选择器", null)
+        }
+      }
+    }
+    OnActivityResult { _, (code, result, intent) ->
+      if (code != PICK && code != EXPORT && code != IMAGE && code!=RESOURCES) return@OnActivityResult
+      val promise = picker ?: return@OnActivityResult
+      val text = exportText
+      picker = null
+      exportText = null
+      val uri = intent?.data
+      if (result != Activity.RESULT_OK || uri == null) {
+        promise.resolve(null)
+        return@OnActivityResult
+      }
+      val resolver = checkNotNull(appContext.reactContext).contentResolver
+      thread(name = "kivio-document") {
+        try {
+          require(uri.scheme == "content")
+          if(code==RESOURCES){
+            LocalAssets.install(checkNotNull(appContext.reactContext),uri)
+            promise.resolve("ready")
+            return@thread
+          }
+          if (code == IMAGE) {
+            val ctx = checkNotNull(appContext.reactContext)
+            val limits = android.graphics.BitmapFactory.Options().also { it.inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it,null,limits) }
+            require(limits.outWidth.toLong()*limits.outHeight in 1..16000000L)
+            recognize(InputImage.fromFilePath(ctx,uri)) { recognized ->
+              if (recognized.isNullOrBlank()) promise.reject("ERR_OCR","未识别到文字",null)
+              else promise.resolve(JSONObject().put("name","截图文字").put("text",recognized).toString())
+            }
+          } else if (code == EXPORT) {
+            val bytes = checkNotNull(text).toByteArray()
+            checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+            promise.resolve("exported")
+          } else {
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+              if (it.moveToFirst()) it.getString(0) else null
+            } ?: "document.txt"
+            val bytes = ByteArray(32769)
+            var size = 0
+            checkNotNull(resolver.openInputStream(uri)).use { stream ->
+              while (size < bytes.size) {
+                val n = stream.read(bytes, size, bytes.size - size)
+                if (n < 0) break
+                size += n
+              }
+            }
+            require(size in 1..32768)
+            val content = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, size)).toString()
+            require(content.isNotBlank() && !content.contains('\u0000'))
+            promise.resolve(JSONObject().put("name", name.take(128)).put("text", content).toString())
+          }
+        } catch (_: Exception) {
+          promise.reject("ERR_DOCUMENT", "无法处理文件", null)
+        }
+      }
+    }
+    AsyncFunction("settings") { mode: String, promise: Promise ->
+      val activity = checkNotNull(appContext.currentActivity)
+      val phone = host
+      activity.runOnUiThread {
+        runCatching { showSettings(activity, phone, promise, mode) }
+          .onFailure { promise.reject("ERR_SETTINGS", "无法打开模型配置", null) }
+      }
+    }
+  }
+}

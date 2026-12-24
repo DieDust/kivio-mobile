@@ -1,5 +1,8 @@
+import { corners } from './corners'
+import { PromptProvider } from './prompts'
 import { routesOf } from '../core/devices'
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { WindowContext } from '../development/WindowContext'
+import React, { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Animated,
   AppState,
@@ -16,11 +19,12 @@ import {
   DefaultTheme,
   DarkTheme,
   StackActions,
+  CommonActions,
   useNavigationContainerRef,
   type NavigatorScreenParams,
 } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { replaceLiveDraft } from './draft'
+import { flushLiveDraft } from './draft'
 import { KeyboardBottomSpacer, useKeyboardOpen } from './keyboardView'
 import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs'
 import {
@@ -43,7 +47,16 @@ import { FirstConnectionProvider } from './firstConnection'
 import { setupOnly } from './connectionState'
 import { mobile, type Host } from '../core'
 import { currentInboxEntry } from './inbox'
-import { layoutFor, resolveTarget, routeAction } from './routes'
+import { DesktopTabletop } from './tabletop'
+import { stage } from '../stage'
+import { quickRoute, type QuickAction } from './quickAccess'
+import { intentDrafts, shortcutReceiver, reuseShortcutDraft } from './intentDrafts'
+import { AppleTools } from './appleTools'
+import { Welcome } from './welcome'
+import { QuickTools } from './quickTools'
+import { splitDesktop, linkedLayout, isShortLandscape } from './adaptive'
+import { ComputerHome, type ComputerActions } from './computerHome'
+import { layoutFor, mobileWindowPage, resolvePhoneDestination, resolveTarget, returnToDraft, routeAction } from './routes'
 import Development from '../development'
 import {
   Button,
@@ -90,6 +103,9 @@ import {
 import { countTabAttention } from './feed'
 import { DeviceDetails, LinkAccount, NetworkProxy, Notifications, Pair, Settings } from './connect'
 import { Home, FeedList } from './home'
+import { PhoneEntry } from './phoneAgent'
+import { LocalTabs, usePhoneSwitch } from './phoneContext'
+import { windowObserver } from '../../modules/kivio-agent'
 import { NewConversation, Workspace } from './workspace'
 import { getComposeMemory, hydrateComposeMemory } from './composeMemory'
 import { resolveComposePage } from './newConversation'
@@ -107,8 +123,16 @@ import { purgeMediaCache } from './richMedia'
 
 type StackParams = { List: undefined; Detail: Page }
 type TabParams = Record<TabName, NavigatorScreenParams<StackParams> | undefined>
-export type LaunchTarget = Target | { workspace: WorkspaceFilter }
-type Props = { target?: LaunchTarget; launchReady: boolean }
+export type LaunchTarget =
+  | Target
+  | { quick: QuickAction; draftTicket?: number }
+  | { workspace: WorkspaceFilter }
+  | { phoneTab: 'Tasks' }
+  | { phonePair: true | 'link' | 'scan' }
+  | { voiceTicket: number }
+  | { scheduleId: string }
+type Props = { target?: LaunchTarget; launchReady: boolean; direct?:boolean }
+const DirectPhoneContext = React.createContext(false)
 const FilterContext = React.createContext<WorkspaceFilter | undefined>(undefined)
 const placeKey = 'ui-last-place'
 let saving = Promise.resolve()
@@ -145,20 +169,48 @@ function subscribeHasOpenSheets(listener: () => void) {
 }
 const getHasOpenSheets = () => openSheetCount > 0
 
-function useDeviceLayout() {
+function useDeviceLayout(portal:boolean) {
   const connected = useSyncExternalStore(mobile.subscribe, hasComputers)
-  const { width, fontScale } = useWindowMetrics()
+  const { width, height, fontScale, divider, tray } = useWindowMetrics()
   const { left, right } = useSafeAreaInsets()
   const safeWidth = Math.max(0, width - left - right)
   const base = layoutFor(safeWidth, fontScale, Platform.OS === 'ios' && Platform.isPad, connected)
-  return { ...base, safeWidth }
+  const split = portal || Platform.OS === 'ios' || isShortLandscape(safeWidth,height)
+    ? linkedLayout(safeWidth,height,fontScale,connected,divider)
+    : connected && divider ? splitDesktop(divider, fontScale) : { ...base, gap: 0 }
+  const avoid = !connected && divider ? divider.panel + divider.gap : 0
+  return { ...split, safeWidth: safeWidth - avoid, avoid, tray }
 }
+const launcherLinked = () => {
+  const state = mobile.snapshot()
+  return state.ready
+    ? state.hosts.some((h) => !['login', 'approval', 'revoked', 'mismatch'].includes(h.status))
+    : undefined
+}
+
+function LauncherActions() {
+  const linked = useSyncExternalStore(mobile.subscribe, launcherLinked)
+  const { zh, preferencesReady } = useKit()
+  useEffect(() => {
+    if (linked === undefined || !preferencesReady || !windowObserver?.updateLauncherActions) return
+    void windowObserver.updateLauncherActions(linked, stage, zh).catch(() => {})
+  }, [linked, preferencesReady, zh])
+  return null
+}
+
 export default function App(props: Props) {
+  // The phone shell can open a desktop draft before Navigation mounts.
+  useEffect(() => { hydrateComposeMemory() }, [])
   return (
     <KitProvider>
-      <FirstConnectionProvider>
-        <Navigation {...props} />
-      </FirstConnectionProvider>
+      {!!windowObserver && <LauncherActions />}
+      <PromptProvider>
+        <FirstConnectionProvider>
+          <PhoneEntry target={props.target}>
+            {(handoff,direct) => <Navigation {...props} direct={direct} target={handoff} />}
+          </PhoneEntry>
+        </FirstConnectionProvider>
+      </PromptProvider>
     </KitProvider>
   )
 }
@@ -239,7 +291,19 @@ const DirectoryEffects = memo(function DirectoryEffects({
     else if (mounted && !pendingRef.current) remember()
   }, [mounted, preferencesReady, settings.resume, authorization, remember, pendingRef])
 
+  const frame = useContext(WindowContext)
   const last = useRef<LaunchTarget | undefined>(undefined)
+  useEffect(() => {
+    if (!mounted || !ready || !place || hasOpenSheets || !target || frame.initial !== target || !frame.restoring()) return
+    const timer = setTimeout(() => {
+      if (last.current !== target && frame.restoring()) {
+        frame.cancel()
+        last.current = target
+        openPage({ name: 'quickTools', tool: 'terminal' })
+      }
+    }, 12000)
+    return () => clearTimeout(timer)
+  }, [mounted, ready, place, hasOpenSheets, frame, target, openPage])
   useEffect(() => {
     // Never pop a route containing an open form. The latest intent waits
     // until its sheet has closed, including any discard confirmation.
@@ -262,9 +326,53 @@ const DirectoryEffects = memo(function DirectoryEffects({
       return
     }
     if (last.current === target) return
+    if (frame.initial === target && 'hostId' in target) {
+      if (!frame.restoring()) return
+      const host = routes.find((h) => h.key === target.hostId)
+      if (host?.status === 'connecting' || (host?.status === 'online' && host.directoryReady === false))
+        return
+    }
     last.current = target
     pendingRef.current = false
     closeCommands()
+    if ('scheduleId' in target) {
+      openPage({ name: 'appleTools', scheduleId: target.scheduleId })
+      return
+    }
+    if ('voiceTicket' in target) {
+      openPage({ name: 'appleTools', voiceTicket: target.voiceTicket })
+      return
+    }
+    if ('quick' in target) {
+      const next = quickRoute(target.quick, directory.hosts, getComposeMemory(), stage)
+      if (target.draftTicket !== undefined) {
+        const id = target.draftTicket
+        if (!intentDrafts.pending(id)) return
+        const page = 'page' in next ? next.page : undefined
+        const host = shortcutReceiver(directory.hosts, getComposeMemory().target, page)
+        if (page?.name === 'new' && host && intentDrafts.bind(id, host, page)) {
+          openPage({ ...page, draftTicket: id })
+        } else {
+          openPage({ name: 'appleTools', draftTicket: id })
+        }
+        return
+      }
+      if ('page' in next) openPage(next.page)
+      else {
+        if (next.filter) setFilter(next.filter)
+        switchList(next.tab)
+      }
+      return
+    }
+    if ('phonePair' in target) {
+      const page = resolvePhoneDestination(target, mobile.snapshot())
+      if (page) openPage(page)
+      return
+    }
+    if ('phoneTab' in target) {
+      switchList(target.phoneTab)
+      return
+    }
     if ('workspace' in target) {
       setFilter(target.workspace)
       switchList('Workspace')
@@ -276,10 +384,15 @@ const DirectoryEffects = memo(function DirectoryEffects({
         ? { name: 'reminder', hostId: host.key, notificationId: target.notificationId }
         : host && resolveTarget(host, target)
     if (next) openPage(next)
-    else notice(t('此提醒的授权已失效。', 'This notification is no longer authorized.'))
+    else if (target === frame.initial) {
+      frame.cancel()
+      openPage({ name: 'quickTools', tool: 'terminal' })
+    } else notice(t('此提醒的授权已失效。', 'This notification is no longer authorized.'))
   }, [
     target,
+    frame,
     ready,
+    directory.hosts,
     routes,
     mounted,
     place,
@@ -298,31 +411,52 @@ const DirectoryEffects = memo(function DirectoryEffects({
   return null
 })
 
-const Navigation = memo(function Navigation({ target, launchReady }: Props) {
+// A local phone action arrives with a hydrated, user-selected route. Seed the
+// stack before rendering to avoid flashing another inbox under the conversation.
+// External intents still go through the deferral and approval checks above.
+function phoneDestination(target:LaunchTarget):Page|undefined {
+  return resolvePhoneDestination(target, mobile.snapshot(), getComposeMemory())
+}
+
+const Navigation = memo(function Navigation({ target, launchReady, direct }: Props) {
+  const backToPhone=usePhoneSwitch()
+  const {notice,t}=useKit()
+  const [origin]=useState(()=>direct&&target?{target,page:phoneDestination(target)}:undefined)
+  const portal=!!origin && origin.target===target
+  useEffect(()=>{
+    if(portal&&!origin.page){
+      backToPhone?.()
+      notice(t('电脑连接已改变，请重新选择','Computer connection changed. Choose again.'))
+    }
+  },[portal,origin,backToPhone,t,notice])
   const { dark, c, settings, preferencesReady } = useKit()
   const ready = useSyncExternalStore(mobile.subscribe, isDirectoryReady)
-  const device = useDeviceLayout()
+  const device = useDeviceLayout(portal)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
-  const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), [])
+  const toggleSidebar = useCallback(() => {
+    if (!device.gap) setSidebarCollapsed((v) => !v)
+  }, [device.gap])
   useEffect(() => {
     if (!device.wide && sidebarCollapsed) setSidebarCollapsed(false)
   }, [device.wide, sidebarCollapsed])
   const layoutMetrics = useMemo(() => {
     const canSplit = device.wide
-    const wide = canSplit && !sidebarCollapsed
+    const collapsed = sidebarCollapsed && !device.gap
+    const wide = canSplit && !collapsed
     const detailWidth = wide
-      ? Math.max(0, device.safeWidth - device.rail - device.sidebar)
+      ? Math.max(0, device.safeWidth - device.rail - device.sidebar - device.gap)
       : Math.max(0, device.safeWidth - device.rail)
     return {
+      gap: device.gap,
       rail: device.rail,
       sidebar: device.sidebar,
       wide,
       canSplit,
-      sidebarCollapsed,
+      sidebarCollapsed: collapsed,
       toggleSidebar,
       detailWidth,
     }
-  }, [device.rail, device.sidebar, device.wide, device.safeWidth, sidebarCollapsed, toggleSidebar])
+  }, [device.gap, device.rail, device.sidebar, device.wide, device.safeWidth, sidebarCollapsed, toggleSidebar])
   const { rail } = layoutMetrics
   const canSplitRef = useRef(layoutMetrics.canSplit)
   canSplitRef.current = layoutMetrics.canSplit
@@ -333,10 +467,10 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
   commandsRef.current = commands
   const closeCommands = useCallback(() => show(false), [])
   const [filter, setFilter] = useState<WorkspaceFilter>()
-  const [place, start] = useState<Place>()
+  const [place, start] = useState<Place|undefined>(()=>origin?{tab:'Home'}:undefined)
   const placeRef = useRef(place)
   placeRef.current = place
-  const pending = useRef(true)
+  const pending = useRef(!origin)
   const rememberOrigin = useCommandOrigin()
   const openCommands = useCallback(
     (button?: React.ElementRef<typeof View> | null, viaKeyboard = false) => {
@@ -350,7 +484,7 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
   )
   useEffect(() => observeCommands(() => openCommands(null, true)), [openCommands])
   useEffect(() => {
-    hydrateComposeMemory()
+    if(origin)return
     let active = true
     void saving
       .then(() => transport.read(placeKey))
@@ -362,14 +496,23 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
       active = false
     }
   }, [])
+  const frame = useContext(WindowContext)
   const remember = useCallback(() => {
-    if (!navigation.isReady() || !settings.resume) return
+    if (!navigation.isReady()) return
     const state = navigation.getRootState()
     if (!state) return
     const current = navigation.getCurrentRoute()
     const page = current?.name === 'Detail' ? (current.params as Page) : undefined
-    savePlace(rememberPlace(state.routes[state.index].name as TabName, page, routesOf(mobile.snapshot())))
-  }, [navigation, settings.resume])
+    if (origin) {
+      const host = portal && page && 'hostId' in page
+        ? routesOf(mobile.snapshot()).find(h => h.key === page.hostId)
+        : undefined
+      frame.observePage(mobileWindowPage(host, page))
+      return
+    }
+    if (settings.resume)
+      savePlace(rememberPlace(state.routes[state.index].name as TabName, page, routesOf(mobile.snapshot())))
+  }, [frame, navigation, settings.resume,origin,portal])
   const rememberRef = useRef(remember)
   rememberRef.current = remember
   const switchList = useCallback(
@@ -386,7 +529,14 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
       if (!state) return
       const tab = state.routes[state.index]
       const top = navigation.getCurrentRoute()
-      const action = routeAction(top?.name === 'Detail' ? (top.params as Page) : undefined, next)
+      const here = top?.name === 'Detail' ? (top.params as Page) : undefined
+      const resumeVoice = here?.name === 'appleTools' && next.name === 'appleTools' && next.voiceTicket !== undefined
+      if (top && tab.state?.key && (resumeVoice || reuseShortcutDraft(here, next))) {
+        // Stay on the mounted editor, including any unflushed IME input.
+        navigation.dispatch({ ...CommonActions.setParams(next), source: top.key, target: tab.state.key })
+        return
+      }
+      const action = routeAction(here, next)
       if (action === 'ignore') return
       if (tab.state?.key)
         navigation.dispatch({
@@ -448,10 +598,18 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
   )
   const handleTouchStart = useCallback(() => {
     pending.current = false
-  }, [])
-  const handleNavReady = useCallback(() => setMounted(true), [])
+    frame.cancel()
+  }, [frame])
+  const handleNavReady = useCallback(() => {
+    setMounted(true)
+    if(portal) rememberRef.current()
+  }, [portal])
   const handleNavStateChange = useCallback(
     (state: ReturnType<typeof navigation.getRootState>) => {
+      if(portal && state?.routes[state.index]?.name==='Home' && navigation.getCurrentRoute()?.name==='List'){
+        backToPhone?.()
+        return
+      }
       const currentPlace = placeRef.current
       // The nested tab stack first announces its List route during hydration.
       // This is not a navigation gesture and must not erase a pending detail.
@@ -465,7 +623,7 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
       pending.current = false
       rememberRef.current()
     },
-    [navigation],
+    [navigation,portal,backToPhone],
   )
   const handleCommandNavigate = useCallback(
     (to: TabName | Page) => {
@@ -480,7 +638,7 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
   return (
     <>
       <DirectoryEffects
-        target={target}
+        target={portal?undefined:target}
         mounted={mounted}
         place={place}
         pendingRef={pending}
@@ -497,8 +655,10 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
           <CommandContext.Provider value={openCommands}>
             <SheetPresence.Provider value={updateOpenSheets}>
               <FilterContext.Provider value={filter}>
-                <View style={styles.page} onTouchStart={handleTouchStart}>
+                <View style={[styles.page, { marginLeft: device.avoid }]} onTouchStart={handleTouchStart}>
+                  <DirectPhoneContext.Provider value={portal}>
                   <NavigationContainer
+                    initialState={origin?.page?{index:0,routes:[{name:'Home',state:{index:1,routes:[{name:'List'},{name:'Detail',params:origin.page}]}}]}:undefined}
                     ref={navigation}
                     theme={theme}
                     onReady={handleNavReady}
@@ -515,9 +675,12 @@ const Navigation = memo(function Navigation({ target, launchReady }: Props) {
                       ))}
                     </Tabs.Navigator>
                   </NavigationContainer>
+                  </DirectPhoneContext.Provider>
                 </View>
               </FilterContext.Provider>
             </SheetPresence.Provider>
+            {device.tray && <DesktopTabletop open={openPage} go={switchList}
+              compose={handleCompose} search={() => openCommands(null)} />}
             {commands && (
               <Commands
                 instant={commands === 'keyboard'}
@@ -547,6 +710,8 @@ const Bar = memo(function Bar(props: BottomTabBarProps & { onCompose: () => void
   const wasHiddenInDetail = useRef(false)
   const animateReturn = !inDetail && !rail && wasHiddenInDetail.current
   wasHiddenInDetail.current = inDetail && !rail
+  const direct=useContext(DirectPhoneContext)
+  if (activeRoute?.name==='Home' && !rail && (direct || Platform.OS==='ios')) return null
   if (inDetail && !rail) return null
   return <BarContent {...props} inDetail={inDetail} animateMount={animateReturn} />
 })
@@ -557,7 +722,7 @@ function BarContent({
   onCompose,
   inDetail,
   animateMount,
-}: BottomTabBarProps & { onCompose: () => void; inDetail: boolean; animateMount: boolean }) {
+}: { onCompose: () => void; inDetail: boolean; animateMount: boolean } & BottomTabBarProps) {
   const openCommands = React.useContext(CommandContext)
   const { c, t, feedback, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
@@ -565,9 +730,9 @@ function BarContent({
   const botCount = useSyncExternalStore(mobile.subscribe, selectBarBotBadge)
   const isSetup = useSyncExternalStore(mobile.subscribe, selectBarIsSetup)
   const { height, width, fontScale } = useWindowMetrics()
-  const { rail, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
+  const { rail, gap, canSplit, sidebarCollapsed, toggleSidebar } = useLayoutMetrics()
 
-  const activeRoute = state.routes[state.index]
+  const activeRoute = state?.routes[state.index]
   const activeName = activeRoute?.name as TabName | undefined
   const current = activeRoute?.state
   const keyboard = useKeyboardOpen(!inDetail || Boolean(rail))
@@ -575,10 +740,11 @@ function BarContent({
   const order = rail ? railOrder : dockOrder
   const visibleRoutes = useMemo(
     () =>
-      order
-        .map((tabName) => state.routes.find((r) => r.name === tabName))
-        .filter((r): r is (typeof state.routes)[number] => !!r),
-    [state.routes, order],
+      order.flatMap((name) => {
+        const route = state.routes.find((item) => item.name === name)
+        return route ? [{ name, key: route.key }] : []
+      }),
+    [state?.routes, order],
   )
   const activeDockIndex = Math.max(
     0,
@@ -683,7 +849,7 @@ function BarContent({
           {
             flex: rail ? undefined : 1,
             minHeight: rail ? 56 : 50,
-            borderRadius: rail ? 16 : 999,
+            borderRadius: rail ? corners.field : corners.pill,
             borderCurve: 'continuous',
             gap: 2,
             paddingVertical: 5,
@@ -770,7 +936,7 @@ function BarContent({
           {
             width: Math.max(touch, 52),
             height: Math.max(touch, 52),
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: Platform.OS === 'android' ? c.card : c.glass,
             borderWidth: StyleSheet.hairlineWidth,
@@ -806,7 +972,7 @@ function BarContent({
         }}
       >
         {composeButton && <View style={{ marginBottom: 4 }}>{composeButton}</View>}
-        {canSplit && !isSetup && inDetail && (
+        {canSplit && !gap && !isSetup && inDetail && (
           <View style={[styles.centered, { marginBottom: 4 }]}>
             <IconButton
               icon={sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
@@ -843,7 +1009,7 @@ function BarContent({
                   {
                     width: '100%',
                     minHeight: 50,
-                    borderRadius: 16,
+                    borderRadius: corners.field,
                     borderCurve: 'continuous',
                     gap: 2,
                     paddingVertical: 6,
@@ -896,7 +1062,7 @@ function BarContent({
           flex: 1,
           flexDirection: 'row',
           padding: 4,
-          borderRadius: 999,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: Platform.OS === 'android' ? c.surface : c.glass,
           borderWidth: StyleSheet.hairlineWidth,
@@ -913,7 +1079,7 @@ function BarContent({
               top: slider.frame.y,
               width: slider.frame.width,
               height: slider.frame.height,
-              borderRadius: 999,
+              borderRadius: corners.pill,
               borderCurve: 'continuous',
               backgroundColor: c.dockActive,
               borderWidth: StyleSheet.hairlineWidth,
@@ -985,6 +1151,13 @@ function useStackFlow(navigation: Navigator, master = false) {
     return {
       open: (next: Page) => move(next, false),
       replace: (next: Page) => move(next, true),
+      showDraft: (hostId: string, conversationId: string) => {
+        if (!visible()) return
+        const state = navigation.getState()
+        const next = returnToDraft(state.routes[state.index - 1]?.params, hostId, conversationId)
+        if (next) move(next, true)
+        else navigation.goBack()
+      },
       back: () => {
         if (visible()) navigation.goBack()
       },
@@ -1003,6 +1176,9 @@ const TabRootContext = React.createContext<TabName>('Home')
 
 const TabListContent = memo(function TabListContent({ tab }: { tab: TabName }) {
   const filter = React.useContext(FilterContext)
+  const direct=useContext(DirectPhoneContext)
+  if (tab === 'Home' && direct) return null
+  if (tab === 'Home' && Platform.OS==='ios')return <AppleTools standalone/>
   if (tab === 'Home') return <Home />
   if (tab === 'Bots') return <Bots />
   if (tab === 'Workspace') return <Workspace filter={filter} />
@@ -1052,15 +1228,18 @@ function TabStack({ route }: { route: { name: TabName } }) {
     ),
     [route.name],
   )
+  const returnTab = useRef<NonNullable<React.ContextType<typeof LocalTabs>>['current']>(null)
   return (
     <TabRootContext.Provider value={route.name}>
+      <LocalTabs.Provider value={route.name==='Home' && Platform.OS==='ios' ? returnTab : null}>
       <Stack.Navigator
         screenOptions={stackScreenOptions}
-        layout={canSplit ? renderColumnsLayout : undefined}
+        layout={renderColumnsLayout}
       >
         <Stack.Screen name="List" component={ListScreen} />
         <Stack.Screen name="Detail" component={Screen} />
       </Stack.Navigator>
+      </LocalTabs.Provider>
     </TabRootContext.Provider>
   )
 }
@@ -1087,7 +1266,13 @@ function Columns({
   const insets = useSafeAreaInsets()
   const master = useStackFlow(active, true)
   // Always keep the sidebar visible when no detail is open yet so the user is never stranded.
-  const showSidebar = !sidebarCollapsed || index === 0
+  // Resizing across a split threshold must not reparent the stack. A live
+  // terminal, file selection or unsent draft stays mounted in the same subtree.
+  const direct = useContext(DirectPhoneContext)
+  const linked = tab === 'Home' && (direct || Platform.OS === 'ios')
+  const linkedDetail = selection && ['chat','new','tools'].includes(selection.name)
+  const allowSidebar = metrics.canSplit && (!linked || !!linkedDetail || metrics.gap > 0 && index > 0)
+  const showSidebar = allowSidebar && (!sidebarCollapsed || index === 0)
   const context = useMemo(
     () => ({
       ...master,
@@ -1107,14 +1292,15 @@ function Columns({
     const detailWidth = showSidebar
       ? Math.max(0, metrics.detailWidth - (metrics.wide ? 0 : sidebar))
       : metrics.detailWidth + (metrics.wide ? sidebar : 0)
-    return { ...metrics, wide: showSidebar, detailWidth }
-  }, [metrics, showSidebar, sidebar])
+    return { ...metrics, canSplit:allowSidebar, wide: showSidebar, detailWidth }
+  }, [metrics, showSidebar, sidebar,allowSidebar])
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
       {showSidebar && (
         <View
           style={{
             width: sidebar,
+            marginRight: metrics.gap,
             borderRightWidth: StyleSheet.hairlineWidth,
             borderColor: c.border,
           }}
@@ -1122,15 +1308,56 @@ function Columns({
           <ListAtRoot.Provider value={index === 0}>
             <ListPaneWidth.Provider value={sidebar || null}>
               <FlowContext.Provider value={context}>
-                <TabListContent tab={tab} />
+                {linked ? <LinkedSessions selection={selection}/> : <TabListContent tab={tab} />}
               </FlowContext.Provider>
             </ListPaneWidth.Provider>
           </ListAtRoot.Provider>
         </View>
       )}
       <LayoutMetricsContext.Provider value={detailMetrics}>
-        <View style={{ flex: 1, paddingRight: insets.right, backgroundColor: c.bg }}>{children}</View>
+        <View style={{ flex: 1, minWidth: 0, paddingRight: metrics.rail ? insets.right : 0, backgroundColor: c.bg }}>{children}</View>
       </LayoutMetricsContext.Provider>
+    </View>
+  )
+}
+
+/** Reuse the phone's computer directory inside the tablet sidebar. Going
+ * back returns to the same selected workspace, even after a rotation. */
+function LinkedSessions({ selection }: { selection?: Page }) {
+  const flow = useFlow()
+  const actions: ComputerActions = useRef(null)
+  const safe = useSafeAreaInsets()
+  const { c, t, notice } = useKit()
+  const selected =
+    selection?.name === 'chat'
+      ? selection.conversationId
+      : selection?.name === 'tools'
+        ? selection.id
+        : undefined
+  return (
+    <View
+      style={{
+        flex: 1,
+        paddingTop: safe.top,
+        paddingLeft: safe.left,
+        paddingBottom: safe.bottom,
+        backgroundColor: c.surface,
+      }}
+    >
+      <ComputerHome
+        actions={actions}
+        panel={{
+          back: flow.root,
+          selected,
+          host: selection && 'hostId' in selection ? selection.hostId : undefined,
+        }}
+        manage={flow.root}
+        go={(target) => {
+          const next = phoneDestination(target)
+          if (next) flow.open(next)
+          else notice(t('工作区已变化，请重新选择', 'The workspace changed. Choose again.'))
+        }}
+      />
     </View>
   )
 }
@@ -1143,7 +1370,7 @@ function ShortcutHint({ keys, label }: { keys: string; label: string }) {
         style={{
           paddingHorizontal: 7,
           paddingVertical: 2.5,
-          borderRadius: 6,
+          borderRadius: corners.icon,
           backgroundColor: c.surface,
           borderWidth: StyleSheet.hairlineWidth,
           borderColor: c.border,
@@ -1298,7 +1525,7 @@ function ListScreen({ navigation }: NativeStackScreenProps<StackParams, 'List'>)
     [c.bg, rail, insets.left, insets.right],
   )
 
-  if (canSplit) {
+  if (canSplit && !(tab === 'Home' && Platform.OS === 'ios')) {
     return <SplitListPlaceholder tab={tab} flow={flow} />
   }
 
@@ -1321,8 +1548,8 @@ function Screen({ route, navigation }: NativeStackScreenProps<StackParams, 'Deta
   const { c, reduceMotion } = useKit()
   const insets = useSafeAreaInsets()
   const atDetailRoot = canSplit && navigation.getState().index === 1
-  const hasDockedComposer = route.params.name === 'chat' || route.params.name === 'new'
-  const dockBaseInset = hasDockedComposer && insets.bottom > 0 ? Math.max(4, insets.bottom - 10) : 0
+  const hasDockedComposer = route.params.name === 'chat' || route.params.name === 'new' || route.params.name === 'appleTools'
+  const dockBaseInset = hasDockedComposer ? insets.bottom : 0
   const pageStyle = useMemo(
     () => [
       styles.page,
@@ -1362,9 +1589,9 @@ const Detail = memo(function Detail({ page: p }: { page: Page }) {
     case 'settings':
       return <Settings />
     case 'link':
-      return <LinkAccount />
+      return <LinkAccount fromPhone={p.fromPhone} />
     case 'pair':
-      return <Pair />
+      return <Pair fromPhone={p.fromPhone} scanNow={p.scanNow} />
     case 'notifications':
       return <Notifications />
     case 'proxy':
@@ -1372,13 +1599,28 @@ const Detail = memo(function Detail({ page: p }: { page: Page }) {
     case 'feed':
       return <FeedList section={p.section} />
     case 'choose':
-      return <Workspace choose />
+      return <Workspace choose draftTicket={p.draftTicket} />
+    case 'appleConnect':
+      return (
+        <>
+          <Header title={t('连接电脑', 'Connect a computer')} onBack={flow.back} />
+          <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: 42 }} keyboardShouldPersistTaps="handled">
+            <Welcome computerOnly />
+          </ScrollView>
+        </>
+      )
+    case 'appleTools':
+      return <AppleTools draftTicket={p.draftTicket} voiceTicket={p.voiceTicket} scheduleId={p.scheduleId} />
+    case 'quickTools':
+      return <QuickTools key={p.tool} tool={p.tool} />
     case 'usage':
       return <Usage />
     case 'receipts':
       return <Receipts />
     case 'runs':
       return <Tasks history />
+    case 'desktopTasks':
+      return <Tasks fromPhone />
   }
   if (!h || (p.name !== 'device' && ['login', 'revoked', 'approval', 'mismatch'].includes(h.status)))
     return (
@@ -1417,14 +1659,24 @@ const Detail = memo(function Detail({ page: p }: { page: Page }) {
           onQuote={(text: string) => {
             if (quoting.current || !flow.isVisible()) return
             quoting.current = true
-            const latestHost = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
-            const draft = latestHost?.drafts[p.id] || ''
-            const nextDraft = [draft, text].filter(Boolean).join('\n')
-            mobile
-              .draft(h.key, p.id, nextDraft)
-              .then(() => {
-                if (latestHost) replaceLiveDraft(latestHost, p.id, nextDraft, false)
-                if (flow.isVisible()) flow.back()
+            const current = () => routesOf(mobile.snapshot()).find((x) =>
+              x.key === h.key && x.environmentId === h.environmentId && x.hostKeyId === h.hostKeyId &&
+              !['revoked', 'login', 'approval', 'mismatch', 'upgrade'].includes(x.status),
+            )
+            const latestHost = current()
+            if (!latestHost) {
+              quoting.current = false
+              notice(t('请重新核验电脑后再引用', 'Verify this computer before quoting'))
+              return
+            }
+            flushLiveDraft(latestHost, p.id)
+              .then(async () => {
+                const host = current()
+                if (!host || !flow.isVisible()) throw new Error('computer changed')
+                const nextDraft = [host.drafts[p.id], text].filter(Boolean).join('\n')
+                await mobile.draft(host.key,p.id,nextDraft)
+                if (!current()) throw new Error('computer changed')
+                if (flow.isVisible()) flow.showDraft(h.key,p.id)
               })
               .catch(() => {
                 quoting.current = false

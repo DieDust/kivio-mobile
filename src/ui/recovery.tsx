@@ -1,6 +1,8 @@
+import { corners } from './corners'
+import { usePrompt } from './prompts'
 import { routesOf } from '../core/devices'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Alert, Animated, Easing, FlatList, I18nManager, StyleSheet, View } from 'react-native'
+import { Animated, Easing, FlatList, I18nManager, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { CheckCheck, ChevronRight, CircleAlert, Clock3, Info } from 'lucide-react-native'
 import { FocusablePressable as Pressable } from './gestures'
@@ -96,7 +98,7 @@ export function Outstanding() {
             paddingStart: 10,
             paddingEnd: 14,
             gap: 10,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.card,
             borderWidth: StyleSheet.hairlineWidth,
@@ -111,7 +113,7 @@ export function Outstanding() {
             {
               width: 26,
               height: 26,
-              borderRadius: 13,
+              borderRadius: corners.pill,
               backgroundColor: c.warningSoft,
             },
           ]}
@@ -278,6 +280,7 @@ export function ReceiptActions({
   writable: boolean
 }) {
   const { t, notice } = useKit()
+  const ask = usePrompt()
   const { isVisible } = useFlow()
   const { run, busy } = useAction()
   if (d.state === 'unknown')
@@ -305,7 +308,7 @@ export function ReceiptActions({
       if (isVisible()) run(() => mobile.cancel(hostKey, d.id))
     }
     if (!d.text) return remove()
-    Alert.alert(
+    ask(
       t('移除这条记录？', 'Dismiss this entry?'),
       t(
         '消息正文也会移除。如需保留，请移回草稿。',
@@ -359,6 +362,8 @@ const commands: Record<string, [string, string]> = {
   bots_reconnect_channel: ['重连消息渠道', 'Reconnect connector'],
   chat_send_message: ['发送消息', 'Send message'],
   chat_create_conversation: ['新建对话', 'Start conversation'],
+  chat_create_project: ['新建电脑项目', 'Create desktop project'],
+  chat_create_set: ['新建电脑集', 'Create desktop set'],
   chat_set_agent_runtime: ['配置执行代理', 'Set agent runtime'],
   bots_create_topic_chat: ['新建 Bot 话题', 'Start Bot topic'],
   bots_open_home_chat: ['打开 Bot 主对话', 'Open main Bot conversation'],
@@ -472,7 +477,7 @@ function RecordRow({ h, d }: { h: Host; d: Delivery }) {
         <View
           style={{
             backgroundColor: c.surface,
-            borderRadius: 10,
+            borderRadius: corners.inset,
             padding: 10,
           }}
         >

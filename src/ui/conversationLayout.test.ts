@@ -21,19 +21,19 @@ import {
   toolSteps,
 } from './conversationLayout'
 
-test('new turns separate from replies and adjacent message parts with DSH Go 24/8/10 rhythm', () => {
-  assert.equal(messageGap('user', 'assistant'), 24)
-  assert.equal(messageGap('assistant', 'user'), 8)
+test('computer conversations follow the mobile prompt, answer and next-turn spacing', () => {
+  assert.equal(messageGap('user', 'assistant'), 30)
+  assert.equal(messageGap('assistant', 'user'), 17)
   assert.equal(messageGap('assistant', 'assistant'), 10)
   assert.equal(messageGap('user', 'user'), 10)
-  assert.equal(messageGap('user'), 8)
-  assert.equal(messageGap('assistant'), 8)
+  assert.equal(messageGap('user'), 16)
+  assert.equal(messageGap('assistant'), 16)
 })
 
-test('grouped timestamp dividers appear only on session start or >= 20 minute gaps', () => {
+test('grouped timestamp dividers appear only between known messages separated by >= 20 minutes', () => {
   const base = 1_700_000_000_000
   assert.equal(shouldShowTimestampDivider(0, undefined), false)
-  assert.equal(shouldShowTimestampDivider(base, undefined), true)
+  assert.equal(shouldShowTimestampDivider(base, undefined), false)
   assert.equal(shouldShowTimestampDivider(base + TIMESTAMP_GROUP_GAP_MS - 1, base), false)
   assert.equal(shouldShowTimestampDivider(base + TIMESTAMP_GROUP_GAP_MS, base), true)
   assert.equal(shouldShowTimestampDivider(base - 60_000, base), false)
@@ -214,16 +214,13 @@ test('computeInvertedRowLayouts places timestamp divider above the new turn user
   ]
 
   const layouts = computeInvertedRowLayouts(inverted, false)
-  // First chronological message (u_0050) gets session-start timestamp
-  assert.deepEqual(layouts.get('u_0050'), { gap: 8, showTimestamp: true, isFirstChronological: true })
-  // 00:50 assistant reply directly follows 00:50 user message with 8px intra-turn gap and NO timestamp
-  assert.deepEqual(layouts.get('a_0050'), { gap: 8, showTimestamp: false, isFirstChronological: false })
-  // 01:20 user bubble (+30 min after 00:50 assistant) gets 24px inter-turn gap AND the 01:20 timestamp divider above it
-  assert.deepEqual(layouts.get('u_0120'), { gap: 24, showTimestamp: true, isFirstChronological: false })
-  // 01:20 assistant reply directly follows 01:20 user bubble with 8px intra-turn gap and NO timestamp divider between them
-  assert.deepEqual(layouts.get('a_0120'), { gap: 8, showTimestamp: false, isFirstChronological: false })
+  // Match the phone's local timeline. The first turn needs no divider.
+  assert.deepEqual(layouts.get('u_0050'), { gap: 16, showTimestamp: false, isFirstChronological: true })
+  assert.deepEqual(layouts.get('a_0050'), { gap: 17, showTimestamp: false, isFirstChronological: false })
+  // A 30-minute gap introduces one divider above the new turn.
+  assert.deepEqual(layouts.get('u_0120'), { gap: 30, showTimestamp: true, isFirstChronological: false })
+  assert.deepEqual(layouts.get('a_0120'), { gap: 17, showTimestamp: false, isFirstChronological: false })
 
-  // 30fps token delta updates on messages[0] preserve the exact Map reference so settled rows do not re-render
   const afterTokenDelta = computeInvertedRowLayouts(
     [{ ...inverted[0]! }, inverted[1]!, inverted[2]!, inverted[3]!],
     false,

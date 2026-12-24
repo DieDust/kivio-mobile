@@ -1,0 +1,4 @@
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+  android:sessionService="app.kivio.agent.KivioSessionService"
+  android:recognitionService="app.kivio.agent.KivioRecognition"
+  android:supportsAssist="true" android:supportsLocalInteraction="true" />

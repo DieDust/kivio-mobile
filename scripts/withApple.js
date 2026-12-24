@@ -1,6 +1,13 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { withAppDelegate, withDangerousMod, withXcodeProject } = require('expo/config-plugins')
+const {
+  IOSConfig,
+  withAppDelegate,
+  withDangerousMod,
+  withEntitlementsPlist,
+  withInfoPlist,
+  withXcodeProject,
+} = require('expo/config-plugins')
 const plist = require('@expo/plist').default
 const name = 'KivioWidgets'
 module.exports = (config) => {
@@ -8,6 +15,18 @@ module.exports = (config) => {
   const bundle = config.ios.bundleIdentifier + '.widget'
   const version = config.version
   const build = config.ios.buildNumber
+  // Prebuild merges existing native files. A subsequent local build without
+  // push must drop the old entitlement and the corresponding runtime flag.
+  if (!config.ios.infoPlist.KivioAPNsEnvironment) {
+    config = withInfoPlist(config, (c) => {
+      delete c.modResults.KivioAPNsEnvironment
+      return c
+    })
+    config = withEntitlementsPlist(config, (c) => {
+      delete c.modResults['aps-environment']
+      return c
+    })
+  }
   config = withAppDelegate(config, (c) => {
     const src = c.modResults.contents
     const shortcutBlock = `  private func kivioKeyCommand(
@@ -74,6 +93,12 @@ module.exports = (config) => {
     async (c) => {
       const { projectRoot, platformProjectRoot } = c.modRequest
       const dest = path.join(platformProjectRoot, name)
+      const app = c.modRequest.projectName
+      if (!app) throw new Error('Cannot locate iOS app target')
+      fs.copyFileSync(
+        path.join(projectRoot, 'platform/apple/KivioIntents.swift'),
+        path.join(platformProjectRoot, app, 'KivioIntents.swift'),
+      )
       fs.mkdirSync(dest, { recursive: true })
       for (const file of [
         'platform/apple/KivioWidgets.swift',
@@ -107,6 +132,16 @@ module.exports = (config) => {
   return withXcodeProject(config, (c) => {
     const project = c.modResults
     const objects = project.hash.project.objects
+    const app = c.modRequest.projectName
+    const filename = app + '/KivioIntents.swift'
+    if (!project.hasFile(filename)) {
+      IOSConfig.XcodeUtils.addBuildSourceFileToGroup({
+        filepath: filename,
+        groupName: app,
+        project,
+        targetUuid: project.getFirstTarget().uuid,
+      })
+    }
     const existing = Object.values(objects.PBXNativeTarget).find(
       (item) => item?.name?.replace(/"/g, '') === name,
     )

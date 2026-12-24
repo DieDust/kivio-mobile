@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react'
 import type { ViewProps } from 'react-native'
 import { TransportError } from './error'
+import { nearbyComputers, shareBrowse, type LanPeer } from './nearby'
 export { TransportError } from './error'
 import { requireNativeModule, requireNativeViewManager } from 'expo-modules-core'
 
@@ -37,6 +38,12 @@ export interface Host {
   /** Optional SHA-256 leaf certificate fingerprint (`sha256:<64-hex>`) for pinned LAN HTTPS routes. */
   tlsFingerprint?: string
   base: string
+  /** Fresh Link directory observation only. A relay tunnel is not a phone session. */
+  relayStatus?: 'online' | 'offline'
+  offlineReason?: 'tunnel_released' | 'health_timeout' | 'health_failed' | 'health_invalid_proof'
+  endpointFailure?: 'tunnel_down' | 'timeout' | 'tunnel_protocol_error' | 'health_check_rejected' | 'invalid_health_response' | 'invalid_health_proof'
+  /** User-facing network address only. Key binding stays inside the native transport. */
+  lanAddress?: string
   platform?: Descriptor['platform']
   presence?: 'online' | 'offline'
 }
@@ -69,6 +76,7 @@ export interface LinkDirectoryEvent {
 }
 
 export interface Transport {
+  relocateLan?(): Promise<void>
   verificationCode?(id: string): Promise<string>
   catalog(): Promise<Catalog>
   refreshLink(resetIgnored?: boolean): Promise<Catalog>
@@ -80,8 +88,8 @@ export interface Transport {
   cancelDeviceAuth(id: string): Promise<void>
   login(base: string, email: string, password: string): Promise<void>
   logout(): Promise<void>
-  probe(base: string, tlsFingerprint?: string): Promise<Descriptor>
-  pair(base: string, code: string, expectedEnvironmentId: string, tlsFingerprint?: string): Promise<Host>
+  probe(base: string, route?: string | LanPeer): Promise<Descriptor>
+  pair(base: string, code: string, expectedEnvironmentId: string, route?: string | LanPeer): Promise<Host>
   remove(id: string, revoke: boolean): Promise<boolean>
   /** Resolves after verified hello. Caller chooses unique generation per connection attempt. */
   connect(id: string, generation: string): Promise<Descriptor>
@@ -141,7 +149,18 @@ async function call<T>(action: string, input: object = {}): Promise<T> {
   return result.value
 }
 
+/** TXT records are presentation hints. Only the native transport can change a
+ * paired route, after authenticating the advertised endpoint. */
+export const findNearby = shareBrowse(async () => nearbyComputers(await call('findNearby')))
+
+// A pinned HTTPS URL and a QR-bound LAN peer use different native routes.
+// Forward exactly one binding, without treating the LAN pin as a certificate.
+function pairingRoute(route?: string | LanPeer) {
+  return typeof route === 'string' ? { tlsFingerprint: route } : route ? { lan: route } : {}
+}
+
 export const transport: Transport = {
+  relocateLan: async () => { await findNearby() },
   verificationCode: id => call('verificationCode', { id }),
   catalog: () => call('catalog'),
   refreshLink: (resetIgnored = false) => call('refreshLink', resetIgnored ? { resetIgnored: true } : {}),
@@ -158,12 +177,9 @@ export const transport: Transport = {
   cancelDeviceAuth: id => call('cancelDeviceAuth', { id }),
   login: (base, email, password) => call('login', { base, email, password }),
   logout: () => call('logout'),
-  probe: (base, tlsFingerprint) => call('probe', tlsFingerprint ? { base, tlsFingerprint } : { base }),
-  pair: (base, code, expectedEnvironmentId, tlsFingerprint) =>
-    call(
-      'pair',
-      tlsFingerprint ? { base, code, expectedEnvironmentId, tlsFingerprint } : { base, code, expectedEnvironmentId },
-    ),
+  probe: (base, route) => call('probe', { base, ...pairingRoute(route) }),
+  pair: (base, code, expectedEnvironmentId, route) =>
+    call('pair', { base, code, expectedEnvironmentId, ...pairingRoute(route) }),
   remove: (id, revoke) => call('remove', { id, revoke }),
   connect: (id, generation) => call('connect', { id, generation }),
   disconnect: (id, generation) => call('disconnect', { id, generation }),

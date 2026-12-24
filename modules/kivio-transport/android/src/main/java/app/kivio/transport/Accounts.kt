@@ -16,6 +16,7 @@ internal fun JSONObject.publicHost() = json(
   "environmentId" to text("environmentId"), "label" to text("label"),
   "subjectId" to key().thumbprint
 ).apply {
+  (this@publicHost.optJSONObject("lan")?.opt("address") as? String)?.let { put("lanAddress", it) }
   if (this@publicHost.isLearned()) put("learned", true)
   optPlatform(this@publicHost)?.let { put("platform", it) }
   (this@publicHost.opt("hostKeyId") as? String)?.let { put("hostKeyId", it) }
@@ -90,8 +91,23 @@ internal fun optPlatform(row: JSONObject): JSONObject? {
   }
 }
 
-internal fun JSONObject.catalog() = json(
-  "hosts" to JSONArray(hosts().records().map { it.publicHost() }),
+// Fresh relay diagnostics belong to the result of this discovery. Keep
+// them out of the durable credential store and unrelated direct routes.
+internal fun JSONObject.catalog() = catalog(emptyMap())
+internal fun JSONObject.catalog(discovery: Map<String, JSONObject>) = json(
+  "hosts" to JSONArray(hosts().records().map { host ->
+    host.publicHost().apply {
+      val row = if (host.isLink()) discovery[host.text("environmentId")] else null
+      if (row != null) {
+        val status = row.text("status")
+        put("relayStatus", status)
+        if (status == "offline") {
+          (row.opt("offlineReason") as? String)?.takeIf { it in offlineReasons }?.let { put("offlineReason", it) }
+          (row.opt("endpointFailure") as? String)?.takeIf { it in endpointFailures }?.let { put("endpointFailure", it) }
+        }
+      }
+    }
+  }),
   "account" to optJSONObject("link")?.let {
     json("email" to it.text("email"), "relay" to it.text("relay")).apply {
       (it.opt("user") as? String)?.takeIf { u -> u.isNotBlank() }?.let { u -> put("userId", u) }
@@ -99,6 +115,10 @@ internal fun JSONObject.catalog() = json(
   },
   "ignoredCount" to (optJSONObject("link")?.optJSONObject("ignored")?.length() ?: 0)
 )
+
+private val offlineReasons = setOf("tunnel_released", "health_timeout", "health_failed", "health_invalid_proof")
+private val endpointFailures = setOf("tunnel_down", "timeout", "tunnel_protocol_error", "health_check_rejected",
+  "invalid_health_response", "invalid_health_proof")
 
 internal fun JSONObject.newHost(
   kind: String,
@@ -140,7 +160,8 @@ internal fun learnedDirectBases(descriptor: JSONObject?, relay: String): List<Le
     if (rawHttp.isEmpty()) continue
     val base = runCatching { secureBase(rawHttp) }.getOrNull() ?: continue
     val host = runCatching { endpoint(base, "/api/v1/descriptor").host }.getOrNull() ?: continue
-    if (isLoopbackHost(host)) continue
+    // The synthetic QR origin is reserved for a locally paired public key.
+    if (isLoopbackHost(host) || host.endsWith(".kivio.invalid")) continue
     if (base == cleanRelay || base.startsWith("$cleanRelay/")) continue
     val rawWs = (item.opt("wsBaseUrl") as? String)?.trim().orEmpty()
     if (rawWs.isNotEmpty() && rawWs.trimEnd('/') != base.replaceFirst("https://", "wss://")) continue
@@ -423,6 +444,21 @@ internal class Accounts(
     sseActive && sseGeneration == gen
   }
 
+  // Register atomically with the generation check. Cancel a stale call
+  // outside the monitor, as stopLinkEvents does.
+  private fun registerSseCall(gen: Long, call: Call): Boolean = synchronized(sseLock) {
+    if (sseActive && sseGeneration == gen) {
+      sseCall = call
+      true
+    } else false
+  }
+
+  // Keep this lock outside runSseLoop's inlined finally paths. In minified
+  // builds ART rejected the duplicated field access without a catch-all.
+  private fun releaseSseCall(call: Call) {
+    synchronized(sseLock) { if (sseCall === call) sseCall = null }
+  }
+
   private fun stopSseIfCurrent(gen: Long) {
     synchronized(sseLock) {
       if (sseGeneration == gen) {
@@ -470,12 +506,9 @@ internal class Accounts(
         }
         val url = endpoint(relay, "/api/v1/environments/events")
         val call = wire.sseCall(url, access)
-        synchronized(sseLock) {
-          if (!sseActive || sseGeneration != gen) {
-            runCatching { call.cancel() }
-            return
-          }
-          sseCall = call
+        if (!registerSseCall(gen, call)) {
+          runCatching { call.cancel() }
+          return
         }
         try {
           call.execute().use { response ->
@@ -564,7 +597,7 @@ internal class Accounts(
             }
           }
         } finally {
-          synchronized(sseLock) { if (sseCall === call) sseCall = null }
+          releaseSseCall(call)
         }
         if (immediateRetry && isSseCurrent(gen)) continue
       } catch (_: IOException) {
@@ -759,7 +792,7 @@ internal class Accounts(
         unregister(host)
         latest.hosts().remove(host.text("id"))
       }
-      latest.catalog()
+      latest.catalog(rows)
     }
   }
 

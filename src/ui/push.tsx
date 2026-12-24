@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { useEffect, useState } from 'react'
 import { AppState, Linking, Platform, StyleSheet, View } from 'react-native'
 import { FocusablePressable as Pressable } from './gestures'
@@ -123,7 +124,7 @@ export function PushControls() {
               minHeight: touch,
               paddingHorizontal: 10,
               marginHorizontal: -10,
-              borderRadius: 12,
+              borderRadius: corners.inset,
               borderCurve: 'continuous',
               backgroundColor: pressed ? c.hover : 'transparent',
             },

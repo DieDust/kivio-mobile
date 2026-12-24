@@ -10,6 +10,7 @@ import {
   clearOptimisticRuntime,
   evaluateHostConnectionDisplay,
   getOptimisticRuntime,
+  isSwitchingRuntime,
   hydrateAgentCatalogFromJson,
   isTransientSyncError,
   projectHostWithLocalActivity,
@@ -142,7 +143,15 @@ export function useAgentCatalog(host: Host, projectId?: string) {
     }
   }, [host.key, host.environmentId, projectId, online, seq, t])
 
-  const data = cached ? (cached as Agent[]) : undefined
+  // The host already supplies its built-in models during connection. External
+  // agent discovery can take seconds, especially on Windows. Do not persist
+  // this partial list over a complete per-project catalog.
+  const data = useMemo(() => {
+    if (cached?.length) return cached as Agent[]
+    if (!online || !host.full || !host.capabilities.mobileCatalog) return undefined
+    const builtin = mobile.builtinAgents?.(host.key)
+    return builtin?.length ? builtin : undefined
+  }, [cached, online, host.key, host.environmentId, host.full, host.capabilities.mobileCatalog, host.tasks])
   const busy = !data && online && fetching
   const revalidating = Boolean(data) && online && fetching
   const resolvedFailure = data ? '' : online ? failure : ''
@@ -311,12 +320,13 @@ export function useOptimisticChatRuntime(
   )
 
   useEffect(() => {
-    if (!patch || !chat) return
+    if (!patch || !chat || isSwitchingRuntime(scope)) return
     const agentMatched = chat.agentId === patch.agentId || chat.agent === patch.agentName
     const modelMatched = !patch.model || chat.model === patch.model
     const effortMatched = (chat.reasoningEffort || '') === (patch.reasoningEffort || '')
-    if (agentMatched && modelMatched && effortMatched) {
-      clearOptimisticRuntime(scope)
+    const providerMatched = !patch.providerId || chat.providerId === patch.providerId
+    if (agentMatched && modelMatched && effortMatched && providerMatched) {
+      clearOptimisticRuntime(scope, patch)
     }
   }, [patch, chat, scope])
 

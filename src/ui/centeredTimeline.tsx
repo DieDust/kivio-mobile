@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Animated, Easing, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
@@ -91,7 +92,7 @@ const centeredStyles = StyleSheet.create({
     maxWidth: '94%',
     paddingVertical: 3,
     paddingHorizontal: 10,
-    borderRadius: 999,
+    borderRadius: corners.pill,
     borderCurve: 'continuous',
   },
   pillText: {
@@ -140,7 +141,7 @@ const centeredStyles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
   },
   kanbanCard: {
-    borderRadius: 12,
+    borderRadius: corners.inset,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
@@ -150,14 +151,14 @@ const centeredStyles = StyleSheet.create({
   kanbanBadge: {
     width: 20,
     height: 20,
-    borderRadius: 6,
+    borderRadius: corners.icon,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
   degradedCard: {
-    borderRadius: 12,
+    borderRadius: corners.inset,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
@@ -167,7 +168,7 @@ const centeredStyles = StyleSheet.create({
   steerRow: {
     alignSelf: 'flex-end',
     maxWidth: '84%',
-    borderRadius: 16,
+    borderRadius: corners.field,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
@@ -394,7 +395,7 @@ function PulsingEmeraldDot({ color }: { color: string }) {
       style={{
         width: 7,
         height: 7,
-        borderRadius: 3.5,
+        borderRadius: corners.pill,
         backgroundColor: color,
         opacity: pulse,
       }}
@@ -731,7 +732,7 @@ const BotExchangeSheet = memo(function BotExchangeSheet({
                 gap: 7,
                 paddingHorizontal: 14,
                 paddingVertical: 7,
-                borderRadius: 999,
+                borderRadius: corners.pill,
                 borderCurve: 'continuous',
                 backgroundColor: c.card,
                 borderWidth: StyleSheet.hairlineWidth,
@@ -798,7 +799,7 @@ const BotExchangeSheet = memo(function BotExchangeSheet({
                           {
                             width: 24,
                             height: 24,
-                            borderRadius: 12,
+                            borderRadius: corners.pill,
                             backgroundColor: c.surface,
                             borderWidth: StyleSheet.hairlineWidth,
                             borderColor: c.border,
@@ -826,7 +827,7 @@ const BotExchangeSheet = memo(function BotExchangeSheet({
                   <View
                     style={{
                       marginLeft: 32,
-                      borderRadius: 14,
+                      borderRadius: corners.field,
                       borderCurve: 'continuous',
                       borderWidth: 1,
                       borderColor: msg.fromOwner ? c.border : peerBubbleBorder,

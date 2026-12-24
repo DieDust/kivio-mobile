@@ -557,6 +557,11 @@ export function makeDirectorySnapshot() {
     'os',
     'kind',
     'base',
+    'lanAddress',
+    'relayStatus',
+    'offlineReason',
+    'endpointFailure',
+    'connectionError',
     'status',
     'full',
     'writable',
@@ -595,6 +600,7 @@ export function makeDirectorySnapshot() {
       routes.length === previousRoutes.length &&
       routes.every((h, i) => same(h, previousRoutes[i])) &&
       next.account === last.account &&
+      next.linkDirectory === last.linkDirectory &&
       next.ready === last.ready &&
       next.error === last.error &&
       hosts.length === last.hosts.length &&

@@ -1,5 +1,7 @@
+import { corners } from './corners'
+import { usePrompt } from './prompts'
 import { useEffect, useState } from 'react'
-import { Alert, StyleSheet, View } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { RefreshCw } from 'lucide-react-native'
 import { mobile, type Bot, type Host } from '../core'
 import { Button, Field, Sheet, Txt, styles, useKit } from './kit'
@@ -8,6 +10,7 @@ import { compareMemory, type MemoryDraft } from './memoryDraft'
 
 export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close: () => void }) {
   const { t, c, feedback, notice } = useKit()
+  const ask = usePrompt()
   const online = host.status === 'online' && host.full
   const { run, busy } = useAction()
   const source = useLoad(() => mobile.memory(host.key, bot.id), [host.key, bot.id], online)
@@ -28,7 +31,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
   const label = join(host.label, bot.name)
 
   function discard(done: () => void) {
-    Alert.alert(t('放弃未保存的记忆修改？', 'Discard unsaved memory edits?'), label, [
+    ask(t('放弃未保存的记忆修改？', 'Discard unsaved memory edits?'), label, [
       { text: t('继续编辑', 'Keep editing'), style: 'cancel' },
       { text: t('放弃修改', 'Discard edits'), style: 'destructive', onPress: done },
     ])
@@ -76,7 +79,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
                   gap: 8,
                   padding: 14,
                   backgroundColor: c.warningSoft,
-                  borderRadius: 14,
+                  borderRadius: corners.field,
                   borderCurve: 'continuous',
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: c.warning,
@@ -91,7 +94,7 @@ export function MemoryEditor({ host, bot, close }: { host: Host; bot: Bot; close
                     'Compare the versions, edit your draft, then confirm and save.',
                   )}
                 </Txt>
-                <View style={{ backgroundColor: c.card, borderRadius: 10, padding: 10 }}>
+                <View style={{ backgroundColor: c.card, borderRadius: corners.inset, padding: 10 }}>
                   <Txt kind="mono" selectable>
                     {latest.content || t('空', 'Empty')}
                   </Txt>

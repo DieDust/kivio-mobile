@@ -48,6 +48,51 @@ function firstNonSpaceIndex(line: string): number {
   return len
 }
 
+// While a new table row is still arriving it can temporarily turn the entire
+// paragraph back into text. Reparse that paragraph without disturbing sealed ones.
+const tableStart = new WeakMap<Block, number>()
+
+// Apply the same rules as ReplyBlocks on the cold-start voice surface. The
+// provider need not add an empty line around an otherwise well-formed table.
+function paragraph(body: string, start: number, blocks: Block[]) {
+  if (!body.includes('|') || !body.includes('---')) {
+    blocks.push({ start, kind: 'text', body })
+    return
+  }
+  const first = blocks.length
+  const lines = body.split('\n'),
+    offsets: number[] = []
+  for (let n = 0, i = 0; i < lines.length; i++) {
+    offsets.push(n)
+    n += lines[i].length + 1
+  }
+  let from = 0
+  const text = (end: number) => {
+    if (from < end)
+      blocks.push({
+        start: start + offsets[from],
+        kind: 'text',
+        body: lines.slice(from, end).join('\n').trimEnd(),
+      })
+  }
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!lines[i].includes('|') || !lines[i + 1].includes('---')) continue
+    const pair = lines[i] + '\n' + lines[i + 1]
+    if (!TABLE_SEP_RE.test(pair)) continue
+    let end = i + 2
+    while (end < lines.length && end - i <= 60 && lines[end].includes('|')) end++
+    if (end - i > 60) continue
+    const candidate = lines.slice(i, end).join('\n')
+    if (!tableRows(candidate)) continue
+    text(i)
+    blocks.push({ start: start + offsets[i], kind: 'table', body: candidate })
+    i = end - 1
+    from = end
+  }
+  text(lines.length)
+  for (let n = first; n < blocks.length; n++) tableStart.set(blocks[n], start)
+}
+
 function read(source: string, offset = 0) {
   const blocks: Block[] = []
   let start = -1,
@@ -73,8 +118,7 @@ function read(source: string, offset = 0) {
     } else if (body.startsWith('> ')) {
       blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
     } else {
-      const table = body.includes('|') && TABLE_SEP_RE.test(body)
-      blocks.push({ start, kind: table ? 'table' : 'text', body })
+      paragraph(body, start, blocks)
     }
     start = -1
   }
@@ -143,7 +187,10 @@ export function createReader() {
     if (source === previous) return blocks
     const last = blocks.at(-1)
     if (last && source.startsWith(previous)) {
-      blocks = blocks.slice(0, -1).concat(read(source, last.start))
+      const from = tableStart.get(last) ?? last.start
+      let i = blocks.length - 1
+      while (i > 0 && blocks[i].start > from) i--
+      blocks = blocks.slice(0, i).concat(read(source, from))
     } else blocks = readColdCached(source)
     previous = source
     return blocks
@@ -315,8 +362,15 @@ export function fileLink(span: string): FileLink | undefined {
 
   if (!normalized) return
   const isDir = /[\\/]$/.test(normalized)
-  const cleanLabel = rawLabel.replace(/^\*\*|\*\*$/g, '').replace(/^`|`$/g, '').trim() || rawLabel
-  const segments = normalized.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
+  const cleanLabel =
+    rawLabel
+      .replace(/^\*\*|\*\*$/g, '')
+      .replace(/^`|`$/g, '')
+      .trim() || rawLabel
+  const segments = normalized
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .filter(Boolean)
   const baseName = segments.at(-1) || normalized
   const displayName = cleanLabel || baseName
 

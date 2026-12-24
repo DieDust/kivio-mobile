@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export CI=1 EXPO_NO_TELEMETRY=1 KIVIO_BUILD=$(node -p 'require("./app.config").android.versionCode')
-export EXPO_PUBLIC_KIVIO_STAGE=$(node -p 'Math.min(4, require("./app.config").android.versionCode)')
+export CI=1 EXPO_NO_TELEMETRY=1
+KIVIO_BUILD=$(node -p 'require("./app.config").android.versionCode')
+EXPO_PUBLIC_KIVIO_STAGE=$(node -p 'Math.min(4, require("./app.config").android.versionCode)')
+export KIVIO_BUILD EXPO_PUBLIC_KIVIO_STAGE
 mode=${1:-simulator}
 case "$mode" in simulator|simulator-build|archive|unsigned-ipa|check) ;; *) echo 'Use simulator, simulator-build, archive, unsigned-ipa or check'; exit 2 ;; esac
 npm run typecheck
@@ -13,11 +15,20 @@ done
 swiftc -frontend -parse modules/kivio-system/ios/*.swift
 swiftc -frontend -parse modules/kivio-transport/ios/*.swift
 swiftc -frontend -parse ios/KivioWidgets/*.swift
+swiftc -frontend -parse ios/Kivio/KivioIntents.swift
 node scripts/check-ios.mjs
 if [ "$mode" = check ]; then exit; fi
 xcodebuild -version
 xcrun --sdk iphonesimulator --show-sdk-version
+bash scripts/build-ios-agent.sh
 (cd ios && pod install)
+if [[ ${KIVIO_IOS_AGENT:-auto} == required ]]; then
+  config='ios/Pods/Target Support Files/KivioSystem/KivioSystem.release.xcconfig'
+  if ! grep -q 'KIVIO_REQUIRE_APPLE_AGENT' "$config"; then
+    echo 'The KivioSystem release target has no required-agent flag. Run pod install with KIVIO_IOS_AGENT=required.' >&2
+    exit 1
+  fi
+fi
 base=(-workspace ios/Kivio.xcworkspace -scheme Kivio -configuration Release -derivedDataPath "$PWD/artifacts/DerivedData")
 if [ "$mode" = archive ]; then
   : "${KIVIO_TEAM_ID:?Set a team with local profiles for both the app and widget}"

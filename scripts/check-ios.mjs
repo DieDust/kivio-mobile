@@ -22,10 +22,13 @@ for (const key of [
   'NSMicrophoneUsageDescription',
   'NSPhotoLibraryUsageDescription',
   'NSSpeechRecognitionUsageDescription',
+  'NSRemindersFullAccessUsageDescription',
   'NSLocalNetworkUsageDescription',
   'NSSupportsLiveActivities',
 ])
   assert.ok(app[key], key)
+assert.equal(app.KivioReturnScheme, config.scheme)
+assert.ok(app.CFBundleURLTypes.some(x => x.CFBundleURLSchemes.includes(config.scheme)))
 const file = 'ios/Kivio.xcodeproj/project.pbxproj'
 assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /= undefined;/)
 const project = xcode.project(file).parseSync()
@@ -42,6 +45,18 @@ assert.ok(
     ),
   ),
 )
+for (const [target, bundle] of [
+  [appTarget, config.ios.bundleIdentifier],
+  [widget, config.ios.bundleIdentifier + '.widget'],
+]) {
+  const settings = objects.XCConfigurationList[target.buildConfigurationList].buildConfigurations
+  assert.ok(settings.length > 0)
+  for (const entry of settings) {
+    const build = objects.XCBuildConfiguration[entry.value].buildSettings
+    assert.equal(build.PRODUCT_BUNDLE_IDENTIFIER.replaceAll('"', ''), bundle)
+    assert.ok(fs.existsSync('ios/' + build.CODE_SIGN_ENTITLEMENTS.replaceAll('"', '')))
+  }
+}
 const phase = widget.buildPhases.map((p) => objects.PBXSourcesBuildPhase[p.value]).find(Boolean)
 assert.equal(phase.files.length, 2)
 for (const entry of phase.files)
@@ -50,4 +65,22 @@ for (const entry of phase.files)
       'ios/' + objects.PBXFileReference[objects.PBXBuildFile[entry.value].fileRef].path.replaceAll('"', ''),
     ),
   )
-console.log('PASS Kivio app + WidgetKit target, Live Activities, group and permissions')
+const sourcesOf = (target) =>
+  target.buildPhases
+    .map((p) => objects.PBXSourcesBuildPhase[p.value])
+    .filter(Boolean)
+    .flatMap((phase) =>
+      phase.files.map((entry) =>
+        objects.PBXFileReference[objects.PBXBuildFile[entry.value].fileRef].path.replaceAll('"', ''),
+      ),
+    )
+assert.equal(sourcesOf(appTarget).filter((name) => name.endsWith('/KivioIntents.swift')).length, 1)
+assert.equal(
+  sourcesOf(widget).some((name) => name.endsWith('/KivioIntents.swift')),
+  false,
+)
+assert.equal(
+  fs.readFileSync('ios/Kivio/KivioIntents.swift', 'utf8'),
+  fs.readFileSync('platform/apple/KivioIntents.swift', 'utf8'),
+)
+console.log('PASS Kivio app + App Intents, WidgetKit target, Live Activities, group and permissions')

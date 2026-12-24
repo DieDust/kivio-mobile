@@ -1,13 +1,17 @@
+import { corners } from './corners'
+import { LanguageMenu } from './languageMenu'
+import { legacyLanAddress, parseLanPairing } from '../../modules/kivio-transport/nearby'
+import { useLibrary } from './libraryBrowser'
+import { usePrompt } from './prompts'
 import { routesOf, sameDevice } from '../core/devices'
 import { retryAfterSeconds } from '../core/decode'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import { usePageBack } from './usePageBack'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
-  Alert,
   Animated,
   AppState,
-  BackHandler,
   Easing,
   I18nManager,
   Keyboard,
@@ -36,6 +40,7 @@ import {
   QrCode,
   RefreshCw,
   ScanQrCode,
+  ScanText,
   ShieldCheck,
   ShieldOff,
   Unlink,
@@ -61,12 +66,15 @@ import {
 } from '../core/networkProxy'
 import { stage } from '../stage'
 import { mobile, type Host } from '../core'
+import { afterRemovingRoute, defaultPlace } from './phonePlaces'
 import { platform } from './catalog'
 import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
 import { formatElapsed, useSecondClock } from './motionClock'
 import { GitHubMark, GoogleMark } from './glyphs'
 import { ApprovalSteps, CopyCodeButton } from './welcome'
 import { useConnectionRefresh } from './firstConnection'
+import { linkDiagnostic } from './linkStatus'
+import { usePhoneSwitch } from './phoneContext'
 import { httpsAddress, isTailscaleHttpsAddress, previousPairStep, type PairStep } from './pairingSteps'
 import { PushControls } from './push'
 import { disableNotifications, notificationState, requestNotifications } from '../system'
@@ -88,12 +96,14 @@ import {
   usePress,
   useScalePress,
   useTabReselect,
+  type Translate,
 } from './kit'
 import {
   ConnectionStatus,
   deviceStatus,
   join,
   machine,
+  pairingInstructions,
   problem,
   stamp,
   useAction,
@@ -113,7 +123,7 @@ const layout = StyleSheet.create({
     gap: 16,
   },
   settings: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingBottom: 96 },
-  panel: { padding: 16, borderRadius: 20, gap: 12 },
+  panel: { padding: 16, borderRadius: corners.card, gap: 12 },
   group: { paddingHorizontal: 20, gap: 12 },
   cluster: { gap: 10 },
   fact: { gap: 3 },
@@ -142,7 +152,7 @@ function Issue({ message }: { message: string }) {
         {
           alignItems: 'flex-start',
           backgroundColor: c.dangerSoft,
-          borderRadius: 12,
+          borderRadius: corners.field,
           padding: 12,
           gap: 8,
         },
@@ -182,21 +192,18 @@ function DeviceIdentity({ address, id }: { address: string; id: string }) {
 }
 
 function useFormBack(active: boolean, onBack: () => void) {
-  useFocusEffect(
-    useCallback(() => {
-      if (!active) return
-      const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-        onBack()
-        return true
-      })
-      return () => listener.remove()
-    }, [active, onBack]),
-  )
+  usePageBack(active, () => {
+    onBack()
+    return true
+  })
 }
 
-export function Pair() {
+export function Pair({ fromPhone = false, scanNow = false }: { fromPhone?: boolean; scanNow?: boolean }) {
+  const switchToPhone = usePhoneSwitch()
+  const returnToPhone = fromPhone ? switchToPhone : null
   const { t, c, reduceMotion } = useKit()
   const flow = useFlow()
+  const { change, settings } = useKit()
   const refreshConnection = useConnectionRefresh()
   const [permission, request, checkPermission] = useCameraPermissions()
   const [step, show] = useState<PairStep>({ kind: 'choose' })
@@ -209,22 +216,20 @@ export function Pair() {
   const denied = permission?.status === 'denied'
   const needsSettings = denied && !permission.canAskAgain
   const visible = useIsFocused()
-  const move = useCallback(
-    (next: PairStep, message = '') => {
-      stepId.current++
-      Keyboard.dismiss()
-      fail(message)
-      checkAddress(false)
-      show(next)
-    },
-    [],
-  )
+  const move = useCallback((next: PairStep, message = '') => {
+    stepId.current++
+    Keyboard.dismiss()
+    fail(message)
+    checkAddress(false)
+    show(next)
+  }, [])
   const back = useCallback(() => {
     const previous = previousPairStep(step)
     if (previous) move(previous)
+    else if (returnToPhone) returnToPhone()
     else flow.back()
-  }, [step, flow, move])
-  useFormBack(step.kind !== 'choose', back)
+  }, [step, flow, move, returnToPhone])
+  useFormBack(step.kind !== 'choose' || !!returnToPhone, back)
   const [stepEnter] = useState(() => new Animated.Value(1))
   const firstStep = useRef(true)
   const [scanPulse] = useState(() => new Animated.Value(1))
@@ -312,6 +317,23 @@ export function Pair() {
   function receive({ data }: { data: string }) {
     if (id !== stepId.current || !flow.isVisible()) return
     try {
+      if (Platform.OS === 'android') {
+        const qr = parseLanPairing(data)
+        if (qr) return move({ kind: 'lan', address: qr.base, code: qr.code, lan: qr.lan })
+        if (legacyLanAddress(data) || /^http:/i.test(data.trim()))
+          return move(
+            { kind: 'choose' },
+            t(
+              '手机不支持这个 HTTP 网页访问码。请改扫 HTTPS 配对码，或在两端登录同一 Kivio Link 账号。',
+              'This HTTP code is for web access. Scan an HTTPS pairing code or sign in to the same Kivio Link account on both devices.',
+            ),
+          )
+        if (/^kivio-lan:/i.test(data.trim()))
+          return move(
+            { kind: 'choose' },
+            t('直连码不完整，请重新扫码。', 'Incomplete Kivio Direct code. Please scan again.'),
+          )
+      }
       const parsed = parsePairingUrl(data)
       move({
         kind: 'review',
@@ -335,12 +357,42 @@ export function Pair() {
       if (access.granted) move({ kind: 'scan' })
       else if (step.kind !== 'choose') move({ kind: 'choose' })
     }, failHere)
+  // Only an explicit Scan action may open the camera. Returning to this
+  // screen, leaving Settings or a failed scan must not restart it in a loop.
+  const initialCamera = useRef(scanNow)
+  useEffect(() => {
+    if (!initialCamera.current || !visible || !permission || step.kind !== 'choose') return
+    initialCamera.current = false
+    if (permission.granted) move({ kind: 'scan' })
+    else if (permission.status === 'undetermined' || permission.canAskAgain) void openCamera()
+  }, [visible, permission, step.kind, move, openCamera])
   const manual = () => move({ kind: 'manual', address: '' })
+  // A signed-in workspace is never replaced on the basis of an advertisement.
+  // This read checks only the descriptor against the environment in the QR.
+  useEffect(() => {
+    if (step.kind !== 'lan' || !visible) return
+    let active = true
+    transport.probe(step.address, step.lan).then(
+      (target) => {
+        if (active && id === stepId.current) move({ ...step, kind: 'confirm', target, scanned: true })
+      },
+      (e) => {
+        if (active && id === stepId.current) move({ kind: 'choose' }, problem(e, t))
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [step, visible, id, move, t])
   function verify() {
     if (step.kind !== 'manual' && step.kind !== 'review') return
     Keyboard.dismiss()
     checkAddress(true)
-    if (step.kind === 'manual' && step.address.includes('#pair=')) {
+    if (
+      step.kind === 'manual' &&
+      (step.address.includes('#') ||
+        (Platform.OS === 'android' && /^(?:kivio-lan|http):/i.test(step.address.trim())))
+    ) {
       receive({ data: step.address })
       return
     }
@@ -371,16 +423,41 @@ export function Pair() {
           step.address,
           step.code.trim(),
           step.target.environmentId,
-          step.tlsFingerprint,
+          step.lan ?? step.tlsFingerprint,
         )
-        if (id === stepId.current) {
-          move({ kind: 'choose' })
-          if (flow.isVisible()) flow.root()
+        // Commit the new registration even if the user left while it was in flight.
+        // Refresh errors must not ask the user to spend the single-use QR again.
+        let discoveryError = ''
+        try {
+          await refreshConnection(paired)
+        } catch (e) {
+          discoveryError = problem(e, t)
         }
-        await refreshConnection(paired)
+        if (id !== stepId.current || !flow.isVisible()) return
+        const host = mobile
+          .snapshot()
+          .hosts.find(
+            (h) =>
+              h.key === paired.id ||
+              (h.environmentId === paired.environmentId &&
+                !!paired.hostKeyId &&
+                h.hostKeyId === paired.hostKeyId),
+          )
+        if (
+          host &&
+          returnToPhone &&
+          settings.workspace &&
+          settings.workspace.environment !== host.environmentId
+        ) {
+          change({ workspace: defaultPlace([host]) })
+        }
+        move({ kind: 'choose' }, discoveryError)
+        if (discoveryError && !host) return
+        if (returnToPhone) returnToPhone(undefined, 'Workspace')
+        else flow.root()
       },
       (message) => {
-        if (id === stepId.current) move({ ...step, code: '' }, message)
+        if (id === stepId.current) move(step.lan ? { kind: 'choose' } : { ...step, code: '' }, message)
       },
     )
   }
@@ -388,8 +465,9 @@ export function Pair() {
   const title = {
     choose: t('扫码配对', 'Pair by QR code'),
     scan: t('扫描二维码', 'Scan QR code'),
-    manual: t('输入电脑地址', 'Computer address'),
+    manual: t('扫码配对', 'Pair by QR code'),
     review: t('核对地址', 'Check the address'),
+    lan: t('局域网连接', 'Local network'),
     confirm: t('核对电脑', 'Verify computer'),
   }[step.kind]
   const maskBg = 'rgba(10, 10, 14, 0.52)'
@@ -411,356 +489,447 @@ export function Pair() {
             ],
           }}
         >
-        {step.kind === 'choose' && (
-          <>
-            <SurfaceCard style={{ padding: 16, gap: 8 }}>
-              <Txt kind="title" accessibilityRole="header">
-                {t('在电脑上生成配对二维码', 'Get a QR code on your computer')}
-              </Txt>
-              <Txt style={{ color: c.secondary }}>
-                {t(
-                  '打开「设置 → 远程访问 → 网页访问」，选择「生成配对二维码」。',
-                  'Go to Settings → Remote access → Web access and select Generate pairing QR.',
-                )}
-              </Txt>
-              <Txt kind="meta">
-                {t(
-                  '直连需要受信任的 HTTPS 地址（推荐在电脑端开启 Tailscale HTTPS 后扫码）。',
-                  'Use a trusted HTTPS address (recommended: enable Tailscale HTTPS on your computer and scan).',
-                )}
-              </Txt>
-            </SurfaceCard>
-            {denied && (
-              <Txt accessibilityLiveRegion="polite" kind="label" style={{ color: c.secondary }}>
-                {t('相机未开启，可以手动输入地址。', 'Camera off. Enter the address instead.')}
-              </Txt>
-            )}
-            {!!error && <Issue message={error} />}
-            <View style={layout.cluster}>
-              <Button
-                icon={ScanQrCode}
-                variant={denied ? 'secondary' : 'primary'}
-                label={
-                  needsSettings
-                    ? t('在设置中开启相机', 'Open camera settings')
-                    : t('打开相机扫码', 'Scan QR code')
-                }
-                busy={busy}
-                onPress={openCamera}
-              />
-              <Button
-                variant={denied ? 'primary' : 'secondary'}
-                label={t('手动输入地址', 'Enter address')}
-                disabled={busy}
-                onPress={manual}
-              />
-              <Button
-                variant="plain"
-                label={t('改用账号登录', 'Sign in instead')}
-                disabled={busy}
-                onPress={() => flow.replace({ name: 'link' })}
-              />
-            </View>
-          </>
-        )}
-        {step.kind === 'scan' && (
-          <>
-            <View
-              style={{
-                width: '100%',
-                maxWidth: 420,
-                aspectRatio: 1,
-                alignSelf: 'center',
-                borderRadius: 24,
-                borderCurve: 'continuous',
-                backgroundColor: '#0c0c0e',
-                overflow: 'hidden',
-              }}
-            >
-              {visible && (
-                <CameraView
-                  style={{ flex: 1 }}
-                  barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-                  onBarcodeScanned={receive}
-                  onMountError={() => {
-                    if (id === stepId.current)
-                      move(
-                        { kind: 'choose' },
-                        t('无法启动相机，请手动输入。', 'Camera unavailable. Enter the address manually.'),
-                      )
-                  }}
-                />
-              )}
-              {/* 4-side dark scrim framing the 72% QR viewfinder cutout */}
-              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                <View style={{ flex: 1, backgroundColor: maskBg }} />
-                <View style={{ flexDirection: 'row', height: '72%' }}>
-                  <View style={{ flex: 1, backgroundColor: maskBg }} />
-                  <Animated.View
-                    onLayout={(e) => setCutoutHeight(Math.max(120, e.nativeEvent.layout.height))}
-                    style={{
-                      width: '72%',
-                      height: '100%',
-                      borderRadius: 20,
-                      borderCurve: 'continuous',
-                      borderWidth: 1.5,
-                      borderColor: 'rgba(255, 255, 255, 0.34)',
-                      overflow: 'hidden',
-                      opacity: scanPulse,
-                      transform: [
-                        {
-                          scale: scanPulse.interpolate({
-                            inputRange: [0.75, 1],
-                            outputRange: [0.99, 1.005],
-                          }),
-                        },
-                      ],
-                    }}
-                  >
-                    {/* Crisp 4-corner viewfinder brackets */}
-                    {(
-                      [
-                        { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 20 },
-                        { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 20 },
-                        { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 20 },
-                        { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 20 },
-                      ] as const
-                    ).map((corner, idx) => (
-                      <View
-                        key={idx}
-                        style={[
-                          {
-                            position: 'absolute',
-                            width: 28,
-                            height: 28,
-                            borderColor: '#ffffff',
-                          },
-                          corner,
-                        ]}
-                      />
-                    ))}
-                    {!reduceMotion && (
-                      <Animated.View
-                        style={{
-                          position: 'absolute',
-                          left: 14,
-                          right: 14,
-                          height: 2,
-                          borderRadius: 1,
-                          backgroundColor: '#85adff',
-                          boxShadow: '0 0 12px 2px rgba(133, 173, 255, 0.65)',
-                          opacity: scanSweep.interpolate({
-                            inputRange: [0, 0.12, 0.88, 1],
-                            outputRange: [0.25, 0.92, 0.92, 0.25],
-                          }),
-                          transform: [
-                            {
-                              translateY: scanSweep.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [14, Math.max(24, cutoutHeight - 16)],
-                              }),
-                            },
-                          ],
-                        }}
-                      />
-                    )}
-                  </Animated.View>
-                  <View style={{ flex: 1, backgroundColor: maskBg }} />
-                </View>
-                <View style={{ flex: 1, backgroundColor: maskBg }} />
-              </View>
-            </View>
-            <Txt style={{ textAlign: 'center', color: c.muted }}>
-              {t('将电脑上的配对二维码放入取景框内。', 'Align the QR code on your computer inside the frame.')}
-            </Txt>
-            <Button label={t('改用手动输入', 'Enter manually')} variant="secondary" onPress={manual} />
-          </>
-        )}
-        {(step.kind === 'manual' || step.kind === 'review') && (
-          <>
-            <View style={layout.cluster}>
-              {step.kind === 'manual' ? (
-                <Field
-                  label={t('电脑的 HTTPS 地址', 'Computer HTTPS address')}
-                  value={step.address}
-                  placeholder="https://mac.tailxxxx.ts.net"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  onBlur={() => checkAddress(true)}
-                  onSubmitEditing={verify}
-                  returnKeyType="next"
-                  editable={!busy}
-                  onChangeText={(address) => {
-                    fail('')
-                    if (address.includes('#pair=') && address.length - step.address.length > 1)
-                      receive({ data: address })
-                    else show({ kind: 'manual', address })
-                  }}
-                />
-              ) : (
-                <SurfaceCard style={{ padding: 16, gap: 6 }}>
-                  <Txt kind="meta">{t('二维码中的电脑地址', 'Address from the QR code')}</Txt>
-                  <Txt kind="mono" selectable style={{ fontWeight: '600' }}>
-                    {step.address}
-                  </Txt>
-                  {step.tlsFingerprint && (
-                    <Txt kind="meta" style={{ color: c.secondary }}>
-                      {t('已附带局域网 TLS 证书指纹锚定', 'Pinned LAN TLS certificate fingerprint included')}
-                    </Txt>
-                  )}
-                </SurfaceCard>
-              )}
-              {edited &&
-              !!step.address.trim() &&
-              !step.address.includes('#pair=') &&
-              !httpsAddress(step.address) ? (
-                <Issue
-                  message={
-                    /^http:/i.test(step.address.trim())
-                      ? problem('HTTPS', t)
-                      : t(
-                          '请填写完整 HTTPS 地址，不含查询参数或配对码。',
-                          'Use a full HTTPS address without query parameters or a pairing code.',
-                        )
-                  }
-                />
-              ) : error ? (
-                <Issue message={error} />
-              ) : (
-                <Txt kind="meta">
-                  {step.kind === 'manual'
-                    ? t('核对电脑后再输入配对码。', 'Enter the pairing code after verifying the computer.')
-                    : t(
-                        '请确认地址与电脑上显示的一致。下一步只核对电脑身份。',
-                        'Check that this address matches your computer. The next step only checks its identity.',
-                      )}
+          {(step.kind === 'choose' || step.kind === 'manual') && (
+            <>
+              <SurfaceCard style={{ padding: 16, gap: 8 }}>
+                <Txt kind="title" accessibilityRole="header">
+                  {t('在电脑上生成配对码', 'Get a pairing code on your computer')}
+                </Txt>
+                <Txt style={{ color: c.secondary }}>
+                  {pairingInstructions(t, fromPhone && Platform.OS === 'android' && step.kind === 'choose')}
+                </Txt>
+              </SurfaceCard>
+              {denied && (
+                <Txt accessibilityLiveRegion="polite" kind="label" style={{ color: c.secondary }}>
+                  {needsSettings
+                    ? t('允许相机权限后即可扫码。', 'Allow camera access to scan.')
+                    : t('扫码时才会使用相机。', 'The camera is used only while scanning.')}
                 </Txt>
               )}
-            </View>
-            <Button
-              busy={busy}
-              disabled={!step.address.trim()}
-              icon={ShieldCheck}
-              label={t('核对电脑', 'Verify computer')}
-              onPress={verify}
-            />
-            {step.kind === 'manual' && /^http:/i.test(step.address.trim()) && (
-              <Button
-                variant="plain"
-                label={t('使用 Kivio Link', 'Use Kivio Link')}
-                onPress={() => flow.replace({ name: 'link' })}
-              />
-            )}
-            {step.kind === 'review' && (
-              <Button
-                disabled={busy}
-                variant="plain"
-                label={t('重新扫码', 'Scan again')}
-                onPress={openCamera}
-              />
-            )}
-          </>
-        )}
-        {step.kind === 'confirm' && (
-          <>
-            <SurfaceCard style={{ padding: 16, gap: 12 }}>
-              <View style={[styles.row, { gap: 12 }]}>
-                <View
-                  style={[
-                    styles.centered,
-                    {
-                      width: 42,
-                      height: 42,
-                      borderRadius: 13,
-                      borderCurve: 'continuous',
-                      backgroundColor: c.successSoft,
-                    },
-                  ]}
-                >
-                  <Monitor color={c.success} strokeWidth={1.8} size={22} />
-                </View>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <View style={[styles.wrap, { gap: 6 }]}>
-                    <Txt kind="title">{step.target.label}</Txt>
-                    <View
+              {step.kind === 'choose' && !!error && <Issue message={error} />}
+              <View style={layout.cluster}>
+                <Button
+                  icon={ScanQrCode}
+                  variant="primary"
+                  label={
+                    needsSettings
+                      ? t('在设置中开启相机', 'Open camera settings')
+                      : t('打开相机扫码', 'Scan QR code')
+                  }
+                  busy={busy}
+                  onPress={openCamera}
+                />
+                {step.kind === 'choose' && (
+                  <>
+                    <Button
+                      variant="secondary"
+                      label={t('手动输入地址', 'Enter address')}
+                      disabled={busy}
+                      onPress={manual}
+                    />
+                    <Button
+                      variant="plain"
+                      label={t('使用同一 Kivio Link 账号', 'Use the same Kivio Link account')}
+                      disabled={busy}
+                      onPress={() => flow.replace({ name: 'link', fromPhone })}
+                    />
+                  </>
+                )}
+              </View>
+            </>
+          )}
+          {step.kind === 'scan' && (
+            <>
+              <View
+                style={{
+                  width: '100%',
+                  maxWidth: 420,
+                  aspectRatio: 1,
+                  alignSelf: 'center',
+                  borderRadius: corners.dialog,
+                  borderCurve: 'continuous',
+                  backgroundColor: '#0c0c0e',
+                  overflow: 'hidden',
+                }}
+              >
+                {visible && (
+                  <CameraView
+                    style={{ flex: 1 }}
+                    barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+                    onBarcodeScanned={receive}
+                    onMountError={() => {
+                      if (id === stepId.current)
+                        move(
+                          { kind: 'choose' },
+                          t('无法启动相机，请手动输入。', 'Camera unavailable. Enter the address manually.'),
+                        )
+                    }}
+                  />
+                )}
+                {/* 4-side dark scrim framing the 72% QR viewfinder cutout */}
+                <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                  <View style={{ flex: 1, backgroundColor: maskBg }} />
+                  <View style={{ flexDirection: 'row', height: '72%' }}>
+                    <View style={{ flex: 1, backgroundColor: maskBg }} />
+                    <Animated.View
+                      onLayout={(e) => setCutoutHeight(Math.max(120, e.nativeEvent.layout.height))}
                       style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 2,
-                        borderRadius: 999,
+                        width: '72%',
+                        height: '100%',
+                        borderRadius: corners.card,
                         borderCurve: 'continuous',
-                        backgroundColor: c.soft,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: c.softLine,
+                        borderWidth: 1.5,
+                        borderColor: 'rgba(255, 255, 255, 0.34)',
+                        overflow: 'hidden',
+                        opacity: scanPulse,
+                        transform: [
+                          {
+                            scale: scanPulse.interpolate({
+                              inputRange: [0.75, 1],
+                              outputRange: [0.99, 1.005],
+                            }),
+                          },
+                        ],
                       }}
                     >
-                      <Txt kind="meta" style={{ fontSize: 11, lineHeight: 15, color: c.accent, fontWeight: '600' }}>
-                        {isTailscaleHttpsAddress(step.address)
-                          ? 'Tailscale HTTPS'
-                          : step.tlsFingerprint
-                            ? t('局域网 HTTPS', 'LAN HTTPS')
-                            : 'HTTPS Direct'}
+                      {/* Crisp 4-corner viewfinder brackets */}
+                      {(
+                        [
+                          { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: corners.card },
+                          {
+                            top: 0,
+                            right: 0,
+                            borderTopWidth: 3,
+                            borderRightWidth: 3,
+                            borderTopRightRadius: corners.card,
+                          },
+                          {
+                            bottom: 0,
+                            left: 0,
+                            borderBottomWidth: 3,
+                            borderLeftWidth: 3,
+                            borderBottomLeftRadius: corners.card,
+                          },
+                          {
+                            bottom: 0,
+                            right: 0,
+                            borderBottomWidth: 3,
+                            borderRightWidth: 3,
+                            borderBottomRightRadius: corners.card,
+                          },
+                        ] as const
+                      ).map((corner, idx) => (
+                        <View
+                          key={idx}
+                          style={[
+                            {
+                              position: 'absolute',
+                              width: 28,
+                              height: 28,
+                              borderColor: '#ffffff',
+                            },
+                            corner,
+                          ]}
+                        />
+                      ))}
+                      {!reduceMotion && (
+                        <Animated.View
+                          style={{
+                            position: 'absolute',
+                            left: 14,
+                            right: 14,
+                            height: 2,
+                            borderRadius: corners.pill,
+                            backgroundColor: '#85adff',
+                            boxShadow: '0 0 12px 2px rgba(133, 173, 255, 0.65)',
+                            opacity: scanSweep.interpolate({
+                              inputRange: [0, 0.12, 0.88, 1],
+                              outputRange: [0.25, 0.92, 0.92, 0.25],
+                            }),
+                            transform: [
+                              {
+                                translateY: scanSweep.interpolate({
+                                  inputRange: [0, 1],
+                                  outputRange: [14, Math.max(24, cutoutHeight - 16)],
+                                }),
+                              },
+                            ],
+                          }}
+                        />
+                      )}
+                    </Animated.View>
+                    <View style={{ flex: 1, backgroundColor: maskBg }} />
+                  </View>
+                  <View style={{ flex: 1, backgroundColor: maskBg }} />
+                </View>
+              </View>
+              <Txt style={{ textAlign: 'center', color: c.muted }}>
+                {t('将电脑上的配对二维码放入取景框内。', 'Align the pairing QR code on your computer inside the frame.')}
+              </Txt>
+              <Button label={t('改用手动输入', 'Enter manually')} variant="secondary" onPress={manual} />
+            </>
+          )}
+          {step.kind === 'lan' && (
+            <SurfaceCard style={{ padding: 20, gap: 12, alignItems: 'center' }}>
+              <ThinkingOrb size={26} color={c.accent} />
+              <ShimmerLabel
+                text={t('正在核对电脑身份…', 'Verifying computer…')}
+                fontSize={16}
+                lineHeight={22}
+              />
+              <Txt kind="mono">{step.lan.address}</Txt>
+              <Button label={t('取消', 'Cancel')} variant="plain" onPress={back} />
+            </SurfaceCard>
+          )}
+          {(step.kind === 'manual' || step.kind === 'review') && (
+            <>
+              <View style={layout.cluster}>
+                {step.kind === 'manual' ? (
+                  <Field
+                    label={
+                      Platform.OS === 'android'
+                        ? t('电脑地址或配对链接', 'Address or pairing link')
+                        : t('电脑的 HTTPS 地址', 'Computer HTTPS address')
+                    }
+                    value={step.address}
+                    placeholder={'https://pc.example.com'}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    autoFocus
+                    maxLength={4096}
+                    onBlur={() => checkAddress(true)}
+                    onSubmitEditing={verify}
+                    returnKeyType="next"
+                    editable={!busy}
+                    onChangeText={(address) => {
+                      fail('')
+                      // The fingerprint may precede or follow the code.
+                      // Let the transport parser handle both forms. Partial
+                      // IME input stays editable until a complete paste or submit.
+                      if (address.length - step.address.length > 1 && address.includes('#')) {
+                        try {
+                          const parsed = parsePairingUrl(address)
+                          if (parsed.tlsFingerprint || /^[\w-]{16}$/.test(parsed.code))
+                            return receive({ data: address })
+                        } catch {
+                          // Submit will explain incomplete or invalid input.
+                        }
+                      }
+                      show({ kind: 'manual', address })
+                    }}
+                  />
+                ) : (
+                  <SurfaceCard style={{ padding: 16, gap: 6 }}>
+                    <Txt kind="meta">{t('二维码中的电脑地址', 'Address from the QR code')}</Txt>
+                    <Txt kind="mono" selectable style={{ fontWeight: '600' }}>
+                      {step.address}
+                    </Txt>
+                    {step.tlsFingerprint && (
+                      <Txt kind="meta" style={{ color: c.secondary }}>
+                        {t('配对码包含局域网 HTTPS 证书指纹。', 'The pairing code includes the LAN HTTPS certificate fingerprint.')}
+                      </Txt>
+                    )}
+                  </SurfaceCard>
+                )}
+                {edited &&
+                !!step.address.trim() &&
+                !step.address.includes('#') &&
+                !(Platform.OS === 'android' && parseLanPairing(step.address)) &&
+                !httpsAddress(step.address) ? (
+                  <Issue
+                    message={
+                      /^http:/i.test(step.address.trim())
+                        ? problem('HTTPS', t)
+                        : t(
+                            '请填写完整 HTTPS 地址，不含查询参数或配对码。',
+                            'Use a full HTTPS address without query parameters or a pairing code.',
+                          )
+                    }
+                  />
+                ) : error ? (
+                  <Issue message={error} />
+                ) : (
+                  <Txt kind="meta">
+                    {step.kind === 'manual'
+                      ? t('核对电脑后再输入配对码。', 'Enter the pairing code after verifying the computer.')
+                      : t(
+                          '请确认地址与电脑上显示的一致。下一步只核对电脑身份。',
+                          'Check that this address matches your computer. The next step only checks its identity.',
+                        )}
+                  </Txt>
+                )}
+              </View>
+              <Button
+                busy={busy}
+                disabled={!step.address.trim()}
+                icon={ShieldCheck}
+                label={t('核对电脑', 'Verify computer')}
+                onPress={verify}
+              />
+              {step.kind === 'manual' && (
+                <Button
+                  variant="plain"
+                  label={t('使用 Kivio Link', 'Use Kivio Link')}
+                  onPress={() => flow.replace({ name: 'link', fromPhone })}
+                />
+              )}
+              {step.kind === 'review' && (
+                <Button
+                  disabled={busy}
+                  variant="plain"
+                  label={t('重新扫码', 'Scan again')}
+                  onPress={openCamera}
+                />
+              )}
+            </>
+          )}
+          {step.kind === 'confirm' && (
+            <>
+              <SurfaceCard style={{ padding: 16, gap: 12 }}>
+                <View style={[styles.row, { gap: 12 }]}>
+                  <View
+                    style={[
+                      styles.centered,
+                      {
+                        width: 42,
+                        height: 42,
+                        borderRadius: corners.inset,
+                        borderCurve: 'continuous',
+                        backgroundColor: c.successSoft,
+                      },
+                    ]}
+                  >
+                    <Monitor color={c.success} strokeWidth={1.8} size={22} />
+                  </View>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <View style={[styles.wrap, { gap: 6 }]}>
+                      <Txt kind="title">{step.target.label}</Txt>
+                      <View
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 2,
+                          borderRadius: corners.pill,
+                          borderCurve: 'continuous',
+                          backgroundColor: c.soft,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: c.softLine,
+                        }}
+                      >
+                        <Txt
+                          kind="meta"
+                          style={{ fontSize: 11, lineHeight: 15, color: c.accent, fontWeight: '600' }}
+                        >
+                          {step.lan
+                            ? t('局域网直连', 'Direct LAN')
+                            : isTailscaleHttpsAddress(step.address)
+                              ? 'Tailscale HTTPS'
+                              : step.tlsFingerprint
+                                ? t('局域网 HTTPS', 'LAN HTTPS')
+                                : 'HTTPS Direct'}
+                        </Txt>
+                      </View>
+                    </View>
+                    <Txt kind="meta" selectable>
+                      {join(platform(step.target.platform.os), step.target.serverVersion)}
+                    </Txt>
+                  </View>
+                </View>
+                {step.lan ? (
+                  <View style={{ gap: 14, paddingTop: 4 }}>
+                    <View style={{ backgroundColor: c.softLine, height: StyleSheet.hairlineWidth }} />
+                    <View style={{ alignItems: 'center', gap: 10, paddingVertical: 8 }}>
+                      <Txt kind="meta">{t('与电脑上的核对码比对', 'Match this code on your computer')}</Txt>
+                      <View style={[styles.row, { gap: 12, justifyContent: 'center', flexWrap: 'wrap' }]}>
+                        {[step.lan.pin.slice(0, 4), step.lan.pin.slice(4, 8)].map((group, index) => (
+                          <View
+                            key={index}
+                            style={{
+                              backgroundColor: c.soft,
+                              borderRadius: corners.pill,
+                              paddingVertical: 9,
+                              paddingHorizontal: 13,
+                            }}
+                          >
+                            <Txt
+                              kind="mono"
+                              style={{
+                                color: c.text,
+                                fontSize: 24,
+                                lineHeight: 32,
+                                fontWeight: '600',
+                                letterSpacing: 2,
+                              }}
+                            >
+                              {group.toUpperCase()}
+                            </Txt>
+                          </View>
+                        ))}
+                      </View>
+                      <Txt kind="meta" style={{ color: c.muted }}>
+                        {step.lan.address}
                       </Txt>
                     </View>
                   </View>
-                  <Txt kind="meta" selectable>
-                    {join(platform(step.target.platform.os), step.target.serverVersion)}
+                ) : (
+                  <DeviceIdentity address={step.address} id={step.target.environmentId} />
+                )}
+              </SurfaceCard>
+              {!step.lan && (
+                <>
+                  <Txt style={{ color: c.muted }}>
+                    {t(
+                      '请与电脑核对地址和设备标识，一致后再确认。',
+                      'Check the address and device ID on your computer before confirming.',
+                    )}
                   </Txt>
-                </View>
+                  <View style={layout.cluster}>
+                    <Field
+                      label={
+                        step.scanned && step.code
+                          ? t('配对码（已扫码填入）', 'Pairing code from QR')
+                          : t('配对码', 'Pairing code')
+                      }
+                      placeholder={t('在电脑上生成', 'From your computer')}
+                      value={step.code}
+                      autoCorrect={false}
+                      autoCapitalize="none"
+                      importantForAutofill="no"
+                      autoComplete="off"
+                      secureTextEntry
+                      editable={!busy}
+                      onChangeText={(code) => {
+                        show({ ...step, scanned: false, code })
+                        fail('')
+                      }}
+                    />
+                    {error ? (
+                      <Issue message={error} />
+                    ) : (
+                      <Txt kind="meta">
+                        {t('5 分钟内有效，仅可使用一次。', 'Single-use code. Expires in 5 minutes.')}
+                      </Txt>
+                    )}
+                  </View>
+                </>
+              )}
+              <View style={layout.cluster}>
+                <Button
+                  label={step.lan ? t('连接这台电脑', 'Connect to computer') : t('确认配对', 'Confirm pairing')}
+                  busy={busy}
+                  disabled={!step.code.trim()}
+                  icon={ShieldCheck}
+                  onPress={submit}
+                />
+                <Button
+                  disabled={busy}
+                  variant="secondary"
+                  label={step.scanned ? t('重新扫码', 'Scan again') : t('更换地址', 'Change address')}
+                  onPress={step.scanned ? openCamera : back}
+                />
               </View>
-              <DeviceIdentity address={step.address} id={step.target.environmentId} />
-            </SurfaceCard>
-            <Txt style={{ color: c.muted }}>
-              {t(
-                '请与电脑核对地址和设备标识，一致后再确认。',
-                'Check that the address and device ID match your computer before confirming.',
-              )}
-            </Txt>
-            <View style={layout.cluster}>
-              <Field
-                label={
-                  step.scanned && step.code
-                    ? t('配对码 · 已扫码填入', 'Pairing code · from QR')
-                    : t('配对码', 'Pairing code')
-                }
-                placeholder={t('在电脑上生成', 'From your computer')}
-                value={step.code}
-                autoCorrect={false}
-                autoCapitalize="none"
-                importantForAutofill="no"
-                autoComplete="off"
-                secureTextEntry
-                editable={!busy}
-                onChangeText={(code) => {
-                  show({ ...step, scanned: false, code })
-                  fail('')
-                }}
-              />
-              {error ? (
-                <Issue message={error} />
-              ) : (
-                <Txt kind="meta">
-                  {t('5 分钟内有效，仅可使用一次。', 'Single-use code. Expires in 5 minutes.')}
-                </Txt>
-              )}
-            </View>
-            <View style={layout.cluster}>
-              <Button
-                label={t('确认配对', 'Confirm pairing')}
-                busy={busy}
-                disabled={!step.code.trim()}
-                icon={ShieldCheck}
-                onPress={submit}
-              />
-              <Button
-                disabled={busy}
-                variant="secondary"
-                label={step.scanned ? t('重新扫码', 'Scan again') : t('更换地址', 'Change address')}
-                onPress={step.scanned ? openCamera : back}
-              />
-            </View>
-          </>
-        )}
+            </>
+          )}
         </Animated.View>
       </ScrollView>
     </>
@@ -831,7 +1000,9 @@ function LinkServer({
   )
 }
 
-export function LinkAccount() {
+export function LinkAccount({fromPhone=false}:{fromPhone?:boolean} = {}) {
+  const switchToPhone=usePhoneSwitch()
+  const returnToPhone=fromPhone ? switchToPhone : null
   const { c, t, notice, feedback } = useKit()
   const flow = useFlow()
   const refreshConnection = useConnectionRefresh()
@@ -866,9 +1037,10 @@ export function LinkAccount() {
     else if (grant) {
       cancel()
       fail('')
-    } else flow.back()
-  }, [editing, grant, cancel, flow])
-  useFormBack(editing || !!grant, back)
+    } else if(returnToPhone) returnToPhone()
+    else flow.back()
+  }, [editing, grant, cancel, flow, returnToPhone])
+  useFormBack(editing || !!grant || !!returnToPhone, back)
   const options = editing || status.busy || status.failure ? null : status.data
   const providers = options?.providers.filter((p) => p === 'github' || p === 'google') ?? []
   const unavailable = !!options && !options.passwordAuthEnabled && !providers.length
@@ -931,8 +1103,15 @@ export function LinkAccount() {
       if (id !== attempt.current) return
       active.current = ''
       const refreshing = refreshConnection()
-      if (flow.isVisible()) flow.root()
-      await refreshing
+      if (flow.isVisible()) {
+        if(returnToPhone) returnToPhone()
+        else flow.root()
+      }
+      // The sign-in form has already closed. Report a directory failure on
+      // the destination screen instead of writing to the unmounted form.
+      await refreshing.catch((error) => {
+        notice(t('未能刷新电脑列表。', 'Could not refresh the computer list. ') + problem(error, t))
+      })
     } catch (e) {
       if (id === attempt.current) fail(problem(e, t))
     } finally {
@@ -981,7 +1160,7 @@ export function LinkAccount() {
                       style={{
                         paddingHorizontal: 9,
                         paddingVertical: 3,
-                        borderRadius: 999,
+                        borderRadius: corners.pill,
                         borderCurve: 'continuous',
                         backgroundColor: c.surface,
                         borderWidth: StyleSheet.hairlineWidth,
@@ -1203,6 +1382,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   const state = useDirectory()
   const { open, back, selection } = useFlow()
   const { t, c, settings, change, reduceMotion } = useKit()
+  const ask = usePrompt()
   const { rail } = useLayoutMetrics()
   const insets = useSafeAreaInsets()
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null)
@@ -1313,13 +1493,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
             subtitle={join(
               routesOf(state).filter((route) => sameDevice(route, h)).length > 1
                 ? t('多条线路', 'Multiple routes')
-                : h.kind === 'link'
-                  ? 'Kivio Link'
-                  : isTailscaleHttpsAddress(h.base)
-                    ? t('Tailscale 直连', 'Tailscale Direct')
-                    : h.tlsFingerprint
-                      ? t('局域网 HTTPS', 'LAN HTTPS')
-                      : t('独立直连', 'Direct'),
+                : routeName(h, t, true),
               h.os && platform(h.os),
               h.status !== 'online' &&
                 h.lastSync &&
@@ -1360,6 +1534,14 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           onPress={() => open({ name: 'proxy' })}
         />
         <Section title={t('活动与记录', 'Activity and history')} />
+        {Platform.OS === 'ios' && (
+          <Row
+            title={t('手机助手与快捷指令', 'Phone assistant and Shortcuts')}
+            icon={ScanText}
+            selected={selection?.name === 'appleTools' || undefined}
+            onPress={() => open({ name: 'appleTools' })}
+          />
+        )}
         <Row
           title={t('交付记录', 'Delivery history')}
           icon={Clock3}
@@ -1387,13 +1569,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
           index={['system', 'light', 'dark'].indexOf(settings.theme)}
           onChange={(i) => change({ theme: i === 0 ? 'system' : i === 1 ? 'light' : 'dark' })}
         />
-        <Section title={t('语言', 'Language')} />
-        <Segments
-          variant="pill"
-          items={[t('系统', 'System'), '中文', 'English']}
-          index={['system', 'zh', 'en'].indexOf(settings.language)}
-          onChange={(i) => change({ language: i === 0 ? 'system' : i === 1 ? 'zh' : 'en' })}
-        />
+        <LanguageMenu inset={20} />
         <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
           {t('外观和语言仅应用于当前设备。', 'Appearance and language apply only to this device.')}
         </Txt>
@@ -1445,7 +1621,7 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
               icon={LogOut}
               busy={logout.busy}
               onPress={() =>
-                Alert.alert(
+                ask(
                   t('退出 Kivio Link', 'Sign out of Kivio Link'),
                   t(
                     '将移除 Link 授权、缓存与草稿。独立直连保留。',
@@ -1469,6 +1645,14 @@ export function Settings({ asTab = false }: { asTab?: boolean } = {}) {
   )
 }
 
+function routeName(route: Host, t: Translate, inSettings = false) {
+  if (route.kind === 'link') return 'Kivio Link'
+  if (route.lanAddress) return t('局域网直连', 'Direct LAN')
+  if (isTailscaleHttpsAddress(route.base)) return inSettings ? t('Tailscale 直连', 'Tailscale Direct') : 'Tailscale HTTPS'
+  if (route.tlsFingerprint) return t('局域网 HTTPS', 'LAN HTTPS')
+  return inSettings ? t('独立直连', 'Direct') : 'HTTPS'
+}
+
 function RouteOption({
   route,
   inspected,
@@ -1484,14 +1668,7 @@ function RouteOption({
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const Icon = route.kind === 'link' ? Link2 : ShieldCheck
-  const name =
-    route.kind === 'link'
-      ? 'Kivio Link'
-      : isTailscaleHttpsAddress(route.base)
-        ? 'Tailscale HTTPS'
-        : route.tlsFingerprint
-          ? t('局域网 HTTPS', 'LAN HTTPS')
-          : 'HTTPS'
+  const name = routeName(route, t)
   const press = usePress(
     onSelect
       ? () => {
@@ -1518,7 +1695,7 @@ function RouteOption({
           inUse && t('当前使用', 'In use'),
           inspected && !inUse && t('当前查看', 'Viewing'),
           deviceStatus(route, t),
-          route.base,
+          route.lanAddress ?? route.base,
         )}
         disabled={!onSelect}
         {...press}
@@ -1544,7 +1721,7 @@ function RouteOption({
             {
               width: 36,
               height: 36,
-              borderRadius: 11,
+              borderRadius: corners.inset,
               borderCurve: 'continuous',
               backgroundColor: inspected ? c.card : c.surface,
               borderWidth: StyleSheet.hairlineWidth,
@@ -1564,7 +1741,7 @@ function RouteOption({
                 style={{
                   paddingHorizontal: 8,
                   paddingVertical: 2,
-                  borderRadius: 999,
+                  borderRadius: corners.pill,
                   borderCurve: 'continuous',
                   backgroundColor: inspected ? c.card : c.soft,
                   borderWidth: StyleSheet.hairlineWidth,
@@ -1581,7 +1758,7 @@ function RouteOption({
                 style={{
                   paddingHorizontal: 8,
                   paddingVertical: 2,
-                  borderRadius: 999,
+                  borderRadius: corners.pill,
                   borderCurve: 'continuous',
                   backgroundColor: c.card,
                   borderWidth: StyleSheet.hairlineWidth,
@@ -1595,7 +1772,7 @@ function RouteOption({
             )}
           </View>
           <Txt kind="meta" numberOfLines={1} ellipsizeMode="middle">
-            {route.base}
+            {route.lanAddress ?? route.base}
           </Txt>
         </View>
         <View style={[styles.row, { gap: 4 }]}>
@@ -1608,14 +1785,17 @@ function RouteOption({
 }
 
 export function DeviceDetails({ host: h }: { host: Host }) {
+  const resources=useLibrary()
   const directory = useDirectory()
   const paths = routesOf(directory).filter((route) => sameDevice(route, h))
   const primary = directory.hosts.find((route) => sameDevice(route, h))
   const multiple = paths.length > 1
-  const { c, t, notice, feedback, reduceMotion } = useKit()
+  const { c, t, notice, feedback, reduceMotion, settings, change } = useKit()
+  const ask = usePrompt()
   const { back, open } = useFlow()
   const { run, busy } = useAction()
   const Machine = machine(h)
+  const diagnostic = linkDiagnostic(h, t)
   const detailEnter = useRef(new Animated.Value(1)).current
   const prevRouteKey = useRef(h.key)
   useEffect(() => {
@@ -1636,9 +1816,9 @@ export function DeviceDetails({ host: h }: { host: Host }) {
     }).start()
   }, [h.key, reduceMotion, detailEnter])
   function remove(revoke: boolean) {
-    const title = revoke ? t('撤销授权', 'Revoke access') : t('从此设备移除', 'Remove from device')
+    const title = revoke ? t('撤销授权并移除', 'Revoke access & remove') : t('仅从手机移除', 'Remove from phone')
     const cloudManaged = h.kind === 'link' || h.learned === true
-    Alert.alert(
+    ask(
       title,
       h.label +
         '\n' +
@@ -1653,7 +1833,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 'Remove and hide this computer on this phone without revoking it. You can restore it anytime via Restore hidden computers.',
               )
           : revoke
-            ? t('将向电脑请求撤销这条线路的授权。', 'Request revocation of this route on the computer.')
+            ? t('向电脑请求撤销授权。即使电脑未响应，手机也会移除此线路。', 'This route will be removed from your phone even if the computer does not confirm revocation.')
             : t(
                 '仅从此设备移除这条线路，不会向电脑请求撤销授权。',
                 'Remove this route from this device without revoking it on the computer.',
@@ -1676,6 +1856,8 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           onPress: () =>
             run(async () => {
               const ok = await mobile.remove(h.key, revoke)
+              const workspace = afterRemovingRoute(settings.workspace, h, mobile.snapshot().hosts)
+              if (workspace !== settings.workspace) change({ workspace })
               notice(
                 revoke
                   ? ok
@@ -1691,6 +1873,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
   }
   return (
     <>
+      {resources.panel}
       <Header title={t('电脑详情', 'Computer details')} onBack={back} />
       <TopSyncBar inline visible={h.status === 'connecting'} />
       <ScrollView contentContainerStyle={[layout.settings, { paddingTop: 16, paddingBottom: 56 }]}>
@@ -1703,7 +1886,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                   {
                     width: 46,
                     height: 46,
-                    borderRadius: 15,
+                    borderRadius: corners.field,
                     borderCurve: 'continuous',
                     backgroundColor:
                       h.status === 'online'
@@ -1733,17 +1916,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                 <View style={[styles.row, { gap: 8, minWidth: 0 }]}>
                   <ConnectionStatus host={h} variant="pill" />
                   <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0 }}>
-                    {join(
-                      h.kind === 'link'
-                        ? 'Kivio Link'
-                        : isTailscaleHttpsAddress(h.base)
-                          ? 'Tailscale HTTPS'
-                          : h.tlsFingerprint
-                            ? t('局域网 HTTPS', 'LAN HTTPS')
-                            : 'HTTPS',
-                      platform(h.os),
-                      h.serverVersion,
-                    )}
+                    {join(routeName(h, t), platform(h.os), h.serverVersion)}
                   </Txt>
                 </View>
               </View>
@@ -1754,22 +1927,26 @@ export function DeviceDetails({ host: h }: { host: Host }) {
                     '经 Kivio Link 中继，数据会经过 Link 服务器。',
                     'Relayed via Kivio Link. Data passes through the Link server.',
                   )
-                : isTailscaleHttpsAddress(h.base)
-                  ? t(
-                      '经 Tailscale MagicDNS 可信 HTTPS 端到端直连电脑。',
-                      'Direct end-to-end HTTPS connection over Tailscale MagicDNS.',
-                    )
-                  : h.tlsFingerprint
+                : h.lanAddress
+                  ? t('在当前局域网内加密直连电脑。', 'Encrypted connection over your local network.')
+                  : isTailscaleHttpsAddress(h.base)
                     ? t(
-                        '经证书指纹锚定的局域网 HTTPS 端到端直连电脑。',
-                        'Direct end-to-end LAN HTTPS connection pinned to certificate fingerprint.',
+                        '经 Tailscale MagicDNS 可信 HTTPS 端到端直连电脑。',
+                        'Direct end-to-end HTTPS connection over Tailscale MagicDNS.',
                       )
-                    : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
+                    : h.tlsFingerprint
+                      ? t(
+                          '通过局域网 HTTPS 直连电脑，并核对配对码中的证书指纹。',
+                          'Connect directly over LAN HTTPS using the certificate fingerprint from the pairing code.',
+                        )
+                      : t('可信 HTTPS 直连', 'Direct HTTPS connection')}
             </Txt>
           </SurfaceCard>
+          <Button label={t("资料同步","Sync to phone")} variant="secondary" onPress={()=>resources.open(h)}/>
           {h.status === 'mismatch' && <Issue message={problem('MISMATCH', t)} />}
           {h.status === 'approval' && <ApprovalSteps route={h.key} />}
           {h.status === 'upgrade' && <Issue message={problem('UPGRADE', t)} />}
+          {!!diagnostic && <Issue message={diagnostic} />}
           {h.status === 'login' || h.status === 'revoked' || h.status === 'mismatch' ? (
             <Button
               label={t('重新授权', 'Reauthorize')}
@@ -1781,7 +1958,9 @@ export function DeviceDetails({ host: h }: { host: Host }) {
               icon={RefreshCw}
               variant="secondary"
               busy={busy}
-              onPress={() => run(() => mobile.retry(h.key))}
+              onPress={() => run(() => h.kind === 'link'
+                ? Promise.all([mobile.retry(h.key), mobile.refresh('discovery')])
+                : mobile.retry(h.key))}
             />
           )}
         </View>
@@ -1830,16 +2009,7 @@ export function DeviceDetails({ host: h }: { host: Host }) {
         <Section
           title={
             multiple
-              ? join(
-                  h.kind === 'link'
-                    ? 'Kivio Link'
-                    : isTailscaleHttpsAddress(h.base)
-                      ? 'Tailscale HTTPS'
-                      : h.tlsFingerprint
-                        ? t('局域网 HTTPS', 'LAN HTTPS')
-                        : 'HTTPS',
-                  t('线路详情', 'Route details'),
-                )
+              ? join(routeName(h, t), t('线路详情', 'Route details'))
               : t('诊断信息', 'Diagnostics')
           }
         />
@@ -1860,14 +2030,16 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           ]}
         >
           <SurfaceCard style={{ padding: 16, gap: 12 }}>
-            <DeviceIdentity address={h.base} id={h.environmentId} />
+            <DeviceIdentity address={h.lanAddress ?? h.base} id={h.environmentId} />
             <View style={layout.fact}>
               <Txt kind="meta">{t('上次同步', 'Last sync')}</Txt>
               <Txt>{stamp(h.lastSync, true) || t('暂无记录', 'No recorded sync')}</Txt>
             </View>
             <View style={layout.fact}>
               <Txt kind="meta">{t('访问权限', 'Access')}</Txt>
-              <Txt>{h.writable ? t('允许写入', 'Writes allowed') : t('当前仅可查看', 'Read only')}</Txt>
+              <Txt>{h.status !== 'online'
+                ? t('连接后核对', 'Checked after connecting')
+                : h.writable ? t('允许写入', 'Writes allowed') : t('当前仅可查看', 'Read only')}</Txt>
               <Txt kind="meta">
                 {h.canStop
                   ? t('支持按轮次停止', 'Can stop a specific turn')
@@ -1910,7 +2082,9 @@ export function DeviceDetails({ host: h }: { host: Host }) {
               onPress={() => remove(true)}
             />
             <Txt kind="meta">
-              {t('通知电脑立即吊销此手机的访问凭证。', 'Notifies the computer to immediately revoke this phone.')}
+              {h.status === 'online'
+                ? t('请求电脑撤销此手机的访问权限。', 'Asks the computer to revoke access for this phone.')
+                : t('电脑未连接，可能需要稍后在电脑上撤销授权。', 'The computer is offline. You may need to revoke access there later.')}
             </Txt>
           </View>
         </View>
@@ -2135,7 +2309,7 @@ export function NetworkProxy() {
       })
     }
     for (const r of routesOf(directory)) {
-      if (r.kind === 'direct' && !seen.has(r.base)) {
+      if (r.kind === 'direct' && !r.lanAddress && !seen.has(r.base)) {
         seen.add(r.base)
         out.push({
           base: r.base,
@@ -2159,7 +2333,7 @@ export function NetworkProxy() {
     }
   })()
   const targetBypassed = custom && !!targetHost && shouldBypassProxy(targetHost, trimmedBypass)
-  const draftKey = JSON.stringify([normalizedDraft, activeTarget.base, activeTarget.kind])
+  const draftKey = JSON.stringify([normalizedDraft, activeTarget.base, activeTarget.kind, activeTarget.tlsFingerprint])
 
   const handleModeChange = (index: number) => {
     const mode = PROXY_MODES[index] ?? 'system'
@@ -2315,7 +2489,7 @@ export function NetworkProxy() {
                     style={{
                       paddingHorizontal: 8,
                       paddingVertical: 2,
-                      borderRadius: 999,
+                      borderRadius: corners.pill,
                       borderCurve: 'continuous',
                       backgroundColor: targetBypassed ? c.surface : c.soft,
                       borderWidth: StyleSheet.hairlineWidth,
@@ -2362,7 +2536,7 @@ export function NetworkProxy() {
                           gap: 5,
                           paddingHorizontal: 10,
                           paddingVertical: 5,
-                          borderRadius: 999,
+                          borderRadius: corners.pill,
                           borderCurve: 'continuous',
                           backgroundColor: selected ? c.soft : pressed ? c.hover : c.surface,
                           borderWidth: StyleSheet.hairlineWidth,
@@ -2392,7 +2566,7 @@ export function NetworkProxy() {
                 style={{
                   paddingHorizontal: 12,
                   paddingVertical: 9,
-                  borderRadius: 12,
+                  borderRadius: corners.inset,
                   borderCurve: 'continuous',
                   backgroundColor: testOutcome.ok ? c.successSoft : c.dangerSoft,
                 }}

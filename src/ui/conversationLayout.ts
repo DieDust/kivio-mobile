@@ -9,24 +9,23 @@ import type {
   TurnModelTransition,
 } from '../core/types'
 
+import { chatFrame } from './chatLayout'
+
 // The timeline is inverted. The older neighbour is at index + 1.
-// DSH Go semantic turn rhythm: 24px between turns (assistant -> next user),
-// 8px within a turn (user -> assistant), 10px same-role consecutive.
 export function messageGap(role: Message['role'], older?: Message['role']) {
-  if (!older) return 8
+  if (!older) return chatFrame.start
   if (older === role) return 10
-  return role === 'user' ? 24 : 8
+  return role === 'user' ? chatFrame.turn : chatFrame.answer
 }
 
 export const TIMESTAMP_GROUP_GAP_MS = 20 * 60 * 1000
 
 /**
- * Show a quiet centered timestamp divider before the first chronological message
- * or whenever the gap from the older message is at least 20 minutes.
+ * Mark a gap of at least 20 minutes between messages. The first turn needs no divider.
  */
 export function shouldShowTimestampDivider(currentAt?: number, olderAt?: number): boolean {
   if (!currentAt || currentAt <= 0) return false
-  if (!olderAt || olderAt <= 0) return true
+  if (!olderAt || olderAt <= 0) return false
   return currentAt - olderAt >= TIMESTAMP_GROUP_GAP_MS
 }
 

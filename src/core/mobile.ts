@@ -1,3 +1,4 @@
+import {libraryReads} from './libraryRemote'
 import { deviceIdentityKey, devices, sameDevice } from './devices'
 import type { Catalog, Transport, Host as Registration } from '../../modules/kivio-transport'
 import { check, errorCode, id, integer, object, record, rows, str, time, unique } from './decode'
@@ -6,6 +7,7 @@ import { pendingRows, sameRequest } from './chat'
 import { isPlain } from './journal'
 import { Session } from './session'
 import * as work from './work'
+import { desktopEffort } from './modelEffort'
 import * as team from './collaboration'
 
 const readDevelopment = new Set([
@@ -76,6 +78,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   let pendingFollowUpSync = false
   let lastDirectorySyncAt: number | undefined
   let inFlightCloudRefresh: { epoch: number; resetIgnored: boolean; promise: Promise<void> } | undefined
+  let discovering: { epoch: number; work: Promise<void> } | undefined
   let discoveryTimer: ReturnType<typeof setTimeout> | undefined
   let discoveryIntervalMs = 0
   const hosts = new Map<string, Session>()
@@ -147,13 +150,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         pendingFollowUpSync = true
         return
       }
-      void syncCloudDirectory(currentEpoch, { force: true }).catch((error) => {
-        if (currentEpoch !== epoch) return
-        if (errorCode(error) === 'LOGIN') {
-          for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
-          update({ ready: true, error: 'LOGIN' })
-        }
-      })
+      void syncCloudDirectory(currentEpoch, { force: true }).catch(ignored)
     }, SSE_COALESCE_MS)
   }
 
@@ -177,13 +174,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') return
       const currentEpoch = epoch
       void syncCloudDirectory(currentEpoch, { force: true })
-        .catch((error) => {
-          if (currentEpoch !== epoch) return
-          if (errorCode(error) === 'LOGIN') {
-            for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
-            update({ ready: true, error: 'LOGIN' })
-          }
-        })
+        .catch(ignored)
         .finally(() => {
           scheduleDiscovery()
         })
@@ -307,14 +298,19 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       update({ error: '旧授权分区仍在清理，请重新连接' }),
     )
   }
-  async function apply(c: Catalog, refresh: boolean, fromCloudRefresh = false) {
-    const sameAccountIdentity =
-      state.account?.userId && c.account?.userId
-        ? state.account.userId === c.account.userId
-        : state.account?.email === c.account?.email
-    const accountChanged = state.account?.relay !== c.account?.relay || !sameAccountIdentity
+  function sameAccount(next: Catalog['account']) {
+    const current = state.account
+    return current?.relay === next?.relay && (
+      current?.userId && next?.userId ? current.userId === next.userId : current?.email === next?.email
+    )
+  }
+  async function apply(c: Catalog, refresh: boolean, source: 'local' | 'checking' | 'cloud') {
+    const fromCloudRefresh = source === 'cloud'
+    const accountChanged = !sameAccount(c.account)
     if (accountChanged) {
       lastPresenceByEnv.clear()
+      revocationRefreshAt.clear()
+      if (!fromCloudRefresh) lastDirectorySyncAt = undefined
       sseConnected = false
       sseUnsupported = false
       clearSseDebounceTimer()
@@ -368,6 +364,8 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           hosts.get(r.id)?.clearLoginRestrictionAndConnect()
         }
       } else {
+        if (r.kind === 'direct') s.updateAddress(r.lanAddress)
+        else if (fromCloudRefresh) s.updateRelay(r)
         if (r.label !== s.state.label) s.updateLabel(r.label)
         if (r.presence !== s.state.presence) s.updatePresence(r.presence)
         if (r.tlsFingerprint !== s.state.tlsFingerprint) s.updateTlsFingerprint(r.tlsFingerprint)
@@ -386,11 +384,32 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     const ignoredCount =
       typeof c.ignoredCount === 'number'
         ? c.ignoredCount
-        : c.account
+        : c.account && !accountChanged
           ? (state.ignoredCount ?? 0)
           : 0
-    update({ account: c.account, ignoredCount, ready: true, error: undefined })
+    let linkDirectory: State['linkDirectory']
+    if (c.account) {
+      if (!connected) linkDirectory = 'offline'
+      else if (fromCloudRefresh) linkDirectory = 'ready'
+      else if (source === 'checking' && foreground) linkDirectory = 'checking'
+      else if (!accountChanged) linkDirectory = state.linkDirectory
+    }
+    update({
+      account: c.account, ignoredCount, ready: true, linkDirectory,
+      error: linkDirectory === 'failed' ? state.error : undefined,
+    })
     await Promise.all(cleared)
+  }
+  function directoryFailure(error: unknown) {
+    const code = errorCode(error) ?? 'NETWORK'
+    if (code === 'LOGIN') {
+      for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
+    }
+    update({
+      ready: true,
+      linkDirectory: state.account ? (connected ? 'failed' : 'offline') : undefined,
+      error: code,
+    })
   }
   async function syncCloudDirectory(
     currentEpoch: number,
@@ -415,15 +434,20 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         await prior.catch(ignored)
         if (currentEpoch !== epoch) return
       }
+      if (connected && state.account && state.linkDirectory !== 'checking') update({ linkDirectory: 'checking' })
       const cloud = validCatalog(await native.refreshLink(resetIgnored))
       if (currentEpoch !== epoch) return
       lastDirectorySyncAt = Date.now()
-      await apply(cloud, false, true)
+      await apply(cloud, false, 'cloud')
     })()
     const entry = { epoch: currentEpoch, resetIgnored, promise: run }
     inFlightCloudRefresh = entry
     try {
       await run
+    } catch (error) {
+      if (currentEpoch !== epoch) return
+      directoryFailure(error)
+      throw error
     } finally {
       if (inFlightCloudRefresh === entry) inFlightCloudRefresh = undefined
       if (
@@ -436,38 +460,46 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         state.error !== 'LOGIN'
       ) {
         pendingFollowUpSync = false
-        void syncCloudDirectory(currentEpoch, { force: true }).catch((error) => {
-          if (currentEpoch !== epoch) return
-          if (errorCode(error) === 'LOGIN') {
-            for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
-            update({ ready: true, error: 'LOGIN' })
-          }
-        })
+        void syncCloudDirectory(currentEpoch, { force: true }).catch(ignored)
       }
     }
   }
-  async function refresh(
+  type RefreshOptions = { forceCloud?: boolean; resetIgnored?: boolean; localOnly?: boolean; join?: boolean }
+  function refresh(refreshSessions = true, options?: RefreshOptions) {
+    // The Computer tab can mount while the first local catalog is still loading.
+    // Reuse that whole lookup, in addition to coalescing cloud calls below.
+    if (options?.join && discovering?.epoch === epoch) return discovering.work
+    const current = epoch
+    const work = syncDirectory(refreshSessions, options).finally(() => {
+      if (discovering?.work === work) discovering = undefined
+    })
+    if (!options?.localOnly) discovering = { epoch: current, work }
+    return work
+  }
+  async function syncDirectory(
     refreshSessions = true,
-    options?: { forceCloud?: boolean; resetIgnored?: boolean },
+    options?: RefreshOptions,
   ) {
-    const currentEpoch = epoch
+    let currentEpoch = epoch
     const forceCloud = options?.forceCloud ?? refreshSessions
     const resetIgnored = options?.resetIgnored ?? false
     try {
       const local = validCatalog(await native.catalog())
       if (currentEpoch !== epoch) return
-      await apply(local, refreshSessions, false)
-      if (!local.account || currentEpoch !== epoch) return
-      if (!forceCloud && (!foreground || !connected)) return
-      await syncCloudDirectory(currentEpoch, { force: forceCloud, resetIgnored })
+      // Signing into a different Link account can replace the catalog without
+      // a logout. Don't coalesce with, or publish, the previous account's call.
+      if (state.account && !sameAccount(local.account)) {
+        currentEpoch = ++epoch
+        inFlightCloudRefresh = undefined
+      }
+      await apply(local, refreshSessions, options?.localOnly ? 'local' : 'checking')
+      if (options?.localOnly || !local.account || currentEpoch !== epoch) return
     } catch (error) {
       if (currentEpoch !== epoch) return
-      if (errorCode(error) === 'LOGIN') {
-        for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
-      }
-      update({ ready: true, error: errorCode(error) ?? 'NETWORK' })
+      directoryFailure(error)
       throw error
     }
+    await syncCloudDirectory(currentEpoch, { force: forceCloud, resetIgnored })
   }
   const uploadAttachments = async (
     s: Session,
@@ -495,6 +527,44 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       onUploaded?.(attachments.length)
     }
     return attachments
+  }
+
+  async function injectFollowUp(
+    command: 'chat_steer_message' | 'chat_follow_up_message',
+    key: string,
+    cid: string,
+    text: string,
+    uploads: Upload[] = [],
+    injectionId?: string,
+  ) {
+    const s = session(key)
+    id(cid)
+    check(text.trim() || uploads.length, 'INVALID')
+    const { environmentId, hostKeyId, chats } = s.state
+    const { runId, agentId } = chats[cid] ?? {}
+    // The desktop RPC addresses a conversation, not a particular turn. Keep
+    // queued entries bound to the original turn across every attachment I/O.
+    const verifyTurn = () => check(
+      runId && hosts.get(key) === s && s.state.environmentId === environmentId &&
+      s.state.hostKeyId === hostKeyId && s.canInjectFollowUp(cid, runId, agentId),
+      'FOLLOW_UP_TURN_CHANGED',
+    )
+    if (injectionId || uploads.length || runId) verifyTurn()
+    if (s.state.status !== 'online' || !s.state.writable) return false
+    const rpc = s.request(true)
+    const attachments = uploads.length ? await uploadAttachments(s, rpc, uploads, verifyTurn) : []
+    if (uploads.length) verifyTurn()
+    const accepted = await rpc(command, {
+      conversationId: cid,
+      ...(command === 'chat_steer_message'
+        ? { steerId: injectionId ? id(injectionId) : 'steer_' + uuid() }
+        : { followUpId: injectionId ? id(injectionId) : 'fup_' + uuid() }),
+      content: text,
+      attachments,
+    }, uuid())
+    check(typeof accepted === 'boolean', 'UNKNOWN')
+    if (accepted) void s.open(cid, undefined, true, false).catch(ignored)
+    return accepted
   }
 
   return {
@@ -548,7 +618,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       lastPresenceByEnv.clear()
       revocationRefreshAt.clear()
       primaryRouteKeys.clear()
-      update({ ready: false, account: null, ignoredCount: 0 })
+      update({ ready: false, account: null, ignoredCount: 0, linkDirectory: undefined, error: undefined })
     },
     setActive(active, reachable = true, networkType) {
       const route = reachable && networkType && networkType !== 'unknown' && networkType !== 'none'
@@ -562,6 +632,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       foreground = active
       connected = reachable
       hosts.forEach((s) => s.setActive(active, reachable))
+      if (!reachable && state.account) update({ linkDirectory: 'offline' })
       scheduleDiscovery()
       // setActive already initiated exactly one attempt per eligible session.
       if (active && reachable && detach) void refresh(false, { forceCloud: false }).catch(ignored)
@@ -573,7 +644,11 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (!foreground || !connected) return
       hosts.forEach((s) => s.checkRoute())
     },
-    refresh: (options) => refresh(true, { forceCloud: true, resetIgnored: options?.resetIgnored }),
+    refresh: (options) => {
+      if (options === 'discovery') return refresh(false, { forceCloud: false, join: true })
+      if (options === 'local') return refresh(true, { localOnly: true })
+      return refresh(true, { forceCloud: true, resetIgnored: options?.resetIgnored })
+    },
     async refreshDirectory(options) {
       const force = options?.force ?? false
       const resetIgnored = options?.resetIgnored ?? false
@@ -592,17 +667,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       ) {
         return
       }
-      const currentEpoch = epoch
-      try {
-        await syncCloudDirectory(currentEpoch, { force: true, resetIgnored })
-      } catch (error) {
-        if (currentEpoch !== epoch) return
-        if (errorCode(error) === 'LOGIN') {
-          for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
-        }
-        update({ ready: true, error: errorCode(error) ?? 'NETWORK' })
-        throw error
-      }
+      await syncCloudDirectory(epoch, { force: true, resetIgnored })
     },
     loadAll: (key) => session(key).resync(true),
     selectRoute(key) {
@@ -623,18 +688,19 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       pendingFollowUpSync = false
       sseConnected = false
       sseUnsupported = false
-      state = { ...state, account: null, error: undefined, ignoredCount: 0 }
+      state = { ...state, account: null, error: undefined, ignoredCount: 0, linkDirectory: undefined }
       syncLinkEventsWatcher(true)
       lastPresenceByEnv.clear()
       revocationRefreshAt.clear()
       const clear = [...hosts.values()].filter(isCloudManaged).map((s) => drop(s.key))
-      update({ account: null, error: undefined, ignoredCount: 0 })
+      update({ account: null, error: undefined, ignoredCount: 0, linkDirectory: undefined })
       await Promise.all([native.logout(), ...clear])
     },
     async remove(key, revoke) {
       const target = session(key)
       const currentEpoch = ++epoch
       inFlightCloudRefresh = undefined
+      if (state.linkDirectory === 'checking') update({ linkDirectory: undefined })
       const env = target.state.environmentId
       const cloud = isCloudManaged(target)
       const toDrop = cloud
@@ -647,7 +713,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (currentEpoch === epoch) {
         try {
           const local = validCatalog(await native.catalog())
-          if (currentEpoch === epoch) await apply(local, false, false)
+          if (currentEpoch === epoch) await apply(local, false, 'local')
         } catch {
           // Best-effort catalog sync after removal
         }
@@ -689,6 +755,10 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     },
     async reconcile(key, commandId) {
       await session(key).reconcile(commandId)
+    },
+    canReleaseFollowUp(key, environmentId, cid) {
+      const s = hosts.get(key)
+      return !!s && s.state.environmentId === environmentId && s.canReleaseFollowUp(cid)
     },
     async send(key, cid, text, uploads = [], skillId, onUploaded, clientMessageId) {
       const s = session(key)
@@ -750,12 +820,18 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         }
       })
     },
+    builtinAgents(key) {
+      return hosts.get(key)?.builtinAgents() ?? []
+    },
     async agents(key, projectId) {
       return session(key).agents(projectId)
     },
+    async createWorkspace(key, kind, name) {
+      return session(key).createWorkspace(kind, name)
+    },
     async create(key, input) {
       const s = session(key)
-      const { projectId, setId, agentId, model, providerId } = input
+      const { projectId, setId, agentId, model, providerId, reasoning } = input
       check(
         !!projectId !== !!setId &&
           (projectId ? s.state.projects : s.state.sets).some((x) => x.id === (projectId ?? setId)),
@@ -773,7 +849,12 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         const kind = remote ? 'external' : agentId
         if (remote || current.kind !== kind) {
           const agentRuntime = remote
-            ? { kind, externalAgentId: id(agentId), externalModel: model }
+            ? {
+                kind,
+                externalAgentId: id(agentId),
+                externalModel: model,
+                ...(reasoning ? { externalReasoning: reasoning } : {}),
+              }
             : { kind }
           const set = await s.write({
             command: 'chat_set_agent_runtime',
@@ -786,6 +867,27 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
               (!remote ||
                 (runtime.externalAgentId === agentId &&
                   (!model || model === 'default' || runtime.externalModel === model))),
+            'STALE',
+          )
+        }
+        if (reasoning || (model && model !== 'default') || providerId) {
+          // Older desktops ignore thinkingLevel during creation. Confirm the
+          // selected provider/model even at default effort, before moving a draft.
+          if (!remote && reasoning) {
+            await s.request(true)(
+              'chat_update_conversation',
+              { conversationId: cid, thinkingLevel: reasoning },
+              s.uuid(),
+            )
+          }
+          await s.open(cid, undefined, true, false)
+          const confirmed = s.state.chats[cid]
+          check(
+            confirmed &&
+              confirmed.agentId === agentId &&
+              (!model || model === 'default' || confirmed.model === model) &&
+              (remote || !providerId || confirmed.providerId === providerId) &&
+              (!reasoning || confirmed.reasoningEffort === reasoning),
             'STALE',
           )
         }
@@ -983,6 +1085,37 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         },
         requestId,
       )
+    },
+    library(key) {
+      const s = session(key)
+      check(s.state.status==='online' && s.state.full,'DENIED')
+      const rpc=s.request()
+      return {
+        read:(cmd,args={})=>{
+          check(session(key)===s && s.state.full && libraryReads.includes(cmd),'DENIED')
+          if(cmd==='chat_get_conversation_window'||cmd==='chat_get_conversation_page'){
+            const conversationId=id(args.conversationId)
+            check(s.state.threads.some(th=>th.id===conversationId && !th.archived),'DENIED')
+            // Imports cannot mark threads viewed, request workspace side effects,
+            // or hydrate tool results. Re-check membership on every page.
+            if(cmd==='chat_get_conversation_window')
+              return rpc(cmd,{conversationId,deferToolResults:true,markViewed:false})
+            return rpc(cmd,{conversationId,deferToolResults:true,before:args.before,after:args.after})
+          }
+          return rpc(cmd,args)
+        },
+        file:(args)=>{
+          check(stage>=2,'DENIED')
+          check(session(key)===s,'STALE')
+          return s.development('dock_fs_page',args,false,false)
+        }
+      }
+    },
+    async copyNote(key,title,content) {
+      const s=session(key)
+      check(s.state.full && s.state.writable && !!title.trim(),'DENIED')
+      const created=object(await s.request(true)('notes_create',{title,content,folder:'',origin:'user'},uuid()))
+      return id(created.id)
     },
     async memory(key, botId) {
       const result = object(
@@ -1311,10 +1444,19 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         void rpc('release_html_preview', { id: previewId }).catch(ignored)
       }
     },
+    async modelEffort(key, model, providerId) {
+      const raw = await session(key).request()('chat_thinking_capabilities_for_model', {
+        model: id(model),
+        ...(providerId ? { providerId: id(providerId) } : {}),
+      })
+      return desktopEffort(raw)
+    },
     async setRuntime(key, cid, input) {
       const s = session(key)
       id(cid)
       return s.exclusive('runtime:' + cid, async () => {
+        const before = s.state.chats[cid]
+        check(before && !before.runId && (!before.runtimeLocked || before.agentId === input.agentId), 'STALE')
         const remote = input.agentId !== 'builtin' && input.agentId !== 'chat'
         const kind = remote ? 'external' : input.agentId
         const agentRuntime = remote
@@ -1325,11 +1467,15 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
               ...(input.reasoning ? { externalReasoning: input.reasoning } : {}),
             }
           : { kind }
-        await s.write({
-          command: 'chat_set_agent_runtime',
-          args: { conversationId: cid, agentRuntime },
-          conversationId: cid,
-        })
+        // Changing effort on a bound built-in conversation must not rebind the agent.
+        const changeAgent = before.agentId !== input.agentId
+        if (remote || changeAgent) {
+          await s.write({
+            command: 'chat_set_agent_runtime',
+            args: { conversationId: cid, agentRuntime },
+            conversationId: cid,
+          })
+        }
         if (!remote && (input.model || input.providerId || input.reasoning !== undefined)) {
           await s.request(true)(
             'chat_update_conversation',
@@ -1342,55 +1488,22 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
             s.uuid(),
           )
         }
-        await s.open(cid)
+        // Read back from the same host, without stealing focus if the user moved on.
+        // Don't show the optimistic choice as persisted if an older host silently ignored it.
+        await s.open(cid, undefined, true, false)
+        const confirmed = s.state.chats[cid]
+        check(confirmed && confirmed.agentId === input.agentId &&
+          (!input.model || input.model === 'default' || confirmed.model === input.model) &&
+          (remote || !input.providerId || confirmed.providerId === input.providerId) &&
+          (input.reasoning === undefined || (confirmed.reasoningEffort || '') === input.reasoning), 'STALE')
         void s.resync()
       })
     },
-    async steer(key, cid, text, uploads = [], steerId) {
-      const s = session(key)
-      id(cid)
-      check(text.trim() || uploads.length, 'INVALID')
-      if (s.state.status !== 'online' || !s.state.writable) return false
-      const rpc = s.request(true)
-      const attachments = await uploadAttachments(s, rpc, uploads)
-      const accepted = await rpc(
-        'chat_steer_message',
-        {
-          conversationId: cid,
-          steerId: steerId ? id(steerId) : 'steer_' + uuid(),
-          content: text,
-          attachments,
-        },
-        uuid(),
-      )
-      if (accepted === true) {
-        void s.open(cid, undefined, true, false).catch(ignored)
-        return true
-      }
-      return false
+    steer(key, cid, text, uploads, steerId) {
+      return injectFollowUp('chat_steer_message', key, cid, text, uploads, steerId)
     },
-    async followUp(key, cid, text, uploads = [], followUpId) {
-      const s = session(key)
-      id(cid)
-      check(text.trim() || uploads.length, 'INVALID')
-      if (s.state.status !== 'online' || !s.state.writable) return false
-      const rpc = s.request(true)
-      const attachments = await uploadAttachments(s, rpc, uploads)
-      const accepted = await rpc(
-        'chat_follow_up_message',
-        {
-          conversationId: cid,
-          followUpId: followUpId ? id(followUpId) : 'fup_' + uuid(),
-          content: text,
-          attachments,
-        },
-        uuid(),
-      )
-      if (accepted === true) {
-        void s.open(cid, undefined, true, false).catch(ignored)
-        return true
-      }
-      return false
+    followUp(key, cid, text, uploads, followUpId) {
+      return injectFollowUp('chat_follow_up_message', key, cid, text, uploads, followUpId)
     },
     drainRestoredQueuedTexts(key, cid) {
       const s = hosts.get(key)

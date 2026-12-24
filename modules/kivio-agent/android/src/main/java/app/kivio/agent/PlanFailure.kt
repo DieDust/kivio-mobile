@@ -1,0 +1,112 @@
+package app.kivio.agent
+
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/** Planning has no side effects. A model availability error and a broken
+ * contract need different recovery. Never display arbitrary server text. */
+internal class PlanFailure(val kind:String):Exception(kind) {
+  val canFallback get()=kind !in setOf("cancelled","locked")
+  val canRepair get()=kind=="empty" || kind=="format"
+  fun describe(english:Boolean, link:()->ModelLink={ModelLink.UNKNOWN}):String {
+    ModelLink.describe(kind,0,english,link)?.let {
+      return if(english)"$it. No actions were run." else "$it。尚未执行。"
+    }
+    val (zh,en)=when(kind){
+      "cancelled"->return if(english)"Stopped before execution." else "任务已停止，尚未执行。"
+      "locked"->"请解锁手机后重试。" to "Unlock your phone and try again."
+      "auth"->"模型鉴权失败，请检查密钥和模型访问权限。" to "Check the API key and model access."
+      "limit"->"模型额度不足或请求过快，请检查额度或稍后重试。" to "Check your model quota or retry after the rate limit resets."
+      "model"->"未找到模型或接口，请核对服务地址和模型名。" to "Check the endpoint and model name."
+      "service"->"模型服务暂时不可用，请稍后再试或切换模型。" to "The model service is unavailable. Try later or switch models."
+      "context"->"输入超过模型上下文，请缩短指令。" to "The input exceeds the model context. Shorten your request."
+      "empty"->"模型没有返回可读的计划，请切换模型或重试。" to "The model returned no plan. Retry or switch models."
+      "sources"->"未能规划所需来源的独立查证，请重试。" to "I couldn’t plan independent checks for the requested sources. Please retry."
+      "format"->"模型返回的步骤无法校验，请换一个支持结构化输出的模型或重试。" to "The proposed steps could not be verified. Retry or choose a model with structured output."
+      "request"->"模型服务未接受规划请求，请检查接口与模型是否兼容。" to "The planning request failed. Check endpoint compatibility."
+      else->"规划中断，请重新尝试。" to "Planning stopped. Try again."
+    }
+    return if(english)"$en No actions were run." else zh+"尚未执行。"
+  }
+
+}
+
+/** Per-turn receipt of the route actually attempted. A same-model repair
+ * or reconnect is not a model switch. Do not export profile identifiers. */
+internal class PlanUsage {
+  var role=""
+    private set
+  var fallback=""
+    private set
+
+  fun direct(rule:Boolean){
+    role=if(rule)"rule" else "decision"
+  }
+  fun model(id:String,chat:String,classifierFailed:Boolean){
+    if(id==chat && (role=="decision" || classifierFailed))fallback="chat"
+    role=if(id==chat)"chat" else "decision"
+  }
+  fun isolated(){fallback="no_tools"}
+}
+
+internal object PlanWire {
+    // The native text planner returns a fixed code in error. Sessions may
+    // instead return a translated error with a separate machine-readable
+    // errorKind. Never match fragments of a model or provider message.
+    fun failure(response:JSONObject):String {
+      val code=response.optString("error")
+      val kind=response.optString("errorKind").ifBlank{code}
+      val status=response.optInt("status")
+      if(kind in setOf("cancelled","stopped","revoked") ||
+        code in setOf("cancelled","后台任务已变更","已停止后台任务","已停止，本轮未加入模型上下文。"))return "cancelled"
+      if(kind=="locked" || code=="locked")return "locked"
+      if(status==401 || status==403 || kind=="auth")return "auth"
+      if(status==429 || kind=="limit")return "limit"
+      if(status==413 || kind=="context")return "context"
+      if(status==408 || kind=="timeout")return "timeout"
+      if(kind=="network" || kind=="connection")return "network"
+      if(kind=="service")return "service"
+      if((response.optString("errorKind") in setOf("tools_unsupported","unsupported_tools") ||
+          response.opt("toolsUnsupported")==true && response.optString("errorKind") in setOf("","invalid")) &&
+        status in setOf(0,400,404,415,422,501))return "tools_unsupported"
+      return when {
+        status==404 || kind=="model"->"model"
+        status==501 && kind=="invalid"->"request"
+        status in 500..599->"service"
+        kind=="invalid" || kind=="request"->"request"
+        kind=="empty"->"empty"
+        else->"runtime"
+      }
+    }
+
+    fun answer(response:JSONObject):String {
+      if(response.has("error") || !response.isNull("errorKind"))throw PlanFailure(failure(response))
+      return (response.opt("content") as? String)?.takeIf{it.isNotBlank()}?:throw PlanFailure("empty")
+    }
+
+    // Parse one envelope only. JSONObject(String) alone accepts a second
+    // object or unrelated instructions after the first object on Android.
+    fun envelope(raw:String):Any {
+      require(raw.length<=25_000)
+      var s=raw.trim().removePrefix("\uFEFF").trim()
+      if(s.startsWith("```")){
+        require(s.length>=6 && s.endsWith("```"))
+        s=s.substring(3,s.length-3).trim()
+        if(s.startsWith("json",ignoreCase=true))s=s.substring(4).trim()
+      }
+      require(s.length in 2..24576 && s.first() in "{[")
+      val parser=JSONTokener(s)
+      val value=parser.nextValue()
+      require(parser.nextClean()=='\u0000')
+      return value
+    }
+
+    // The chat effort governs the final answer. Routine dispatch uses the
+    // lowest supported reasoning effort with reasoning still enabled.
+    fun provider(profile:JSONObject):JSONObject{
+      val supported=Efforts.resolve(profile)
+      val low=supported.values.firstOrNull{it.equals("low",true)}?:return profile
+      if(profile.optString("effort") in setOf("none","minimal","low"))return profile
+      return JSONObject(profile.toString()).put("effort",low).put("nested_effort",supported.nested)
+    }
+}

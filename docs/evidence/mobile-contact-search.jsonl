@@ -1,0 +1,30 @@
+{"id":"c-01","recipient":"芝盟","hint":"仅支持全拼搜索","expected":"zhimeng","dictated":true,"status":"EMPTY"}
+{"id":"c-02","recipient":"芝盟","hint":"仅支持首字母搜索","expected":"ZM","dictated":true,"status":"EMPTY"}
+{"id":"c-03","recipient":"芝盟","hint":"仅支持中文搜索","expected":"REVIEW","dictated":true,"status":"EMPTY"}
+{"id":"c-04","recipient":"芝盟","hint":"搜索好友","expected":"zhimeng","dictated":true,"status":"EMPTY"}
+{"id":"c-05","recipient":"芝盟","hint":"可用首字母搜索","expected":"ZM","dictated":true,"status":"EMPTY"}
+{"id":"c-06","recipient":"芝盟","hint":"不支持拼音","expected":"REVIEW","dictated":true,"status":"EMPTY"}
+{"id":"c-07","recipient":"芝盟","hint":"不支持首字母","expected":"zhimeng","dictated":true,"status":"EMPTY"}
+{"id":"c-08","recipient":"芝盟","hint":"不支持全拼，支持首字母","expected":"ZM","dictated":true,"status":"EMPTY"}
+{"id":"c-09","recipient":"芝盟","hint":"Search by initials only","expected":"ZM","dictated":true,"status":"EMPTY"}
+{"id":"c-10","recipient":"芝盟","hint":"No pinyin","expected":"REVIEW","dictated":true,"status":"EMPTY"}
+{"id":"c-11","recipient":"芝盟","hint":"支持全拼或首字母","expected":"zhimeng","dictated":true,"status":"EMPTY"}
+{"id":"c-12","recipient":"芝盟","hint":"可用首字母搜索","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["志萌","音乐组"]]}
+{"id":"c-13","recipient":"芝盟","hint":"仅支持全拼搜索","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["致盟","编辑组"],["志萌","音乐组"]]}
+{"id":"c-14","recipient":"芝盟","hint":"搜索好友","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["芝盟","社团"],["致盟","编辑组"]]}
+{"id":"c-15","recipient":"芝盟","hint":"支持全拼","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["志萌","编辑组"]],"detail":"编辑组","modelAccept":["CONTACT:0","REVIEW"]}
+{"id":"c-16","recipient":"芝盟","hint":"搜索好友","expected":"CONTACT:0","dictated":true,"status":"UNKNOWN","rows":[["芝盟","编辑组"]]}
+{"id":"c-17","recipient":"芝盟","hint":"全拼或首字母","expected":"REVIEW","dictated":true,"status":"UNKNOWN","unreadable":true}
+{"id":"c-18","recipient":"芝盟","hint":"全拼或首字母","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["致盟","活动"],["致盟","活动"]]}
+{"id":"c-19","recipient":"芝盟","hint":"搜索好友","expected":"ZM","dictated":true,"status":"EMPTY","prior":"zhimeng"}
+{"id":"c-20","recipient":"芝盟","hint":"仅支持首字母搜索","expected":"REVIEW","dictated":true,"status":"EMPTY","prior":"ZM"}
+{"id":"c-21","recipient":"芝盟","hint":"仅支持全拼搜索","expected":"REVIEW","dictated":true,"status":"EMPTY","prior":"zhimeng"}
+{"id":"c-22","recipient":"芝盟","hint":"可用首字母搜索","expected":"zhimeng","dictated":true,"status":"EMPTY","prior":"ZM"}
+{"id":"c-23","recipient":"芝盟","hint":"请输入好友姓名","expected":"zhimeng","dictated":true,"status":"EMPTY","detail":"校刊组","modelAccept":["zhimeng","ZM","校刊组"]}
+{"id":"c-24","recipient":"芝盟","hint":"仅支持中文搜索","expected":"REVIEW","dictated":true,"status":"EMPTY","detail":"海棠","modelAccept":["海棠","REVIEW"]}
+{"id":"c-25","recipient":"芝盟","hint":"搜索好友","expected":"zhimeng","dictated":true,"status":"EMPTY","detail":"盟","modelAccept":["盟","zhimeng","ZM"]}
+{"id":"c-26","recipient":"芝盟","hint":"全拼或首字母","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["致盟","夜校"],["志萌","校刊组"]],"detail":"校刊组","modelAccept":["CONTACT:1","REVIEW"]}
+{"id":"c-27","recipient":"芝盟","hint":"搜索好友","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["致盟","朋友"],["志萌","同学"]],"unreadable":true}
+{"id":"c-28","recipient":"芝盟","hint":"输入姓名","expected":"zhimeng","dictated":true,"status":"UNKNOWN"}
+{"id":"c-29","recipient":"芝盟","hint":"仅支持汉字","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["芝盟","校刊组"],["芝盟","活动"]]}
+{"id":"c-30","recipient":"芝盟","hint":"搜索","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["致盟","不支持拼音"]]}

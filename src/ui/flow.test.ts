@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Host, State } from '../core/types'
+import { decideComputer, dispatchComputer, type ComputerGoal } from './phoneRemote'
 import { botTurn } from './botTurn'
 import { cleanPreviewText, source, rows, machineClass, makeNamedSnapshot, threadPreview } from './catalog'
 import { composeState, conversationTickets } from './composition'
@@ -12,7 +13,9 @@ import {
   arrangePreview,
   previewOrder,
 } from './feed'
-import { canAnswer, itemAnswers, relevantQuestions, resolveTarget, routeAction } from './routes'
+import { canAnswer, itemAnswers, relevantQuestions, resolvePhoneDestination, resolveTarget, routeAction } from './routes'
+import { savedTarget } from './savedWork'
+import { deviceStatus, linkDiagnostic, linkExpired, linkNotice } from './linkStatus'
 
 function sample(key: string): Host {
   return {
@@ -82,6 +85,62 @@ test('a login problem has one actionable device row, not the old account’s ite
   assert.equal(feed([a, b]).pending[0].device, true)
   assert.equal(feed([a, b]).inbox.length, 1)
 })
+test('phone workspace opens a local draft on the exact route even while that computer is reconnecting', () => {
+  const h = sample('A')
+  h.hostKeyId = 'one'
+  h.pending = []
+  h.writable = false
+  h.threads[0].status = 'idle'
+  h.chats.same = {
+    id: 'same', title: 'Offline', messages: [], hasMore: false, subagents: [], revision: 1, updatedAt: 9,
+  }
+  h.drafts.same = 'private edit'
+  const other = sample('B')
+  const state: State = { hosts: [other], routes: [other, h], account: null, ready: true }
+  const target = savedTarget(h, 'same')
+  for (const status of ['offline', 'connecting'] as const) {
+    h.status = status
+    assert.deepEqual(resolvePhoneDestination(target, state), {
+      name: 'chat', hostId: 'A', phoneEnvironment: 'env-A', phonePeer: 'one', conversationId: 'same',
+    })
+    assert.equal(resolvePhoneDestination({ ...target, phoneSaved: undefined }, state), undefined)
+    assert.equal(resolvePhoneDestination({ ...target, phoneDock: 'terminal' }, state), undefined)
+    assert.equal(resolvePhoneDestination({ ...target, phonePeer: 'other' }, state), undefined)
+    assert.equal(composeState(h, 'same', 2).eligible, false)
+    assert.equal(h.drafts.same, 'private edit')
+    assert.deepEqual(h.deliveries, [])
+  }
+  h.status = 'revoked'
+  assert.equal(resolvePhoneDestination(target, state), undefined)
+  h.status = 'offline'
+  delete h.drafts.same
+  assert.equal(resolvePhoneDestination(target, state), undefined)
+})
+test('phone workspace only requests scanning for the dedicated scan action', () => {
+  const state: State = { hosts: [], account: null, ready: true }
+  assert.deepEqual(resolvePhoneDestination({ phonePair: 'scan' }, state), {
+    name: 'pair', fromPhone: true, scanNow: true,
+  })
+  assert.deepEqual(resolvePhoneDestination({ phonePair: true }, state), {
+    name: 'pair', fromPhone: true, scanNow: false,
+  })
+  assert.deepEqual(resolvePhoneDestination({ phonePair: 'link' }, state), { name: 'link', fromPhone: true })
+  assert.equal(resolvePhoneDestination({ phonePair: 'scan', hostId: 'A' }, state), undefined)
+})
+test('phone workspace chooses a remembered project only on that computer and preserves a live blank-page draft', () => {
+  const h = sample('A')
+  h.hostKeyId = 'one'
+  h.projects.push({ id: 'alternate', name: 'Alternate' })
+  const state: State = { hosts: [h], account: null, ready: true }
+  const target = { hostId: 'A', phoneEnvironment: 'env-A', phonePeer: 'one', phoneNew: true }
+  const memory = { target: { hostId: 'A', environmentId: 'env-A', projectId: 'alternate' } }
+  assert.deepEqual(resolvePhoneDestination(target, state, memory), {
+    name: 'new', hostId: 'A', projectId: 'alternate',
+  })
+  h.drafts['new:[null,null]'] = 'keep me'
+  assert.deepEqual(resolvePhoneDestination(target, state, memory), { name: 'new', hostId: 'A' })
+  assert.equal(resolvePhoneDestination({ ...target, phonePeer: 'other' }, state, memory), undefined)
+})
 test('cold notice requires the original host and current inbox, never an id from the link', () => {
   const a = sample('A')
   const target = { hostId: 'A', notificationId: 'n', conversationId: 'different', interactionId: 'current' }
@@ -135,6 +194,64 @@ test('directory subscription ignores draft and message churn and invalidates on 
   assert.equal(removed.hosts.length, 0)
   assert.notEqual(removed, changed)
 })
+test('Link directory notices require fresh evidence and count hidden authorized routes', () => {
+  const zh = (cn: string) => cn
+  const en = (_: string, english: string) => english
+  const state: State = {
+    ready: true,
+    account: { email: 'lab@example.invalid', relay: 'https://example.invalid' },
+    hosts: [sample('A')],
+  }
+  assert.equal(linkNotice(state, zh), '')
+  assert.equal(linkNotice({ ...state, linkDirectory: 'checking' }, zh), '')
+  assert.match(linkNotice({ ...state, linkDirectory: 'offline' }, zh), /手机未联网/)
+  assert.match(linkNotice({ ...state, linkDirectory: 'failed', error: 'LOGIN' }, en), /sign in/i)
+  assert.equal(linkExpired({ ...state, error: 'REVOKED' }), true)
+  assert.equal(linkExpired({ ...state, error: 'NETWORK' }), false)
+  assert.doesNotMatch(linkNotice({ ...state, linkDirectory: 'failed', error: 'unknown' }, zh), /关联|unknown/)
+  const synced = { ...state, linkDirectory: 'ready' as const }
+  assert.match(linkNotice(synced, zh), /关掉再打开.*本机已在线.*刷新.*无需填写本机地址/)
+  assert.match(linkNotice(synced, en), /off and back on.*Online.*refresh/)
+  const routes = [...state.hosts, { ...sample('B'), kind: 'link' as const }]
+  assert.equal(linkNotice({ ...synced, routes }, zh), '')
+  assert.equal(linkNotice({ ...synced, account: null }, zh), '')
+})
+
+test('Link diagnostics follow the actual route and avoid reflecting unknown server text', () => {
+  const zh = (cn: string) => cn
+  const en = (_: string, english: string) => english
+  const host: Host = { ...sample('A'), kind: 'link', status: 'offline', relayStatus: 'offline', endpointFailure: 'timeout' }
+  assert.match(linkDiagnostic(host, zh), /超时/)
+  assert.match(linkDiagnostic({ ...host, endpointFailure: 'invalid_health_proof' }, en), /verify/)
+  assert.match(linkDiagnostic({ ...host, endpointFailure: 'tunnel_down' }, zh), /断开 Link/)
+  assert.match(linkDiagnostic({ ...host, connectionError: 'CLOCK' }, zh), /校时/)
+  assert.match(linkDiagnostic({ ...host, relayStatus: 'online' }, zh), /还没连上/)
+  assert.match(deviceStatus({ ...host, status: 'online' }, en), /^Connected$/)
+  assert.match(deviceStatus({ ...host, status: 'approval' }, zh), /确认/)
+  for (const status of ['online', 'approval', 'mismatch', 'login', 'connecting', 'upgrade'] as const) {
+    assert.equal(linkDiagnostic({ ...host, status }, zh), '')
+  }
+  assert.equal(linkDiagnostic({ ...host, kind: 'direct' }, zh), '')
+  assert.doesNotMatch(linkDiagnostic({ ...host, endpointFailure: 'untrusted text' as never }, en), /untrusted/)
+})
+
+test('Link state and each diagnostic field invalidate the directory snapshot', () => {
+  const snapshot = makeDirectorySnapshot()
+  const host: Host = { ...sample('A'), kind: 'link', status: 'offline' }
+  const state: State = { hosts: [host], account: null, ready: true }
+  const initial = snapshot(state)
+  assert.notEqual(snapshot({ ...state, linkDirectory: 'checking' }), initial)
+  for (const field of [
+    { relayStatus: 'offline' },
+    { offlineReason: 'health_failed' },
+    { endpointFailure: 'timeout' },
+    { connectionError: 'NETWORK' },
+  ] as const) {
+    const before = snapshot(state)
+    assert.notEqual(snapshot({ ...state, hosts: [{ ...host, ...field }] }), before)
+  }
+})
+
 test('typing leaves the timeline stable while new approvals, receipts, uploads and revocation stay live', () => {
   const snapshot = makeTimelineSnapshot()
   const host = sample('A')
@@ -190,7 +307,9 @@ test('search and manual group order isolate matching names on two hosts, includi
   assert.equal(machineClass('Ubuntu Cloud Server'), 'server')
   assert.equal(machineClass('iPhone 16 Pro'), 'mobile')
   assert.equal(
-    cleanPreviewText('已通读本地 [portal/src/](file:///Users/zmair/portal/src/) 中的 **核心代码** 与 `App.tsx`'),
+    cleanPreviewText(
+      '已通读本地 [portal/src/](file:///Users/zmair/portal/src/) 中的 **核心代码** 与 `App.tsx`',
+    ),
     '已通读本地 portal/src/ 中的 核心代码 与 App.tsx',
   )
   assert.equal(
@@ -511,4 +630,173 @@ test('legacy routes without proof do not collapse or reuse verified list keys', 
   const list = makeDirectorySnapshot()({ hosts: [legacy, verified], account: null, ready: true })
   assert.equal(list.hosts.length, 2)
   assert.equal(new Set(rows(list.hosts, 0, '', new Set()).map((r) => r.key)).size, 2)
+})
+test('phone project and bot actions stay on their paired computer', () => {
+  const a = sample('A')
+  const project = { hostId: 'A', phoneProjectId: 'same-project' }
+  a.bots = [{ id: 'bot', name: '同名员工', updatedAt: 10 }]
+  const employee = { hostId: 'A', phoneBotId: 'bot' }
+  assert.deepEqual(resolveTarget(a, project), { name: 'new', hostId: 'A', projectId: 'same-project' })
+  assert.deepEqual(resolveTarget(a, employee), { name: 'bot', hostId: 'A', id: 'bot' })
+  for (const target of [employee, project]) {
+    assert.equal(resolveTarget({ ...a, key: 'B' }, target), undefined)
+    assert.equal(resolveTarget({ ...a, status: 'offline' }, target), undefined)
+    assert.equal(resolveTarget({ ...a, bots: [], projects: [] }, target), undefined)
+  }
+  assert.equal(resolveTarget({ ...a, writable: false }, project), undefined)
+})
+function toComputer(
+  prompt: string,
+  target: string,
+  objective: string,
+  entity: ComputerGoal['entity'] = 'project',
+  machine = '',
+  delivery: ComputerGoal['delivery'] = 'inspect',
+): ComputerGoal {
+  return { tool: 'computer', prompt, target, objective, entity, machine, delivery }
+}
+test('only explicit, unique and writable computer targets may run with one sentence', () => {
+  const h = sample('A')
+  h.label = '工作站'
+  h.projects = [{ id: 'p', name: 'Kivio' }]
+  h.bots = [{ id: 'helper', name: '小林', updatedAt: 1 }]
+  const q = toComputer('让电脑上的 Kivio 项目跑一下测试', 'Kivio', '跑一下测试')
+  const result = decideComputer([h], q)!
+  assert.equal(result.direct, true)
+  assert.equal(result.matches[0].id, 'p')
+  assert.equal(result.text, q.prompt)
+  assert.equal(
+    decideComputer([h], toComputer('让电脑在 Kivio 项目里检查测试', 'Kivio', '检查测试'))!.direct,
+    true,
+  )
+  const bot = toComputer('让电脑上的数字员工小林，整理会议记录', '小林', '整理会议记录', 'bot')
+  assert.equal(decideComputer([h], bot)!.direct, true)
+  assert.equal(
+    decideComputer(
+      [h],
+      toComputer('让电脑上的 Kivio 项目删除测试', 'Kivio', '删除测试', 'project', '', 'request'),
+    )!.direct,
+    false,
+  )
+  assert.equal(decideComputer([h], toComputer('电脑', '', '', '', '', 'open'))!.text, '')
+  for (const prompt of ['解释怎样让电脑运行项目', '电脑怎么开机']) {
+    assert.equal(decideComputer([h], { tool: 'chat', prompt }), undefined)
+  }
+  const other = { ...h, key: 'B', label: '其他' }
+  assert.equal(decideComputer([h, other], q)!.direct, false)
+  assert.equal(
+    decideComputer(
+      [h, other],
+      toComputer('让电脑 工作站 上的 Kivio 项目跑测试', 'Kivio', '跑测试', 'project', '工作站'),
+    )?.direct,
+    true,
+  )
+  assert.equal(decideComputer([{ ...h, status: 'offline' }], q)!.direct, false)
+  assert.equal(decideComputer([{ ...h, writable: false }], q)!.direct, false)
+  assert.equal(decideComputer([{ ...h, bots: [{ ...h.bots[0], paused: true }] }], bot)!.direct, false)
+})
+test('remote dispatch opens the selected session once, never sends after a connection change', async () => {
+  const h = sample('A')
+  h.pending = []
+  const log: string[] = []
+  const api: Parameters<typeof dispatchComputer>[0] = {
+    snapshot: () => ({ hosts: [h], ready: true }) as State,
+    agents: async () => [{ id: 'builtin', name: 'Kivio', models: [] }],
+    create: async (key, input) => {
+      log.push(key + '/' + input.projectId)
+      return 'new'
+    },
+    botChat: async () => 'bot-home',
+    open: async (_, id) => {
+      h.chats[id] = {
+        id,
+        title: 'chat',
+        messages: [],
+        hasMore: false,
+        subagents: [],
+        revision: 1,
+        updatedAt: 9,
+      }
+    },
+    send: async (key, id, text) => {
+      log.push([key, id, text].join('/'))
+    },
+  }
+  const target = decideComputer([h], toComputer('让电脑上的同名项目项目，跑测试', '同名项目', '跑测试'))!
+    .matches[0]
+  await dispatchComputer(api, target, '跑测试')
+  assert.deepEqual(log, ['A/same-project', 'A/new/跑测试'])
+  const existing = decideComputer(
+    [h],
+    toComputer('让电脑上的同名对话会话，继续', '同名对话', '继续', 'thread'),
+  )!.matches[0]
+  h.drafts.same = '请保留'
+  await assert.rejects(dispatchComputer(api, existing, '继续'))
+  assert.equal(h.drafts.same, '请保留')
+  delete h.drafts.same
+  await dispatchComputer(api, existing, '继续')
+  assert.equal(log[2], 'A/same/继续')
+  await assert.rejects(
+    dispatchComputer(
+      {
+        ...api,
+        open: async () => {
+          h.environmentId = 'other'
+        },
+      },
+      existing,
+      '继续',
+    ),
+  )
+  assert.equal(log.length, 3)
+})
+
+test('Windows and macOS with identical project IDs remain distinct across long labels, relinks and archives', () => {
+  const a = sample('win'),
+    b = sample('mac')
+  a.label = '上海工作站-Windows-开发与质量验证'
+  a.os = 'Windows'
+  b.label = 'MacBook'
+  for (const h of [a, b]) {
+    h.projects = [
+      { id: 'a', name: 'Kivio' },
+      { id: 'b', name: 'Kivio Mobile' },
+    ]
+    h.bots = [{ id: 'codereview', name: '代码助手', updatedAt: 3 }]
+    h.threads[0].archived = true
+    const hosts = [a, b]
+    const ask = (
+      s: string,
+      target: string,
+      objective: string,
+      entity: ComputerGoal['entity'] = 'project',
+      delivery: ComputerGoal['delivery'] = 'inspect',
+    ) =>
+      decideComputer(
+        hosts,
+        toComputer('让电脑 ' + h.label + ' 上的 ' + s, target, objective, entity, h.label, delivery),
+      )!
+    const result = ask(
+      'Kivio Mobile 项目，跑 Android 单测并汇总失败原因',
+      'Kivio Mobile',
+      '跑 Android 单测并汇总失败原因',
+    )
+    assert.equal(result.direct, true)
+    assert.equal(result.matches[0].id, 'b')
+    assert.equal(result.matches[0].key, h.key)
+    assert.ok(result.text.endsWith('跑 Android 单测并汇总失败原因'))
+    assert.equal(ask('数字员工代码助手，解释错误栈', '代码助手', '解释错误栈', 'bot').direct, true)
+    assert.equal(ask('同名对话会话，继续', '同名对话', '继续', 'thread').direct, false)
+    assert.equal(
+      ask('Kivio 项目，部署到生产环境', 'Kivio', '部署到生产环境', 'project', 'request').direct,
+      false,
+    )
+    h.directoryReady = false
+    assert.equal(ask('Kivio 项目，跑单测', 'Kivio', '跑单测').direct, false)
+    h.directoryReady = true
+  }
+  assert.equal(
+    decideComputer([a, b], toComputer('让电脑上的 Kivio 项目，跑单测', 'Kivio', '跑单测'))!.direct,
+    false,
+  )
 })

@@ -1,5 +1,7 @@
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Animated, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { corners } from './corners'
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { usePrompt } from './prompts'
+import { Keyboard, Animated, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
   Archive,
@@ -41,11 +43,31 @@ import {
 } from '../core'
 import { formatNativeSubagentStatus, isDelegationLive } from './delegationUi'
 import { formatSubagentStatus, normalizeSubagentStatus } from './subagentNotice'
-import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
+import { findRemoteModel, remoteChoiceKey, type RemoteModel } from '../core/modelEffort'
+import { effortInk } from './desktopPalette'
+import { routesOf } from '../core/devices'
+import { AnchorPopup } from './phoneMotion'
+import type { AnchorRect } from './popupPlacement'
+import { EffortSlider } from './effortSlider'
+import { effortPicker, effortStops, effortTitle } from './phoneSelection'
+import { compactSearch } from './popupPlacement'
+import { AgentHeading, AgentList, CatalogPanel, ModelGroupList, type CatalogPane } from './agentModelPicker'
+import { agentTap } from './agentChoice'
 import { FocusablePressable as Pressable } from './gestures'
-import { Button, RevealMotion, Row, Sheet, SurfaceCard, Txt, styles, useKit, useRotation, useScalePress } from './kit'
+import {
+  Button,
+  RevealMotion,
+  Row,
+  Sheet,
+  SurfaceCard,
+  Txt,
+  styles,
+  useKit,
+  useRotation,
+  useScalePress,
+} from './kit'
 import { Loading, join, problem } from './flow'
-import { clearOptimisticRuntime, setOptimisticRuntime } from './localStability'
+import { chooseRuntime } from './localStability'
 import { localOutboxScope } from './optimisticTimeline'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
@@ -75,7 +97,7 @@ export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usag
         <View
           style={{
             height: 5,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             backgroundColor: c.surface,
             overflow: 'hidden',
           }}
@@ -84,7 +106,7 @@ export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usag
             style={{
               height: '100%',
               width: `${Math.max(2, Math.round(ratio * 100))}%`,
-              borderRadius: 999,
+              borderRadius: corners.pill,
               backgroundColor: barColor,
             }}
           />
@@ -92,7 +114,10 @@ export const ContextUsageCard = memo(function ContextUsageCard({ usage }: { usag
       )}
       {!!usage.cacheReadTokens && (
         <Txt kind="meta" style={{ fontSize: 11.5, color: c.muted, fontVariant: ['tabular-nums'] }}>
-          {t(`缓存命中 ${formatTokenCount(usage.cacheReadTokens)}`, `Cache read ${formatTokenCount(usage.cacheReadTokens)}`)}
+          {t(
+            `缓存命中 ${formatTokenCount(usage.cacheReadTokens)}`,
+            `Cache read ${formatTokenCount(usage.cacheReadTokens)}`,
+          )}
         </Txt>
       )}
     </View>
@@ -140,7 +165,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
                 maxWidth: '100%',
                 paddingHorizontal: 10,
                 paddingVertical: 4,
-                borderRadius: 999,
+                borderRadius: corners.pill,
                 borderCurve: 'continuous',
                 backgroundColor: pressed ? c.hover : c.surface,
                 borderWidth: StyleSheet.hairlineWidth,
@@ -172,7 +197,7 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
       </View>
       {open && !!marker.summary && (
         <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-          <SurfaceCard style={{ padding: 12, borderRadius: 12 }}>
+          <SurfaceCard style={{ padding: 12, borderRadius: corners.field }}>
             <Txt kind="meta" selectable style={{ color: c.secondary, lineHeight: 19 }}>
               {marker.summary}
             </Txt>
@@ -214,7 +239,7 @@ const ProgressStripPill = memo(function ProgressStripPill({
             minHeight: 30,
             paddingHorizontal: 11,
             paddingVertical: 5,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
@@ -421,7 +446,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                       alignItems: 'flex-start',
                       gap: 10,
                       padding: 12,
-                      borderRadius: 12,
+                      borderRadius: corners.field,
                       borderCurve: 'continuous',
                       backgroundColor: active ? c.soft : c.surface,
                       borderWidth: StyleSheet.hairlineWidth,
@@ -473,7 +498,10 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                   {goal.objective}
                 </Txt>
                 {(goalMeta?.label || goal.progressSummary || goal.statusReason) && (
-                  <Txt kind="meta" style={{ paddingTop: 4, color: goalMeta?.tone === 'danger' ? c.danger : c.muted }}>
+                  <Txt
+                    kind="meta"
+                    style={{ paddingTop: 4, color: goalMeta?.tone === 'danger' ? c.danger : c.muted }}
+                  >
                     {join(goalMeta?.label, goal.progressSummary, goal.statusReason)}
                   </Txt>
                 )}
@@ -552,7 +580,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                     alignItems: 'flex-start',
                     gap: 10,
                     padding: 12,
-                    borderRadius: 12,
+                    borderRadius: corners.field,
                     borderCurve: 'continuous',
                     backgroundColor: c.surface,
                     borderWidth: StyleSheet.hairlineWidth,
@@ -642,14 +670,6 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   )
 })
 
-const REASONING_LEVELS: { id: string; zh: string; en: string }[] = [
-  { id: '', zh: '默认', en: 'Default' },
-  { id: 'low', zh: '低', en: 'Low' },
-  { id: 'medium', zh: '中', en: 'Medium' },
-  { id: 'high', zh: '高', en: 'High' },
-  { id: 'xhigh', zh: '极高', en: 'XHigh' },
-]
-
 export function RuntimePickerSheet({
   host: h,
   conversationId,
@@ -657,10 +677,15 @@ export function RuntimePickerSheet({
   currentAgentId,
   currentAgentName,
   currentModel,
+  currentProviderId,
   currentReasoning,
   runtimeLocked,
   running,
   close,
+  anchor,
+  effortOnly = false,
+  initialAgents = false,
+  onDraft,
 }: {
   host: Host
   conversationId: string
@@ -668,182 +693,418 @@ export function RuntimePickerSheet({
   currentAgentId?: string
   currentAgentName?: string
   currentModel?: string
+  currentProviderId?: string
   currentReasoning?: string
   runtimeLocked?: boolean
   running?: boolean
   close: () => void
+  anchor?: AnchorRect
+  effortOnly?: boolean
+  initialAgents?: boolean
+  onDraft?: (agent: Agent, model: RemoteModel | undefined, effort: string) => void
 }) {
-  const { c, t, feedback, notice } = useKit()
+  const { c, t, zh, dark, feedback, notice } = useKit()
   const list = useAgentCatalog(h, projectId)
-  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(currentAgentId)
-  const [selectedModel, setSelectedModel] = useState<Agent['models'][number] | undefined>(undefined)
-  const [reasoning, setReasoning] = useState<string>(currentReasoning || '')
-
-  const resolvedAgent = useMemo(() => {
-    const all = list.data || []
-    if (selectedAgentId) {
-      const hit = all.find((a) => a.id === selectedAgentId)
-      if (hit) return hit
-    }
-    if (currentAgentName) {
-      const byName = all.find((a) => a.name.toLowerCase() === currentAgentName.toLowerCase())
-      if (byName) return byName
-    }
-    return all.find((a) => !a.unavailable) || all[0]
-  }, [list.data, selectedAgentId, currentAgentName])
-
+  const [agentId, pickAgent] = useState<string>()
+  const [showAgents, browse] = useState(initialAgents)
+  const [field, focusField] = useState<'agents' | 'models'>(initialAgents ? 'agents' : 'models')
+  const chosen = useRef(false)
+  const [snapshot, setSnapshot] = useState<{ key: string; levels?: string[] }>()
+  const [retry, reload] = useState(0)
+  const cache = useMemo(() => new Map<string, string[]>(), [h.key, h.environmentId, h.status])
+  const catalog = list.data ?? []
+  const original = currentAgentId
+    ? catalog.find((a) => a.id === currentAgentId)
+    : catalog.find((a) => a.name.toLowerCase() === currentAgentName?.toLowerCase())
+  const resolvedAgent =
+    agentId && !runtimeLocked
+      ? catalog.find((a) => a.id === agentId)
+      : (original ?? (!currentAgentId && !runtimeLocked ? catalog.find((a) => !a.unavailable) : undefined))
+  const isExternal = resolvedAgent && !['builtin', 'chat'].includes(resolvedAgent.id)
+  const models = resolvedAgent?.models ?? []
+  const originalModel =
+    original &&
+    findRemoteModel(
+      original.models,
+      currentModel,
+      ['chat', 'builtin'].includes(original.id) ? currentProviderId : undefined,
+    )
+  const selected = original === resolvedAgent ? originalModel : undefined
+  const scope = remoteChoiceKey(resolvedAgent?.id, selected)
+  const selectedEffort = original === resolvedAgent ? (currentReasoning ?? '') : ''
+  const online = h.status === 'online'
+  const readOnly = !!running || !h.writable || !online
+  const id = selected?.id
+  const providerId = selected?.providerId
+  const activeKey =
+    !isExternal && id && online && !resolvedAgent?.unavailable
+      ? JSON.stringify([h.key, h.environmentId, scope, retry])
+      : undefined
   useEffect(() => {
-    if (!resolvedAgent) return
-    if (!selectedAgentId) setSelectedAgentId(resolvedAgent.id)
-    if (!selectedModel && currentModel) {
-      const hit = resolvedAgent.models.find((m) => m.id === currentModel || m.name === currentModel)
-      if (hit) setSelectedModel(hit)
+    if (!activeKey || !id || !mobile.modelEffort) return
+    const cached = cache.get(activeKey)
+    if (cached) {
+      setSnapshot({ key: activeKey, levels: cached })
+      return
     }
-  }, [resolvedAgent, selectedAgentId, selectedModel, currentModel])
-
-  const effectiveModel = selectedModel || resolvedAgent?.models.find((m) => m.id === currentModel) || resolvedAgent?.models[0]
-  const isExternal = Boolean(resolvedAgent && resolvedAgent.id !== 'builtin' && resolvedAgent.id !== 'chat')
-
-  const apply = () => {
-    if (running || !resolvedAgent || resolvedAgent.unavailable || !mobile.setRuntime) return
-    const nextReasoning = isExternal && reasoning ? reasoning : undefined
-    const runtimeScope = localOutboxScope(h.key, h.environmentId, conversationId)
-    setOptimisticRuntime(runtimeScope, {
-      agentId: resolvedAgent.id,
-      agentName: resolvedAgent.name,
-      model: effectiveModel?.id,
-      reasoningEffort: nextReasoning,
-      appliedAt: Date.now(),
-    })
-    feedback('confirm')
-    close()
+    let live = true
+    const done = (levels?: string[]) => {
+      if (!live) return
+      if (levels) cache.set(activeKey, levels)
+      setSnapshot({ key: activeKey, levels })
+    }
+    // A slow or legacy host must never prevent picking a model or restore a stale scale.
+    const timeout = setTimeout(() => done(), 3400)
     void mobile
-      .setRuntime(h.key, conversationId, {
-        agentId: resolvedAgent.id,
-        model: effectiveModel?.id,
-        providerId: effectiveModel?.providerId,
-        reasoning: nextReasoning,
-      })
-      .catch((err) => {
-        clearOptimisticRuntime(runtimeScope)
-        notice(problem(err, t))
-      })
+      .modelEffort(h.key, id, providerId)
+      .then(done, () => done())
+      .finally(() => clearTimeout(timeout))
+    return () => {
+      live = false
+      clearTimeout(timeout)
+    }
+  }, [h.key, activeKey, id, providerId, cache])
+  const pending = !!(activeKey && mobile.modelEffort && snapshot?.key !== activeKey)
+  const levels = isExternal
+    ? (selected?.effortLevels ?? [])
+    : activeKey && snapshot?.key === activeKey
+      ? snapshot.levels
+      : undefined
+  const stale = !!selectedEffort && !levels?.includes(selectedEffort)
+  const missing = !resolvedAgent || !selected
+  const missingAgent = !!currentAgentId && !original && !agentId && !!catalog.length
+  const loadingAgent = missingAgent && list.revalidating
+  const retryAgent = missingAgent && !loadingAgent && online
+  const agentStatus = loadingAgent
+    ? t('正在读取当前代理…', 'Loading current agent…')
+    : t('当前代理不可用，点此重试', 'Current agent unavailable. Tap to retry.')
+  function commit(dismiss: () => void, next: Agent, model: RemoteModel | undefined, effort: string) {
+    if (
+      readOnly ||
+      chosen.current ||
+      next.unavailable ||
+      !(onDraft || mobile.setRuntime) ||
+      !catalog.includes(next)
+    )
+      return
+    if (runtimeLocked && next !== original) return
+    if (model && !next.models.includes(model)) return
+    if (onDraft) {
+      chosen.current = true
+      onDraft(next, model, effort)
+      dismiss()
+      return
+    }
+    if (next === original && model === originalModel && (currentReasoning ?? '') === effort) {
+      dismiss()
+      return
+    }
+    chosen.current = true
+    const runtimeScope = localOutboxScope(h.key, h.environmentId, conversationId)
+    const patch = {
+      agentId: next.id,
+      agentName: next.name,
+      model: model?.id,
+      providerId: model?.providerId,
+      reasoningEffort: effort || undefined,
+      appliedAt: Date.now(),
+    }
+    // Select the exact tapped model and provider. A new model starts at its
+    // own default. Never transfer an effort that only the old model supported.
+    void chooseRuntime(
+      runtimeScope,
+      patch,
+      async () => {
+        const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
+        if (
+          !current ||
+          current.environmentId !== h.environmentId ||
+          !current.writable ||
+          current.status !== 'online' ||
+          !mobile.setRuntime
+        )
+          throw Error('STALE')
+        await mobile.setRuntime(h.key, conversationId, {
+          agentId: next.id,
+          model: model?.id,
+          providerId: model?.providerId,
+          reasoning: effort,
+        })
+      },
+      (error) => notice(problem(error, t)),
+    )
+    dismiss()
   }
-
-  return (
-    <Sheet title={t('切换代理与模型', 'Switch agent & model')} close={close} tall>
-      {running && (
+  const message = !online
+    ? t('电脑离线', 'Computer offline')
+    : !h.writable
+      ? t('只读连接', 'Read-only connection')
+      : missingAgent
+        ? agentStatus
+        : missing
+          ? t('请选择模型', 'Choose a model')
+          : pending
+            ? t('读取强度选项…', 'Loading effort…')
+            : stale
+              ? t('恢复默认强度', 'Reset effort')
+              : activeKey && !levels
+                ? t('重试读取强度', 'Retry loading effort')
+                : t('使用模型默认设置', 'Model default')
+  const reset = stale && !pending && !!selected
+  const canRetry = !!activeKey && !pending && !levels && !stale
+  const footer = (dismiss: () => void) => {
+    if (!catalog.length || (!effortOnly && (!selected || (!pending && !stale && !levels?.length && !canRetry))))
+      return null
+    const setLevel = (value: string) => {
+      if (!resolvedAgent || !selected || pending || (value && !levels?.includes(value))) return
+      commit(dismiss, resolvedAgent, selected, value)
+    }
+    const { rows } = effortPicker({ values: levels ?? [], selected: selectedEffort }, setLevel, zh)
+    const stops = effortStops(rows)
+    return (
+      <View
+        style={{
+          paddingHorizontal: 16,
+          borderTopWidth: effortOnly || stops.length ? 0 : StyleSheet.hairlineWidth,
+          borderTopColor: c.border,
+          paddingVertical: 6,
+          gap: 8,
+        }}
+      >
+        {stops.length > 0 && !stale && !readOnly ? (
+          <EffortSlider
+            key={scope}
+            model={selected?.name || ''}
+            steps={stops}
+            reset={rows[rows.length - 1]}
+            compact
+          />
+        ) : (
+          <Pressable
+            style={[
+              styles.row,
+              {
+                minHeight: 64,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: c.glassBorder,
+                gap: 8,
+              },
+            ]}
+            disabled={!retryAgent && (readOnly || !(canRetry || reset))}
+            accessibilityRole={retryAgent || canRetry || reset ? 'button' : 'text'}
+            onPress={() => (retryAgent ? list.reload() : reset ? setLevel('') : reload((n) => n + 1))}
+          >
+            <Txt
+              kind="label"
+              numberOfLines={1}
+              style={{ maxWidth: '40%', color: effortInk(selectedEffort || 'default', c, dark) }}
+            >
+              {effortTitle(selectedEffort || 'default')}
+            </Txt>
+            <Txt
+              kind="meta"
+              style={{
+                flex: 1,
+                textAlign: 'right',
+                color: retryAgent || (!readOnly && (reset || canRetry)) ? c.accent : c.muted,
+              }}
+            >
+              {message}
+            </Txt>
+          </Pressable>
+        )}
+      </View>
+    )
+  }
+  const browsing = !effortOnly && (showAgents || (!!catalog.length && !resolvedAgent))
+  const toggleAgents = () => {
+    Keyboard.dismiss()
+    browse(!browsing)
+  }
+  const chooseAgent = (a: Agent, dismiss: () => void) => {
+    Keyboard.dismiss()
+    switch (agentTap(a, original?.id, !!runtimeLocked, readOnly)) {
+      case 'disabled':
+        return
+      case 'default':
+        return commit(dismiss, a, undefined, '')
+      case 'single':
+        return commit(dismiss, a, a.models[0], '')
+      case 'current':
+      case 'models':
+        pickAgent(a.id)
+        browse(false)
+    }
+  }
+  const heading = (dismiss: () => void) => (
+    <AgentHeading
+      current={resolvedAgent}
+      list={browsing}
+      locked={!!runtimeLocked || readOnly || catalog.length < 2}
+      pending={!!agentId && original !== resolvedAgent}
+      toggle={browsing && !resolvedAgent ? dismiss : toggleAgents}
+    />
+  )
+  const choices = (
+    dismiss: () => void,
+    searching = false,
+    contained = false,
+    side = false,
+    pane?: CatalogPane,
+  ) => (
+    <>
+      {!searching && running && (
         <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 20, paddingTop: 10 }}>
-          {t(
-            '当前对话正在生成回复，请等待完成或停止后再切换代理与模型。',
-            'Wait for the active turn to finish or stop it before switching agent or model.',
-          )}
-        </Txt>
-      )}
-      {!running && runtimeLocked && (
-        <Txt kind="meta" style={{ color: c.muted, paddingHorizontal: 20, paddingTop: 10 }}>
-          {t(
-            '此对话已绑定当前代理，可调整模型或思考强度；如需更换代理请新建对话。',
-            'This conversation is bound to its current agent. You can switch model or reasoning effort, or start a new thread to change agents.',
-          )}
+          {t('回复结束后可以切换模型', 'Model switching is available after this reply.')}
         </Txt>
       )}
       <Loading state={list} />
-      {!!list.data?.length && (
-        <AgentSelectorRow
-          agents={list.data}
-          selectedId={resolvedAgent?.id}
-          disabledAll={running}
-          lockedOther={runtimeLocked}
-          onSelect={(a) => {
-            setSelectedAgentId(a.id)
-            setSelectedModel(a.models[0])
-          }}
-        />
+      {!effortOnly && missingAgent && online && (
+        <Pressable
+          accessibilityRole={retryAgent ? 'button' : 'text'}
+          disabled={!retryAgent}
+          onPress={list.reload}
+          style={{ paddingHorizontal: 20, paddingVertical: 10 }}
+        >
+          <Txt kind="meta" style={{ color: retryAgent ? c.accent : c.muted }}>{agentStatus}</Txt>
+        </Pressable>
       )}
-      {isExternal && (
-        <View style={{ paddingTop: 10 }}>
-          <Txt
-            kind="meta"
-            style={{ fontSize: 12.5, fontWeight: '600', color: c.secondary, paddingHorizontal: 20, paddingBottom: 8 }}
-          >
-            {t('思考强度', 'Reasoning effort')}
-          </Txt>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 4, gap: 8 }}
-          >
-            {REASONING_LEVELS.map((lvl) => {
-              const active = reasoning === lvl.id
-              const text = t(lvl.zh, lvl.en)
-              return (
-                <Pressable
-                  key={lvl.id || 'default'}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
-                  disabled={running}
-                  onPress={() => {
-                    feedback('select')
-                    setReasoning(lvl.id)
-                  }}
-                  style={({ pressed }) => [
-                    styles.centered,
-                    {
-                      minHeight: 34,
-                      paddingHorizontal: 13,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      borderCurve: 'continuous',
-                      backgroundColor: active ? c.soft : pressed ? c.hover : c.surface,
-                      borderWidth: 1,
-                      borderColor: active ? c.softLine : c.border,
-                      transform: pressed ? [{ scale: 0.97 }] : undefined,
-                    },
-                  ]}
-                >
-                  <Txt
-                    kind="meta"
-                    accessible={false}
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    style={{ fontSize: 13, fontWeight: '600', height: 0, opacity: 0 }}
-                  >
-                    {text}
-                  </Txt>
-                  <Txt
-                    kind="meta"
-                    style={{
-                      fontSize: 13,
-                      color: active ? c.accent : c.text,
-                      fontWeight: active ? '600' : '500',
-                    }}
-                  >
-                    {text}
-                  </Txt>
+      {!list.busy && !list.failure && !catalog.length && (
+        <Txt kind="meta" style={{ padding: 20, color: c.muted }}>
+          {online
+            ? t('这台电脑还没有可用模型', 'No models available on this computer')
+            : t('电脑离线', 'Computer offline')}
+        </Txt>
+      )}
+      {!effortOnly && !!catalog.length && (
+        <CatalogPanel key={browsing ? 'agents' : resolvedAgent?.id} up={!browsing}>
+          {!searching && (!pane || (!browsing && !models.length)) && heading(dismiss)}
+          {browsing ? (
+            <AgentList
+              agents={catalog}
+              originalId={original?.id}
+              disabled={readOnly}
+              locked={!!runtimeLocked}
+              pane={pane}
+              side={side}
+              contained={contained}
+              onSelect={(a) => chooseAgent(a, dismiss)}
+            />
+          ) : resolvedAgent && models.length > 0 ? (
+            <ModelGroupList
+              models={models}
+              selected={selected}
+              pane={pane}
+              side={side}
+              contained={contained}
+              agentName={resolvedAgent.name}
+              disabled={readOnly || !!resolvedAgent.unavailable}
+              onSelect={(model) =>
+                commit(dismiss, resolvedAgent, model, model === selected ? selectedEffort : '')
+              }
+            />
+          ) : resolvedAgent ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={readOnly || !!resolvedAgent.unavailable}
+              onPress={() => commit(dismiss, resolvedAgent, undefined, '')}
+              style={({ pressed }) => [
+                styles.row,
+                { paddingHorizontal: 20, paddingVertical: 15, backgroundColor: pressed ? c.hover : undefined },
+              ]}
+            >
+              <Txt style={{ color: resolvedAgent.unavailable ? c.danger : c.text }}>
+                {resolvedAgent.unavailable
+                  ? t('此 Agent 暂不可用', 'Agent unavailable')
+                  : t('使用电脑默认模型', 'Use computer default')}
+              </Txt>
+            </Pressable>
+          ) : null}
+        </CatalogPanel>
+      )}
+    </>
+  )
+  if (anchor)
+    return (
+      <AnchorPopup
+        anchor={anchor}
+        intent="picker"
+        cardWidth={effortOnly ? 344 : Math.max(378, Math.min(anchor.width + 8, 450))}
+        estimatedHeight={effortOnly ? 94 : 515}
+        onStepBack={browsing && resolvedAgent && !initialAgents ? toggleAgents : undefined}
+        onClose={close}
+      >
+        {(dismiss, maxHeight, keyboardOpen, landscape) => {
+          // In landscape both directories are available without an extra tap.
+          // Keep the focused field in the same tree while the IME opens, so
+          // the query, cursor and the other column's scroll position survive.
+          if (!effortOnly && landscape && resolvedAgent && models.length && catalog.length > 1 && !running && !list.busy && !list.failure) {
+            const pane = (column:'agents'|'models'):CatalogPane => ({
+              column, height:maxHeight, header:null, preview:resolvedAgent.id,
+              close:()=>dismiss(), focus:()=>focusField(column),
+            })
+            const active = (column:typeof field) => !keyboardOpen || field === column
+            return (
+              <View style={{height:maxHeight, flexDirection:'row'}}>
+                <View style={{
+                  display:active('agents')?'flex':'none', minWidth:0,
+                  flex:keyboardOpen?1:0, width:keyboardOpen?'100%':'39%', maxWidth:keyboardOpen?undefined:365,
+                  borderRightWidth:keyboardOpen?0:StyleSheet.hairlineWidth,borderColor:c.border,
+                  backgroundColor:keyboardOpen?c.card:c.bg,
+                }}>
+                  <AgentList agents={catalog} originalId={original?.id} disabled={readOnly} locked={!!runtimeLocked}
+                    pane={pane('agents')} side={keyboardOpen} contained onSelect={a=>chooseAgent(a,dismiss)} />
+                </View>
+                <View style={{flex:1,minWidth:0,display:active('models')?'flex':'none'}}>
+                  <ModelGroupList key={resolvedAgent.id} models={models} selected={selected} pane={pane('models')}
+                    side={keyboardOpen} contained agentName={resolvedAgent.name}
+                    disabled={readOnly||!!resolvedAgent.unavailable}
+                    onSelect={m=>commit(dismiss,resolvedAgent,m,m===selected?selectedEffort:'')}/>
+                  {!keyboardOpen && maxHeight >= 242 && footer(dismiss)}
+                </View>
+              </View>
+            )
+          }
+          const searching = keyboardOpen && !effortOnly && (browsing ? catalog.length > 8 : models.length > 6)
+          // Keep the same search input mounted when the keyboard changes the
+          // available height. Short screens have the separate effort button.
+          const fixed = landscape || maxHeight >= 175 || searching
+          const level = !browsing && !searching && (effortOnly || maxHeight >= 280) ? footer(dismiss) : null
+          const side = landscape || (searching && compactSearch(maxHeight))
+          const pane =
+            !effortOnly && landscape && !!catalog.length && (browsing || !!models.length)
+              ? { header: heading(dismiss), footer: level, height: maxHeight, close: () => dismiss() }
+              : undefined
+          const content = choices(dismiss, searching, fixed, side, pane)
+          return (
+            <View style={{ maxHeight: Math.min(maxHeight, 550), paddingTop: effortOnly || side ? 0 : 5 }}>
+              {landscape && !pane && (
+                <Pressable onPress={() => dismiss()} style={{ padding: 14, alignSelf: 'flex-end' }}>
+                  <Txt kind="label">{t('关闭', 'Close')}</Txt>
                 </Pressable>
-              )
-            })}
-          </ScrollView>
-        </View>
-      )}
-      {resolvedAgent && resolvedAgent.models.length > 0 && (
-        <ModelGroupList
-          models={resolvedAgent.models}
-          selected={effectiveModel}
-          agentName={resolvedAgent.name}
-          onSelect={(m) => setSelectedModel(m)}
-        />
-      )}
-      <View style={styles.pad}>
-        <Button
-          label={t('应用设置', 'Apply changes')}
-          disabled={running || !resolvedAgent || !!resolvedAgent.unavailable || list.busy}
-          onPress={apply}
-        />
-      </View>
+              )}
+              {fixed ? (
+                content
+              ) : (
+                <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled">
+                  {content}
+                  {level}
+                </ScrollView>
+              )}
+              {fixed && !pane && level}
+            </View>
+          )
+        }}
+      </AnchorPopup>
+    )
+  return (
+    <Sheet
+      title={t('切换代理与模型', 'Switch agent & model')}
+      close={close}
+      footer={browsing ? undefined : footer}
+      tall={catalog.length && catalog.every((a) => a.models.length <= 5) ? 710 : true}
+    >
+      {choices(close)}
     </Sheet>
   )
 }
@@ -1326,7 +1587,7 @@ export function SubagentHubSheet({
                             key={entry.id}
                             style={{
                               padding: 8,
-                              borderRadius: 8,
+                              borderRadius: corners.icon,
                               backgroundColor: c.surface,
                               gap: 2,
                             }}
@@ -1417,6 +1678,7 @@ export function ConversationLifecycleRows({
 }) {
   const { c, t, feedback, notice } = useKit()
   const [busy, setBusy] = useState(false)
+  const ask = usePrompt()
   const isBotHome = useMemo(
     () => h.bots.some((b) => b.homeConversationId === conversationId),
     [h.bots, conversationId],
@@ -1483,7 +1745,7 @@ export function ConversationLifecycleRows({
           disabled={busy}
           title={t('删除对话', 'Delete conversation')}
           onPress={() => {
-            Alert.alert(
+            ask(
               t('删除对话', 'Delete conversation'),
               t(`确定要永久删除「${title}」吗？此操作不可撤销。`, `Permanently delete "${title}"? This cannot be undone.`),
               [

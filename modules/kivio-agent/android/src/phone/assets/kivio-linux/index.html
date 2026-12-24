@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src 'none'">
+<link rel="stylesheet" href="xterm.css">
+<style>
+*{box-sizing:border-box}body{display:flex;flex-direction:column;height:100dvh;margin:0;background:#151618;color:#eef0f2;font:14px system-ui,sans-serif}
+header,footer,nav{display:flex;align-items:center;gap:8px;padding:8px 10px}header{border-bottom:1px solid #34383c}strong{flex:1;font-weight:500}button,input{background:#26292d;color:#eef0f2;border:none;border-radius:6px;min-height:38px;padding:0 11px;white-space:nowrap;font:inherit}#save{background:#25344e;color:#bcd3ff}#state{font-size:12px;color:#aeb4bd;padding:9px 12px 4px}#term{flex:1;overflow:hidden;padding:8px}nav{overflow:auto;padding-bottom:0}input{min-width:0;flex:1;font:15px monospace}footer{color:#87b0ff}button:active{background:#404d62}button:disabled{opacity:.45}
+</style></head><body>
+<header><strong>Alpine Linux · 3.22</strong><button id="reset">重建</button><button id="save" disabled>保存环境</button></header>
+<div id="state">正在启动 Linux…</div><div id="term"></div><nav></nav>
+<footer>$ <input id="line" maxlength="4096" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="输入命令，回车执行"><button id="go">执行</button></footer>
+<script src="xterm.js"></script><script src="addon-fit.js"></script><script src="libv86.js"></script><script src="machine.js"></script>
+</body></html>

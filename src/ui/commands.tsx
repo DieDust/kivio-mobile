@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { createContext, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ArrowUpRight, Command, Laptop, MessageSquare, Search } from 'lucide-react-native'
@@ -113,7 +114,7 @@ export function Commands({
                 style={{
                   paddingHorizontal: 7,
                   paddingVertical: 2,
-                  borderRadius: 6,
+                  borderRadius: corners.icon,
                   backgroundColor: c.surface,
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: c.border,

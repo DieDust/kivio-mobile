@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { Check, Code, Copy, Eye, FileCode, FileText, Folder, FolderOpen } from 'lucide-react-native'
+import { OfflineProjectFile } from './OfflineProjectFile'
 import { mobile, type Host } from '../core'
 import { continueFile, filePage, workspaceAccess, type Page } from '../development/diff'
 import { relativePathInRoot, type FileLink } from './markdown'
@@ -243,6 +244,7 @@ export function FilePreviewSheet({
                 onPress={copyBody}
               />
             )}
+            {online&&host.full&&root&&relPath&&canPage&&readableWorkspaceFile&&last&&!last.binary&&<OfflineProjectFile host={host} project={{workdir:root,path:relPath,conversationId}}/>}
             {onOpenInTools && online && root && (
               <Button
                 variant="secondary"

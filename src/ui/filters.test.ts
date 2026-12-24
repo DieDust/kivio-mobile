@@ -12,6 +12,7 @@ import {
   rememberComposeRun,
   rememberComposeTarget,
   resolveComposePage,
+  scopedPhoneCompose,
   resolveDefaultRun,
 } from './newConversation'
 import { dailyTime, matchesTerms, parseWorkspaceUrl, searchTerms, statuses, workspaceUrl } from './filters'
@@ -110,6 +111,34 @@ test('an explicit model choice stays bound to the original provider across catal
   assert.equal(conversationModel({ ...agent, models: [other] }, original), undefined)
 })
 
+test('phone compose reuses a chosen project on this machine and protects an unassigned draft', () => {
+  const h = computer('A')
+  h.projects = [
+    { id: 'a', name: 'Alpha' },
+    { id: 'b', name: 'Beta' },
+  ]
+  h.sets = []
+  const page = { name: 'new' as const, hostId: h.key }
+  const memory = rememberComposeTarget({}, { hostId: h.key, environmentId: h.environmentId, projectId: 'b' })
+  assert.deepEqual(scopedPhoneCompose(h, memory, page), { ...page, projectId: 'b' })
+  assert.equal(scopedPhoneCompose({ ...h, environmentId: 'other' }, memory, page), page)
+  assert.equal(scopedPhoneCompose({ ...h, drafts: { 'new:[null,null]': 'writing' } }, memory, page), page)
+  assert.equal(scopedPhoneCompose(h, {}, page), page)
+  assert.deepEqual(scopedPhoneCompose({ ...h, projects: h.projects.slice(0, 1) }, {}, page), {
+    ...page,
+    projectId: 'a',
+  })
+})
+
+test('a saved id alone cannot select the wrong supplier after catalog changes', () => {
+  const models = ['a', 'b'].map((providerId) => ({ providerId, id: 'm', name: 'Model' }))
+  const agents = [{ id: 'builtin', name: 'Kivio Agent', models }]
+  const saved = { agentId: 'builtin', modelId: 'm' }
+  assert.equal(resolveDefaultRun(agents, saved).needsProvider, true)
+  assert.equal(resolveDefaultRun(agents, { ...saved, providerId: 'missing' }).model, undefined)
+  assert.equal(resolveDefaultRun(agents, { ...saved, providerId: 'b' }).model, models[1])
+})
+
 test('compose target resolution remembers the last valid project, falls back to recent thread, and ignores revoked hosts', () => {
   const a = computer('A')
   a.projects = [
@@ -170,6 +199,29 @@ test('compose target resolution remembers the last valid project, falls back to 
   assert.equal(formatComposerModelLabel('Codex', 'GPT-5.3 Codex'), 'Codex · GPT-5.3 Codex')
   assert.equal(formatComposerModelLabel('Kivio Agent', 'Claude Opus 4.6'), 'Claude Opus 4.6')
   assert.equal(formatComposerModelLabel('Claude Code', undefined), 'Claude Code')
+})
+
+test('a desktop draft remembers effort only for the exact workspace, model and provider', () => {
+  const scope = composeScopeKey('pc-1', 'project-a')
+  const alt = { agentId: 'builtin', modelId: 'shared', providerId: 'second', reasoning: 'xhigh' }
+  const agents = [
+    {
+      id: 'builtin',
+      name: 'Kivio',
+      models: ['first', 'second'].map((providerId) => ({ id: 'shared', name: 'Same', providerId })),
+    },
+  ]
+  const memory = readComposeMemory(JSON.stringify(rememberComposeRun({}, scope, alt)))
+  const pick = memory.byScope?.[scope]
+  assert.equal(resolveDefaultRun(agents, pick).effort, 'xhigh')
+  assert.equal(resolveDefaultRun(agents, memory.lastRun).effort, undefined)
+  assert.equal(resolveDefaultRun(agents, { ...alt, providerId: 'absent' }).effort, undefined)
+  const changed = [{ ...agents[0]!, models: [{ id: 'other', name: 'Other' }] }]
+  assert.equal(resolveDefaultRun(changed, pick).effort, undefined)
+  const reset = rememberComposeRun(memory, scope, { ...alt, reasoning: '' })
+  assert.equal(resolveDefaultRun(agents, reset.byScope?.[scope]).effort, undefined)
+  const cli = [{ ...agents[0]!, id: 'cli' }]
+  assert.equal(resolveDefaultRun(cli, { ...alt, agentId: 'cli' }).effort, undefined)
 })
 
 test('a newly created conversation never overwrites concurrent editing or accepts changed attachments', async () => {

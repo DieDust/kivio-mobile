@@ -39,6 +39,7 @@ struct KivioActivity: ActivityAttributes {
   }
 
   struct Payload: Codable, Hashable {
+    let sourceSyncMs: Double?
     let summary: String
     let attention: String
     let compactLabel: String

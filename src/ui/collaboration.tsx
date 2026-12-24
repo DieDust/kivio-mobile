@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { useMemo, useState } from 'react'
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
 import { ArrowLeftRight, ArrowUpRight, Check, MessageCircle, Plus, RotateCcw, Send, Users } from 'lucide-react-native'
@@ -131,7 +132,7 @@ export function Exchange({
         <View
           style={{
             backgroundColor: c.surface,
-            borderRadius: 12,
+            borderRadius: corners.inset,
             borderCurve: 'continuous',
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: c.border,

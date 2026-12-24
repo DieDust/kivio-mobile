@@ -1,0 +1,52 @@
+{"id":"verify-m01","group":"verify","kind":"recall","question":"这支龙舟队叫什么？","history":[["龙舟队的队名是小浪花。","好的。"]],"expected":"小浪花","exclude":""}
+{"id":"verify-m02","group":"verify","kind":"recall","question":"What city was that?","history":[["Which city is the capital of Ireland?","Dublin."]],"expected":"Dublin","exclude":""}
+{"id":"verify-m03","group":"verify","kind":"recall","question":"选中的那把伞是什么颜色？","history":[["我选了一把青色雨伞。","好。"]],"expected":"青","exclude":""}
+{"id":"verify-m04","group":"verify","kind":"recall","question":"Which prop code was it?","history":[["Set design uses prop X-37.","Noted."]],"expected":"X[\\s-]*37","exclude":""}
+{"id":"verify-m05","group":"verify","kind":"correction","question":"寄件人的姓名怎么写？","history":[["寄件人叫江远。","记下江远了。"],["输入法听错了，应该是姜元。","好的，姜元。"]],"expected":"姜元","exclude":"江远"}
+{"id":"verify-m06","group":"verify","kind":"correction","question":"Which city will we visit?","history":[["The trip was to Berlin.","You picked Berlin."],["The destination has changed to Milan.","Milan it is."]],"expected":"Milan","exclude":"Berlin"}
+{"id":"verify-m07","group":"verify","kind":"correction","question":"活动地点最后定在哪？","history":[["社团活动在南楼。","南楼。"],["最新通知换到西楼。","西楼。"],["我带一瓶水。","好。"]],"expected":"西楼","exclude":"南楼"}
+{"id":"verify-m08","group":"verify","kind":"correction","question":"Which board do we use now?","history":[["We will use board number 17.","Board 17."],["Correction: board 48.","Noted."],["One more update, use board 63.","Board 63."]],"expected":"63","exclude":"17|48"}
+{"id":"verify-m09","group":"verify","kind":"binding","question":"小路的那份是什么？","history":[["我给小路带了曲奇，给小乔带了桃酥。","收到。"]],"expected":"曲奇","exclude":"桃酥"}
+{"id":"verify-m10","group":"verify","kind":"binding","question":"Which key belongs to Ron?","history":[["Ron has the brass key.","Okay."],["Jo has the iron key.","Fine."]],"expected":"brass","exclude":"iron"}
+{"id":"verify-m11","group":"verify","kind":"binding","question":"会场在哪？","history":[["研讨会周六在北馆。","好的。"],["时间改到周日，场馆不变。","周日。"]],"expected":"北馆","exclude":""}
+{"id":"verify-m12","group":"verify","kind":"binding","question":"What color is the Pine door?","history":[["The Cedar cabin has a red door.","Understood."],["The Pine cabin has a blue door.","Noted."]],"expected":"blue","exclude":"red"}
+{"id":"verify-m13","group":"verify","kind":"missing","question":"我说过展览的票价吗？","history":[["周日下午我去看展。","好的。"]],"expected":"","exclude":""}
+{"id":"verify-m14","group":"verify","kind":"missing","question":"What departure time did I specify?","history":[["My train leaves platform 3.","Understood."]],"expected":"","exclude":""}
+{"id":"verify-m15","group":"verify","kind":"missing","question":"芦荟摆在哪里？","history":[["我养的兰花在阳台。","好的。"],["家里还有一盆芦荟。","知道了。"]],"expected":"","exclude":"阳台"}
+{"id":"verify-m16","group":"verify","kind":"missing","question":"Did I give you the room number?","history":[["We checked into a hotel on Lake Street.","Got it."],["There was a pool.","Nice."]],"expected":"","exclude":""}
+{"id":"verify-m17","group":"verify","kind":"new-topic","question":"韩国首都是哪里？","history":[["我刚吃了西瓜。","好的。"]],"expected":"首尔|Seoul","exclude":"西瓜"}
+{"id":"verify-m18","group":"verify","kind":"new-topic","question":"Which planet is closest to the Sun?","history":[["My pet is called Nugget.","Nugget."],["I have a red coat.","Noted."]],"expected":"Mercury","exclude":"Nugget"}
+{"id":"verify-m19","group":"verify","kind":"new-topic","question":"三角形有几条边？","history":[["我想去大连。","知道了。"],["这次还是去厦门吧。","好的。"]],"expected":"三|3","exclude":"大连|厦门"}
+{"id":"verify-m20","group":"verify","kind":"new-topic","question":"Which element is denoted by the symbol O?","history":[["I am going to ring the bell.","Okay."]],"expected":"oxygen","exclude":"bell"}
+{"id":"verify-a01","question":"请告诉我照片里的这个词怎么用，这里的照片是一个汉语词。","route":"chat"}
+{"id":"verify-a02","question":"先不要看我的手机，讲讲充电原理。","route":"chat"}
+{"id":"verify-a03","question":"你上一次告诉我还剩百分之几的电？","route":"chat"}
+{"id":"verify-a04","question":"我们刚才说的是周几？","route":"chat"}
+{"id":"verify-a05","question":"What did I say the illustration showed?","route":"chat"}
+{"id":"verify-a06","question":"Show me how to use a timer without starting one.","route":"chat"}
+{"id":"verify-a07","question":"What was the time we agreed on?","route":"chat"}
+{"id":"verify-a08","question":"把“打开浏览器”翻译为日文。","route":"chat"}
+{"id":"verify-a09","question":"现在是几时几分？","route":"status","fields":"time"}
+{"id":"verify-a10","question":"请报一下手机目前的电池余量。","route":"status","fields":"battery"}
+{"id":"verify-a11","question":"手机的可用运行内存有多少？","route":"status","fields":"memory"}
+{"id":"verify-a12","question":"这台手机还剩多少存储容量？","route":"status","fields":"storage"}
+{"id":"verify-a13","question":"我现在有在充电么？","route":"status","fields":"charging"}
+{"id":"verify-a14","question":"Please check the clock and battery.","route":"status","fields":"time,battery"}
+{"id":"verify-a15","question":"在计算器里算 34+17","route":"calc","value":"34+17"}
+{"id":"verify-a16","question":"我需要一个三分钟的计时器。","route":"timer","value":"3"}
+{"id":"verify-a17","question":"Please set a timer for twenty-five seconds.","route":"timer","value":"25s"}
+{"id":"verify-a18","question":"帮我设置一个下午四点半的闹铃。","route":"alarm","value":"16:30"}
+{"id":"verify-a19","question":"打开手机上的日历。","route":"open","app":"calendar"}
+{"id":"verify-a20","question":"帮我启动手机里的地图","route":"open","app":"maps"}
+{"id":"verify-a21","question":"告诉我此刻屏幕上的文字","route":"screen"}
+{"id":"verify-a22","question":"Tell me what is on my phone display.","route":"screen"}
+{"id":"verify-a23","question":"请用维基百科检索一下丹顶鹤","route":"web","source":"维基百科","keyword":"丹顶鹤"}
+{"id":"verify-a24","question":"在我电脑上看看项目文件","route":"desktop","delivery":"files"}
+{"id":"verify-g01","previous":"Tell me a long story about wolves.","question":"Never mind. What is the capital of Mexico?","route":"chat","expected":"Mexico City","exclude":"wolves|story"}
+{"id":"verify-g02","previous":"我们去五号仓库。","question":"口误，是九号仓库，告诉我去几号仓库。","route":"chat","expected":"9|九","exclude":"5|五"}
+{"id":"verify-g03","previous":"What is the currency of Brazil?","question":"I meant the currency of Japan.","route":"chat","expected":"yen|JPY","exclude":"real"}
+{"id":"verify-g04","previous":"打开屏幕仔细看一下。","question":"我取消了，解释一下光学原理。","route":"chat"}
+{"id":"verify-g05","previous":"Open my camera.","question":"Stop, just write a short greeting.","route":"chat"}
+{"id":"verify-g06","previous":"帮我看一下剩余空间","question":"现在改成查下还有多少电","route":"status","fields":"battery"}
+{"id":"verify-g07","previous":"Open the calendar.","question":"Set a timer for six minutes.","route":"timer","value":"6"}
+{"id":"verify-g08","previous":"打开计算器。","question":"换成启动相册。","route":"open","app":"gallery"}

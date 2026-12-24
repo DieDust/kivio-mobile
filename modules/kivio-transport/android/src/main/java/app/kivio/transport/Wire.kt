@@ -552,6 +552,26 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     return builder.build()
   }
 
+  private data class LocalChannel(val peer: LanPeer, val client: OkHttpClient)
+  private val channels = ConcurrentHashMap<String, LocalChannel>()
+
+  @Synchronized
+  fun bindLan(peer: LanPeer, checkNetwork: (LanAddress) -> Unit) {
+    val old = channels[peer.base]
+    if (old?.peer == peer) return
+    if (old != null && (old.peer.pin != peer.pin || old.peer.environment != peer.environment)) fail("MISMATCH")
+    val channel = LocalChannel(peer, peer.client(baseBuilder(), checkNetwork))
+    channels[peer.base] = channel
+    old?.client?.connectionPool?.evictAll()
+  }
+
+  @Synchronized
+  fun dropLan(base: String) {
+    val old = channels.remove(base) ?: return
+    old.client.dispatcher.cancelAll()
+    old.client.connectionPool.evictAll()
+  }
+
   private fun buildPinnedClient(base: OkHttpClient, expectedSha256: ByteArray): OkHttpClient {
     val trustManager = object : X509TrustManager {
       override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -585,6 +605,13 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
   }
 
   private fun clientFor(url: HttpUrl, tlsFingerprint: String? = null): OkHttpClient {
+    // A QR public-key pin and a Link/manual HTTPS leaf pin are different
+    // routes. Never fall back to a proxy or public DNS for a QR origin.
+    if (url.host.endsWith(".kivio.invalid")) {
+      if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()) fail("INVALID")
+      if (tlsFingerprint != null) fail("LAN_IDENTITY")
+      return channels["https://" + url.host + ":" + url.port]?.client ?: fail("LAN_IDENTITY")
+    }
     val cfg = proxyConfig
     val direct = cfg.mode == "custom" && shouldBypassProxy(url.host, cfg.bypass)
     if (tlsFingerprint == null) {
@@ -627,6 +654,13 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     return sseClient.newCall(request)
   }
 
+  fun discardIdleConnections() {
+    val shared = synchronized(proxyLock) { listOf(activeClient, directClient) + pinnedClients.values }
+    for (client in shared + channels.values.map { it.client }) {
+      runCatching { client.connectionPool.evictAll() }
+    }
+  }
+
   fun close() {
     val c1: OkHttpClient
     val c2: OkHttpClient
@@ -641,6 +675,7 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
       socksCleanup = null
     }
     cleanup?.invoke()
+    channels.keys.toList().forEach(::dropLan)
     for (c in listOf(c1, c2)) {
       runCatching { c.dispatcher.cancelAll() }
       runCatching { c.connectionPool.evictAll() }
@@ -787,8 +822,12 @@ internal class Wire(initial: NetworkProxyConfig = NetworkProxyConfig.SYSTEM) {
     }
   }
 
-  fun probe(base: String, expected: String? = null, tlsFingerprint: String? = null): JSONObject {
-    val descriptor = JSONObject(request(base, "/api/v1/descriptor", tlsFingerprint = tlsFingerprint).text)
+  fun probe(
+    base: String, expected: String? = null, tlsFingerprint: String? = null, timeoutSeconds: Long = 40
+  ): JSONObject {
+    val descriptor = JSONObject(request(
+      base, "/api/v1/descriptor", timeoutSeconds = timeoutSeconds, tlsFingerprint = tlsFingerprint
+    ).text)
     val env = descriptor.text("environmentId")
     if (expected != null && env != expected) fail("MISMATCH")
     val version = descriptor.opt("protocolVersion")

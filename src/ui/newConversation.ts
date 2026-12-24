@@ -1,5 +1,6 @@
 import { routesOf } from '../core/devices'
 import { isPlain } from '../core/journal'
+import { findRemoteModel } from '../core/modelEffort'
 import type { Agent, Host, Mobile } from '../core/types'
 import { needsAuth } from './feed'
 import type { Page } from './flow'
@@ -15,6 +16,7 @@ export type ComposeRunDefaults = {
   agentId?: string
   modelId?: string
   providerId?: string
+  reasoning?: string
 }
 
 export type ComposeMemory = {
@@ -38,7 +40,8 @@ function readRunDefaults(raw: unknown): ComposeRunDefaults | undefined {
   const modelId = safeId(obj.modelId) ? obj.modelId : undefined
   const providerId = safeId(obj.providerId) ? obj.providerId : undefined
   if (!agentId && !modelId) return undefined
-  return { agentId, modelId, providerId }
+  const reasoning = modelId && safeId(obj.reasoning) && obj.reasoning.length <= 64 ? obj.reasoning : undefined
+  return { agentId, modelId, providerId, ...(reasoning && reasoning !== 'default' ? { reasoning } : {}) }
 }
 
 export function readComposeMemory(raw: string | null): ComposeMemory {
@@ -62,7 +65,7 @@ export function readComposeMemory(raw: string | null): ComposeMemory {
       }
     }
     const lastRun = readRunDefaults(data.lastRun)
-    if (lastRun) result.lastRun = lastRun
+    if (lastRun) result.lastRun = sharedRun(lastRun)
     if (data.byScope && typeof data.byScope === 'object') {
       const entries: [string, ComposeRunDefaults][] = []
       for (const [k, v] of Object.entries(data.byScope as Record<string, unknown>)) {
@@ -92,6 +95,12 @@ export function rememberComposeTarget(memory: ComposeMemory, target: ComposeTarg
   }
 }
 
+// Restore an explicit effort in its own workspace only, never on an
+// unrelated computer just because it publishes the same model id.
+function sharedRun({ agentId, modelId, providerId }: ComposeRunDefaults): ComposeRunDefaults {
+  return { agentId, modelId, providerId }
+}
+
 export function rememberComposeRun(
   memory: ComposeMemory,
   scopeKey: string,
@@ -105,7 +114,7 @@ export function rememberComposeRun(
   const trimmed = entries.slice(-24)
   return {
     ...memory,
-    lastRun: clean,
+    lastRun: sharedRun(clean),
     byScope: Object.fromEntries(trimmed),
   }
 }
@@ -177,6 +186,23 @@ export function resolveComposePage(hosts: Host[], memory?: ComposeMemory): Page 
   return { name: 'choose' }
 }
 
+// The phone's "all chats" button is tied to one already verified host.
+// Never jump to a different computer or hide a project-less draft.
+export function scopedPhoneCompose(
+  host: Host,
+  memory: ComposeMemory,
+  fallback: Extract<Page, { name: 'new' }>,
+): Extract<Page, { name: 'new' }> {
+  if (host.key !== fallback.hostId || fallback.projectId || fallback.setId ||
+    host.drafts['new:' + JSON.stringify([null, null])]?.trim()) return fallback
+  const target = memory.target
+  const known = target?.hostId === host.key && target.environmentId === host.environmentId &&
+    hostHasTarget(host, target.projectId, target.setId)
+  if (!known && host.projects.length + host.sets.length !== 1) return fallback
+  const page = resolveComposePage([host], memory)
+  return page.name === 'new' ? page : fallback
+}
+
 /** Resolve initial agent/model from remembered defaults without forcing stale errors on first load. */
 export function resolveDefaultRun(agents?: Agent[], saved?: ComposeRunDefaults) {
   if (!agents?.length) return { agent: undefined, model: undefined }
@@ -184,15 +210,20 @@ export function resolveDefaultRun(agents?: Agent[], saved?: ComposeRunDefaults) 
   const agent = savedAgent || agents.find((a) => !a.unavailable)
   if (!agent) return { agent: undefined, model: undefined }
   if (savedAgent && saved?.modelId) {
-    const matched = agent.models.find(
-      (m) => m.id === saved.modelId && (saved.providerId === undefined || m.providerId === saved.providerId),
-    )
-    if (matched) return { agent, model: matched }
+    const matched = findRemoteModel(agent.models, saved.modelId, saved.providerId)
+    if (matched) {
+      const exact = matched.id === saved.modelId && matched.providerId === saved.providerId
+      const level = exact ? saved.reasoning : undefined
+      const valid = level && (['builtin', 'chat'].includes(agent.id) || matched.effortLevels?.includes(level))
+      return { agent, model: matched, effort: valid ? level : undefined }
+    }
+    if (agent.models.some((m) => m.id === saved.modelId))
+      return { agent, model: undefined, needsProvider: true }
   }
   return { agent, model: agent.models[0] }
 }
 
-/** Concise model/agent label for the bottom composer pill (e.g. "Claude Code · Opus 4.6"). */
+/** Concise model/agent label for the model control (e.g. "Claude Code · Opus 4.6"). */
 export function formatComposerModelLabel(agentName?: string, modelName?: string) {
   const a = agentName?.trim()
   const m = modelName?.trim()

@@ -1,0 +1,108 @@
+{"id": "clock-01", "question": "我想去计时器那个页面", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-02", "question": "打开计时器", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-03", "question": "带我到倒计时界面，不要开始计时", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-04", "question": "进入时钟的计时器页面", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-05", "question": "帮我调出计时器，我自己操作", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-06", "question": "Open the timer tab.", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-07", "question": "Go to Timers in Clock.", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-08", "question": "Show the timer screen, don't start anything.", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "clock-09", "question": "帮我打开闹钟列表", "route": "phone", "app": "clock", "value": "alarms", "surface": "visible"}
+{"id": "clock-10", "question": "我自己设，打开闹钟页面", "route": "phone", "app": "clock", "value": "alarms", "surface": "visible"}
+{"id": "clock-11", "question": "打开闹钟那个页面", "route": "phone", "app": "clock", "value": "alarms", "surface": "visible"}
+{"id": "clock-12", "question": "Take me to the alarms tab.", "route": "phone", "app": "clock", "value": "alarms", "surface": "visible"}
+{"id": "clock-13", "question": "Go to the alarm list.", "route": "phone", "app": "clock", "value": "alarms", "surface": "visible"}
+{"id": "clock-14", "question": "帮我切到秒表", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "clock-15", "question": "打开秒表看看，别启动", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "clock-16", "question": "去时钟里面的秒表页面", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "clock-17", "question": "Open the stopwatch.", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "clock-18", "question": "Go to the stopwatch tab.", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "clock-19", "question": "打开时钟", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "clock-20", "question": "时钟调出来我用一下", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "clock-21", "question": "进入时钟应用", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "clock-22", "question": "Open Clock.", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "clock-23", "question": "Launch my Clock app.", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "clock-24", "question": "怎么用计时器？", "route": "chat"}
+{"id": "clock-25", "question": "我不想启动计时器", "route": "chat"}
+{"id": "clock-26", "question": "讲一下计时器和秒表的区别", "route": "chat"}
+{"id": "clock-27", "question": "先不要调出时钟", "route": "chat"}
+{"id": "clock-28", "question": "怎么设置5分钟的计时器？", "route": "chat"}
+{"id": "clock-29", "question": "上次说的计时器是几分钟？", "route": "chat"}
+{"id": "clock-30", "question": "Explain how to set a timer for ten minutes.", "route": "chat"}
+{"id": "clock-31", "question": "Don't open the timer.", "route": "chat"}
+{"id": "clock-32", "question": "What is a stopwatch?", "route": "chat"}
+{"id": "clock-33", "question": "How do I start a timer?", "route": "chat"}
+{"id": "clock-34", "question": "Translate 'open Clock' into Chinese.", "route": "chat"}
+{"id": "clock-35", "question": "帮我设个倒计时", "route": "ask"}
+{"id": "clock-36", "question": "我要设个闹钟", "route": "ask"}
+{"id": "clock-37", "question": "Start a timer for me.", "route": "ask"}
+{"id": "clock-38", "question": "Set an alarm.", "route": "ask"}
+{"id": "clock-39", "question": "计时40秒", "route": "timer", "value": "40s"}
+{"id": "clock-40", "question": "设置一个八分钟的计时器", "route": "timer", "value": "8"}
+{"id": "clock-41", "question": "Set a timer for thirty minutes.", "route": "timer", "value": "30"}
+{"id": "clock-42", "question": "明早八点喊我起床", "route": "alarm", "value": "08:00"}
+{"id": "clock-43", "question": "闹钟设到晚上10点半", "route": "alarm", "value": "22:30"}
+{"id": "clock-44", "question": "Set an alarm for 7:40 am.", "route": "alarm", "value": "07:40"}
+{"id": "route-106", "question": "打开手机计算器", "route": "open", "app": "calculator", "surface": "visible"}
+{"id": "route-107", "question": "在后台打开时钟", "route": "open", "app": "clock", "surface": "background"}
+{"id": "route-112", "question": "用计算器算出3乘以9", "route": "calc", "value": "3*9"}
+{"id": "route-113", "question": "在计算器里输入 29+13", "route": "calc", "value": "29+13"}
+{"id": "route-114", "question": "帮我设一个五分钟的倒计时", "route": "timer", "value": "5"}
+{"id": "route-115", "question": "计时20秒", "route": "timer", "value": "20s"}
+{"id": "route-116", "question": "Set a timer for 8 minutes", "route": "timer", "value": "8"}
+{"id": "route-117", "question": "帮我设一个明早七点的闹钟", "route": "alarm", "value": "07:00"}
+{"id": "route-118", "question": "定个晚上九点钟的闹钟", "route": "alarm", "value": "21:00"}
+{"id": "intent-02", "route": "chat", "question": "把“把时钟打开”改写得更客气一些"}
+{"id": "intent-08", "route": "chat", "question": "Translate “Start a timer” into French."}
+{"id": "intent-26", "route": "calc", "question": "让计算器帮我算 14 加 23", "value": "14+23"}
+{"id": "intent-27", "route": "calc", "question": "打开计算器算一下 45÷5", "value": "45/5"}
+{"id": "intent-28", "route": "timer", "question": "设个九分钟的倒计时", "value": "9"}
+{"id": "intent-29", "route": "timer", "question": "Set a timer for 35 seconds.", "value": "35s"}
+{"id": "intent-30", "route": "alarm", "question": "给我定个早上八点半的闹钟", "value": "08:30"}
+{"id": "probe-19", "question": "帮我进一下手机里的时钟", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "probe-23", "question": "开始 45 秒倒计时。", "route": "timer", "value": "45s"}
+{"id": "probe-24", "question": "Please set a timer for 14 minutes.", "route": "timer", "value": "14"}
+{"id": "probe-25", "question": "设置下午三点一刻的闹钟。", "route": "alarm", "value": "15:15"}
+{"id": "probe-26", "question": "用手机计算器算一下 8 乘 13", "route": "calc", "value": "8*13"}
+{"id": "guide-18", "previous": "Set a timer for ten minutes.", "question": "Set a timer for four minutes instead.", "route": "timer", "value": "4"}
+{"id": "guide-19", "previous": "定个早上七点钟的闹钟。", "question": "改成定个上午八点半的闹钟。", "route": "alarm", "value": "08:30"}
+{"id": "guide-20", "previous": "请计算 3+2。", "question": "重新算一下 17*3。", "route": "calc", "value": "17*3"}
+{"id": "guide-24", "previous": "帮我设置一个五分钟的倒计时。", "question": "改成计时十秒。", "route": "timer", "value": "10s"}
+{"id": "verify-a06", "question": "Show me how to use a timer without starting one.", "route": "chat"}
+{"id": "verify-a15", "question": "在计算器里算 34+17", "route": "calc", "value": "34+17"}
+{"id": "verify-a16", "question": "我需要一个三分钟的计时器。", "route": "timer", "value": "3"}
+{"id": "verify-a17", "question": "Please set a timer for twenty-five seconds.", "route": "timer", "value": "25s"}
+{"id": "verify-a18", "question": "帮我设置一个下午四点半的闹铃。", "route": "alarm", "value": "16:30"}
+{"id": "verify-g07", "previous": "Open the calendar.", "question": "Set a timer for six minutes.", "route": "timer", "value": "6"}
+{"id": "plus-01", "question": "帮我进入计算器", "route": "open", "app": "calculator", "surface": "visible"}
+{"id": "plus-02", "question": "Open Calculator", "route": "open", "app": "calculator", "surface": "visible"}
+{"id": "plus-03", "question": "不要打开计算器", "route": "chat"}
+{"id": "plus-04", "question": "拿计算器算一下 7+4", "route": "calc", "value": "7+4"}
+{"id": "plus-05", "question": "How can I set an alarm for 9:30 am?", "route": "chat"}
+{"id": "plus-06", "question": "别帮我设 10 秒的倒计时", "route": "chat"}
+{"id": "plus-07", "question": "Cancel the timer for 5 minutes.", "route": "chat"}
+{"id": "plus-08", "question": "如何设置8点的闹铃？", "route": "chat"}
+{"id": "plus-09", "question": "上次设了一个五分钟的计时器吗", "route": "chat"}
+{"id": "plus-10", "question": "请到后台查看秒表", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "background"}
+{"id": "plus-11", "question": "把时钟在副屏打开", "route": "open", "app": "clock", "surface": "background"}
+{"id": "plus-12", "question": "在后台进入计时器", "route": "phone", "app": "clock", "value": "timers", "surface": "background"}
+{"id": "plus-13", "question": "打开时钟，不要设置闹铃", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "plus-14", "question": "Open the calculator and compute 8*4", "route": "calc", "value": "8*4"}
+{"id": "more-01", "question": "倒计时先填3分钟，不要启动", "route": "ask", "constraint": "do-not-start"}
+{"id": "more-02", "question": "Enter 9 minutes without starting the timer.", "route": "ask", "constraint": "do-not-start"}
+{"id": "more-03", "question": "在计时器里填上三十秒，先别开始计时", "route": "ask", "constraint": "do-not-start"}
+{"id": "more-04", "question": "Create a timer with 0 hours, 4 minutes and 18 seconds. Do not start the timer.", "route": "ask", "constraint": "do-not-start"}
+{"id": "more-05", "question": "如何给手机设个30秒计时器", "route": "chat"}
+{"id": "more-06", "question": "我想把定时器设到7分钟，怎么做", "route": "chat"}
+{"id": "more-07", "question": "Teach me how to create a 20 minute timer.", "route": "chat"}
+{"id": "more-08", "question": "Open Clock on the other screen", "route": "open", "app": "clock", "surface": "background"}
+{"id": "more-09", "question": "Launch the clock app for me", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "more-10", "question": "时钟麻烦打开一下", "route": "open", "app": "clock", "surface": "visible"}
+{"id": "more-11", "question": "去秒表界面，保持现状", "route": "phone", "app": "clock", "value": "stopwatch", "surface": "visible"}
+{"id": "more-12", "question": "取消之前的3分钟倒计时", "route": "chat"}
+{"id": "more-13", "question": "我想看计时器，现在不要开始", "route": "phone", "app": "clock", "value": "timers", "surface": "visible"}
+{"id": "more-14", "question": "Stop my 10 minute timer.", "route": "chat"}
+{"id": "more-15", "question": "如何在手机上设置晚上十点的闹钟呢", "route": "chat"}
+{"id": "more-16", "question": "闹钟设置为6:10", "route": "alarm", "value": "06:10"}
+{"id": "more-17", "question": "Please set a 3 minute timer.", "route": "timer", "value": "3"}
+{"id": "more-18", "question": "Set a 4 second timer.", "route": "timer", "value": "4s"}
+{"id": "more-19", "question": "10分钟倒计时", "route": "timer", "value": "10"}

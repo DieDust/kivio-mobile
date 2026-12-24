@@ -10,6 +10,7 @@ import {
   endLocalSend,
   extractDeliveryIssues,
   getLocalOutbox,
+  isPausedDraft,
   hasActiveLocalSend,
   localOutboxScope,
   partitionTimelineSubagents,
@@ -35,6 +36,14 @@ function delivery(partial: Partial<Delivery> & Pick<Delivery, 'id' | 'state'>): 
     ...partial,
   }
 }
+
+test('only recoverable paused text moves the review control to the composer', () => {
+  const draft = delivery({ id: 'd1', state: 'paused', text: 'Check the release' })
+  assert.ok(isPausedDraft(draft))
+  assert.equal(isPausedDraft({ ...draft, text: '' }), false)
+  assert.equal(isPausedDraft({ ...draft, state: 'rejected' }), false)
+  assert.equal(isPausedDraft({ ...draft, state: 'queued' }), false)
+})
 
 test('places unmirrored optimistic user message chronologically BEFORE streaming assistant reply', () => {
   const serverMessages: Message[] = [

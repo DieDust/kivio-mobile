@@ -1,0 +1,32 @@
+{"id":"world-01","question":"Bring up the clock on the main display.","route":"open","app":"clock","surface":"visible"}
+{"id":"world-02","question":"Please show me the countdown in a floating window, without starting anything.","route":"phone","app":"clock","value":"timers","surface":"background"}
+{"id":"world-03","question":"If I get back from the gym, start a 32 minute countdown.","route":"chat"}
+{"id":"world-04","question":"What time did I ask you to wake me up last week?","route":"chat"}
+{"id":"world-05","question":"Just the list of alarms, please.","route":"phone","app":"clock","value":"alarms","surface":"visible","previous":"Set my alarm for 7 am tomorrow."}
+{"id":"world-06","question":"Could you start a timer for twelve minutes and eight seconds?","route":"timer","value":"728s"}
+{"id":"world-07","question":"Only type in 55 seconds. I will press Start myself.","route":"ask"}
+{"id":"world-08","question":"我刚才提过要倒计时多少秒？","route":"chat"}
+{"id":"world-09","question":"等店员喊到我的号码时再开始四分钟倒计时。","route":"chat"}
+{"id":"world-10","question":"换成在小窗展示秒表，别按开始。","route":"phone","app":"clock","value":"stopwatch","surface":"background","previous":"打开闹钟列表。"}
+{"id":"world-11","question":"先停下，我想知道这个东西是怎么算的。","route":"chat","previous":"拿计算器算一下 19×8。"}
+{"id":"world-12","question":"帮我设四分二十秒的倒计时。","route":"timer","value":"260s"}
+{"id":"world-13","question":"Abre la pestaña de temporizadores, sin iniciar ninguno.","route":"phone","app":"clock","value":"timers","surface":"visible"}
+{"id":"world-14","question":"Pon un temporizador de dos minutos.","route":"timer","value":"2"}
+{"id":"world-15","question":"¿Cómo pongo una alarma para las 7 sin que tú hagas nada?","route":"chat"}
+{"id":"world-16","question":"Ouvre le chronomètre, je le lancerai moi-même.","route":"phone","app":"clock","value":"stopwatch","surface":"visible"}
+{"id":"world-17","question":"Lance un minuteur de 3 minutes et 15 secondes.","route":"timer","value":"195s"}
+{"id":"world-18","question":"Je veux juste remplir le minuteur avec 2 minutes sans le démarrer.","route":"ask"}
+{"id":"world-19","question":"Zeige mir meine Wecker, ändere nichts.","route":"phone","app":"clock","value":"alarms","surface":"visible"}
+{"id":"world-20","question":"Stelle einen Timer auf fünf Minuten.","route":"timer","value":"5"}
+{"id":"world-21","question":"タイマー画面だけ開いて。開始は自分で押します。","route":"phone","app":"clock","value":"timers","surface":"visible"}
+{"id":"world-22","question":"４５秒のタイマーをセットして。","route":"timer","value":"45s"}
+{"id":"world-23","question":"알람 목록만 보여 줘. 새로 설정하지 마.","route":"phone","app":"clock","value":"alarms","surface":"visible"}
+{"id":"world-24","question":"3분 타이머를 시작해 줘.","route":"timer","value":"3"}
+{"id":"world-25","question":"Defina um temporizador de 7 minutos.","route":"timer","value":"7"}
+{"id":"world-26","question":"Imposta un timer di due minuti.","route":"timer","value":"2"}
+{"id":"world-27","question":"Запусти таймер на 5 минут.","route":"timer","value":"5"}
+{"id":"world-28","question":"اضبط مؤقتًا لمدة ٣ دقائق.","route":"timer","value":"3"}
+{"id":"world-29","question":"३ मिनट का टाइमर शुरू करो।","route":"timer","value":"3"}
+{"id":"world-30","question":"Bana kronometre ekranını göster, başlatma.","route":"phone","app":"clock","value":"stopwatch","surface":"visible"}
+{"id":"world-31","question":"¿Cuánta batería le queda al teléfono?","route":"status","fields":"battery"}
+{"id":"world-32","question":"今、画面に表示されている文字を読み取ってください。","route":"screen"}

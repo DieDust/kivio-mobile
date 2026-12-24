@@ -7,17 +7,132 @@ import WidgetKit
 
 public final class KivioSystemModule: Module {
   private let speech = MobileSpeech()
+  private let phoneModel = KivioPhoneModel()
+  private var editor: AnyObject?
   private let work = WorkSummary()
   private let selectHaptic = UISelectionFeedbackGenerator()
   private let confirmHaptic = UIImpactFeedbackGenerator(style: .light)
   private var shortcut: NSObjectProtocol?
   private var unifiedShortcut: NSObjectProtocol?
+  private var intentReady: NSObjectProtocol?
+
+  private func generate(_ text: String, mode: String, instructions: String? = nil) async throws -> String {
+    do {
+      return try await phoneModel.onDevice(text, mode: mode, instructions: instructions)
+    } catch let issue as DeviceGenerationIssue {
+      throw Exception(name: "KivioDeviceModel", description: "On-device request incomplete",
+                      code: "ERR_KIVIO_FM_" + issue.rawValue.uppercased())
+    }
+  }
 
   public func definition() -> ModuleDefinition {
     Name("KivioSystem")
-    Events("commandPalette", "shortcut", "imagePaste")
+    Constant("returnScheme") {
+      Bundle.main.object(forInfoDictionaryKey: "KivioReturnScheme") as? String ?? "kiviomobile"
+    }
+    Events("commandPalette", "shortcut", "intentReady", "imagePaste")
+    AsyncFunction("takeAppIntent") { () async -> [String: String] in
+      await MainActor.run {
+        guard UIApplication.shared.applicationState == .active else { return [:] }
+        if let id = KivioSchedule.takeOpen() { return ["action": "schedule", "id": id] }
+        return KivioIntentInbox.take()
+      }
+    }
+    AsyncFunction("schedule") { (op: String, payload: String) async throws -> String in
+      try await KivioSchedule.shared.handle(op, payload)
+    }
+    AsyncFunction("deviceModel") { () -> String in KivioDeviceTools.modelState }
+    AsyncFunction("deviceOCR") { (uri: String) async throws -> String in
+      try await KivioDeviceTools.recognizePickedImage(uri)
+    }
+    AsyncFunction("deviceText") { (text: String, mode: String) async throws -> String in
+      try await self.generate(text, mode: mode)
+    }
+    AsyncFunction("deviceDocument") { (uri: String) async throws -> String in
+      try await KivioDeviceTools.readPickedDocument(uri)
+    }
+    AsyncFunction("phoneModelInfo") { () async throws -> [String: String] in
+      try await self.phoneModel.settings()
+    }
+    AsyncFunction("phoneModelSave") { (input: [String: String]) async throws -> [String: String] in
+      try await self.phoneModel.save(input)
+    }
+    AsyncFunction("phoneModelUse") { (online: Bool) async throws -> [String: String] in
+      try await self.phoneModel.useOnline(online)
+    }
+    AsyncFunction("phoneModelRemove") { () async throws in
+      try await self.phoneModel.remove()
+    }
+    AsyncFunction("phoneModelList") { (input: [String: String]) async throws -> String in
+      try await self.phoneModel.list(input)
+    }
+    AsyncFunction("projectBrief") { (text: String, expected: [String: String]) async throws -> String in
+      try await self.phoneModel.projectBrief(text, expected: expected)
+    }
+    AsyncFunction("starterPrompts") { (text: String, expected: [String: String]) async throws -> String in
+      guard await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { return "" }
+      return try await self.phoneModel.starterPrompts(text, expected: expected)
+    }
+    AsyncFunction("reviewSkill") { (text: String, expected: [String: String]) async throws -> String in
+      try await self.phoneModel.reviewSkill(text, expected: expected)
+    }
+    AsyncFunction("phoneModelRun") { (text: String, system: String, decision: Bool, expected: [String: String]) async throws -> String in
+      try await self.phoneModel.process(text, system: system, decision: decision, expected: expected)
+    }
+    AsyncFunction("devicePlan") { (text: String, system: String) async throws -> String in
+      try await self.generate(text, mode: "plan", instructions: system)
+    }
+    AsyncFunction("deviceMaterialPlan") { (text: String, system: String) async throws -> String in
+      try await self.generate(text, mode: "materialPlan", instructions: system)
+    }
+    AsyncFunction("cancelPhoneModel") { () async in
+      await self.phoneModel.cancel()
+    }
+    AsyncFunction("localActionAvailability") { () async -> [String: Bool] in
+      await KivioLocalActions.availability()
+    }
+    AsyncFunction("addDeviceReminder") { (title: String, due: Double) async -> String in
+      guard #available(iOS 17.0, *) else { return "unavailable" }
+      return await KivioLocalActions.addReminder(title: title, due: due)
+    }
+    AsyncFunction("reviewMessageDraft") { (phone: String, text: String, promise: Promise) in
+      DispatchQueue.main.async {
+        guard self.editor == nil, let presenter = self.appContext?.utilities?.currentViewController()
+        else { promise.resolve("unavailable"); return }
+        let draft = KivioMessageDraft()
+        self.editor = draft
+        let presented = draft.present(presenter, phone: phone, text: text) { [weak self] status in
+          self?.editor = nil
+          promise.resolve(status)
+        }
+        if !presented {
+          self.editor = nil
+          promise.resolve("unavailable")
+        }
+      }
+    }
+    AsyncFunction("reviewCalendarEvent") { (title: String, location: String, start: Double, end: Double, promise: Promise) in
+      DispatchQueue.main.async {
+        guard #available(iOS 17.0, *), self.editor == nil,
+              let presenter = self.appContext?.utilities?.currentViewController()
+        else { promise.reject("CALENDAR", "Calendar editor unavailable"); return }
+        let draft = KivioCalendarDraft()
+        self.editor = draft
+        let presented = draft.present(presenter, title: title, location: location, start: start, end: end) { [weak self] saved in
+          self?.editor = nil
+          promise.resolve(saved)
+        }
+        if !presented {
+          self.editor = nil
+          promise.reject("CALENDAR", "Unable to present the calendar draft")
+        }
+      }
+    }
     AsyncFunction("setImagePasteEnabled") { (_: Bool) in }
     OnStartObserving {
+      self.intentReady = NotificationCenter.default.addObserver(
+        forName: .init("KivioIntentReady"), object: nil, queue: .main
+      ) { [weak self] _ in self?.sendEvent("intentReady", [:]) }
       self.shortcut = NotificationCenter.default.addObserver(
         forName: .init("KivioCommandPalette"), object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("commandPalette", [:]) }
@@ -96,7 +211,7 @@ public final class KivioSystemModule: Module {
         rows: Array((decoded?.rows ?? []).prefix(5))
       )
       guard item.url != nil else { return }
-      await self.work.update(item)
+      await self.work.update(item, sourceSyncMs: decoded?.sourceSyncMs)
     }
     OnDestroy {
       self.removeShortcut()
@@ -109,6 +224,8 @@ public final class KivioSystemModule: Module {
     shortcut = nil
     if let unifiedShortcut { NotificationCenter.default.removeObserver(unifiedShortcut) }
     unifiedShortcut = nil
+    if let intentReady { NotificationCenter.default.removeObserver(intentReady) }
+    intentReady = nil
   }
 }
 
@@ -121,15 +238,25 @@ private actor WorkSummary {
   }
   func enable(_ enabled: Bool) async {
     UserDefaults.standard.set(enabled, forKey: setting)
-    await update(item)
+    await refreshActivity(item)
   }
-  func update(_ next: KivioActivity.ContentState) async {
+  func update(_ next: KivioActivity.ContentState, sourceSyncMs: Double? = nil) async {
     item = next
+    if let prefs = KivioActivity.shared {
+      if let ms = sourceSyncMs, ms.isFinite, ms > 0 {
+        prefs.set(["at": ms, "count": Double(next.activeCount)], forKey: "shortcut-count-v1")
+      } else {
+        prefs.removeObject(forKey: "shortcut-count-v1")
+      }
+    }
     if let prefs = KivioActivity.shared, let data = try? JSONEncoder().encode(next),
       prefs.data(forKey: KivioActivity.key) != data {
       prefs.set(data, forKey: KivioActivity.key)
       WidgetCenter.shared.reloadTimelines(ofKind: KivioActivity.kind)
     }
+    await refreshActivity(next)
+  }
+  private func refreshActivity(_ next: KivioActivity.ContentState) async {
     let enabled = next.active && state() == "granted"
     let content = ActivityContent(state: next, staleDate: Date().addingTimeInterval(900))
     var previous = Activity<KivioActivity>.activities

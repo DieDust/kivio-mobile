@@ -1,0 +1,434 @@
+{
+  "tools": {
+    "plan": [
+      "分析任务",
+      "根据这次请求选择需要核对的信息和可用的工具。"
+    ],
+    "personal_search": [
+      "查找相关线索",
+      "只核对已获授权且与这次任务有关的信息。"
+    ],
+    "app_search": [
+      "匹配本机应用",
+      "核对手机上可用的应用。"
+    ],
+    "retry": [
+      "调整下一步",
+      "根据上一次操作的结果重新选择下一步。"
+    ],
+    "verify": [
+      "检查操作结果",
+      "通过当前页面或工具回执核对结果。"
+    ],
+    "ocr": [
+      "提取图片文字",
+      "仅使用本次所选图片中的文字。"
+    ],
+    "calendar_saved": [
+      "保存日程",
+      "已收到日历保存确认。"
+    ],
+    "review": [
+      "核对资料",
+      "读取本轮工具返回的内容，整理回答。"
+    ],
+    "status": [
+      "读取设备状态",
+      "使用本机提供的时间、存储、内存或电量数据。"
+    ],
+    "document": [
+      "载入文件",
+      "使用本轮选中的资料。"
+    ],
+    "draft_file": [
+      "生成文件草稿",
+      "可以预览并编辑。保存后才会写入文件。"
+    ],
+    "prepare_action": [
+      "准备手机操作",
+      "已准备操作请求。实际执行状态以系统反馈为准。"
+    ],
+    "prepare_phone_task": [
+      "准备手机任务",
+      "等待启动或授权。"
+    ],
+    "screen_text": [
+      "读取屏幕文字",
+      "读取唤醒时保留的页面文字。"
+    ],
+    "screen_image": [
+      "分析唤醒画面",
+      "使用本次唤醒时的临时画面。"
+    ],
+    "screen_system": [
+      "读取系统文字",
+      "从 Android 在本次唤醒时提供的界面结构中提取文字。"
+    ],
+    "screen_ocr": [
+      "本机识别画面文字",
+      "在手机上用 OCR 识别本次唤醒时的截图。"
+    ],
+    "screen_vision": [
+      "模型查看截图",
+      "经授权，模型查看了本次唤醒时的截图。"
+    ],
+    "screen_fallback": [
+      "改用文字核对",
+      "模型未接受图片，已改用本机提取的文字。"
+    ],
+    "screen_read": [
+      "核对唤醒页面",
+      "检查本次唤醒时的页面内容。"
+    ],
+    "search": [
+      "检索公开资料",
+      "此次检索返回的资料。"
+    ],
+    "inspect": [
+      "查阅应用内容",
+      "在目标应用中查阅本次任务需要的信息。"
+    ],
+    "calculate_local": [
+      "本机计算",
+      "原算式仍在计算器里，没有覆盖。计算结果由本机算出。"
+    ],
+    "calculate": [
+      "核算结果",
+      "从计算器界面读取结果，核对本次算式。"
+    ],
+    "navigate": [
+      "核对目标页面",
+      "进入指定页面并检查当前界面。"
+    ],
+    "nodes": [
+      "识别界面控件",
+      "结合控件、位置和可用的页面文字判断当前界面。"
+    ],
+    "vision": [
+      "查看页面图像",
+      "文字信息不足时，由模型查看已授权的当前窗口图像。"
+    ],
+    "open": [
+      "打开应用",
+      "已核对应用所在的页面。"
+    ],
+    "tap": [
+      "点按控件",
+      "在任务指定的应用内操作。"
+    ],
+    "scroll": [
+      "滚动页面",
+      "在当前页面继续查找内容。"
+    ],
+    "type": [
+      "输入内容",
+      "只显示输入操作，不在卡片中重复输入内容。"
+    ],
+    "phone": [
+      "执行手机任务",
+      "可以从系统通知中查看和管理任务。"
+    ],
+    "calendar": [
+      "打开日历",
+      "是否保存日程取决于日历应用的确认结果。"
+    ],
+    "timer": [
+      "计时器",
+      "已将计时请求交给时钟应用。"
+    ],
+    "alarm": [
+      "闹钟",
+      "已将闹钟请求交给时钟应用。"
+    ],
+    "map": [
+      "打开地图",
+      "已将地点交给地图应用。"
+    ],
+    "computer": [
+      "电脑协同",
+      "将请求交给已连接电脑。"
+    ],
+    "linux": [
+      "终端",
+      "打开本机终端。"
+    ],
+    "battery": [
+      "电池设置",
+      "打开系统电池设置。"
+    ],
+    "panel": [
+      "打开系统设置",
+      "具体更改需要你在系统中确认。"
+    ],
+    "find_contact": [
+      "查找好友",
+      "从当前会话列表或联系人中核对姓名和备注。"
+    ],
+    "contact_pinyin": [
+      "按全拼查找",
+      "原名未匹配到可核对的好友，已用全拼继续查找。"
+    ],
+    "contact_initials": [
+      "按首字母查找",
+      "原名和全拼都未匹配到可核对的好友，已尝试拼音首字母。"
+    ],
+    "contact_image": [
+      "识别联系人文字",
+      "在本机识别画面里的姓名和备注，有歧义时列出候选。"
+    ],
+    "chat_image": [
+      "识别聊天标题",
+      "在本机识别聊天标题。已授权的模型可结合页面文字和位置核对，需要且允许时可看图。"
+    ],
+    "open_chat": [
+      "打开聊天",
+      "进入选定好友的单聊，核对聊天标题。"
+    ],
+    "compose_text": [
+      "填写消息",
+      "核对输入的文字与请求中的原文。"
+    ],
+    "submit_text": [
+      "点按发送",
+      "已经点过发送，请以聊天页面为准。"
+    ],
+    "message_verified": [
+      "核对发送结果",
+      "在当前会话中看到了新发出的消息，不代表对方已读。"
+    ]
+  },
+  "aliases": {
+    "read_observations": "review",
+    "phone_status": "status",
+    "read_document": "document",
+    "click": "tap",
+    "visibleApp": "open",
+    "wifi": "panel",
+    "bluetooth": "panel"
+  },
+  "states": {
+    "partial": "找到资料，尚未完全核实",
+    "sent": "已交给系统",
+    "done": "已核实",
+    "failed": "未完成",
+    "empty": "无结果",
+    "ready": "已准备",
+    "running": "进行中"
+  },
+  "en": {
+    "readingLabels": {
+      "本机时间": "Device time",
+      "电量": "Battery",
+      "充电状态": "Charging status",
+      "可用空间": "Free storage",
+      "可用内存": "Available memory"
+    },
+    "tools": {
+      "plan": [
+        "Plan task",
+        "Choose what to verify and which tools to use for this request."
+      ],
+      "personal_search": [
+        "Look up relevant clues",
+        "Check only permitted information relevant to this task."
+      ],
+      "app_search": [
+        "Find installed apps",
+        "Check which apps are available on this phone."
+      ],
+      "retry": [
+        "Adjust next step",
+        "Choose the next step based on the last result."
+      ],
+      "verify": [
+        "Check the outcome",
+        "Verify the result against the current page or a tool receipt."
+      ],
+      "ocr": [
+        "Extract image text",
+        "Uses text from the selected image only."
+      ],
+      "calendar_saved": [
+        "Save event",
+        "The calendar confirmed the save."
+      ],
+      "review": [
+        "Review sources",
+        "Use the tool results to prepare the reply."
+      ],
+      "status": [
+        "Read device status",
+        "Uses the time, storage, memory or battery level from this device."
+      ],
+      "document": [
+        "Load file",
+        "Use the material attached to this request."
+      ],
+      "draft_file": [
+        "Draft file",
+        "Preview and edit the draft. The file is written only when you save it."
+      ],
+      "prepare_action": [
+        "Prepare action",
+        "The system will report whether the action ran."
+      ],
+      "prepare_phone_task": [
+        "Prepare phone task",
+        "Waiting to start or for permission."
+      ],
+      "screen_text": [
+        "Read screen text",
+        "Use the text captured when the assistant opened."
+      ],
+      "screen_image": [
+        "Check screen image",
+        "Use the temporary image from this wake."
+      ],
+      "screen_system": [
+        "Read system text",
+        "Extract text from the screen structure Android supplied for this wake."
+      ],
+      "screen_ocr": [
+        "Recognize text on device",
+        "Use OCR on this phone to read the screenshot from this wake."
+      ],
+      "screen_vision": [
+        "Model checked the screenshot",
+        "With your permission, the model viewed the screenshot from this wake."
+      ],
+      "screen_fallback": [
+        "Switch to text",
+        "The model rejected the image. Use text extracted on this device."
+      ],
+      "screen_read": [
+        "Check the original screen",
+        "Check the screen from this wake."
+      ],
+      "search": [
+        "Search public sources",
+        "Sources returned by this search."
+      ],
+      "inspect": [
+        "Check app content",
+        "Check the requested information in the target app."
+      ],
+      "calculate_local": [
+        "Calculate on device",
+        "Calculated locally without replacing the expression in Calculator."
+      ],
+      "calculate": [
+        "Check result",
+        "Read the result from Calculator and verify the expression."
+      ],
+      "navigate": [
+        "Check destination",
+        "Open the requested page and check the current view."
+      ],
+      "nodes": [
+        "Read controls",
+        "Interpret the page using controls, positions and available text."
+      ],
+      "vision": [
+        "Inspect page image",
+        "Let the model inspect the authorized window image when text is insufficient."
+      ],
+      "open": [
+        "Open app",
+        "Check the page that opened in the app."
+      ],
+      "tap": [
+        "Tap control",
+        "Interact within the app selected for this task."
+      ],
+      "scroll": [
+        "Scroll page",
+        "Look further on this page."
+      ],
+      "type": [
+        "Enter text",
+        "The entered text is not repeated here."
+      ],
+      "phone": [
+        "Run phone task",
+        "View or manage the task from its notification."
+      ],
+      "calendar": [
+        "Open calendar",
+        "The calendar app confirms whether the event was saved."
+      ],
+      "timer": [
+        "Timer",
+        "Timer request sent to the clock app."
+      ],
+      "alarm": [
+        "Alarm",
+        "Alarm request sent to the clock app."
+      ],
+      "map": [
+        "Open map",
+        "Location sent to the maps app."
+      ],
+      "computer": [
+        "Computer",
+        "Send the request to the connected computer."
+      ],
+      "linux": [
+        "Terminal",
+        "Open the local terminal."
+      ],
+      "battery": [
+        "Battery settings",
+        "Open system battery settings."
+      ],
+      "panel": [
+        "System settings",
+        "Confirm any changes in system settings."
+      ],
+      "find_contact": [
+        "Find a friend",
+        "Check names and notes in the current chats or contacts."
+      ],
+      "contact_pinyin": [
+        "Search by pinyin",
+        "No match for the original name. Searched using the full pronunciation."
+      ],
+      "contact_initials": [
+        "Search by initials",
+        "No match for the name or full pronunciation. Tried the initials."
+      ],
+      "contact_image": [
+        "Read contact labels",
+        "Read names and notes on this device. Show options if the match is ambiguous."
+      ],
+      "chat_image": [
+        "Read chat title",
+        "Read the chat title locally. A permitted model can use text and positions, and request an image if allowed."
+      ],
+      "open_chat": [
+        "Open chat",
+        "Open the one-to-one chat and check its title."
+      ],
+      "compose_text": [
+        "Fill message",
+        "Check the draft against the original request."
+      ],
+      "submit_text": [
+        "Tap Send",
+        "A single send tap was dispatched. Check the conversation for the result."
+      ],
+      "message_verified": [
+        "Check sent message",
+        "A new outgoing message appeared. This does not confirm a read receipt."
+      ]
+    },
+    "states": {
+      "partial": "Sources found, verification incomplete",
+      "sent": "Sent to system",
+      "done": "Verified",
+      "failed": "Incomplete",
+      "empty": "No results",
+      "ready": "Ready",
+      "running": "Running"
+    }
+  }
+}

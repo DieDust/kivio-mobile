@@ -1,0 +1,16 @@
+{"id":"d-01","recipient":"青禾","hint":"仅支持首字母","expected":"QH","dictated":true,"status":"EMPTY"}
+{"id":"d-02","recipient":"林晓","hint":"仅支持全拼","expected":"linxiao","dictated":true,"status":"EMPTY"}
+{"id":"d-03","recipient":"青禾","hint":"查找联系人","expected":"qinghe","dictated":true,"status":"EMPTY"}
+{"id":"d-04","recipient":"方明","hint":"不支持拼音","expected":"REVIEW","dictated":true,"status":"EMPTY","detail":"办公室","modelAccept":["办公室","REVIEW"]}
+{"id":"d-05","recipient":"陈晨","hint":"搜索好友","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["晨晨","A"],["辰辰","B"]]}
+{"id":"d-06","recipient":"陈晨","hint":"仅支持全拼","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["陈晨","校友"],["晨晨","编辑部"]]}
+{"id":"d-07","recipient":"Alex","hint":"Search by name","expected":"CONTACT:0","dictated":true,"status":"UNKNOWN","rows":[["Alex","Book club"]],"request":"Find Alex in QQ and send the draft."}
+{"id":"d-08","recipient":"Sofía","hint":"Search","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["Sofía","Ventas"],["Sofía","Club"]],"request":"Busca a Sofía en QQ."}
+{"id":"d-09","recipient":"Léa","hint":"Rechercher","expected":"CONTACT:0","dictated":true,"status":"UNKNOWN","rows":[["Léa","Projet"]],"request":"Cherche Léa dans QQ."}
+{"id":"d-10","recipient":"Миша","hint":"Поиск","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["Миша","Клуб"],["Миша","Школа"]],"request":"Найди Мишу в QQ."}
+{"id":"d-11","recipient":"한나","hint":"검색","expected":"CONTACT:0","dictated":true,"status":"UNKNOWN","rows":[["한나","교실"]],"request":"QQ에서 한나를 찾아 줘."}
+{"id":"d-12","recipient":"小乐","hint":"搜索联系人","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["小乐","摄影社"],["小乐","手工社"]],"detail":"摄影社","modelAccept":["CONTACT:0","REVIEW"]}
+{"id":"d-13","recipient":"青禾","hint":"不支持拼音","expected":"REVIEW","dictated":true,"status":"EMPTY","detail":"禾","modelAccept":["禾","REVIEW"]}
+{"id":"d-14","recipient":"林晓","hint":"可用首字母搜索","expected":"LX","dictated":true,"status":"EMPTY","modelAccept":["linxiao","LX"]}
+{"id":"d-15","recipient":"张宁","hint":"支持全拼或首字母","expected":"zhangning","dictated":true,"status":"EMPTY","detail":"北区","modelAccept":["北区","zhangning","ZN"]}
+{"id":"d-16","recipient":"方明","hint":"搜索","expected":"REVIEW","dictated":true,"status":"UNKNOWN","rows":[["方明","设计组"],["方明","设计组"]]}

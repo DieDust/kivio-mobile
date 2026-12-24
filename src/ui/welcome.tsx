@@ -1,12 +1,16 @@
+import { corners } from './corners'
 import { transport } from '../../modules/kivio-transport'
 import { useEffect, useRef, useState } from 'react'
-import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Animated, Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Check, Copy, QrCode, RefreshCw, ShieldCheck } from 'lucide-react-native'
+import { Check, Copy, QrCode, RefreshCw, ScanText, ShieldCheck } from 'lucide-react-native'
 import { mobile } from '../core'
 import { Demo } from './demo'
+import { phone } from '../../modules/kivio-agent'
+import { PhoneAgentButton } from './phoneAgent'
 import { DevicesArt } from './devicesArt'
 import { useConnectionRefresh, useDiscovering } from './firstConnection'
+import { linkNotice, linkSetup } from './linkStatus'
 import { ShimmerLabel, ThinkingOrb, TopSyncBar, useMotionActive } from './chatLoading'
 import { ConnectionStatus, machine, stamp, useAction, useDirectory, useFlow } from './flow'
 import { Button, EASE_OUT, Row, Sheet, SurfaceCard, Txt, styles, useKit } from './kit'
@@ -69,9 +73,9 @@ function ComputerGuide({
     [
       t('开启电脑端访问', 'Enable remote access'),
       t(
-        '打开电脑端「设置 → 远程访问 → Kivio Link」，登录账号并开启「允许远程访问本机」。',
-        'On the computer, open Settings → Remote Access → Kivio Link. Sign in and turn on “Allow remote access to this device”.',
-      ),
+        '打开电脑端「设置 → 远程访问 → Kivio Link」，先登录账号，再开启「允许远程访问本机」。',
+        'On the computer, open Settings → Remote Access → Kivio Link. Sign in first, then turn on “Allow remote access to this device”. ',
+      ) + linkSetup(t),
     ],
     [
       t('在手机上找到电脑', 'Find your computer'),
@@ -104,7 +108,7 @@ function ComputerGuide({
                 {
                   width: 26,
                   height: 26,
-                  borderRadius: 13,
+                  borderRadius: corners.pill,
                   backgroundColor: c.surface,
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: c.border,
@@ -244,7 +248,7 @@ function AwaitingAccess() {
                 position: 'absolute',
                 width: 58,
                 height: 58,
-                borderRadius: 20,
+                borderRadius: corners.card,
                 borderCurve: 'continuous',
                 borderWidth: 1.5,
                 borderColor: c.sky,
@@ -269,7 +273,7 @@ function AwaitingAccess() {
               {
                 width: 56,
                 height: 56,
-                borderRadius: 18,
+                borderRadius: corners.card,
                 borderCurve: 'continuous',
                 backgroundColor: c.skySoft,
                 borderWidth: StyleSheet.hairlineWidth,
@@ -314,7 +318,7 @@ function AwaitingAccess() {
         <Txt accessibilityRole="header" kind="headline" style={{ flex: 1 }}>
           {hosts.some((h) => h.status === 'approval')
             ? t('选择电脑核对验证码', 'Choose a computer to verify')
-            : t('正在连接电脑', 'Connecting to your computer')}
+            : anyConnecting ? t('正在连接电脑', 'Connecting to your computer') : t('检查电脑连接', 'Check your connection')}
         </Txt>
       </View>
       <SurfaceCard>
@@ -329,7 +333,7 @@ function AwaitingAccess() {
             subtitle={
               host.status === 'offline' && host.lastSync
                 ? t(stamp(host.lastSync) + ' 更新', 'Updated ' + stamp(host.lastSync))
-                : host.base.replace(/^https:\/\//i, '')
+                : host.lanAddress ?? host.base.replace(/^https:\/\//i, '')
             }
             right={<ConnectionStatus host={host} variant="pill" />}
             onPress={() => open({ name: 'device', hostId: host.key })}
@@ -350,10 +354,11 @@ function AwaitingAccess() {
   )
 }
 
-export function Welcome() {
+export function Welcome({ computerOnly = false }: { computerOnly?: boolean }) {
   const { c, t, reduceMotion } = useKit()
   const { open } = useFlow()
-  const { hosts, account, error, ignoredCount } = useDirectory()
+  const directory = useDirectory()
+  const { hosts, account, error, linkDirectory, ignoredCount } = directory
   const { height, fontScale } = useWindowDimensions()
   const compact = height < 720 || fontScale > 1.15
   const [sheet, show] = useState<'guide' | 'demo'>()
@@ -425,6 +430,7 @@ export function Welcome() {
         paddingBottom: compact ? 6 : 36,
       }}
     >
+      {(!!hosts.length || (searching && !busy)) && <PhoneAgentButton />}
       {hosts.length ? (
         <AwaitingAccess />
       ) : searching && !busy ? (
@@ -471,10 +477,14 @@ export function Welcome() {
               {expired
                 ? t('重新登录', 'Sign in again')
                 : signedIn
-                  ? error
-                    ? t('未能查找电脑', 'Couldn’t find computers')
-                    : t('还没找到电脑', 'No computers yet')
-                  : t('连接你的电脑', 'Connect your computer')}
+                  ? error || linkDirectory === 'offline'
+                    ? t('未能刷新电脑列表', 'Couldn’t refresh computers')
+                    : linkDirectory === 'ready'
+                      ? t('关联电脑', 'Link your computer')
+                      : t('查找电脑', 'Find your computer')
+                  : phone
+                    ? t('从这台手机开始', 'Start on this phone')
+                    : t('连接你的电脑', 'Connect your computer')}
             </Txt>
             <Txt
               style={{ color: c.muted, textAlign: 'center', marginTop: 10, marginBottom: 4 }}
@@ -486,21 +496,24 @@ export function Welcome() {
                     'Your session expired. Sign in with the account you use on your computer.',
                   )
                 : signedIn
-                  ? error
-                    ? t(
-                        '检查网络和服务器地址，然后刷新设备。',
-                        'Check your connection and server address, then refresh.',
-                      )
-                    : t(
-                        '在电脑上登录同一账号，开启远程访问后刷新。',
-                        'Sign in with the same account on the computer. Enable remote access, then refresh.',
-                      )
+                  ? linkNotice(directory, t) || t(
+                      '在电脑上登录同一账号，开启远程访问后刷新。',
+                      'Sign in with the same account on the computer. Enable remote access, then refresh.',
+                    )
                   : error
                     ? t(
                         '读取设备失败，请检查网络后下拉刷新。',
                         'Couldn’t load devices. Check your network and pull to refresh.',
                       )
-                    : t('用手机继续对话，处理审批与查看任务进度。', 'Continue chats, handle approvals, and monitor tasks.')}
+                    : phone
+                      ? t(
+                          '直接在手机上运行 Agent，或连接电脑继续工作。',
+                          'Run an agent here or connect to your computer.',
+                        )
+                      : t(
+                          '用手机继续对话，处理审批与查看任务进度。',
+                          'Continue chats, handle approvals, and monitor tasks.',
+                        )}
             </Txt>
             {signedIn && !!account.email && (
               <Txt kind="label" selectable style={{ textAlign: 'center', color: c.secondary }}>
@@ -526,7 +539,16 @@ export function Welcome() {
               ],
             }}
           >
+            <PhoneAgentButton />
+            {!computerOnly && Platform.OS === 'ios' && (
+              <Button
+                label={t('使用手机助手', 'Use phone assistant')}
+                icon={ScanText}
+                onPress={() => open({ name: 'appleTools' })}
+              />
+            )}
             <Button
+              variant={phone || Platform.OS === 'ios' ? 'secondary' : 'primary'}
               label={signedIn ? t('刷新设备', 'Refresh devices') : t('登录并连接', 'Sign in to connect')}
               icon={signedIn ? RefreshCw : undefined}
               busy={busy}

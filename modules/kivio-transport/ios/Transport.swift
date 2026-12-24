@@ -106,10 +106,30 @@ actor Hub {
     return result
   }
 
-  func catalog() throws -> Row {
+  func catalog(discovery: [String: Row] = [:]) throws -> Row {
+    // Link directory health is transient and never belongs to a direct connection.
+    let hosts = try devices.values.map { host -> Row in
+      var result = try exposed(host)
+      guard host["kind"] as? String == "link",
+        let row = discovery[try host.text("environmentId")] else { return result }
+      let status = try row.text("status")
+      result["relayStatus"] = status
+      if status == "offline" {
+        if let reason = row["offlineReason"] as? String,
+          ["tunnel_released", "health_timeout", "health_failed", "health_invalid_proof"].contains(reason) {
+          result["offlineReason"] = reason
+        }
+        if let failure = row["endpointFailure"] as? String,
+          ["tunnel_down", "timeout", "tunnel_protocol_error", "health_check_rejected",
+           "invalid_health_response", "invalid_health_proof"].contains(failure) {
+          result["endpointFailure"] = failure
+        }
+      }
+      return result
+    }
     var data: Row = [
       "account": NSNull(),
-      "hosts": try devices.values.map(exposed),
+      "hosts": hosts,
       "ignoredCount": (account?["ignored"] as? [String])?.count ?? 0,
     ]
     if let account {
@@ -195,7 +215,7 @@ actor Hub {
       let result = try? await wire.json(
         record.text("base"), "/api/v1/auth/logout", [:],
         key: Proof(stored: record.text("proof")), token: access,
-        tlsFingerprint: try? optTlsFingerprint(record))
+        tlsFingerprint: optTlsFingerprint(record))
       if result?.flag("ok") == true {
         confirmedAccess.insert(access)
         ok = true
@@ -276,8 +296,12 @@ actor Hub {
     case "setLinkEventsActive":
       setLinkEventsActive(p.flag("active"))
     case "verificationCode": return try Proof(stored: device(id).text("proof")).verification
-    case "probe": return try await wire.probe(base(), tlsFingerprint: try optTlsFingerprint(p))
-    case "pair": return try await pair(p)
+    case "probe", "pair":
+      // Android's QR-only public-key route cannot be treated as ordinary HTTPS.
+      guard p["lan"] == nil, URLComponents(string: try base())?.host?.lowercased().hasSuffix(".kivio.invalid") != true
+      else { throw Fault("LAN_IDENTITY") }
+      if action == "pair" { return try await pair(p) }
+      return try await wire.probe(base(), tlsFingerprint: try optTlsFingerprint(p))
     case "remove": return try await remove(id, revoke: p.flag("revoke"))
     case "linkStatus": return try await status(base())
     case "startDeviceAuth": return try await begin(base())

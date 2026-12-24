@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Host, Message, Pending } from '../core/types'
 import { currentApproval, choiceBounds } from './answerHints'
 import { composeState, localCompletion } from './composition'
-import { bookmarkAt, bookmarkOffset, readingHistory, readingPositions } from './timeline'
+import { bookmarkAt, bookmarkOffset, phoneReadingStart, readingHistory, readingPositions } from './timeline'
 
 test('reading history remains stable across bounce and line-wrap jitter', () => {
   let history = false
@@ -32,6 +32,26 @@ test('inverted message bookmark survives history pagination, long streamed growt
   assert.equal(bookmarkOffset(frames.get(point.id)!, point.inside, 300), 1350)
   assert.equal(bookmarkOffset({ y: 0, height: 80 }, point.inside, 600), 0)
   assert.equal(bookmarkAt(new Map(), 0, 600), undefined)
+})
+
+test('mobile reading restores the same line after a density change, including space between turns', () => {
+  const rows = new Map([
+    ['235', { y: 460, height: 250 }],
+    ['234', { y: 740, height: 300 }],
+  ])
+  for (let y = 250; y < 760; y += 1) {
+    const point = bookmarkAt(rows, y, 560, 30)!
+    const frame = rows.get(point.id)!
+    assert.equal(bookmarkOffset(frame, point.inside, 560), y)
+    assert.equal(bookmarkOffset(frame, point.inside, 420), y + 70)
+  }
+  const point = { id: '234', inside: 42 }
+  assert.deepEqual(phoneReadingStart(260, point), { skip: 19, point })
+  assert.equal(phoneReadingStart(240, { ...point, id: '239' })?.skip, 0)
+  assert.equal(phoneReadingStart(240, { ...point, id: '0' })?.skip, 233)
+  assert.equal(phoneReadingStart(230, point), undefined)
+  assert.equal(phoneReadingStart(240, { ...point, id: '' }), undefined)
+  assert.equal(phoneReadingStart(240, { ...point, inside: NaN }), undefined)
 })
 
 test('reading history is bounded, isolated by host and cleared when returning to latest', () => {

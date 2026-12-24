@@ -23,7 +23,9 @@ export function FirstConnectionProvider({ children }: { children: ReactNode }) {
     track(undefined)
     search(true)
     try {
-      await mobile.refresh(resetIgnored ? { resetIgnored: true } : undefined)
+      // A LAN pairing has already succeeded locally. A slow or offline Link
+      // account must not hold the scanner open or make a spent code look invalid.
+      await mobile.refresh(paired ? 'local' : resetIgnored ? { resetIgnored: true } : undefined)
       if (request === generation.current) track(newConnection(before, mobile.snapshot(), paired))
     } finally {
       if (request === generation.current) search(false)

@@ -28,3 +28,5 @@ coverage/
 *.pfx
 *.ipa
 *.xcarchive
+/modules/kivio-agent/android/build-linux/
+/modules/kivio-system/ios/Generated/

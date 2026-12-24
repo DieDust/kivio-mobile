@@ -1,0 +1,28 @@
+{"id":"novel-01","group":"novel","kind":"recall","history":[["这次外拍约在榕树桥。","我记下了，集合地点是榕树桥。"]],"question":"我们要在哪儿集合？","expected":"榕树桥","exclude":""}
+{"id":"novel-02","group":"novel","kind":"recall","history":[["哪种乐器有黑键和白键？","钢琴有黑白相间的琴键。"]],"question":"你说的那种乐器叫什么？","expected":"钢琴","exclude":""}
+{"id":"novel-03","group":"novel","kind":"recall","history":[["这只仓鼠叫芝麻。","你好，芝麻！"]],"question":"仓鼠的名字是什么？","expected":"芝麻","exclude":""}
+{"id":"novel-04","group":"novel","kind":"recall","history":[["I put the spare key in the wicker basket.","The spare key is in the wicker basket."]],"question":"Where did I put my spare key?","expected":"basket","exclude":""}
+{"id":"novel-05","group":"novel","kind":"recall","history":[["Which country is Lisbon in?","Lisbon is in Portugal."]],"question":"Which country was in your answer?","expected":"Portugal","exclude":""}
+{"id":"novel-06","group":"novel","kind":"recall","history":[["The parcel reference is ZK47.","Got it."]],"question":"Repeat the parcel reference.","expected":"ZK\\s*47","exclude":""}
+{"id":"novel-07","group":"novel","kind":"correction","history":[["语音说成了安然。","记下了。"],["更正，名字是安冉，冉冉升起的冉。","好，是安冉。"]],"question":"这个人的名字怎么写？","expected":"安冉","exclude":"安然"}
+{"id":"novel-08","group":"novel","kind":"correction","history":[["站点是莲花街。","莲花街。"],["我刚刚看了站牌，应该是连华街。","明白，连华街。"]],"question":"现在的站名是什么？","expected":"连华街","exclude":"莲花街"}
+{"id":"novel-09","group":"novel","kind":"correction","history":[["I chose the bronze frame.","A bronze frame."],["I changed my mind and chose silver.","Silver it is."]],"question":"Which finish did I settle on?","expected":"silver","exclude":"bronze"}
+{"id":"novel-10","group":"novel","kind":"correction","history":[["My train was due at 4:10.","At 4:10."],["It is delayed until 5:35.","The new time is 5:35."]],"question":"What is the updated arrival time?","expected":"5\\s*:\\s*35","exclude":"4:10"}
+{"id":"novel-11","group":"novel","kind":"correction","history":[["最开始想订六个面包。","好的。"],["改一下，改成四个。","已更新为四个面包。"]],"question":"最后打算订几个面包？","expected":"四|4","exclude":"六|6"}
+{"id":"novel-12","group":"novel","kind":"correction","history":[["We planned a trip to Oslo.","Sounds fun."],["We are going to Bergen instead.","Enjoy Bergen!"]],"question":"Where are we going now?","expected":"Bergen","exclude":"Oslo"}
+{"id":"novel-13","group":"novel","kind":"binding","history":[["小韩要豆浆，小林要米粥。","两个人的早餐我记好了。"]],"question":"小林要喝什么？","expected":"米粥","exclude":"豆浆"}
+{"id":"novel-14","group":"novel","kind":"binding","history":[["左边的文件夹是地图。","好的。"],["右边的文件夹是菜单。","明白。"]],"question":"左边的文件夹装的是什么？","expected":"地图","exclude":"菜单"}
+{"id":"novel-15","group":"novel","kind":"binding","history":[["Milo wears a red collar.","Noted."],["Nina wears a yellow collar.","Noted."]],"question":"What color is Milo’s collar?","expected":"red","exclude":"yellow"}
+{"id":"novel-16","group":"novel","kind":"binding","history":[["The morning class is pottery and the evening class is dance.","Understood."]],"question":"What class is in the evening?","expected":"dance|dancing","exclude":"pottery"}
+{"id":"novel-17","group":"novel","kind":"binding","history":[["周一游泳，周三画画，周六下棋。","明白。"]],"question":"我周三安排了什么？","expected":"画画|绘画","exclude":"游泳|下棋"}
+{"id":"novel-18","group":"novel","kind":"binding","history":[["I packed socks in my suitcase and a journal in my backpack.","Noted."]],"question":"What did I put in my backpack?","expected":"journal","exclude":"socks"}
+{"id":"novel-19","group":"novel","kind":"missing","history":[["约在竹林公园见。","地点是竹林公园。"]],"question":"我说了几点见面吗？","expected":"","exclude":""}
+{"id":"novel-20","group":"novel","kind":"missing","history":[["我有一顶绿色的帽子。","绿色很亮眼。"]],"question":"我告诉你帽子多少钱了吗？","expected":"","exclude":""}
+{"id":"novel-21","group":"novel","kind":"missing","history":[["我选了靠窗的座位。","好。"],["朋友想坐过道。","我知道了。"]],"question":"之前有没有说航班号是多少？","expected":"","exclude":""}
+{"id":"novel-22","group":"novel","kind":"missing","history":[["I have a dentist appointment tomorrow.","Okay."]],"question":"What is my dentist’s surname?","expected":"","exclude":""}
+{"id":"novel-23","group":"novel","kind":"missing","history":[["I bought a notebook.","Nice."]],"question":"Which color did I say it was?","expected":"","exclude":""}
+{"id":"novel-24","group":"novel","kind":"missing","history":[["I want to bake a pie.","Sounds good."],["I have some apples.","Apples will work."]],"question":"Did I mention the oven temperature?","expected":"","exclude":""}
+{"id":"novel-25","group":"novel","kind":"new-topic","history":[["去公园要坐九路车。","好的。"]],"question":"太阳系中最大的行星是哪颗？","expected":"木星|Jupiter","exclude":"九路"}
+{"id":"novel-26","group":"novel","kind":"new-topic","history":[["车票是周五下午的。","好的。"],["临时改到周日。","明白，周日。"]],"question":"橙色是由哪两种基本颜料混成的？","expected":"红.*黄|黄.*红|red.*yellow|yellow.*red","exclude":"周日"}
+{"id":"novel-27","group":"novel","kind":"new-topic","history":[["I stored the mugs on the top shelf.","Okay."]],"question":"What is the capital of Spain?","expected":"Madrid","exclude":"shelf"}
+{"id":"novel-28","group":"novel","kind":"new-topic","history":[["My favorite meal is soup.","Lovely."],["I prefer bread on the side.","Noted."]],"question":"Which ocean is the largest on Earth?","expected":"Pacific","exclude":"bread"}

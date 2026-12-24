@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Animated, Easing, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
@@ -454,7 +455,7 @@ export const ChatSkeleton = memo(function ChatSkeleton() {
           style={{
             alignSelf: 'flex-end',
             width: '56%',
-            borderRadius: 20,
+            borderRadius: corners.card,
             borderCurve: 'continuous',
             backgroundColor: softTone,
             paddingHorizontal: 14,
@@ -478,7 +479,7 @@ export const ChatSkeleton = memo(function ChatSkeleton() {
           style={{
             alignSelf: 'flex-end',
             width: '44%',
-            borderRadius: 20,
+            borderRadius: corners.card,
             borderCurve: 'continuous',
             backgroundColor: softTone,
             paddingHorizontal: 14,
@@ -693,7 +694,7 @@ export const ThinkingPill = memo(function ThinkingPill({
           }}
           onPressOut={springPress.onPressOut}
           style={({ pressed }) => ({
-            borderRadius: active ? 12 : 10,
+            borderRadius: corners.inset,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
@@ -759,7 +760,7 @@ export const ThinkingPill = memo(function ThinkingPill({
           <View
             style={{
               backgroundColor: c.surface,
-              borderRadius: 12,
+              borderRadius: corners.card,
               borderCurve: 'continuous',
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: c.border,
@@ -872,7 +873,7 @@ export const ActiveToolCard = memo(function ActiveToolCard({
             minHeight: 40,
             paddingHorizontal: 12,
             paddingVertical: 8,
-            borderRadius: 12,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
@@ -984,7 +985,7 @@ export const StreamingCursor = memo(function StreamingCursor({ inline = false }:
           style={{
             width: 2.5,
             height: 14.5,
-            borderRadius: 1.25,
+            borderRadius: corners.pill,
             backgroundColor: c.accent,
             opacity,
           }}
@@ -1001,7 +1002,7 @@ export const StreamingCursor = memo(function StreamingCursor({ inline = false }:
       style={{
         width: 2.5,
         height: 15,
-        borderRadius: 1.5,
+        borderRadius: corners.pill,
         backgroundColor: c.accent,
         opacity,
       }}
@@ -1163,7 +1164,7 @@ export function SectionSkeleton({
     >
       {variant === 'code' ? (
         <Animated.View style={{ opacity }} pointerEvents="none">
-          <SurfaceCard style={{ padding: 14, gap: 9, borderRadius: 14 }}>
+          <SurfaceCard style={{ padding: 14, gap: 9, borderRadius: corners.field }}>
             <SkeletonBar width="34%" height={10} radius={5} color={tone} />
             <SkeletonBar width="86%" height={10} radius={5} color={softTone} />
             <SkeletonBar width="72%" height={10} radius={5} color={softTone} />
@@ -1174,7 +1175,7 @@ export function SectionSkeleton({
       ) : variant === 'cards' ? (
         <Animated.View style={{ gap: 10, opacity }} pointerEvents="none">
           {(['68%', '54%'] as const).map((w, idx) => (
-            <SurfaceCard key={idx} style={{ padding: 14, gap: 9, borderRadius: 16 }}>
+            <SurfaceCard key={idx} style={{ padding: 14, gap: 9, borderRadius: corners.field }}>
               <SkeletonBar width="32%" height={10} radius={5} color={softTone} />
               <SkeletonBar width={w} height={16} radius={6} color={tone} />
               <SkeletonBar width="80%" height={10} radius={5} color={softTone} />
@@ -1206,7 +1207,7 @@ export function SectionSkeleton({
                   width: 28,
                   height: 28,
                   flexShrink: 0,
-                  borderRadius: 8,
+                  borderRadius: corners.icon,
                   borderCurve: 'continuous',
                   backgroundColor: softTone,
                 }}
@@ -1251,7 +1252,7 @@ export const MediaTileSkeleton = memo(function MediaTileSkeleton({
           style={{
             width: 30,
             height: 30,
-            borderRadius: 9,
+            borderRadius: corners.icon,
             borderCurve: 'continuous',
             backgroundColor: c.hover,
           }}
@@ -1358,7 +1359,7 @@ export function LaunchSplash() {
             position: 'absolute',
             width: 60,
             height: 60,
-            borderRadius: 20,
+            borderRadius: corners.card,
             borderCurve: 'continuous',
             backgroundColor: c.surface,
             borderWidth: StyleSheet.hairlineWidth,

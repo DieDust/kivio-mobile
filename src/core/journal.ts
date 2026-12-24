@@ -2,7 +2,13 @@ import type { Transport } from '../../modules/kivio-transport'
 import { check, id, integer, object, rows, str, errorCode, record, type Row } from './decode'
 import type { Chat, Delivery, Host, Upload } from './types'
 
-export type Entry = Delivery & { args?: Row; baseline?: string; messageId?: string; uploadVersion?: string }
+export type Entry = Delivery & {
+  args?: Row
+  baseline?: string
+  messageId?: string
+  uploadVersion?: string
+  workspacePeer?: string
+}
 interface Data {
   schema: 1
   drafts: Record<string, string>
@@ -17,6 +23,7 @@ export type Write = {
   baseline?: string
   draftVersion?: number
   uploadVersion?: string
+  workspacePeer?: string
 }
 type Edit = { text: string }
 type Files = Pick<Transport, 'read' | 'write' | 'removeFile'>
@@ -36,6 +43,8 @@ const commands = new Set([
   'bot_group_post',
   'bots_transfer_host',
   'chat_send_message',
+  'chat_create_project',
+  'chat_create_set',
   'chat_create_conversation',
   'chat_set_agent_runtime',
   'bots_create_topic_chat',
@@ -70,6 +79,7 @@ export function blocksSend(e: Delivery, cid: string, offline: boolean) {
   return (
     e.conversationId === cid &&
     e.command.startsWith('chat_') &&
+    !isWorkspaceCreation(e.command) &&
     (e.state === 'unknown' ||
       e.state === 'sending' ||
       e.state === 'paused' ||
@@ -83,6 +93,9 @@ function operation(e: Entry) {
   switch (e.command) {
     case 'chat_send_message':
       return 'send:' + target
+    case 'chat_create_project':
+    case 'chat_create_set':
+      return workspaceOperation(e.command, e.args?.name)
     case 'chat_create_conversation':
       return target
     case 'chat_stop_run':
@@ -183,6 +196,7 @@ function parse(source: Row, key: string): Data {
       messageId: str(r.messageId),
       uploadVersion: str(r.uploadVersion),
       originId: str(r.originId),
+      workspacePeer: str(r.workspacePeer),
       baseline: str(r.baseline),
       error: str(r.error),
     }
@@ -427,6 +441,7 @@ export class Journal {
       createdAt: Date.now(),
       messageId: str(args.userMessageId),
       uploadVersion: write.uploadVersion,
+      workspacePeer: write.workspacePeer,
     }
     const unchanged =
       write.draftVersion === undefined || write.draftVersion === this.draftVersion(conversationId)
@@ -456,6 +471,7 @@ export class Journal {
     if (!keep.has(state)) {
       delete next.args
       delete next.baseline
+      delete next.workspacePeer
       if (state === 'accepted') delete next.text
     }
     await this.save((data) => {
@@ -507,7 +523,23 @@ export class Journal {
 }
 
 export type RPC = (command: string, args?: Row, commandId?: string) => Promise<unknown>
+export function isWorkspaceCreation(command: string) {
+  return command === 'chat_create_project' || command === 'chat_create_set'
+}
+
+export function workspaceOperation(command: string, name: unknown) {
+  return 'new-workspace:' + JSON.stringify([command, name])
+}
+
 export function receipt(entry: Entry, value: unknown) {
+  if (isWorkspaceCreation(entry.command)) {
+    const body = object(value)
+    const project = entry.command === 'chat_create_project'
+    const group = object(project ? body.project : body.set)
+    check(body.success === true && group.name === id(entry.args?.name))
+    if (project) check(!group.rootPath && !group.root_path)
+    return { target: id(group.id) }
+  }
   if (entry.command === 'chat_send_message') {
     const body = object(value)
     if (body.success === false && !record(body.conversation))
@@ -594,20 +626,39 @@ export function receipt(entry: Entry, value: unknown) {
   return { target: entry.conversationId }
 }
 
-export async function submit(journal: Journal, entry: Entry, rpc: RPC, lookup = false, ephemeral?: Row) {
+export async function submit(
+  journal: Journal,
+  entry: Entry,
+  rpc: RPC,
+  lookup = false,
+  ephemeral?: Row,
+  verifyTarget?: (target: string) => Promise<void>,
+) {
   check(entry.args && (lookup ? entry.state === 'unknown' : entry.state === 'sending'))
   const args = entry.args
   let value: unknown, outcome: ReturnType<typeof receipt>
+  let workspaceId: string | undefined
   try {
-    if (entry.command === 'bots_transfer_host') {
-      check(object(args.input).action === 'status')
-      value = lookup ? await rpc(entry.command, args) : await rpc(entry.command, object(ephemeral), entry.id)
+    // A validated 4.0.9 creation receipt cannot be reconstructed by the host
+    // after a restart. Keep its ID if only the directory was delayed.
+    if (
+      lookup && verifyTarget && isWorkspaceCreation(entry.command) &&
+      entry.originId === entry.command && entry.conversationId !== entry.command
+    ) {
+      outcome = { target: entry.conversationId }
     } else {
-      check(!ephemeral)
-      if (!lookup) value = await rpc(entry.command, args, entry.id)
-      else value = await rpc('kivio_command_status', { cmd: entry.command, args, commandId: entry.id })
+      if (entry.command === 'bots_transfer_host') {
+        check(object(args.input).action === 'status')
+        value = lookup ? await rpc(entry.command, args) : await rpc(entry.command, object(ephemeral), entry.id)
+      } else {
+        check(!ephemeral)
+        if (!lookup) value = await rpc(entry.command, args, entry.id)
+        else value = await rpc('kivio_command_status', { cmd: entry.command, args, commandId: entry.id })
+      }
+      outcome = receipt(entry, value)
+      if (isWorkspaceCreation(entry.command)) workspaceId = outcome.target
     }
-    outcome = receipt(entry, value)
+    if (verifyTarget) await verifyTarget(outcome.target)
   } catch (error) {
     const code = errorCode(error)
     // A generic status-query failure can mean the current grant has less
@@ -619,7 +670,7 @@ export async function submit(journal: Journal, entry: Entry, rpc: RPC, lookup = 
         .catch(() => journal.uncertain(entry))
       throw new Error(stale ? 'STALE' : 'REJECTED')
     }
-    if (!lookup) await journal.transition(entry, 'unknown').catch(() => journal.uncertain(entry))
+    if (!lookup) await journal.transition(entry, 'unknown', workspaceId).catch(() => journal.uncertain(entry))
     throw new Error('UNKNOWN')
   }
   try {

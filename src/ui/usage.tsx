@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { useState } from 'react'
 import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ChartNoAxesColumn, RefreshCw } from 'lucide-react-native'
@@ -103,7 +104,7 @@ function Summary({ host: h, range }: { host: Host; range: (typeof ranges)[number
               <View
                 style={{
                   height: 6,
-                  borderRadius: 3,
+                  borderRadius: corners.pill,
                   backgroundColor: c.surface,
                   flexDirection: 'row',
                   overflow: 'hidden',
@@ -114,11 +115,11 @@ function Summary({ host: h, range }: { host: Host; range: (typeof ranges)[number
               </View>
               <View style={[styles.row, { justifyContent: 'space-between' }]}>
                 <View style={[styles.row, { gap: 5 }]}>
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.sky }} />
+                  <View style={{ width: 6, height: 6, borderRadius: corners.pill, backgroundColor: c.sky }} />
                   <Txt kind="meta">{t(`输入 ${inputShare}%`, `Input ${inputShare}%`)}</Txt>
                 </View>
                 <View style={[styles.row, { gap: 5 }]}>
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.indigo }} />
+                  <View style={{ width: 6, height: 6, borderRadius: corners.pill, backgroundColor: c.indigo }} />
                   <Txt kind="meta">{t(`输出 ${100 - inputShare}%`, `Output ${100 - inputShare}%`)}</Txt>
                 </View>
               </View>

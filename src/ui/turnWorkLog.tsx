@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
@@ -144,7 +145,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
           paddingVertical: 3,
           paddingHorizontal: 6,
           marginHorizontal: -6,
-          borderRadius: 10,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: pressed ? c.hover : 'transparent',
         })}
@@ -201,7 +202,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
               marginTop: 4,
               marginBottom: 8,
               backgroundColor: c.surface,
-              borderRadius: 10,
+              borderRadius: corners.inset,
               borderCurve: 'continuous',
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: failed ? c.dangerSoft : c.border,
@@ -290,7 +291,7 @@ const ExpandedReasoningRow = memo(function ExpandedReasoningRow({
           paddingVertical: 3,
           paddingHorizontal: 6,
           marginHorizontal: -6,
-          borderRadius: 10,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: pressed ? c.hover : 'transparent',
         })}
@@ -445,7 +446,7 @@ export const TurnWorkLog = memo(function TurnWorkLog({
           paddingVertical: 3,
           paddingHorizontal: 6,
           marginHorizontal: -6,
-          borderRadius: 10,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: pressed ? c.hover : 'transparent',
         })}

@@ -126,6 +126,7 @@ module.exports = (config) => {
         c.modResults.contents = c.modResults.contents.replace(anchor, anchor + '\n' + dispatchBlock + '\n')
       }
     }
+    c.modResults.contents = require('./androidWindow')(c.modResults.contents)
     return c
   })
   config = withGradleProperties(config, (c) => {
@@ -140,10 +141,20 @@ module.exports = (config) => {
     const appTheme = styles.find((s) => s.$?.name === 'AppTheme')
     if (appTheme) {
       upsertStyleItem(appTheme, 'android:windowBackground', '@color/splashscreen_background')
+      upsertStyleItem(appTheme, 'android:scrollbarThumbVertical', '@drawable/kivio_scroll_thumb')
+      upsertStyleItem(appTheme, 'android:scrollbarThumbHorizontal', '@drawable/kivio_scroll_thumb')
+      upsertStyleItem(appTheme, 'android:scrollbarSize', '3dp')
+      upsertStyleItem(appTheme, 'android:scrollbarDefaultDelayBeforeFade', '420')
+      upsertStyleItem(appTheme, 'android:scrollbarFadeDuration', '210')
+      upsertStyleItem(appTheme, 'android:fadeScrollbars', 'true')
       upsertStyleItem(appTheme, 'android:enforceNavigationBarContrast', 'false', { 'tools:targetApi': '29' })
     }
     const splashTheme = styles.find((s) => s.$?.name === 'Theme.App.SplashScreen')
     if (splashTheme) {
+      upsertStyleItem(splashTheme, 'android:windowBackground', '@drawable/kivio_launch')
+      upsertStyleItem(splashTheme, 'android:windowSplashScreenAnimatedIcon', '@mipmap/ic_launcher', {
+        'tools:targetApi': '31',
+      })
       upsertStyleItem(splashTheme, 'android:windowSplashScreenBackground', '@color/splashscreen_background', {
         'tools:targetApi': '31',
       })
@@ -169,6 +180,18 @@ module.exports = (config) => {
   config = withDangerousMod(config, [
     'android',
     async (c) => {
+      // Keep pre-Android 12 launches centered at a fixed size too. Expo's
+      // default splash image can be an unbranded template at some densities.
+      const drawable = path.join(c.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'drawable')
+      fs.mkdirSync(drawable, { recursive: true })
+      fs.writeFileSync(
+        path.join(drawable, 'kivio_launch.xml'),
+        `<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+  <item android:drawable="@color/splashscreen_background" />
+  <item android:width="96dp" android:height="96dp" android:gravity="center" android:drawable="@mipmap/ic_launcher" />
+</layer-list>
+`,
+      )
       const proguardPath = path.join(c.modRequest.platformProjectRoot, 'app', 'proguard-rules.pro')
       const currentProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : ''
       if (!currentProguard.includes(KIVIO_PROGUARD_MARKER)) {
@@ -185,6 +208,12 @@ module.exports = (config) => {
     )
     if (!/release \{[^{}]*?signingConfig null/.test(c.modResults.contents))
       throw new Error('Cannot verify unsigned release configuration')
+    if (process.env.KIVIO_PHONE_BUILD === '1') {
+      c.modResults.contents = c.modResults.contents.replace(
+        'minSdkVersion rootProject.ext.minSdkVersion',
+        'minSdkVersion 26',
+      )
+    }
     if (!before.includes('inputs.property("kivioStage"'))
       c.modResults.contents += `
 tasks.matching { it.name == 'createBundleReleaseJsAndAssets' }.configureEach {

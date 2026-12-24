@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.kivio.qa72.receipts" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <queries><package android:name="app.kivio.mobile.local" /></queries>
+    <application android:label="Kivio synthetic chat receipts"
+        android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:hardwareAccelerated="false"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".ReceiptActivity" android:exported="false"
+            android:excludeFromRecents="true" android:windowSoftInputMode="stateAlwaysHidden|adjustNothing" />
+        <!-- Read-only metadata for ML Kit's local component discovery. -->
+        <service android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            android:exported="false">
+            <meta-data android:name="com.google.firebase.components:com.google.mlkit.common.internal.CommonComponentRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data android:name="com.google.firebase.components:com.google.mlkit.vision.common.internal.VisionCommonRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data android:name="com.google.firebase.components:com.google.mlkit.vision.text.internal.TextRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+    </application>
+    <instrumentation android:name=".Replay" android:targetPackage="app.kivio.qa72.receipts" />
+</manifest>
