@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Host } from '../core/types'
-import { buildActivitySnapshot, runningChatPhaseSignature } from './activityModel'
+import { buildActivitySnapshot, runningChatPhaseSignature, shortcutSyncTime } from './activityModel'
 
 function makeHost(partial: Partial<Host> = {}): Host {
   return {
@@ -168,4 +168,21 @@ test('runningChatPhaseSignature ignores text_delta content growth but catches to
 
   assert.equal(runningChatPhaseSignature(baseHost), runningChatPhaseSignature(afterDelta))
   assert.notEqual(runningChatPhaseSignature(baseHost), runningChatPhaseSignature(afterTool))
+})
+
+test('Shortcuts counts use actual sync times, never the wall clock time when a widget repaints', () => {
+  const h = makeHost()
+  const other = makeHost({ key: 'win', lastSync: h.lastSync! - 98_000 })
+  assert.equal(shortcutSyncTime([h, other]), other.lastSync)
+  assert.equal(shortcutSyncTime([h, { ...other, status: 'revoked' }]), h.lastSync)
+  assert.equal(shortcutSyncTime([]), undefined)
+  for (const change of [
+    { inboxReady: false },
+    { lastSync: undefined },
+    { lastSync: NaN },
+    { status: 'offline' as const },
+    { status: 'connecting' as const },
+  ]) {
+    assert.equal(shortcutSyncTime([h, { ...other, ...change }]), undefined)
+  }
 })

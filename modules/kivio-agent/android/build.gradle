@@ -1,0 +1,87 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'app.kivio.agent'
+version = '0.1.0'
+
+android {
+  namespace "app.kivio.agent"
+  if (System.getenv('KIVIO_PHONE_BUILD') != '1') {
+    sourceSets.main.jniLibs.srcDirs = []
+    sourceSets.main.java.srcDir "src/companion/java"
+  } else {
+    defaultConfig.minSdkVersion 26
+    sourceSets.main.manifest.srcFile "src/phone/AndroidManifest.xml"
+    sourceSets.main.res.srcDir "src/phone/res"
+    sourceSets.main.assets.srcDir "src/phone/assets"
+    // Use the same generated desktop geometry in a VoiceInteractionSession,
+    // which has no React surface. Only the eight template marks are needed.
+    def marksSrc = file("../../../src/generated/momo.ts")
+    def marksOut = project.layout.buildDirectory.dir("phone-mascots")
+    def marks = project.tasks.register("stagePhoneMascots") {
+      inputs.file(marksSrc)
+      outputs.dir(marksOut)
+      doLast {
+        def raw = marksSrc.getText("UTF-8")
+        def shapes = new groovy.json.JsonSlurper().parseText(raw.substring(raw.indexOf("= {") + 2))
+        def dest = new File(marksOut.get().asFile, "kivio/marks")
+        dest.mkdirs()
+        ["seahorse","sunbird","otter","owl","fox","beaver","penguin","dolphin"].each { id ->
+          def shape = shapes[id]
+          new File(dest,id + ".txt").setText([shape.defaultColor, shape.bodyD, shape.eyes.join("")].join("\n"), "UTF-8")
+        }
+      }
+    }
+    sourceSets.main.assets.srcDir marksOut.get().asFile
+    project.tasks.named("preBuild").configure { dependsOn marks }
+    if (project.providers.gradleProperty("kivio.phone.lite").getOrElse("false").toBoolean()) {
+      // Do not expand and repeatedly package the optional disk only to
+      // remove it during ABI splitting. The emulator runtime stays in the app.
+      def runtimeDir = project.layout.buildDirectory.dir("phone-runtime")
+      def runtime = project.tasks.register("stagePhoneRuntime", Sync) {
+        from("build-linux/assets") {
+          exclude "kivio-linux/alpine.gz", "kivio-linux/alpine", "kivio-qwen.gguf"
+        }
+        into runtimeDir
+      }
+      sourceSets.main.assets.srcDir runtimeDir.get().asFile
+      project.tasks.named("preBuild").configure { dependsOn runtime }
+    } else {
+      sourceSets.main.assets.srcDir "build-linux/assets"
+    }
+    sourceSets.main.java.srcDir "src/phone/java"
+    sourceSets.test.java.srcDir "src/phoneTest/java"
+    sourceSets.main.resources.srcDir "src/phone/resources"
+    defaultConfig.consumerProguardFiles "phone-rules.pro"
+  }
+}
+
+dependencies {
+  implementation 'androidx.core:core:1.18.0'
+  implementation 'androidx.window:window:1.5.1'
+  implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+  // Shared public search parses already-downloaded HTML, never navigates it.
+  implementation 'org.jsoup:jsoup:1.24.1'
+  if (System.getenv('KIVIO_PHONE_BUILD') == '1') {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation 'org.json:json:20240303'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation 'io.github.libxposed:service:102.0.0'
+    // Only resolve the recognizers on first explicit use. No install-time metadata.
+    implementation 'com.google.android.gms:play-services-mlkit-image-labeling:16.0.8'
+    // The normal APK keeps OCR on demand. A separate opt-in build can
+    // verify image quotes on devices without a Play Services OCR module.
+    if (providers.gradleProperty('kivio.phone.bundledOcr').orNull == 'true') {
+      implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    } else {
+      implementation 'com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.2'
+    }
+  } else {
+    implementation 'com.google.mlkit:image-labeling:17.0.9'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+  }
+}

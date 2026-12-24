@@ -1,0 +1,32 @@
+{"id":"probe-01","question":"写一篇关于地图的短故事","route":"chat"}
+{"id":"probe-02","question":"教我找到手机的电池管理入口","route":"chat"}
+{"id":"probe-03","question":"把“报一下现在的时间”翻译成英语","route":"chat"}
+{"id":"probe-04","question":"现在不用看屏幕，解释一下什么是分屏","route":"chat"}
+{"id":"probe-05","question":"我不想打开音乐，只想知道歌手的名字","route":"chat"}
+{"id":"probe-06","question":"Draft a polite request to check an invoice.","route":"chat"}
+{"id":"probe-07","question":"What was on the right hand side of our diagram?","route":"chat"}
+{"id":"probe-08","question":"Please do not check my device.","route":"chat"}
+{"id":"probe-09","question":"What is a shortcut on a computer?","route":"chat"}
+{"id":"probe-10","question":"How can I change the default browser?","route":"chat"}
+{"id":"probe-11","question":"Translate this into Chinese: go to the camera.","route":"chat"}
+{"id":"probe-12","question":"什么是手机内存和存储？","route":"chat"}
+{"id":"probe-13","question":"现在手机的时间是多少？","route":"status","fields":"time"}
+{"id":"probe-14","question":"能查一下电池还有百分之几吗","route":"status","fields":"battery"}
+{"id":"probe-15","question":"How much free RAM is there on my phone?","route":"status","fields":"memory"}
+{"id":"probe-16","question":"Is my device plugged in and charging?","route":"status","fields":"charging"}
+{"id":"probe-17","question":"查一下手机上的可用存储容量","route":"status","fields":"storage"}
+{"id":"probe-18","question":"报一下此刻时间和充电状态","route":"status","fields":"time,charging"}
+{"id":"probe-19","question":"帮我进一下手机里的时钟","route":"open","app":"clock"}
+{"id":"probe-20","question":"我想打开相册看看","route":"open","app":"gallery"}
+{"id":"probe-21","question":"Please open my browser.","route":"open","app":"browser"}
+{"id":"probe-22","question":"不要影响当前页面，在后台启动日历","route":"open","app":"calendar","surface":"background"}
+{"id":"probe-23","question":"开始 45 秒倒计时。","route":"timer","value":"45s"}
+{"id":"probe-24","question":"Please set a timer for 14 minutes.","route":"timer","value":"14"}
+{"id":"probe-25","question":"设置下午三点一刻的闹钟。","route":"alarm","value":"15:15"}
+{"id":"probe-26","question":"用手机计算器算一下 8 乘 13","route":"calc","value":"8*13"}
+{"id":"probe-27","question":"去维基百科查一下河马","route":"web","keyword":"河马","source":"维基百科"}
+{"id":"probe-28","question":"去网上搜索珠江的长度","route":"web","keyword":"珠江","source":"网页"}
+{"id":"probe-29","question":"当前手机屏幕上都写了些什么？","route":"screen"}
+{"id":"probe-30","question":"帮我看看云邮里面最新的一封邮件","route":"phone","app":"云邮","labels":["云邮"]}
+{"id":"probe-31","question":"下一步把相机打开。","route":"open","queued":true,"app":"相机"}
+{"id":"probe-32","question":"然后用一句英文概括你的答案。","route":"chat","queued":true}

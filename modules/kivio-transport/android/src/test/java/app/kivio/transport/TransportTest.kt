@@ -246,6 +246,67 @@ class TransportTest {
     }
   }
 
+  @Test fun onlyAnAuthenticatedLinkRefreshCarriesAllowlistedHostHealth() {
+    val base = "https://relay.example"
+    val vault = json("hosts" to JSONObject())
+    val link = vault.newHost("link", "$base/t/a", "a", "PC")
+    vault.newHost("direct", "https://desktop.example", "a", "PC")
+    val row = json("environmentId" to "a", "label" to "PC", "status" to "offline",
+      "offlineReason" to "tunnel_released", "endpointFailure" to "tunnel_down",
+      "endpoint" to json("httpBaseUrl" to "$base/t/a", "wsBaseUrl" to "wss://relay.example/t/a"))
+    fun refresh(): JSONObject {
+      val data = validateDiscovery(json("environments" to JSONArray().put(row)), base)
+      val hosts = vault.catalog(data).getJSONArray("hosts").objects()
+      assertFalse(hosts.single { !it.isLink() }.has("relayStatus"))
+      return hosts.single { it.isLink() }.also { assertEquals(link.text("id"), it.text("id")) }
+    }
+    val offline = refresh()
+    assertEquals("offline", offline.text("relayStatus"))
+    assertEquals("tunnel_released", offline.text("offlineReason"))
+    assertEquals("tunnel_down", offline.text("endpointFailure"))
+    row.put("status", "online")
+    val online = refresh()
+    assertEquals("online", online.text("relayStatus"))
+    assertFalse(online.has("offlineReason") || online.has("endpointFailure"))
+    row.put("status", "offline").put("offlineReason", "untrusted message").put("endpointFailure", "untrusted status")
+    assertFalse(refresh().toString().contains("untrusted"))
+    assertFalse(vault.toString().contains("relayStatus"))
+    assertFalse(vault.catalog().toString().contains("relayStatus"))
+  }
+
+  @Test fun qrChannelsDoNotFallbackToLinkLeafPinsOrLeakIntoLearnedRoutes() {
+    val pin = "a1".repeat(32)
+    val base = "https://k" + pin.take(40) + ".kivio.invalid:4946"
+    val fingerprint = "sha256:" + "b2".repeat(32)
+    val peer = LanPeer.read(json("pin" to pin, "address" to "192.168.2.4:4946",
+      "environmentId" to "env-a"), base)
+    val wire = Wire()
+    try {
+      assertEquals("LAN_IDENTITY", assertThrows(Failure::class.java) { wire.webSocketFactory(base) }.code)
+      wire.bindLan(peer) {}
+      val qrClient = wire.webSocketFactory(base)
+      assertNotSame(wire.client, qrClient)
+      assertEquals("LAN_IDENTITY", assertThrows(Failure::class.java) {
+        wire.webSocketFactory(base, fingerprint)
+      }.code)
+      val learnedBase = "https://192.168.2.4:4946"
+      val pinnedClient = wire.webSocketFactory(learnedBase, fingerprint)
+      assertNotSame(qrClient, pinnedClient)
+      assertNotSame(wire.client, pinnedClient)
+      val descriptor = json("directEndpoints" to JSONArray()
+        .put(json("kind" to "lan", "httpBaseUrl" to base))
+        .put(json("kind" to "lan", "httpBaseUrl" to learnedBase, "tlsFingerprint" to fingerprint)))
+      assertEquals(listOf(LearnedDirect(learnedBase, fingerprint)), learnedDirectBases(descriptor, "https://relay.example"))
+      wire.discardIdleConnections()
+      assertSame(qrClient, wire.webSocketFactory(base))
+      wire.dropLan(base)
+      assertThrows(Failure::class.java) { wire.webSocketFactory(base) }
+      assertSame(pinnedClient, wire.webSocketFactory(learnedBase, fingerprint))
+    } finally {
+      wire.close()
+    }
+  }
+
   @Test fun discoveryMustBeCompleteUniqueAndOnOriginalRelay() {
     val base = "https://relay.example/prefix"
     val rowA = json("environmentId" to "a", "label" to "A", "status" to "online",

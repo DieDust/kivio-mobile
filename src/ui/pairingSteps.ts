@@ -1,3 +1,4 @@
+import type { LanPeer } from '../../modules/kivio-transport/nearby'
 import type { Descriptor } from '../../modules/kivio-transport'
 
 // Only a scanned address may carry a code before verification. It cannot be
@@ -5,6 +6,7 @@ import type { Descriptor } from '../../modules/kivio-transport'
 export type PairStep =
   | { kind: 'choose' | 'scan' }
   | { kind: 'manual'; address: string }
+  | { kind: 'lan'; address: string; code: string; lan: LanPeer }
   | { kind: 'review'; address: string; code: string; tlsFingerprint?: string }
   | {
       kind: 'confirm'
@@ -12,6 +14,7 @@ export type PairStep =
       code: string
       scanned: boolean
       target: Descriptor
+      lan?: LanPeer
       tlsFingerprint?: string
     }
 

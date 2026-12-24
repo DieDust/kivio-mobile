@@ -1,0 +1,40 @@
+{"id":"intent-01","route":"chat","question":"不用进相机，告诉我光圈是什么意思"}
+{"id":"intent-02","route":"chat","question":"把“把时钟打开”改写得更客气一些"}
+{"id":"intent-03","route":"chat","question":"写两句关于钟声的诗"}
+{"id":"intent-04","route":"chat","question":"“电池剩余百分之六十”英文怎么说？"}
+{"id":"intent-05","route":"chat","question":"我没有让你去查我的联系人"}
+{"id":"intent-06","route":"chat","question":"我说的晓雨可能是语音识别错了，解释一下有哪些同音字"}
+{"id":"intent-07","route":"chat","question":"How can I find the screen recording option?"}
+{"id":"intent-08","route":"chat","question":"Translate “Start a timer” into French."}
+{"id":"intent-09","route":"chat","question":"Can you explain why my phone uses RAM?"}
+{"id":"intent-10","route":"chat","question":"Do not open the gallery."}
+{"id":"intent-11","route":"chat","question":"What day did we agree to meet?"}
+{"id":"intent-12","route":"chat","question":"时间不用查，接着概括上文。"}
+{"id":"intent-13","route":"status","question":"麻烦告诉我此刻的日期","fields":"time"}
+{"id":"intent-14","route":"status","question":"现在手机电量的百分比是多少？","fields":"battery"}
+{"id":"intent-15","route":"status","question":"系统盘还空着多少？","fields":"storage"}
+{"id":"intent-16","route":"status","question":"看一下我是不是正在充电","fields":"charging"}
+{"id":"intent-17","route":"status","question":"当前可用运存有多少？","fields":"memory"}
+{"id":"intent-18","route":"status","question":"What time is it on this phone?","fields":"time"}
+{"id":"intent-19","route":"status","question":"Report my battery percentage and free space.","fields":"battery,storage"}
+{"id":"intent-20","route":"status","question":"帮我看下几点了，还有剩余电量","fields":"time,battery"}
+{"id":"intent-21","route":"open","question":"帮忙启动手机相机吧","app":"相机"}
+{"id":"intent-22","route":"open","question":"进手机上的邮件应用","app":"mail"}
+{"id":"intent-23","route":"open","question":"打开我的便签应用","app":"notes"}
+{"id":"intent-24","route":"open","question":"Please bring up the calendar.","app":"calendar"}
+{"id":"intent-25","route":"open","question":"我想在后台开一下地图","app":"maps","surface":"background"}
+{"id":"intent-26","route":"calc","question":"让计算器帮我算 14 加 23","value":"14+23"}
+{"id":"intent-27","route":"calc","question":"打开计算器算一下 45÷5","value":"45/5"}
+{"id":"intent-28","route":"timer","question":"设个九分钟的倒计时","value":"9"}
+{"id":"intent-29","route":"timer","question":"Set a timer for 35 seconds.","value":"35s"}
+{"id":"intent-30","route":"alarm","question":"给我定个早上八点半的闹钟","value":"08:30"}
+{"id":"intent-31","route":"screen","question":"读一下眼前页面的内容"}
+{"id":"intent-32","route":"screen","question":"What words are on my screen?"}
+{"id":"intent-33","route":"web","question":"请上网查海王星有多少卫星","keyword":"海王星"}
+{"id":"intent-34","route":"web","question":"在维基百科搜一下松鼠","keyword":"松鼠"}
+{"id":"intent-35","route":"phone","question":"到星笺里查看最近的通知","labels":["星笺"],"app":"星笺"}
+{"id":"intent-36","route":"phone","question":"看看QQ里面刚收到的消息","labels":["QQ"],"app":"QQ"}
+{"id":"intent-37","route":"chat","question":"完成以后，把一开始的建议改写成一句话。","queued":true}
+{"id":"intent-38","route":"status","question":"然后告诉我手机还剩多少电。","queued":true,"fields":"battery"}
+{"id":"intent-39","route":"open","question":"接着开启手机日历。","queued":true,"app":"calendar"}
+{"id":"intent-40","route":"chat","question":"After that, shorten the previous answer.","queued":true}

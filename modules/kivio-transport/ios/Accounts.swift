@@ -22,6 +22,7 @@ func learnedDirectBases(_ descriptor: Row?, relay: String) -> [LearnedDirect] {
       let base = try? secureBase(rawHttp),
       let host = URLComponents(string: base)?.host,
       !isLoopbackHost(host),
+      !host.lowercased().hasSuffix(".kivio.invalid"),
       base != cleanRelay,
       !base.hasPrefix(cleanRelay + "/")
     else { continue }
@@ -523,7 +524,7 @@ extension Hub {
         manualDirectKeys.insert(env + "|" + (try row.text("base")))
       }
     }
-    var visible = Set<String>()
+    var visible: Directory = [:]
     var activeLearnedKeys = Set<String>()
     var gone: Directory = [:]
     var fingerprintChanged = [String]()
@@ -531,7 +532,7 @@ extension Hub {
       guard link?["id"] as? String == expectedAccountId else { throw Fault("STALE") }
       let ignored = Set(link?["ignored"] as? [String] ?? [])
       for (env, entry) in entries {
-        visible.insert(env)
+        visible[env] = entry
         if ignored.contains(env) { continue }
         let label = try entry.text("label")
         let presence = try entry.text("status")
@@ -585,7 +586,7 @@ extension Hub {
           hosts[try learned.text("id")] = learned
         }
       }
-      for (env, row) in knownLink where !visible.contains(env) || ignored.contains(env) {
+      for (env, row) in knownLink where visible[env] == nil || ignored.contains(env) {
         let key = try row.text("id")
         gone[key] = row
         hosts.removeValue(forKey: key)
@@ -601,7 +602,7 @@ extension Hub {
       close(id)
       retirePush(host, owner)
     }
-    return try catalog()
+    return try catalog(discovery: visible)
   }
 
   func issueLink(_ host: Row, _ stream: Stream) async throws -> Row {

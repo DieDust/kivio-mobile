@@ -10,6 +10,23 @@ import {
 
 const zh = (z: string) => z
 
+test('the selected provider and model stay visible above the fold without mutating the catalog', () => {
+  const models = [
+    { id: 'shared', name: 'One', providerId: 'p1' },
+    ...Array.from({ length: 64 }, (_, i) => ({ id: 'm' + i, name: 'A' + i, providerId: 'p2' })),
+    { id: 'shared', name: 'Two', providerId: 'p2' },
+    { id: 'last', name: 'Last', providerId: 'p3' },
+  ]
+  const ordered = groupModelsByProvider(models, zh, undefined, { ...models[65]! })
+  assert.deepEqual(ordered.map((g) => g.key), ['p2', 'p1', 'p3'])
+  assert.equal(ordered[0]!.models[0], models[65])
+  assert.deepEqual(ordered[0]!.models.slice(1), models.slice(1, 65))
+  assert.equal(models[1]!.id, 'm0')
+  assert.deepEqual(groupModelsByProvider(models, zh).flatMap((g) => g.models), models)
+  const missing = groupModelsByProvider(models, zh, undefined, { ...models[65]!, providerId: 'unknown' })
+  assert.deepEqual(missing.flatMap((g) => g.models), models)
+})
+
 test('detectAgentBrand maps builtin, chat, and external CLIs to distinct brands', () => {
   assert.equal(detectAgentBrand('builtin', 'Kivio Agent'), 'kivio-agent')
   assert.equal(detectAgentBrand('chat', 'Kivio Chat'), 'kivio-chat')

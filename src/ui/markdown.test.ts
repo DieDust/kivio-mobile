@@ -74,6 +74,19 @@ test('incremental parser reuses sealed blocks, handles corrected tails and never
   const code = stream(fence + 'js\nalert(1)')
   assert.equal(code[0]?.body, 'alert(1)')
 })
+test('a table between sentences matches the voice panel and survives incremental streaming',()=>{
+  const rows='| 月份 | **销量** |\r\n| :--- | ---: |\r\n| 一月 | 42 |'
+  const raw='主要结果\n'+rows+'\n仅含门店。'
+  const parsed=createReader()(raw)
+  assert.deepEqual(parsed.map(b=>b.kind),['text','table','text'])
+  assert.deepEqual(tableRows(parsed[1].body),[['月份','**销量**'],['一月','42']])
+  const stream=createReader()
+  for(let i=1;i<=raw.length;i++)assert.deepEqual(stream(raw.slice(0,i)),createReader()(raw.slice(0,i)))
+  for(const marker of ['```','~~~~']){
+    assert.deepEqual(createReader()(marker+'md\n'+rows+'\n'+marker+'\n\n'+rows).map(x=>x.kind),['code','table'])
+  }
+})
+
 test('tables fall back to raw text for complex layouts, links require a plain HTTPS origin', () => {
   assert.deepEqual(tableRows('| a | b |\n| --- | :---: |\n| 10 | 20 |'), [
     ['a', 'b'],

@@ -19,6 +19,7 @@ class KivioTransportModule : Module() {
   private val timer = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
   private val files by lazy { PrivateFiles.shared(checkNotNull(appContext.reactContext).noBackupFilesDir) }
   private val wire = Wire()
+  private val resumePool = ResumePool(wire::discardIdleConnections)
   private val proxyLoaded = AtomicBoolean(false)
   private val accounts by lazy {
     Accounts(files, wire, ::close, ::detach) { body ->
@@ -86,6 +87,7 @@ class KivioTransportModule : Module() {
       accounts.setAppForeground(true)
     }
     OnActivityEntersBackground {
+      resumePool.onBackground()
       UnifiedPush.foreground = false
       syncTimers()
       accounts.setAppForeground(false)
@@ -134,12 +136,13 @@ class KivioTransportModule : Module() {
           }
           val reason = when (exception) {
             is Failure -> exception.code
-            is SSLException -> "HTTPS"
-            is IOException -> if (operation in listOf("read", "write", "removeFile", "catalog")) "STORAGE" else "NETWORK"
+            is SSLException -> if (params.has("lan")) "LAN_IDENTITY" else "HTTPS"
+            is IOException -> if (params.has("lan")) "LAN_UNREACHABLE" else if (operation in listOf("read", "write", "removeFile", "catalog")) "STORAGE" else "NETWORK"
             is android.system.ErrnoException -> "STORAGE"
             else -> "INVALID"
           }
           val failure = exception as? Failure
+          if (reason == "NETWORK" && (failure?.status ?: 0) == 0 && stream != null) resumePool.onTransportLoss()
           json("error" to reason, "status" to (failure?.status ?: 0)).also { obj ->
             failure?.retryAfter?.takeIf { it > 0 }?.let { obj.put("retryAfter", it) }
           }
@@ -173,6 +176,7 @@ class KivioTransportModule : Module() {
       "write" -> return files.save(params.text("key"), params.getString("value"))
       "removeFile" -> return files.save(params.text("key"), null)
       "catalog" -> return files.vault().catalog()
+      "findNearby" -> return NearbyComputers.browse(checkNotNull(appContext.reactContext)).also(::rediscover)
       "networkProxyGet" -> return wire.currentProxy().toJson()
       "networkProxySet" -> {
         val next = NetworkProxyConfig.from(params)
@@ -228,8 +232,26 @@ class KivioTransportModule : Module() {
       "cancelDeviceAuth" -> return accounts.cancel(params.text("id"))
       "login" -> return accounts.login(base(), params.text("email"), params.text("password"))
       "logout" -> return accounts.logout()
-      "probe" -> return wire.probe(base(), tlsFingerprint = params.optTlsFingerprint())
-      "pair" -> return pair(base(), params.text("code"), params.text("expectedEnvironmentId"), params.optTlsFingerprint())
+      "probe", "pair" -> {
+        val origin = base()
+        val expected = if (action == "pair") params.text("expectedEnvironmentId") else null
+        val peer = if (params.has("lan")) LanPeer.read(params.getJSONObject("lan"), origin, expected) else null
+        val tlsFingerprint = params.optTlsFingerprint()
+        if (peer != null && tlsFingerprint != null) fail("LAN_IDENTITY")
+        if (peer == null && endpoint(origin, "/").host.endsWith(".kivio.invalid")) fail("LAN_IDENTITY")
+        // Never allow a cancelled scan to reconfigure an existing trusted origin.
+        val channel = if (peer == null) wire else Wire()
+        try {
+          if (peer != null) {
+            checkLocal(peer.endpoint)
+            channel.bindLan(peer, ::checkLocal)
+          }
+          return if (expected == null) channel.probe(origin, peer?.environment, tlsFingerprint = tlsFingerprint)
+          else pair(channel, origin, params.text("code"), expected, peer, tlsFingerprint)
+        } finally {
+          if (peer != null) channel.close()
+        }
+      }
       "remove" -> return remove(params.text("id"), params.getBoolean("revoke"))
       "disconnect" -> return Unit
     }
@@ -271,22 +293,73 @@ class KivioTransportModule : Module() {
 
   private fun ended(stream: Stream, revoked: Boolean) {
     if (!sessions.remove(stream.hostId, stream)) return
+    if (!revoked) resumePool.onTransportLoss()
     syncTimers()
     if (revoked) runCatching { forget(stream.hostId, ignoreEnvironment = false) }
     val event = if (revoked) "session_revoked" else "disconnected"
     deliver(stream.hostId, stream.generation, json("type" to event).toString())
   }
 
-  private fun pair(base: String, code: String, expected: String, tlsFingerprint: String? = null): JSONObject {
+  // Never use an mDNS name to select an account or transfer its credentials.
+  // A new IP is just a hint. Require the previously paired public key in a
+  // throwaway client, then the same public descriptor, before touching state.
+  private fun rediscover(rows: org.json.JSONArray) {
+    val until = android.os.SystemClock.elapsedRealtime() + 3000
+    var attempts = 0
+    val hosts = files.vault().hosts().records().filter { !it.isCloudManaged() && it.has("lan") }
+    for (host in hosts) {
+      val id = host.text("id")
+      val base = host.text("base")
+      val env = host.text("environmentId")
+      val old = runCatching { LanPeer.read(host.getJSONObject("lan"), base, env) }.getOrNull() ?: continue
+      for (index in 0 until rows.length()) {
+        val hint = rows.getJSONObject(index)
+        val candidate = old.candidate(hint) ?: continue
+        if (++attempts > 2 || android.os.SystemClock.elapsedRealtime() >= until) return
+        val verified = runCatching {
+          checkLocal(candidate.endpoint)
+          val temporary = Wire()
+          try {
+            temporary.bindLan(candidate, ::checkLocal)
+            temporary.probe(base, env, timeoutSeconds = 2)
+          } finally {
+            temporary.close()
+          }
+          checkLocal(candidate.endpoint)
+          files.update { vault ->
+            val current = vault.host(id)
+            if (current.isCloudManaged() || current.text("base") != base || current.text("environmentId") != env ||
+                LanPeer.read(current.getJSONObject("lan"), base, env) != old) fail("STALE")
+            current.put("lan", candidate.record())
+            Unit
+          }
+        }.isSuccess
+        if (verified) {
+          hint.put("relocated", true)
+          break
+        }
+      }
+    }
+  }
+
+  private fun checkLocal(endpoint: LanAddress) {
+    NearbyComputers.checkLocal(checkNotNull(appContext.reactContext), endpoint)
+  }
+
+  private fun pair(
+    channel: Wire, base: String, code: String, expected: String, peer: LanPeer?, tlsFingerprint: String?
+  ): JSONObject {
     // Browser master tokens must never be exchanged as phone pairings.
     if (!code.trim().matches(Regex("[A-Za-z0-9_-]{16}([A-Za-z0-9_-]{8})?"))) fail("PAIRING")
-    val descriptor = wire.probe(base, expected, tlsFingerprint = tlsFingerprint)
+    if (peer != null && code.length != 16) fail("PAIRING")
+    val descriptor = channel.probe(base, expected, tlsFingerprint = tlsFingerprint)
     val temp = json("hosts" to JSONObject())
     val host = temp.newHost("direct", base, expected, descriptor.text("label"))
     if (tlsFingerprint != null) host.put("tlsFingerprint", tlsFingerprint)
     host.put("platform", descriptor.getJSONObject("platform"))
-    host.put("grant", wire.issue(base, host.key(), code.trim(), tlsFingerprint = tlsFingerprint))
-    val pin = wire.hostKey(host)
+    peer?.let { host.put("lan", it.record()) }
+    host.put("grant", channel.issue(base, host.key(), code.trim(), tlsFingerprint = tlsFingerprint))
+    val pin = channel.hostKey(host)
     return files.update { vault ->
       vault.bindIdentity(host, pin)
       for (old in vault.hosts().records()) {
@@ -338,7 +411,16 @@ class KivioTransportModule : Module() {
       list
     }
     siblingIds.forEach(::close)
+    for (record in removed) if (record.has("lan")) wire.dropLan(record.text("base"))
     return removed
+  }
+
+  private fun bindSaved(host: JSONObject, channel: Wire = wire) {
+    if (!host.has("lan")) return
+    if (host.isCloudManaged() || host.optTlsFingerprint() != null) fail("INVALID")
+    val peer = LanPeer.read(host.getJSONObject("lan"), host.text("base"), host.text("environmentId"))
+    checkLocal(peer.endpoint)
+    channel.bindLan(peer, ::checkLocal)
   }
 
   private fun remove(hostId: String, revoke: Boolean): Boolean {
@@ -350,11 +432,18 @@ class KivioTransportModule : Module() {
       val access = record.optJSONObject("grant")?.optString("access")?.takeIf { it.isNotEmpty() } ?: continue
       if (access in confirmedAccess) continue
       val confirmed = runCatching {
-        val result = wire.request(
-          record.text("base"), "/api/v1/auth/logout", JSONObject(), record.key(), access,
-          tlsFingerprint = record.optTlsFingerprint()
-        )
-        JSONObject(result.text).opt("ok") == true
+        // A final logout must not restore a forgotten QR route in the shared pool.
+        val channel = if (record.has("lan")) Wire() else wire
+        try {
+          bindSaved(record, channel)
+          val result = channel.request(
+            record.text("base"), "/api/v1/auth/logout", JSONObject(), record.key(), access,
+            tlsFingerprint = record.optTlsFingerprint()
+          )
+          JSONObject(result.text).opt("ok") == true
+        } finally {
+          if (channel !== wire) channel.close()
+        }
       }.getOrDefault(false)
       if (confirmed) {
         confirmedAccess.add(access)
@@ -404,8 +493,10 @@ class KivioTransportModule : Module() {
   }
 
   private fun connect(stream: Stream): JSONObject {
+    resumePool.beforeDial()
     val row = files.vault().host(stream.hostId)
     val base = row.text("base")
+    bindSaved(row)
     val tlsFingerprint = row.optTlsFingerprint()
     val descriptor = wire.probe(base, row.text("environmentId"), tlsFingerprint = tlsFingerprint)
     var host = fresh(stream)

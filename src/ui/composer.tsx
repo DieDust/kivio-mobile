@@ -1,3 +1,8 @@
+import { corners } from './corners'
+import { isSwitchingRuntime, subscribeOptimisticRuntime } from './localStability'
+import { chatFrame, editorHeight } from './chatLayout'
+import { ComposerHint } from './composerHint'
+import { ComputerEditorRow } from './computerChat'
 import { routesOf } from '../core/devices'
 import {
   createContext,
@@ -16,7 +21,6 @@ import {
 import {
   ActivityIndicator,
   Animated,
-  BackHandler,
   Image,
   Keyboard,
   Platform,
@@ -32,6 +36,8 @@ import {
   AtSign,
   Blocks,
   Camera,
+  CircleStop,
+  CornerUpLeft,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -59,6 +65,7 @@ import * as DocumentPicker from 'expo-document-picker'
 import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
+import { usePageBack } from './usePageBack'
 import {
   ATTACHMENT_ENCODED_CAP,
   clipboardImageToUpload,
@@ -75,11 +82,9 @@ import {
 } from './attachmentFlow'
 import { composeState, localCompletion } from './composition'
 import {
-  COMPOSER_OUTER_INSET,
   hasComposerTokenTrigger,
   mayTriggerComposerSuggestion,
   shouldTrackCaretState,
-  unifiedComposerMetrics,
 } from './composerLayout'
 import {
   applyComposerToken,
@@ -108,6 +113,7 @@ import {
 } from '../system'
 import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
 import {
+  canInjectFollowUp,
   formatQuotedMarkdown,
   resolveSendPresentation,
   type ActiveTurnSendMode,
@@ -136,56 +142,20 @@ import {
   createClientMessageId,
   endLocalSend,
   getLocalOutbox,
+  isPausedDraft,
   hasActiveLocalSend,
   localOutboxScope,
   settleLocalSend,
   subscribeLocalOutbox,
 } from './optimisticTimeline'
 
-const COMPOSER_FONT_SIZE = 16
-const COMPOSER_LINE_HEIGHT = 22
-const COMPOSER_CARD_RADIUS = 22
-
 const composerStyles = StyleSheet.create({
-  actionTouch: {
-    width: 36,
-    height: 36,
-  },
-  actionCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderCurve: 'continuous',
-  },
-  attachBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-  },
-  micBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-  },
-  stopInlineBtn: {
-    width: 34,
-    height: 36,
-    borderRadius: 17,
-  },
-  leadingRow: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  trailingRow: {
-    gap: 2,
-    flexShrink: 0,
-  },
-  toolbar: {
-    paddingHorizontal: 8,
-    gap: 8,
-    justifyContent: 'space-between',
-  },
+  actionTouch: { width: 40, height: 40 },
+  actionCircle: { width: 40, height: 40, borderRadius: corners.pill },
+  attachBtn: { width: 40, height: 40, borderRadius: corners.pill },
+  micBtn: { width: 40, height: 40, borderRadius: corners.pill },
+  stopInlineBtn: { width: 42, height: 40, borderRadius: corners.pill },
+  trailingRow: { gap: 3, flexShrink: 0 },
   focusRing: {
     borderWidth: 1,
     borderCurve: 'continuous',
@@ -286,7 +256,7 @@ const AttachmentPreview = memo(function AttachmentPreview({
         {file.mimeType.startsWith('image/') ? (
           <Image
             source={{ uri: 'data:' + file.mimeType + ';base64,' + file.base64 }}
-            style={{ width: 30, height: 30, borderRadius: 7, flexShrink: 0 }}
+            style={{ width: 30, height: 30, borderRadius: corners.icon, flexShrink: 0 }}
           />
         ) : (
           <FileText size={16} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
@@ -321,104 +291,8 @@ function Skills({
   )
 }
 
-function formatEffortShort(effort?: string, zh = false) {
-  if (!effort) return ''
-  const key = effort.toLowerCase()
-  if (key === 'low') return zh ? '低' : 'Low'
-  if (key === 'medium') return zh ? '中' : 'Med'
-  if (key === 'high') return zh ? '高' : 'High'
-  if (key === 'xhigh' || key === 'max') return zh ? '极高' : 'Max'
-  return effort
-}
-
-// Always-visible compact `Model · Effort` pill in Row 2 with clean maxWidth truncation.
-const ComposerModelChip = memo(function ComposerModelChip({
-  agentId,
-  agentName,
-  model,
-  reasoningEffort,
-  disabled,
-  onPress,
-}: {
-  agentId?: string
-  agentName?: string
-  model?: string
-  reasoningEffort?: string
-  disabled?: boolean
-  onPress?: () => void
-}) {
-  const { c, t, zh, feedback, reduceMotion } = useKit()
-  const spring = useScalePress(reduceMotion, 0.96, disabled || !onPress)
-  const displayName = model || agentName
-  if (!displayName && !onPress) return null
-  const effort = formatEffortShort(reasoningEffort, zh)
-  const fullLabel = [displayName || t('默认模型', 'Default model'), effort].filter(Boolean).join(' · ')
-
-  return (
-    <Animated.View
-      style={{
-        flexShrink: 1,
-        minWidth: 0,
-        maxWidth: 168,
-        transform: [{ scale: spring.scale }],
-      }}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('代理与模型', 'Agent and model') + ' · ' + fullLabel}
-        disabled={disabled || !onPress}
-        hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
-        onPressIn={spring.onPressIn}
-        onPressOut={spring.onPressOut}
-        onPress={() => {
-          feedback('select')
-          Keyboard.dismiss()
-          onPress?.()
-        }}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            height: 30,
-            maxWidth: 168,
-            paddingHorizontal: 9,
-            gap: 5,
-            borderRadius: 999,
-            borderCurve: 'continuous',
-            backgroundColor: pressed ? c.hover : c.surface,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: c.border,
-            opacity: disabled ? 0.55 : 1,
-          },
-        ]}
-      >
-        {model ? (
-          <ModelBrandIcon model={model} name={model} size={14} />
-        ) : (
-          <AgentBrandIcon id={agentId} name={agentName} size={14} />
-        )}
-        <Txt
-          kind="meta"
-          numberOfLines={1}
-          style={{
-            fontSize: 12.5,
-            lineHeight: 16,
-            fontWeight: '500',
-            color: c.text,
-            flexShrink: 1,
-          }}
-        >
-          {fullLabel}
-        </Txt>
-        {!!onPress && <ChevronDown size={11} strokeWidth={2} color={c.muted} />}
-      </Pressable>
-    </Animated.View>
-  )
-})
-
-// T3 Code Mobile RoundButton: 42pt touch target around a crisp 32pt filled action circle
-// (or clean icon glyph), with optional long-press follow-up menu.
 const RoundActionButton = memo(function RoundActionButton({
-  role,
+  role, guide,
   enabled,
   busy,
   label,
@@ -426,6 +300,7 @@ const RoundActionButton = memo(function RoundActionButton({
   onPress,
   onLongPress,
 }: {
+  guide?: boolean
   role: 'stop' | 'send' | 'queue'
   enabled: boolean
   busy?: boolean
@@ -437,8 +312,8 @@ const RoundActionButton = memo(function RoundActionButton({
   const { c, reduceMotion } = useKit()
   const spring = useScalePress(reduceMotion, 0.94, !enabled || busy)
   const isStop = role === 'stop'
-  const circleFill = !enabled && !busy ? c.hover : isStop ? c.dangerSoft : c.prominent
-  const iconColor = !enabled && !busy ? c.muted : isStop ? c.danger : c.onProminent
+  const circleFill = !enabled && !busy ? c.hover : c.accent
+  const iconColor = !enabled && !busy ? c.muted : c.onAccent
 
   return (
     <Animated.View style={{ transform: [{ scale: spring.scale }] }}>
@@ -475,11 +350,11 @@ const RoundActionButton = memo(function RoundActionButton({
           {busy ? (
             <ActivityIndicator size="small" color={iconColor} />
           ) : isStop ? (
-            <Square size={12.5} strokeWidth={2.4} color={iconColor} fill={iconColor} />
+            <Square size={16} strokeWidth={1.8} color={iconColor} />
           ) : role === 'queue' ? (
-            <ListPlus size={16} strokeWidth={2.2} color={iconColor} />
+            guide ? <CornerUpLeft size={20} color={iconColor} /> : <ListPlus size={20} strokeWidth={1.85} color={iconColor} />
           ) : (
-            <ArrowUp size={16.5} strokeWidth={2.35} color={iconColor} />
+            <ArrowUp size={20} strokeWidth={1.85} color={iconColor} />
           )}
         </View>
       </Pressable>
@@ -499,13 +374,14 @@ export type ComposerProps = {
   canStop?: boolean
   stopping?: boolean
   approvalActive?: boolean
-  agentLabel?: string
+  dock: boolean
+  focusChanged: (active:boolean)=>void
   onOpenInfo?: () => void
   onOpenRuntime?: () => void
   onQueueFollowUp?: (
     item: { text: string; uploads: Upload[]; skillId?: string; skillName?: string },
     mode: ActiveTurnSendMode,
-  ) => void
+  ) => boolean | 'stale'
   onSent?: () => void
 }
 
@@ -546,7 +422,8 @@ function sameComposerProps(prev: ComposerProps, next: ComposerProps) {
     prev.canStop !== next.canStop ||
     prev.stopping !== next.stopping ||
     prev.approvalActive !== next.approvalActive ||
-    prev.agentLabel !== next.agentLabel ||
+    prev.dock !== next.dock ||
+    prev.focusChanged !== next.focusChanged ||
     Boolean(prev.onStop) !== Boolean(next.onStop) ||
     Boolean(prev.onOpenRuntime) !== Boolean(next.onOpenRuntime) ||
     Boolean(prev.onQueueFollowUp) !== Boolean(next.onQueueFollowUp)
@@ -616,15 +493,16 @@ export const Composer = memo(function Composer({
   canStop,
   stopping,
   approvalActive,
-  agentLabel,
+  dock,
+  focusChanged,
   onOpenInfo,
   onOpenRuntime,
   onQueueFollowUp,
   onSent,
 }: ComposerProps) {
-  const { c, dark, t, zh, feedback, notice, reduceMotion } = useKit()
+  const { c, dark, t, zh, feedback, notice, reduceMotion, settings } = useKit()
   const setOverlayPopover = useContext(ComposerPopoverContext)
-  const { text, edit, flush } = useDraft(h, id)
+  const { text, edit, flush, canFill } = useDraft(h, id)
   const inputRef = useRef<ElementRef<typeof TextInput>>(null)
   const { open, isVisible } = useFlow()
   const { height, width, fontScale } = useWindowDimensions()
@@ -632,6 +510,7 @@ export const Composer = memo(function Composer({
   const files = useAction()
   const [undo, allowUndo] = useState<{ name: string; before: Upload[]; after: Upload[] | null }>()
   const [menu, setMenu] = useState<'add' | 'skills' | 'sendMode' | number>()
+  const choosingFor = useRef<string | undefined>(undefined)
   const [menuDismissing, setMenuDismissing] = useState(false)
   const [hasClipboardImage, setHasClipboardImage] = useState(false)
   const [copiedAttachmentImage, setCopiedAttachmentImage] = useState(false)
@@ -733,6 +612,7 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     const scope = composerScopeKey(h.key, h.environmentId, id)
     return registerDraftLoader(scope, {
+      canFill,
       replace: (next, shouldFocus = true) => {
         void edit(next, true)
         caretRef.current = next.length
@@ -747,7 +627,7 @@ export const Composer = memo(function Composer({
       },
       flush,
     })
-  }, [h.key, h.environmentId, id, edit, flush])
+  }, [h.key, h.environmentId, id, edit, flush, canFill])
 
   const rawToken =
     tokenFocusActive && active && h.writable && !recording && menu === undefined
@@ -758,21 +638,14 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!rawToken && dismissedTokenKey) dismissToken(undefined)
   }, [rawToken, dismissedTokenKey])
+  usePageBack(!!activeToken, () => {
+    dismissToken(tokenKey)
+    return true
+  })
   useEffect(() => {
-    if (!activeToken) return
-    const unsubEsc = observeEscape(() => dismissToken(tokenKey))
-    const sub =
-      Platform.OS === 'android'
-        ? BackHandler.addEventListener('hardwareBackPress', () => {
-            dismissToken(tokenKey)
-            return true
-          })
-        : undefined
-    return () => {
-      unsubEsc()
-      sub?.remove()
-    }
-  }, [activeToken, tokenKey])
+    if (!active || !activeToken) return
+    return observeEscape(() => dismissToken(tokenKey))
+  }, [active, activeToken, tokenKey])
 
   const agentId = chat?.agentId || inferExternalAgentId(chat?.agent, chat?.model)
   const canDock = stage >= 2 && h.status === 'online'
@@ -981,6 +854,7 @@ export const Composer = memo(function Composer({
   const hasContent = !!composedPayload.trim() || uploads.length > 0
   const running = Boolean(chat?.runId)
   const outboxKey = localOutboxScope(h.key, h.environmentId, id)
+  const changingModel = useSyncExternalStore(subscribeOptimisticRuntime, () => isSwitchingRuntime(outboxKey))
   const localSends = useSyncExternalStore(
     subscribeLocalOutbox,
     useCallback(() => getLocalOutbox(outboxKey), [outboxKey]),
@@ -993,10 +867,34 @@ export const Composer = memo(function Composer({
         d.command === 'chat_send_message' &&
         (d.state === 'sending' || d.state === 'unknown'),
     )
+  const pausedItems = useMemo(
+    () => h.deliveries.filter((d) => d.conversationId === id && isPausedDraft(d)),
+    [h.deliveries, id],
+  )
+  const paused = pausedItems[0]
+  const recover = (restore: boolean) => {
+    if (!paused) return
+    feedback('select')
+    void run(async () => {
+      if (restore) {
+        const current = await flush()
+        if (draftText(h, id) !== current) throw new Error('STORAGE')
+      }
+      // Keep the journal authoritative. Do not resubmit a remote command or
+      // replace more recent keystrokes in another conversation after navigation.
+      await mobile.cancel(h.key, paused.id, restore)
+      if (restore && mounted.current && isVisible() && scopeRef.current === `${h.key}:${id}`)
+        inputRef.current?.focus()
+    })
+  }
   const hasBlockingFailure = h.deliveries.some(
     (d) => d.conversationId === id && (d.state === 'paused' || d.state === 'rejected'),
   )
   const turnBusy = running || hasInFlightSend
+  const canGuide = Boolean(
+    running && !stopping && mobile.steer && canInjectFollowUp(chat?.agentId, { uploads, skillId: skill?.id }),
+  )
+  const guideDefault = canGuide && settings.followUp === 'guide'
   const showOfflineNotice = useDelayedFlag(offline, 2200)
   const canQueueWhileRunning =
     Boolean(onQueueFollowUp) &&
@@ -1011,27 +909,16 @@ export const Composer = memo(function Composer({
     canStop: Boolean(running && onStop && canStop && !stopping),
     canQueueWhileRunning,
     hasContent,
-    eligibleWhenIdle: eligible,
+    eligibleWhenIdle: eligible && !changingModel,
     busy,
     recording,
     editingFiles,
   })
+  const showSendModes = presentation.role === 'queue' && presentation.enabled &&
+    (canGuide || presentation.canInterruptAndSend)
 
   const tight = viewport < 4 * touch
   const extraPad = useReadingExtraPad()
-  const scaledLineHeight = Math.ceil(COMPOSER_LINE_HEIGHT * fontScale)
-  const editorMetrics = useMemo(
-    () =>
-      unifiedComposerMetrics({
-        windowWidth: width,
-        extraPad,
-        viewport,
-        lineHeight: scaledLineHeight,
-        tight,
-      }),
-    [width, extraPad, viewport, scaledLineHeight, tight],
-  )
-
   const suggest =
     tokenFocusActive &&
     active &&
@@ -1286,9 +1173,30 @@ export const Composer = memo(function Composer({
 
   function submitFollowUp(mode: ActiveTurnSendMode) {
     if (!onQueueFollowUp || !hasContent || busy || editingFiles || recording) return
+    if (
+      presentation.role !== 'queue' || !presentation.enabled ||
+      (menu === 'sendMode' && choosingFor.current !== chat?.runId) ||
+      (mode === 'steer' && !canGuide) ||
+      (mode === 'interrupt' && !presentation.canInterruptAndSend)
+    ) {
+      show(undefined)
+      fail(t('当前任务已变更，输入已保留。', 'The active turn changed. Your draft was kept.'))
+      return
+    }
     const payload = composedPayload
     const queuedUploads = uploads.slice()
     const activeSkill = skill
+    const result = onQueueFollowUp(
+      { text: payload, uploads: queuedUploads, skillId: activeSkill?.id, skillName: activeSkill?.name },
+      mode,
+    )
+    if (result !== true) {
+      show(undefined)
+      fail(result === 'stale'
+        ? t('当前任务已变更，输入已保留。', 'The active turn changed. Your draft was kept.')
+        : t('队列已满，请先处理待发消息。', 'Queue full. Review queued messages first.'))
+      return
+    }
     fail('')
     allowUndo(undefined)
     feedback('confirm')
@@ -1299,20 +1207,11 @@ export const Composer = memo(function Composer({
     }
     setQuotedPassage('')
     select(undefined)
-    onQueueFollowUp(
-      {
-        text: payload,
-        uploads: queuedUploads,
-        skillId: activeSkill?.id,
-        skillName: activeSkill?.name,
-      },
-      mode,
-    )
     if (mode === 'interrupt') onSent?.()
   }
 
   function send(followUpMode?: ActiveTurnSendMode) {
-    if (busy || editingFiles || recording) return
+    if (busy || editingFiles || recording || isSwitchingRuntime(outboxKey)) return
     if (presentation.role === 'stop') {
       if (!canStop || stopping) return
       feedback('select')
@@ -1321,7 +1220,7 @@ export const Composer = memo(function Composer({
     }
     if (presentation.role === 'queue') {
       if (!presentation.enabled) return
-      submitFollowUp(followUpMode ?? 'queue')
+      submitFollowUp(followUpMode ?? (guideDefault ? 'steer' : 'queue'))
       return
     }
     if (!presentation.enabled || !hasContent) return
@@ -1406,10 +1305,8 @@ export const Composer = memo(function Composer({
               void edit(sentRawText, true)
               if (sentQuote) setQuotedPassage(sentQuote)
             }
-            if (sentUploads.length && !(latestHost?.uploads[id]?.length)) {
-              void mobile
-                .draftUploads(h.key, id, sentUploads, latestHost?.uploads[id] ?? null)
-                .catch(() => {})
+            if (sentUploads.length && !latestHost?.uploads[id]?.length) {
+              void mobile.draftUploads(h.key, id, sentUploads, latestHost?.uploads[id] ?? null).catch(() => {})
             }
           }
         }
@@ -1429,13 +1326,15 @@ export const Composer = memo(function Composer({
   const handleSendPress = useCallback(() => sendRef.current(), [])
   const handleSendLongPress = useCallback(() => {
     if (picking.current) return
+    choosingFor.current = chat?.runId
     feedback('confirm')
     Keyboard.dismiss()
     show('sendMode')
-  }, [feedback, show])
+  }, [feedback, show, chat?.runId])
 
   const handleInputFocus = useCallback(() => {
     focusedRef.current = true
+    focusChanged(true)
     animateFocusRing(true)
     if (!shortcutUnsubRef.current) {
       shortcutUnsubRef.current = observeShortcut('submit', () => sendRef.current())
@@ -1448,17 +1347,18 @@ export const Composer = memo(function Composer({
         if (caretStateRef.current !== cPos) moveCaret(cPos)
       })
     }
-  }, [animateFocusRing])
+  }, [animateFocusRing, focusChanged])
 
   const handleInputBlur = useCallback(() => {
     focusedRef.current = false
+    focusChanged(false)
     animateFocusRing(false)
     shortcutUnsubRef.current?.()
     shortcutUnsubRef.current = null
     if (forcedSelectionRef.current !== undefined) forceSelection(undefined)
     if (tokenFocusActiveRef.current) setTokenFocusActive(false)
     void flush()
-  }, [animateFocusRing, flush])
+  }, [animateFocusRing, flush, focusChanged])
 
   const file = typeof menu === 'number' ? uploads[menu] : undefined
   const slotRole = presentation.role
@@ -1506,7 +1406,7 @@ export const Composer = memo(function Composer({
       <Animated.View
         pointerEvents={popoverVisible ? 'auto' : 'none'}
         style={{
-          borderRadius: 16,
+          borderRadius: corners.field,
           borderCurve: 'continuous',
           backgroundColor: c.elevated,
           borderWidth: StyleSheet.hairlineWidth,
@@ -1570,7 +1470,7 @@ export const Composer = memo(function Composer({
                         gap: 9,
                         paddingHorizontal: 10,
                         paddingVertical: 9,
-                        borderRadius: 11,
+                        borderRadius: corners.inset,
                         borderCurve: 'continuous',
                         backgroundColor: pressed ? c.hover : 'transparent',
                       },
@@ -1647,7 +1547,7 @@ export const Composer = memo(function Composer({
                       gap: 9,
                       paddingHorizontal: 10,
                       paddingVertical: 9,
-                      borderRadius: 11,
+                      borderRadius: corners.inset,
                       borderCurve: 'continuous',
                       backgroundColor: pressed ? c.hover : 'transparent',
                     },
@@ -1747,24 +1647,14 @@ export const Composer = memo(function Composer({
         },
       ]}
     >
-      <Plus size={19} strokeWidth={1.95} color={c.secondary} />
+      <Plus size={21} strokeWidth={1.85} color={c.secondary} />
     </Pressable>
   )
 
-  const modelChip = !chat?.botId && (
-    <ComposerModelChip
-      agentId={agentId}
-      agentName={agentLabel || chat?.agent}
-      model={chat?.model}
-      reasoningEffort={chat?.reasoningEffort}
-      disabled={busy}
-      onPress={onOpenRuntime}
-    />
-  )
-
+  const showVoice = stage >= 2 && (recording || (!turnBusy && !hasContent && !busy))
   const trailingButtons = (
     <View style={[styles.row, composerStyles.trailingRow]}>
-      {stage >= 2 && (
+      {showVoice && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
@@ -1783,11 +1673,29 @@ export const Composer = memo(function Composer({
           {recording ? (
             <Square size={14} strokeWidth={2.2} color={c.danger} fill={c.danger} />
           ) : (
-            <Mic size={18} strokeWidth={1.85} color={c.secondary} />
+            <Mic size={20} strokeWidth={1.85} color={c.text} />
           )}
         </Pressable>
       )}
-      {running && hasContent && !!onStop && (
+      {!showVoice && showSendModes && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('选择发送方式', 'Choose how to send')}
+          onPress={handleSendLongPress}
+          style={({ pressed }) => [
+            styles.row,
+            { minHeight: 40, minWidth: 32, justifyContent: 'center', gap: 2, paddingHorizontal: 4, opacity: pressed ? 0.55 : 1 },
+          ]}
+        >
+          {(!dock || !compact) && (
+            <Txt numberOfLines={1} maxFontSizeMultiplier={1.15} kind="meta" style={{ color: c.accent, fontWeight: '600' }}>
+              {guideDefault ? t('引导', 'Guide') : t('排队', 'Queue')}
+            </Txt>
+          )}
+          <ChevronDown size={14} color={c.accent} />
+        </Pressable>
+      )}
+      {!showVoice && running && hasContent && !!onStop && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={stopping ? t('正在请求停止', 'Stopping') : t('停止当前运行', 'Stop current run')}
@@ -1809,43 +1717,49 @@ export const Composer = memo(function Composer({
           {stopping ? (
             <ActivityIndicator size="small" color={c.danger} />
           ) : (
-            <Square size={13} strokeWidth={2.2} color={c.danger} fill={c.dangerSoft} />
+            <CircleStop size={21} strokeWidth={1.8} color={c.text} />
           )}
         </Pressable>
       )}
-      <Animated.View style={{ transform: [{ scale: slotPop }] }}>
-        <RoundActionButton
-          role={presentation.role}
-          enabled={presentation.enabled}
-          busy={presentation.role === 'stop' ? !!stopping : busy}
-          label={
-            presentation.role === 'stop'
-              ? stopping
-                ? t('正在请求停止', 'Stopping')
-                : t('停止本轮', 'Stop turn')
-              : presentation.role === 'queue'
-                ? t('排队发送 · 长按选择引导或打断', 'Queue after turn · long-press to steer')
-                : queued && eligible
-                  ? t('加入离线待发队列', 'Queue offline message')
-                  : t('发送', 'Send')
-          }
-          hint={
-            presentation.role === 'queue' && presentation.enabled
-              ? t('长按可选择不中断实时引导或立即打断发送', 'Long-press to steer active turn or interrupt and send')
-              : undefined
-          }
-          onPress={handleSendPress}
-          onLongPress={presentation.role === 'queue' && presentation.enabled ? handleSendLongPress : undefined}
-        />
-      </Animated.View>
+      {!showVoice && (
+        <Animated.View style={{ transform: [{ scale: slotPop }] }}>
+          <RoundActionButton
+            key={presentation.role}
+            guide={guideDefault}
+            role={presentation.role}
+            enabled={presentation.enabled}
+            busy={presentation.role === 'stop' ? !!stopping : busy || changingModel}
+            label={
+              presentation.role === 'stop'
+                ? stopping
+                  ? t('正在请求停止', 'Stopping')
+                  : t('停止本轮', 'Stop turn')
+                : presentation.role === 'queue'
+                  ? guideDefault
+                    ? t('引导当前回复', 'Guide this turn')
+                    : t('排队发送', 'Queue a message')
+                  : queued && eligible
+                    ? t('加入离线待发队列', 'Queue offline message')
+                    : t('发送', 'Send')
+            }
+            hint={
+              showSendModes
+                ? t('长按选择发送方式', 'Hold to choose how to send')
+                : undefined
+            }
+            onPress={handleSendPress}
+            onLongPress={showSendModes ? handleSendLongPress : undefined}
+          />
+        </Animated.View>
+      )}
     </View>
   )
 
   const backdropStyle = useMemo(
     () => ({
-      paddingHorizontal: COMPOSER_OUTER_INSET + extraPad,
-      paddingTop: tight ? 2 : 4,
-      paddingBottom: tight ? 2 : 6,
+      paddingHorizontal: chatFrame.composerMargin + extraPad,
+      paddingTop: tight ? 2 : 6,
+      paddingBottom: tight ? 4 : chatFrame.composerBottom,
       gap: 6,
       backgroundColor: c.bg,
     }),
@@ -1853,13 +1767,12 @@ export const Composer = memo(function Composer({
   )
   const cardStyle = useMemo(
     () => ({
-      borderWidth: 1,
+      ...chatFrame.composer,
       borderColor: c.border,
-      borderRadius: COMPOSER_CARD_RADIUS,
       borderCurve: 'continuous' as const,
       backgroundColor: c.card,
       // Single constant lightweight shadow cached once by CoreAnimation (never re-rasterized on focus).
-      boxShadow: dark ? undefined : `0 2px 10px -4px ${c.shadowStrong}`,
+      boxShadow: dark ? undefined : '0 2px 6px rgba(10,20,40,0.05)',
       overflow: 'hidden' as const,
     }),
     [c.border, c.card, c.shadowStrong, dark],
@@ -1871,8 +1784,10 @@ export const Composer = memo(function Composer({
       : offline
         ? t('离线草稿…', 'Offline draft…')
         : running
-          ? t('继续输入排队…', 'Queue follow-up…')
-          : t('输入消息…', 'Message…')
+          ? guideDefault
+            ? t('补充任务要求…', 'Guide this turn…')
+            : t('排队发送…', 'Queue follow-up…')
+          : t('说说要做的事', 'Ask Kivio')
 
   return (
     <View style={backdropStyle}>
@@ -1886,11 +1801,44 @@ export const Composer = memo(function Composer({
           {t('含敏感内容 · 草稿仅暂存内存', 'Sensitive · draft kept in memory')}
         </Txt>
       )}
-      {showOfflineNotice && plain && (
-        <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ paddingHorizontal: 8 }}>
+      {paused && (
+        <View style={[styles.row, { backgroundColor: c.soft, borderRadius: corners.field, paddingHorizontal: 12, gap: 10, minHeight: 48 }]}>
+          <History size={16} color={c.secondary} />
+          <View accessibilityLiveRegion="polite" style={{ flex: 1, paddingVertical: 6 }}>
+            <Txt kind="meta" style={{ color: c.text, fontWeight: '600' }}>
+              {pausedItems.length > 1
+                ? t(`${pausedItems.length} 条待发消息`, `${pausedItems.length} paused messages`)
+                : t('待发消息已暂停', 'Queued message paused')}
+            </Txt>
+            <Txt kind="meta" numberOfLines={1}>{paused.text}</Txt>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => recover(true)}
+            disabled={busy || recording || editingFiles}
+            style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', opacity: pressed || busy ? 0.6 : 1 })}
+          >
+            <Txt kind="meta" style={{ color: c.accent, fontWeight: '600' }}>
+              {text && text !== paused.text ? t('追加到草稿', 'Add to draft') : t('继续编辑', 'Review')}
+            </Txt>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('移除已暂停的消息', 'Dismiss paused message')}
+            onPress={() => recover(false)}
+            disabled={busy}
+            hitSlop={5}
+            style={({ pressed }) => ({ minWidth: 30, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.5 : 1 })}
+          >
+            <X size={16} color={c.secondary} />
+          </Pressable>
+        </View>
+      )}
+      {showOfflineNotice && plain && !paused && (
+        <Txt kind="meta" style={{ paddingHorizontal: 8 }}>
           {queued && eligible
-            ? t('离线 · 重连后自动发送', 'Offline · sends on reconnect')
-            : t('离线 · 草稿已保存在本机', 'Offline · draft saved')}
+            ? t('已离线 · 短暂断线自动补发，重启后需确认', 'Offline · Retries briefly. Review after restart.')
+            : t('当前离线 · 草稿已保存在本机', 'Offline · Draft saved on device')}
         </Txt>
       )}
       {!offline && !h.writable && (
@@ -1928,12 +1876,7 @@ export const Composer = memo(function Composer({
           <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" accessibilityLiveRegion="polite" style={{ flex: 1, minWidth: 0 }}>
             {t('已移除 ', 'Removed ') + undo.name}
           </Txt>
-          <Button
-            variant="plain"
-            label={t('撤销', 'Undo')}
-            disabled={busy || editingFiles}
-            onPress={restore}
-          />
+          <Button variant="plain" label={t('撤销', 'Undo')} disabled={busy || editingFiles} onPress={restore} />
         </View>
       )}
       {!setOverlayPopover && popoverCard}
@@ -1954,7 +1897,7 @@ export const Composer = memo(function Composer({
               {
                 minHeight: 40,
                 paddingHorizontal: 12,
-                borderRadius: 14,
+                borderRadius: corners.pill,
                 borderCurve: 'continuous',
                 backgroundColor: pressed ? c.surface : undefined,
               },
@@ -1971,202 +1914,185 @@ export const Composer = memo(function Composer({
         </Animated.View>
       )}
 
-      {/* Unified 2-row floating capsule: full-width TextInput (Row 1) above compact 36px toolbar (Row 2)
-          for ~336pt writing width on 390pt iPhone and zero 1->2 line horizontal text jump. */}
-      <View style={cardStyle}>
-        {!!quotedPassage && (
-          <View
-            style={[
-              styles.row,
-              {
-                marginHorizontal: 10,
-                marginTop: 9,
-                paddingLeft: 10,
-                paddingRight: 4,
-                paddingVertical: 6,
-                gap: 7,
-                borderRadius: 12,
-                borderCurve: 'continuous',
-                backgroundColor: c.surface,
-                borderLeftWidth: 2.5,
-                borderLeftColor: c.accent,
-              },
-            ]}
-          >
-            <MessageSquareQuote size={14} strokeWidth={1.85} color={c.accent} />
-            <Txt
-              kind="meta"
-              numberOfLines={2}
-              style={{ flex: 1, fontSize: 12.5, lineHeight: 17, color: c.secondary }}
+      <ComputerEditorRow reserve={dock}>
+        <View style={cardStyle}>
+          {!!quotedPassage && (
+            <View
+              style={[
+                styles.row,
+                {
+                  marginHorizontal: 10,
+                  marginTop: 9,
+                  paddingLeft: 10,
+                  paddingRight: 4,
+                  paddingVertical: 6,
+                  gap: 7,
+                  borderRadius: corners.field,
+                  borderCurve: 'continuous',
+                  backgroundColor: c.surface,
+                  borderLeftWidth: 2.5,
+                  borderLeftColor: c.accent,
+                },
+              ]}
             >
-              {quotedPassage.replace(/\s+/g, ' ')}
-            </Txt>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('移除引用', 'Remove quote')}
-              onPress={() => {
-                feedback('select')
-                setQuotedPassage('')
-              }}
-              style={[styles.centered, { width: 28, height: 28, borderRadius: 14 }]}
-            >
-              <X size={14} strokeWidth={1.9} color={c.muted} />
-            </Pressable>
-          </View>
-        )}
+              <MessageSquareQuote size={14} strokeWidth={1.85} color={c.accent} />
+              <Txt
+                kind="meta"
+                numberOfLines={2}
+                style={{ flex: 1, fontSize: 12.5, lineHeight: 17, color: c.secondary }}
+              >
+                {quotedPassage.replace(/\s+/g, ' ')}
+              </Txt>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('移除引用', 'Remove quote')}
+                onPress={() => {
+                  feedback('select')
+                  setQuotedPassage('')
+                }}
+                style={[styles.centered, { width: 28, height: 28, borderRadius: corners.pill }]}
+              >
+                <X size={14} strokeWidth={1.9} color={c.muted} />
+              </Pressable>
+            </View>
+          )}
 
-        {(!!uploads.length || !!skill) && (
-          <ScrollView
-            horizontal
-            directionalLockEnabled
-            keyboardShouldPersistTaps="handled"
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 8, paddingHorizontal: 10, paddingTop: 9, paddingBottom: 2 }}
-          >
-            {skill && (
-              <Button
-                label={skill.name}
-                icon={X}
-                disabled={busy}
-                variant="secondary"
-                onPress={() => select(undefined)}
-              />
-            )}
-            {uploads.map((f, i) => (
-              <View
-                key={i}
+          {(!!uploads.length || !!skill) && (
+            <ScrollView
+              horizontal
+              directionalLockEnabled
+              keyboardShouldPersistTaps="handled"
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8, paddingHorizontal: 10, paddingTop: 9, paddingBottom: 2 }}
+            >
+              {skill && (
+                <Button
+                  label={skill.name}
+                  icon={X}
+                  disabled={busy}
+                  variant="secondary"
+                  onPress={() => select(undefined)}
+                />
+              )}
+              {uploads.map((f, i) => (
+                <View
+                  key={i}
+                  style={[
+                    styles.row,
+                    {
+                      backgroundColor: c.surface,
+                      borderRadius: corners.inset,
+                      borderCurve: 'continuous',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: c.border,
+                      paddingLeft: 8,
+                      paddingRight: 2,
+                    },
+                  ]}
+                >
+                  <AttachmentPreview file={f} index={i} show={show} />
+                  <IconButton
+                    icon={X}
+                    size={15}
+                    label={t('移除', 'Remove') + ' ' + f.name}
+                    disabled={editingFiles || busy}
+                    onPress={() => remove(i)}
+                  />
+                </View>
+              ))}
+            </ScrollView>
+          )}
+
+          <View style={[styles.row, { alignItems: 'flex-end' }]}>
+            {attachBtn}
+            <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
+              <TextInput
+                ref={inputRef}
+                disableFullscreenUI
+                nativeID={completion ? 'kivio-completion' : undefined}
+                autoComplete="off"
+                importantForAutofill="no"
+                multiline
+                submitBehavior="newline"
+                textBreakStrategy="simple"
+                textAlignVertical="center"
+                accessibilityLabel={placeholder}
+                cursorColor={c.accent}
+                selectionColor={c.accent}
+                underlineColorAndroid="transparent"
+                keyboardAppearance={dark ? 'dark' : 'light'}
+                selection={forcedSelection}
+                onFocus={handleInputFocus}
+                onBlur={handleInputBlur}
+                onSelectionChange={({ nativeEvent: { selection } }) => {
+                  const pendingForced = forcedSelectionRef.current
+                  if (pendingForced) {
+                    if (selection.start === pendingForced.start && selection.end === pendingForced.end) {
+                      forceSelection(undefined)
+                    } else {
+                      return
+                    }
+                  }
+                  const nextCaret = selection.start === selection.end ? selection.end : -1
+                  caretRef.current = nextCaret
+                  if (shouldTrackCaretState(textRef.current, caretStateRef.current, nextCaret)) {
+                    moveCaret(nextCaret)
+                  }
+                }}
+                onKeyPress={(event) => {
+                  if (completion && event.nativeEvent.key === 'Tab') {
+                    event.preventDefault()
+                    accept()
+                  }
+                }}
+                value={text}
+                onChangeText={(v) => {
+                  if (completion && v === text + '\t') return accept()
+                  if (forcedSelectionRef.current !== undefined) forceSelection(undefined)
+                  const nextCaret =
+                    caretRef.current === undefined || caretRef.current === text.length
+                      ? v.length
+                      : caretRef.current
+                  caretRef.current = nextCaret
+                  void edit(v)
+                  const wantsSuggestions = focusedRef.current && mayTriggerComposerSuggestion(v)
+                  if (wantsSuggestions) {
+                    if (!tokenFocusActiveRef.current) setTokenFocusActive(true)
+                    if (hasComposerTokenTrigger(v) || caretStateRef.current !== nextCaret) {
+                      moveCaret(nextCaret)
+                    }
+                  } else if (tokenFocusActiveRef.current) {
+                    setTokenFocusActive(false)
+                  }
+                  if (error) fail('')
+                }}
                 style={[
-                  styles.row,
+                  styles.body,
                   {
-                    backgroundColor: c.surface,
-                    borderRadius: 11,
-                    borderCurve: 'continuous',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                    paddingLeft: 8,
-                    paddingRight: 2,
+                    ...chatFrame.field,
+                    maxHeight: editorHeight(text, viewport),
+                    color: c.text,
                   },
                 ]}
-              >
-                <AttachmentPreview file={f} index={i} show={show} />
-                <IconButton
-                  icon={X}
-                  size={15}
-                  label={t('移除', 'Remove') + ' ' + f.name}
-                  disabled={editingFiles || busy}
-                  onPress={() => remove(i)}
-                />
-              </View>
-            ))}
-          </ScrollView>
-        )}
-
-        <TextInput
-          ref={inputRef}
-          nativeID={completion ? 'kivio-completion' : undefined}
-          autoComplete="off"
-          importantForAutofill="no"
-          multiline
-          submitBehavior="newline"
-          textBreakStrategy="simple"
-          textAlignVertical="top"
-          accessibilityLabel={t('消息', 'Message')}
-          placeholder={placeholder}
-          placeholderTextColor={c.muted}
-          cursorColor={c.accent}
-          selectionColor={c.accent}
-          underlineColorAndroid="transparent"
-          keyboardAppearance={dark ? 'dark' : 'light'}
-          selection={forcedSelection}
-          onFocus={handleInputFocus}
-          onBlur={handleInputBlur}
-          onSelectionChange={({ nativeEvent: { selection } }) => {
-            const pendingForced = forcedSelectionRef.current
-            if (pendingForced) {
-              if (selection.start === pendingForced.start && selection.end === pendingForced.end) {
-                forceSelection(undefined)
-              } else {
-                return
-              }
-            }
-            const nextCaret = selection.start === selection.end ? selection.end : -1
-            caretRef.current = nextCaret
-            if (shouldTrackCaretState(textRef.current, caretStateRef.current, nextCaret)) {
-              moveCaret(nextCaret)
-            }
-          }}
-          onKeyPress={(event) => {
-            if (completion && event.nativeEvent.key === 'Tab') {
-              event.preventDefault()
-              accept()
-            }
-          }}
-          value={text}
-          onChangeText={(v) => {
-            if (completion && v === text + '\t') return accept()
-            if (forcedSelectionRef.current !== undefined) forceSelection(undefined)
-            const nextCaret =
-              caretRef.current === undefined || caretRef.current === text.length
-                ? v.length
-                : caretRef.current
-            caretRef.current = nextCaret
-            void edit(v)
-            const wantsSuggestions = focusedRef.current && mayTriggerComposerSuggestion(v)
-            if (wantsSuggestions) {
-              if (!tokenFocusActiveRef.current) setTokenFocusActive(true)
-              if (hasComposerTokenTrigger(v) || caretStateRef.current !== nextCaret) {
-                moveCaret(nextCaret)
-              }
-            } else if (tokenFocusActiveRef.current) {
-              setTokenFocusActive(false)
-            }
-            if (error) fail('')
-          }}
-          style={[
-            styles.body,
-            {
-              fontSize: COMPOSER_FONT_SIZE,
-              lineHeight: COMPOSER_LINE_HEIGHT,
-              minHeight: editorMetrics.minHeight,
-              maxHeight: editorMetrics.maxHeight,
-              paddingHorizontal: editorMetrics.padX,
-              paddingTop: editorMetrics.padTop,
-              paddingBottom: editorMetrics.padBottom,
-              color: c.text,
-            },
-          ]}
-        />
-
-        <View
-          style={[
-            styles.row,
-            composerStyles.toolbar,
-            {
-              minHeight: editorMetrics.toolbarHeight,
-              paddingTop: editorMetrics.toolbarPadTop,
-              paddingBottom: editorMetrics.toolbarPadBottom,
-            },
-          ]}
-        >
-          <View style={[styles.row, composerStyles.leadingRow]}>
-            {attachBtn}
-            {modelChip}
+              />
+              {!text.length && <ComposerHint label={placeholder} color={c.muted} />}
+            </View>
+            {trailingButtons}
           </View>
-          {trailingButtons}
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              composerStyles.focusRing,
+              {
+                borderRadius: chatFrame.composer.borderRadius - 1,
+                borderColor: focusRingColor,
+                opacity: focusVisual,
+              },
+            ]}
+          />
         </View>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            composerStyles.focusRing,
-            {
-              borderRadius: COMPOSER_CARD_RADIUS - 1,
-              borderColor: focusRingColor,
-              opacity: focusVisual,
-            },
-          ]}
-        />
-      </View>
+      </ComputerEditorRow>
 
       {menu !== undefined && (
         <Sheet
@@ -2185,29 +2111,49 @@ export const Composer = memo(function Composer({
         >
           {menu === 'sendMode' ? (
             <>
-              <Row
-                icon={ArrowUp}
-                title={t('立即引导 · 不中断', 'Steer active turn')}
-                subtitle={t('不停止当前执行，在下一步边界直接注入新指令', 'Inject into the running turn at the next step boundary without stopping')}
-                onPress={() => submitFollowUp('steer')}
-              />
+              {canGuide && (
+                <Row
+                  icon={ArrowUp}
+                  title={guideDefault ? t('引导（默认）', 'Guide (default)') : t('引导', 'Guide')}
+                  subtitle={t('立即插入补充要求，不停止当前任务', 'Insert instructions without stopping this turn')}
+                  onPress={() => submitFollowUp('steer')}
+                />
+              )}
               <Row
                 icon={ListPlus}
-                title={t('排队待发 · 默认', 'Queue after current turn')}
-                subtitle={t('本轮回复完成后由宿主自动按序接力发出', 'Automatically sends right after the active turn finishes')}
+                title={
+                  guideDefault ? t('排队', 'Queue') : t('排队（默认）', 'Queue (default)')
+                }
+                subtitle={t(
+                  '本轮回复完成后自动按序发出',
+                  'Automatically sends right after the active turn finishes',
+                )}
                 onPress={() => submitFollowUp('queue')}
               />
               {presentation.canInterruptAndSend && (
                 <Row
                   icon={Zap}
-                  title={t('立即打断并发送', 'Interrupt and send now')}
-                  subtitle={t('停止当前正在执行的回复，并立刻发出此消息', 'Stops what the agent is doing and sends immediately')}
+                  title={t('停止并发送', 'Stop and send')}
+                  subtitle={t(
+                    '停止当前正在执行的回复，并立刻发出此消息',
+                    'Stops what the agent is doing and sends immediately',
+                  )}
                   onPress={() => submitFollowUp('interrupt')}
                 />
               )}
             </>
           ) : menu === 'add' ? (
             <>
+              {hasContent && (
+                <Row
+                  title={t('继续听写', 'Dictate')}
+                  icon={Mic}
+                  onPress={() => {
+                    show(undefined)
+                    void speak()
+                  }}
+                />
+              )}
               {canUpload ? (
                 <>
                   <Row title={t('相册', 'Photos')} icon={Images} onPress={() => attach('photos')} />
@@ -2226,10 +2172,7 @@ export const Composer = memo(function Composer({
                 </>
               ) : (
                 <Row
-                  title={t(
-                    '当前电脑不支持附件，请更新电脑端。',
-                    'Update the computer to send attachments.',
-                  )}
+                  title={t('当前电脑不支持附件，请更新电脑端。', 'Update the computer to send attachments.')}
                 />
               )}
               {h.writable && (

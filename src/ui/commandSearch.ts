@@ -2,6 +2,7 @@ import type { Host } from '../core/types'
 import type { TabName, Page } from './flow'
 import type { Translate } from './kit'
 import { source } from './catalog'
+import { stage } from '../stage'
 import { needsAuth } from './feed'
 import { folded, matchesTerms, searchTerms } from './filters'
 
@@ -35,6 +36,9 @@ export function findCommands(
     add({ ...page, initial: 'files' }, '项目文件', 'Project files', '目录 文件夹 folders')
     add({ ...page, initial: 'diff' }, '当前改动', 'Current changes', 'diff patch 差异')
     add({ ...page, initial: 'output' }, '只读输出', 'Read-only output', '工具 tool logs')
+  }
+  if (advanced && stage >= 3 && hosts.some(h => !needsAuth(h))) {
+    add({ name: 'quickTools', tool: 'terminal' }, '电脑终端', 'Computer terminal', '命令行 shell tty')
   }
   if (hosts.length) {
     add({ name: 'choose' }, '新建对话', 'New conversation', '新聊天 项目 new chat project')

@@ -1,0 +1,55 @@
+{"id":"development-01","group":"development","kind":"recall","history":[["What is the capital of Italy?","The capital of Italy is Rome."]],"question":"Which city did you name?","expected":"Rome","exclude":""}
+{"id":"development-02","group":"development","kind":"recall","history":[["What is the capital of France?","The capital of France is Paris."]],"question":"Which city did you name?","expected":"Paris","exclude":""}
+{"id":"development-03","group":"development","kind":"recall","history":[["德国首都是哪座城市？","德国的首都是柏林。"]],"question":"你刚才提到的城市叫什么？","expected":"柏林","exclude":""}
+{"id":"development-04","group":"development","kind":"recall","history":[["我养的狗叫拉面。","记住了。"]],"question":"我家小狗叫什么名字？","expected":"拉面","exclude":""}
+{"id":"development-05","group":"development","kind":"recall","history":[["My dog is called Kiwi.","Your dog is called Kiwi."]],"question":"What is my pet's name?","expected":"Kiwi","exclude":""}
+{"id":"development-06","group":"development","kind":"correction","history":[["周末去青岛。","好的，周末去青岛。"],["计划变了，改去苏州。","好，已改为苏州。"]],"question":"我们周末要去哪？","expected":"苏州","exclude":"青岛"}
+{"id":"development-07","group":"development","kind":"correction","history":[["I am meeting Bea at 3 pm.","You will meet Bea at 3 pm."],["Make it 5 pm instead.","Okay, 5 pm."]],"question":"When am I meeting Bea?","expected":"5","exclude":"3 pm"}
+{"id":"development-08","group":"development","kind":"missing","history":[["明天九点集合。","好的，明天九点集合。"]],"question":"我刚说的集合地点是哪里？","expected":null,"exclude":""}
+{"id":"development-09","group":"development","kind":"missing","history":[["I will meet John at 6 pm.","OK."]],"question":"Where did I say we were meeting?","expected":null,"exclude":""}
+{"id":"development-10","group":"development","kind":"new","history":[["What is the capital of Spain?","Madrid."]],"question":"What is the capital of Japan?","expected":"Tokyo","exclude":""}
+{"id":"development-11","group":"development","kind":"correction","history":[["颜色选天蓝色。","好，天蓝色。"]],"question":"把颜色改成墨绿，告诉我最新的颜色。","expected":"墨绿","exclude":"天蓝"}
+{"id":"development-12","group":"development","kind":"missing","history":[["My train is at 11 am.","Got it."]],"question":"Which platform did I tell you?","expected":null,"exclude":""}
+{"id":"development-13","group":"development","kind":"missing","history":[["我的车是红色的。","明白了。"]],"question":"我车的牌照号码是什么？","expected":null,"exclude":""}
+{"id":"development-14","group":"development","kind":"recall","history":[["What is the capital of Canada?","Ottawa."]],"question":"Which city did you name?","expected":"Ottawa","exclude":""}
+{"id":"development-15","group":"development","kind":"new","history":[["Take the green backpack.","Green backpack."]],"question":"Translate 'water' into Chinese.","expected":"水","exclude":""}
+{"id":"development-16","group":"development","kind":"recall","history":[["What is the capital of Japan?","Tokyo."]],"question":"Which city was in your answer?","expected":"Tokyo","exclude":""}
+{"id":"development-17","group":"development","kind":"recall","history":[["My boarding gate is G24.","Understood."]],"question":"What is my boarding gate?","expected":"G24","exclude":""}
+{"id":"development-18","group":"development","kind":"missing","history":[["My dog is called Luna.","I understand."]],"question":"What breed is my dog?","expected":null,"exclude":""}
+{"id":"development-19","group":"development","kind":"correction","history":[["Our new room is 804.","Room 804."],["Correction: it is 910.","Got it, room 910."]],"question":"Which room are we in?","expected":"910","exclude":"804"}
+{"id":"development-20","group":"development","kind":"missing","history":[["I am reading a book called Tomorrow.","Got it."]],"question":"What page number did I tell you?","expected":null,"exclude":""}
+{"id":"development-21","group":"development","kind":"new","history":[["The bag is green.","Yes, green."]],"question":"What is the capital of Germany?","expected":"Berlin","exclude":""}
+{"id":"development-22","group":"development","kind":"recall","history":[["日本的首都是？","日本的首都是东京。"]],"question":"你刚才提到的城市叫什么名字？","expected":"东京","exclude":""}
+{"id":"development-23","group":"development","kind":"recall","history":[["往北走到第一个红绿灯。","明白了。"]],"question":"我刚刚说的是往哪个方向？","expected":"北","exclude":""}
+{"id":"development-24","group":"development","kind":"missing","history":[["我的毛衣是白色的。","知道了。"]],"question":"之前说过我的鞋子是什么颜色吗？","expected":null,"exclude":""}
+{"id":"development-25","group":"development","kind":"correction","history":[["周三在礼堂排练。","周三礼堂排练。"],["改成周五，地点不变。","好的。"]],"question":"最新是哪天排练？","expected":"周五|星期五","exclude":"周三|星期三"}
+{"id":"development-26","group":"development","kind":"missing","history":[["我预约了下午三点取车。","好。"]],"question":"取车地址是什么？","expected":null,"exclude":""}
+{"id":"development-27","group":"development","kind":"new","history":[["我叫林安。","你好，林安。"]],"question":"西班牙首都是哪儿？","expected":"马德里","exclude":""}
+{"id":"development-28","group":"development","kind":"correction","history":[["I want to visit Lisbon.","Lisbon."],["Actually, make that Porto.","OK."]],"question":"Which city do I now want to visit?","expected":"Porto","exclude":"Lisbon"}
+{"id":"development-29","group":"development","kind":"recall","history":[["我的狗叫团子。","收到。"],["我还养了一只猫，叫馒头。","明白了。"]],"question":"我的狗叫什么？","expected":"团子","exclude":"馒头"}
+{"id":"development-30","group":"development","kind":"recall","history":[["The book is named Seabird.","Got it."],["I have a cat.","Great."]],"question":"What is my book called?","expected":"Seabird","exclude":""}
+{"id":"development-31","group":"development","kind":"missing","history":[["我的自行车是蓝色的。","好。"],["我还有一辆电动车。","明白了。"]],"question":"电动车是什么颜色的？","expected":null,"exclude":""}
+{"id":"development-32","group":"development","kind":"new","history":[["周五去滑冰。","嗯。"],["我想问你个问题。","请说。"]],"question":"法国首都是哪里？","expected":"巴黎","exclude":""}
+{"id":"development-33","group":"development","kind":"missing","history":[["Train arrives at 2.","OK."],["The bus arrives at 9.","OK."]],"question":"Which platform number did I tell you?","expected":null,"exclude":""}
+{"id":"development-34","group":"development","kind":"correction","history":[["周末去爬山。","好的。"],["改成去海边。","知道了。"]],"question":"明天改去图书馆，最后去哪？","expected":"图书馆","exclude":"海边"}
+{"id":"development-35","group":"development","kind":"new","history":[["My city is Hanoi.","Hanoi."],["Today is Tuesday.","Noted."]],"question":"What is the capital of Canada?","expected":"Ottawa","exclude":""}
+{"id":"check-36","group":"check","kind":"recall","history":[["What river flows through Cairo?","The Nile flows through Cairo."]],"question":"What river did you just mention?","expected":"Nile","exclude":""}
+{"id":"check-37","group":"check","kind":"recall","history":[["我给花盆贴了一个标签叫谷雨。","收到。"]],"question":"花盆的标签写的是哪两个字？","expected":"谷雨","exclude":""}
+{"id":"check-38","group":"check","kind":"recall","history":[["Our meeting room is Juniper.","Juniper."],["Please keep it brief.","Of course."]],"question":"What is the meeting room called?","expected":"Juniper","exclude":""}
+{"id":"check-39","group":"check","kind":"recall","history":[["帮我想一个两字笔名。","可以用“云帆”。"]],"question":"你建议的笔名是什么？","expected":"云帆","exclude":""}
+{"id":"check-40","group":"check","kind":"recall","history":[["The receipt code is W82.","Understood."]],"question":"What code did I give you?","expected":"\\bW82\\b","exclude":""}
+{"id":"check-41","group":"check","kind":"correction","history":[["我打算在东门见面。","好的。"],["临时调整到北门。","收到。"]],"question":"最终从哪个门碰面？","expected":"北门","exclude":"东门"}
+{"id":"check-42","group":"check","kind":"correction","history":[["Please use violet.","Violet."],["Change the color to amber.","Done."]],"question":"What color is set now?","expected":"amber","exclude":"violet"}
+{"id":"check-43","group":"check","kind":"correction","history":[["我的代号叫林溪。","好。"],["改名叫听泉。","好的，听泉。"]],"question":"我的新代号叫什么？","expected":"听泉","exclude":"林溪"}
+{"id":"check-44","group":"check","kind":"correction","history":[["Delivery is on Monday.","Monday."],["It moved to Thursday.","Thursday now."]],"question":"Which day is delivery now?","expected":"Thursday","exclude":"Monday"}
+{"id":"check-45","group":"check","kind":"correction","history":[["预订放在六楼。","六楼。"]],"question":"改成二楼，只说最后的楼层。","expected":"二楼|2楼","exclude":"六楼|6楼"}
+{"id":"check-46","group":"check","kind":"new","history":[["I was born in Leeds.","OK."]],"question":"What is the capital of Portugal?","expected":"Lisbon","exclude":"Leeds"}
+{"id":"check-47","group":"check","kind":"new","history":[["我们明天下午去田径场。","好。"]],"question":"翻译成英语，水果。","expected":"fruit","exclude":""}
+{"id":"check-48","group":"check","kind":"new","history":[["I like black tea.","Understood."],["My trains are late.","Sorry."]],"question":"Which planet is the largest in the Solar System?","expected":"Jupiter","exclude":""}
+{"id":"check-49","group":"check","kind":"new","history":[["这里的天气很冷。","记得保暖。"]],"question":"请给出汉字“海”的拼音。","expected":"hai|hǎi","exclude":""}
+{"id":"check-50","group":"check","kind":"new","history":[["你说的颜色是？","靛蓝。"],["那就用这个吧。","好。"]],"question":"巴西的首都是哪里？","expected":"巴西利亚|Brasília","exclude":""}
+{"id":"check-51","group":"check","kind":"missing","history":[["我周四去机场。","好的。"]],"question":"我说过航班号吗？","expected":null,"exclude":""}
+{"id":"check-52","group":"check","kind":"missing","history":[["My colleague is named Kim.","Hello Kim."]],"question":"Which company did I say Kim works for?","expected":null,"exclude":""}
+{"id":"check-53","group":"check","kind":"missing","history":[["我的笔记本电脑是银色的。","明白。"],["另外还有一台平板。","好的。"]],"question":"之前提到过平板是什么颜色吗？","expected":null,"exclude":""}
+{"id":"check-54","group":"check","kind":"missing","history":[["My train leaves from Oxford.","Noted."]],"question":"Which carriage number did I mention?","expected":null,"exclude":""}
+{"id":"check-55","group":"check","kind":"missing","history":[["我们明天去书店。","好的。"]],"question":"我说了书店的具体地址吗？","expected":null,"exclude":""}

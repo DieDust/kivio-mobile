@@ -1,0 +1,6 @@
+<resources>
+    <style name="KivioSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/kivio_sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/kivio_sheet_out</item>
+    </style>
+</resources>

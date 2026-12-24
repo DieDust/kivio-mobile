@@ -43,13 +43,7 @@ export function detent(centers: number[], current: number, x: number, margin = 5
   return distance + 2 * margin < Math.abs(centers[current] - x) ? next : current
 }
 
-export function releaseTab(
-  centers: number[],
-  current: number,
-  x: number,
-  velocity: number,
-  start = current,
-) {
+export function releaseTab(centers: number[], current: number, x: number, velocity: number, start = current) {
   // A short flick advances a single stop, never skipping the middle tab.
   if (current === start && Math.abs(velocity) >= 0.45) {
     const toward = velocity * (centers[1] - centers[0]) > 0 ? 1 : -1
@@ -57,6 +51,12 @@ export function releaseTab(
       return Math.max(0, Math.min(centers.length - 1, current + toward))
   }
   return detent(centers, current, x)
+}
+
+export function sheetTravel(height: number, viewport: number) {
+  // Clear the shadow as well as the body. During the first layout keep the
+  // whole sheet outside the visible area, even for a full-height editor.
+  return Math.ceil(Number.isFinite(height) && height > 0 ? height : Math.max(1, viewport)) + 14
 }
 
 export function shouldDismiss(height: number, dy: number, vy: number) {
@@ -83,6 +83,23 @@ export function dismissDuration(height: number, currentY = 0, vy = 0) {
   const base = 90 + 75 * ratio
   const speedFactor = vy > 0.3 ? 1 + (vy - 0.3) * 0.4 : 1
   return Math.max(85, Math.min(170, Math.round(base / speedFactor)))
+}
+
+// Hysteresis near the midpoint keeps the existing permission state when a
+// user brushes the switch while scrolling. A vertical move never arms it.
+export const switchTravel = 19
+export function switchAxis(dx: number, dy: number): Axis {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return 'diagonal'
+  if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return 'undecided'
+  if (Math.abs(dx) > 1.45 * Math.abs(dy)) return 'x'
+  return 'y'
+}
+export function switchLevel(on: boolean, distance: number) {
+  return Math.max(0, Math.min(1, (on ? 1 : 0) + distance / switchTravel))
+}
+export function releaseSwitch(on: boolean, distance: number) {
+  const level = switchLevel(on, distance)
+  return on ? level >= 0.45 : level > 0.55
 }
 
 export function pluralEn(count: number, singular: string, plural = `${singular}s`) {

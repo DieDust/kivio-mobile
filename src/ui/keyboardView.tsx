@@ -1,3 +1,6 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { typingViewport, hideTypingHeader } from './adaptive'
+import { windowObserver } from '../../modules/kivio-agent'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Animated,
@@ -5,6 +8,7 @@ import {
   Easing,
   Keyboard,
   Platform,
+  useWindowDimensions,
   View,
   type KeyboardEvent,
 } from 'react-native'
@@ -28,13 +32,15 @@ export const IOS_KEYBOARD_EASING = Easing.bezier(0.2, 0.9, 0.2, 1.0)
 
 export type KeyboardFrameSnapshot = {
   open: boolean
-  /** Exact overlap height on iOS (`0` on Android where `softwareKeyboardLayoutMode: 'resize'` handles window height). */
+  screenY?: number
+  /** UIKit overlap. Android measures the bottom of each active surface separately. */
   height: number
   duration: number
 }
 
 let currentFrame: KeyboardFrameSnapshot = {
   open: Keyboard.isVisible(),
+  screenY: Platform.OS === 'android' ? Keyboard.metrics()?.screenY : undefined,
   height: 0,
   duration: 250,
 }
@@ -48,7 +54,7 @@ const openBoolListeners = new Set<() => void>()
 function publishFrame(next: KeyboardFrameSnapshot) {
   const prevOpen = currentFrame.open
   const prevHeight = currentFrame.height
-  if (prevOpen === next.open && prevHeight === next.height) return
+  if (prevOpen === next.open && prevHeight === next.height && currentFrame.screenY === next.screenY) return
   currentFrame = next
   // Fire fallback animated spacers FIRST synchronously inside the native event tick before any React re-render.
   for (const fn of frameListeners) fn(next)
@@ -82,12 +88,12 @@ function ensureKeyboardListeners() {
     Keyboard.addListener('keyboardWillShow', onFrame)
     Keyboard.addListener('keyboardWillHide', onHide)
   } else {
-    Keyboard.addListener('keyboardDidShow', () => {
-      publishFrame({ open: true, height: 0, duration: 0 })
+    const hide = () => publishFrame({ open: false, height: 0, duration: 0 })
+    Keyboard.addListener('keyboardDidShow', (event) => {
+      publishFrame({ open: true, height: 0, duration: 0, screenY: event.endCoordinates.screenY })
     })
-    Keyboard.addListener('keyboardDidHide', () => {
-      publishFrame({ open: false, height: 0, duration: 0 })
-    })
+    Keyboard.addListener('keyboardDidHide', hide)
+    windowObserver?.addListener('onWindowImeHidden', hide)
   }
 }
 
@@ -111,6 +117,26 @@ function subscribeOpenBool(listener: () => void) {
   return () => {
     openBoolListeners.delete(listener)
   }
+}
+
+function subscribeFrame(listener: () => void) {
+  ensureKeyboardListeners()
+  frameListeners.add(listener)
+  return () => { frameListeners.delete(listener) }
+}
+export function usePopupKeyboard() {
+  return useSyncExternalStore(subscribeFrame, getKeyboardFrame)
+}
+export function useTypingViewport() {
+  const { height, fontScale } = useWindowDimensions()
+  const { top } = useSafeAreaInsets()
+  const usable = typingViewport(height,top,usePopupKeyboard())
+  return { usable, hideHeader: hideTypingHeader(usable,fontScale) }
+}
+
+const androidTop = () => getKeyboardFrame().screenY
+export function useAndroidImeTop() {
+  return useSyncExternalStore(subscribeFrame, androidTop)
 }
 
 const noopSubscribe = () => () => {}
@@ -272,8 +298,66 @@ const FallbackIosKeyboardSpacer = memo(function FallbackIosKeyboardSpacer({
   )
 })
 
+// Android 15+ edge-to-edge windows may report adjustResize without shrinking
+// the RN root. Measure the spacer's own lower edge to avoid both occlusion and
+// double padding in resized windows, immersive UI, and split-screen mode.
+const AndroidKeyboardSpacer = memo(function AndroidKeyboardSpacer({
+  baseInset,
+  active,
+  inModal,
+  backgroundColor,
+}: Required<Omit<KeyboardBottomSpacerProps, 'backgroundColor' | 'reduceMotion'>> & {
+  backgroundColor?: string
+}) {
+  const { width, height } = useWindowDimensions()
+  const anchor = useRef<React.ElementRef<typeof View>>(null)
+  const [space, setSpace] = useState(baseInset)
+  useEffect(() => {
+    let serial = 0
+    function update() {
+      const top = androidTop()
+      const current = ++serial
+      if (!active || !top) {
+        setSpace(baseInset)
+        return
+      }
+      anchor.current?.measureInWindow((_x, y, _w, h) => {
+        if (current !== serial) return
+        setSpace((previousHeight) =>
+          computeSpacerTargetHeight({
+            platform: 'android',
+            baseInset,
+            active,
+            inModal,
+            modalScopeDepth,
+            previousHeight,
+            keyboardOverlap: 0,
+            androidBottom: y + h,
+            androidTop: top,
+          }),
+        )
+      })
+    }
+    const frame = requestAnimationFrame(() => update())
+    const unsubscribe = subscribeFrame(update)
+    return () => {
+      serial++
+      cancelAnimationFrame(frame)
+      unsubscribe()
+    }
+  }, [baseInset, active, inModal, width, height])
+  return (
+    <View
+      ref={anchor}
+      collapsable={false}
+      pointerEvents="none"
+      style={{ height: active ? space : baseInset, backgroundColor }}
+    />
+  )
+})
+
 /**
- * Zero-re-render bottom keyboard & safe-area spacer.
+ * Bottom keyboard & safe-area spacer.
  *
  * On iOS, delegates directly to native `KivioKeyboardSpacerView` which observes
  * `UIKeyboardWillChangeFrameNotification` on the UIKit main thread and commits a single
@@ -289,6 +373,16 @@ export const KeyboardBottomSpacer = memo(function KeyboardBottomSpacer({
 }: KeyboardBottomSpacerProps) {
   const safeBase = Math.max(0, Math.round(baseInset))
 
+  if (Platform.OS === 'android') {
+    return (
+      <AndroidKeyboardSpacer
+        baseInset={safeBase}
+        active={active}
+        inModal={inModal}
+        backgroundColor={backgroundColor}
+      />
+    )
+  }
   if (Platform.OS !== 'ios') {
     if (safeBase === 0) return null
     return <View pointerEvents="none" style={{ height: safeBase, backgroundColor }} />

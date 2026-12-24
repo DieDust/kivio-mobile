@@ -1,0 +1,499 @@
+package app.kivio.agent
+
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import app.kivio.agent.OnScreenStage.Outcome
+import kotlin.concurrent.thread
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** One app and one requested objective at a time. A read is tied to the
+ * visible service, the request, the provider and a specific focused window.
+ * Only the main thread calls observe(), changes the proof or performs input.
+ */
+internal class VisibleReader(
+  private val service:ClickService,
+  private val goal:OnScreenGoal,
+  private val request:String,
+  private val ticket:SetupTicket,
+  private val research:DeviceResearch,
+  private val events:RunTrace,
+  retries:PageProgress.Retries,
+  private val livePage:()->ObservedPage?
+) {
+  private val host=PhoneHost.get(service)
+  private val access=TaskAccess(service)
+  private val app=goal.app
+  private val scope=listOf(app)
+  private val main=Handler(Looper.getMainLooper())
+  private val proof=TaskEvidence().apply{
+    val objective=if(goal.lookup==null)PostEvidence.objective(app,goal.objective,request) else goal.objective
+    start(listOf(TaskEvidence.Item(app,objective,lookup=goal.lookup)))
+  }
+  private var named:LookupRun?=null
+  fun bindLookup(run:LookupRun,page:ObservedPage):Boolean{
+    if(!proof.bindLookup(run,page))return false
+    named=run
+    return true
+  }
+  private val memory=TaskMemory()
+  private val watch=LoopWatch()
+  private val arrival=ContentArrival()
+  private val focus=VisibleReadFocus()
+  private val settle=VisiblePostSettle()
+  var nextReadMs=240L
+    private set
+  private var treeAction=false
+  private fun post(page:ObservedPage)=named==null && PostNavigation.supports(page) &&
+    proof.awaitingPost(app) && PostExcerpt.scoped(page,request)
+  fun covered(){
+    focus.cover()
+    settle.reset()
+    treeAction=false
+  }
+  fun leftDuringPreview(owner:String?)=focus.leftDuringPreview(owner,app.packageId)
+  private val log=ArrayDeque<String>()
+  private var last:Int?=null
+  var query:VisibleQuery?=null
+    private set
+  private var waitFor:PageDispatch.Pending?=null
+  private var staleBeforeDispatch=0
+  @Volatile private var planner:AgentPlanner?=null
+  private var planning:ObservedPage?=null
+  private var received:Reply?=null
+  private var imageNext=false
+  private var stale=0
+  private var failures=0
+  private var retryAt=0L
+  private data class Reply(val page:ObservedPage, val decision:Decision?, val visual:String, val failure:Throwable?,
+                           val sameFrameWithoutReader:Boolean=false,val missingCapture:Boolean=false,val pixelsUsed:Boolean=false)
+  val busy get()=planner!=null || android.os.SystemClock.elapsedRealtime()<retryAt
+  val status get()=when{
+    retryAt>0L ->"重新连接"
+    imageNext ->"分析画面"
+    busy ->"判断下一步"
+    else->"核对结果"
+  }
+  private val readOwner=Any()
+  private var pageProgress=PageProgress(readOwner,retries)
+  private val reentry=PostEditorTransition()
+  private var settlingPage:ObservedPage?=null
+  private var waitedRoute:Int?=null
+  private fun stableRoute(before:ObservedPage,now:ObservedPage,d:Decision)=
+    if(post(now))VisiblePostSettle.stableRoute(before,now,d,request,query)
+    else named==null && proof.stableReadRoute(app,before,now,d,request)
+  fun stableDispatch(before:ObservedPage,now:ObservedPage,d:Decision)=treeAction && stableRoute(before,now,d)
+  fun discarded(d:Decision):Boolean{
+    if(named!=null || !permit() || ++staleBeforeDispatch>3 || !pageProgress.retry())return false
+    pageProgress.discarded(d)
+    settle.reset(seek=true)
+    treeAction=false
+    arrival.clear()
+    last=null
+    return true
+  }
+  private fun readScroll(page:ObservedPage,d:Decision)=if(d.type=="scroll" && named==null && goal.inspect)
+    VisibleNavigation.readScroll(page,d) else null
+  fun dispatched(page:ObservedPage,d:Decision,result:PageDispatch):String?{
+    check(result.attempted)
+    waitedRoute=null
+    staleBeforeDispatch=0
+    treeAction=false
+    settle.reset(d.type)
+    nextReadMs=if(post(page))when(d.type){"type"->100L;"tap"->110L;"scroll"->140L;else->240L} else 240L
+    val scroll=readScroll(page,d)
+    watch.accept(VisibleNavigation.routeState(page,d,request,query,scroll),d,scroll)
+    waitFor=PageDispatch.Pending(page,d,result,android.os.SystemClock.elapsedRealtime())
+    if(named!=null || !proof.awaitingPost(app))return null
+    if(result==PageDispatch.UNKNOWN){
+      pageProgress.searches.unconfirmed(page,d,request)
+      return null
+    }
+    return if(d.type=="type")d.value.takeIf{PostNavigation.safe(page) &&
+      PublicQuery.supports(page.app,request) && PublicQuery.allowed(page.app,request,it) &&
+      !ScreenPrivacy.sensitiveCaption.containsMatchIn(it)}
+      else pageProgress.searches.sent(page,d,request)?.also{events.postSubmitted(app.title,it)}
+  }
+  fun postReport(english:Boolean)=pageProgress.searches.report(english)
+  fun suspendObservation()=endObservation(true)
+  private fun endObservation(pausing:Boolean){
+    pageProgress=if(pausing && named==null && proof.awaitingPost(app))pageProgress.afterPause(readOwner)
+      else if(pausing)pageProgress.anotherPage() else PageProgress()
+    reentry.clear()
+    settle.reset()
+    settlingPage=null
+    treeAction=false
+    arrival.clear()
+    query=null
+    last=null
+    val client=planner
+    planner=null
+    client?.cancel()
+    planning=null
+    received=null
+    retryAt=0
+    imageNext=false
+  }
+  fun cancel(){
+    endObservation(false)
+    waitFor=null
+    memory.clear()
+    proof.clear()
+    log.clear()
+  }
+  private fun permit()=ticket.profile.isNotBlank() && app.packageId in ticket.visibleApps &&
+    access.valid(ticket)
+  private fun cleanImage(page:ObservedPage)= Build.VERSION.SDK_INT>=34 && ticket.sharing=="image" &&
+    !ScreenPrivacy.shouldHideImage(page)
+  private fun record(note:String) {
+    if(log.size>=10)log.removeFirst()
+    log.addLast(note)
+  }
+
+  @JvmOverloads fun observe(observed:ObservedPage?,enteredId:Int?,bindSearch:(Int)->Boolean={false}):Outcome{
+    nextReadMs=240L
+    treeAction=false
+    if(!permit())return Outcome.Stop("读取授权已变更，已停止。")
+    if(observed==null){
+      val pending=waitFor
+      if(focus.initial && pending==null && last==null)return Outcome.Wait
+      val owner=service.rootInActiveWindow
+      val now=android.os.SystemClock.elapsedRealtime()
+      if(focus.waitForFocus(owner?.packageName?.toString(),app.packageId,now))return Outcome.Wait
+      if(pending!=null && named==null &&
+         pending.waitForRoot(owner!=null,now))return Outcome.Wait
+      return Outcome.Stop("已离开目标应用，查阅已停止。")
+    }
+    val page=query?.takeIf{named==null && proof.awaitingPost(app) && it.confirmed(observed,enteredId)}
+      ?.readable(observed,request)?:observed
+    fun retryLimit()=Outcome.Stop(PageProgress.limit(service.englishUi()),missingPost=post(page))
+    if(page.blocked || page.app!=app.packageId)return Outcome.Stop("页面含有敏感内容或已切换，已停止。")
+    if(goal.lookup!=null && named?.valid(page)!=true)return Outcome.Stop("当前查阅目标已变化。")
+    if(planning?.window?.let{it!=page.window}==true)return Outcome.Stop("目标窗口已切换，已停止。")
+    if(waitFor==null && (page.hasDraft || page.hasEditor || query?.confirmed(page,enteredId)==false))query=null
+    if(focus.settling(planning!=null || received!=null)){
+      settle.reset()
+      return Outcome.Wait
+    }
+    if(busy)return Outcome.Wait
+    retryAt=0
+    val waiting=waitFor
+    if(waiting!=null){
+      val edit=if(waiting.step.type=="type")VisibleQuery(waiting.page,waiting.step,query) else null
+      if(edit!=null && waiting.page.window!=page.window)return Outcome.Stop("搜索窗口已切换，已停止。")
+      val activated=PostResultPage.activated(waiting.page,waiting.step,page)
+      val changed=if(edit!=null)!page.hasDraft && !page.hasEditor && edit.confirmed(page,enteredId)
+        else activated || page.changedSince(waiting.page,waiting.step)
+      val newContent=!changed && arrival.afterTap(waiting.page,waiting.step,page)
+      val elapsed=waiting.elapsed(android.os.SystemClock.elapsedRealtime())
+      if(edit!=null && !changed){
+        if(elapsed<2200L)return Outcome.Wait
+        events.observed(waiting.step.type,app.title,false)
+        if(named==null && proof.awaitingPost(app) &&
+           pageProgress.editMiss(waiting.page,waiting.step,page,request,enteredId)){
+          events.retry("no_change")
+          query=null
+          waitFor=null
+          arrival.clear()
+          last=null
+          return Outcome.Wait
+        }
+        return Outcome.Stop(if(service.englishUi())"The search field did not confirm the text. I didn't enter it again."
+          else "没有核实搜索框中的文字，未重复输入。",true)
+      }
+      if(!changed && !newContent && elapsed<1500L)return Outcome.Wait
+      val target=waiting.page.nodes.singleOrNull{it.id==waiting.step.id}
+      // Keep only the receipt for this task's exact editor. A submitted
+      // query has spent its search key and may offer a different query.
+      val pressed=waiting.step.type=="tap" && target?.kind=="search" && target.imeSearch.isNotBlank() ||
+        VisibleNavigation.submitButton(waiting.page,waiting.step)
+      val submitted=if(pressed)
+        query?.submitted()?.takeIf{it.confirmed(page,enteredId)} else null
+      val retained=query?.takeIf{
+        VisibleNavigation.keepsEditor(waiting.page,waiting.step,request,it) &&
+          it.canRefine(page,request) && it.confirmed(page,enteredId)
+      }
+      if(!changed && !newContent){
+        if(submitted?.canRefine(page,request)==true){
+          if(!pageProgress.searchMiss(waiting.uncertain))return retryLimit()
+        }
+        else if(pressed){
+          if(elapsed<2200L)return Outcome.Wait
+          if(!post(page) || !VisiblePostSettle.lostField(waiting.page,page,waiting.step,request,query,pageProgress.searches)){
+            events.observed(waiting.step.type,app.title,false)
+            return Outcome.Stop(if(service.englishUi())"No new search result was verified. The query wasn't resubmitted."
+              else "未见可核对的新结果，未重复提交搜索。",true)
+          }
+          if(!pageProgress.searchMiss(waiting.uncertain))return retryLimit()
+          reentry.clear()
+          settle.reset(seek=true)
+        }
+        else if(!pageProgress.unchanged(waiting.page,waiting.step,page,retained) &&
+          !(post(page) && VisiblePostSettle.stableRoute(waiting.page,page,waiting.step,request,query) &&
+            pageProgress.stalledEntry(page,waiting.step,request))){
+          if(elapsed<2400L)return Outcome.Wait
+          events.observed(waiting.step.type,app.title,false)
+          return Outcome.Stop(if(service.englishUi())"No change was verified. I did not repeat the action."
+            else "没有核实页面变化，未重复操作。",true)
+        }
+      }
+      arrival.clear()
+      val publicTerm=if(edit!=null && changed && named==null && proof.awaitingPost(app))
+        pageProgress.searches.sent(waiting.page,waiting.step,request) else null
+      events.observed(waiting.step.type,app.title,changed || newContent,publicTerm)
+      if(!changed && !newContent)events.retry(if(pressed)"no_results" else "no_change")
+      if(changed || newContent)pageProgress.progressed(waiting.page,waiting.step,page)
+      val reopened=if(named==null && proof.awaitingPost(app) && (changed || newContent))
+        reentry.after(waiting.page,waiting.step,page,request,query)?.takeIf{q->
+          page.nodes.singleOrNull{q.matches(page,it)}?.let{(!activated || enteredId==it.id) && bindSearch(it.id)}==true
+        } else null
+      query=edit?:submitted?:retained?:reopened
+      record(if(waiting.uncertain && pressed)"搜索操作未获系统确认，请核对当前结果，勿重复提交"
+        else if(!changed && !newContent && pressed)"已提交搜索，未见新结果，请换词或换入口核对"
+        else if(!changed && !newContent)"刚才的导航没有带来新内容，尝试其他路径"
+        else if(newContent)"已点击控件，正在核对新内容" else when(waiting.step.type){
+        "scroll"->"已滚动"
+        "type"->"已输入搜索词"
+        else->if(pressed)"已搜索" else "已打开 "+target?.label.orEmpty().take(32)
+      })
+      waitFor=null
+      last=null
+    }
+    val reply=received
+    if(reply!=null){
+      received=null
+      planning=null
+      imageNext=false
+      if(host.visibleConfiguration(ticket)==null)return Outcome.Stop("当前模型或权限已更改。")
+      val d=reply.decision
+      // Preview is read-only. Retain the verified editor and past attempts,
+      // but never dispatch an old action on a changed page after it closes.
+      val recheck=focus.takeRecheck()
+      if(recheck && reply.missingCapture){
+        last=null
+        return Outcome.Wait
+      }
+      if(d==null){
+        if(reply.failure is PageProgress.Rejected){
+          if(!pageProgress.repair(reply.failure))return Outcome.Stop(pageProgress.rejectionMessage(service.englishUi()),
+            true,missingPost=post(page))
+          events.retry("unverified")
+          last=null
+          return Outcome.Wait
+        }
+        val wait=observationDelay(reply.failure,failures)
+        if(wait!=null || (reply.failure==null && failures==0)){
+          // Read a fresh tree after backoff. Never replay an input or reuse a captured image.
+          if(!pageProgress.retry())return retryLimit()
+          failures++
+          events.retry(checkReason(reply.failure))
+          retryAt=android.os.SystemClock.elapsedRealtime()+(wait ?: 240L)
+          return Outcome.Wait
+        }
+        return Outcome.Stop((reply.failure as? DecisionError)?.message ?: "未取得可靠的下一步，已停止。")
+      }
+      failures=0
+      val before=reply.page
+      val treeOnly=!recheck && !reply.pixelsUsed && reply.visual.isEmpty() && !reply.sameFrameWithoutReader
+      val movingRoute=treeOnly && page.actionState!=before.actionState && stableRoute(before,page,d)
+      val changed=!page.stillApplies(before,d) || page.actionState!=before.actionState && !movingRoute
+      val sameRead=changed && treeOnly && named==null && (proof.stableReadControl(app,before,page,d) ||
+        proof.stablePostResult(app,before,page,d) ||
+        proof.stableReadResult(app,before,page,d))
+      if(recheck && page!=before || changed && !sameRead ||
+        ((reply.visual.isNotEmpty() || reply.sameFrameWithoutReader) && (!cleanImage(page)||page.text!=before.text))){
+        if(++stale>3)return Outcome.Stop("页面持续变化，已停止。",missingPost=post(page))
+        if(!pageProgress.retry())return retryLimit()
+        events.retry("stale_content")
+        pageProgress.discarded(d)
+        proof.readRetryHint(app,before,page,d)?.let(::record)
+        settle.reset(seek=true)
+        last=null
+        return Outcome.Wait
+      }
+      if(named!=null && d.type in setOf("type","tap","open"))return Outcome.Stop("只允许查看已核对的条目。")
+      if(d.reason==LocalPageRead.EXCERPT){
+        if(proof.acceptExcerpt(app,before,page,d))return Outcome.Done(d.value)
+        if(++stale>3)return Outcome.Stop("页面内容持续变化，已停止。")
+        if(!pageProgress.retry())return retryLimit()
+        events.retry("stale_content")
+        last=null
+        return Outcome.Wait
+      }
+      stale=0
+      if(named==null && proof.awaitingPost(app) && page.window==before.window){
+        pageProgress.searches.observe(page,request,service.englishUi(),before)
+        events.postPage(before,page)
+      }
+      if(named!=null && d.type=="done")proof.acceptLookup(app,before,page,d,reply.visual)
+      else if(named==null && d.checks.isNotEmpty())proof.accept(app,before,page,d.checks,memory.read(scope,before),reply.visual)
+      when(d.type) {
+        "done"->{
+          val review=proof.review(d.value)
+          if(review.missing.isEmpty())return Outcome.Done(d.value)
+          if(d.reason=="vision"){
+            val english=service.englishUi()
+            val note=proof.provisionalImage(d,reply.sameFrameWithoutReader,english)
+            if(note!=null)return Outcome.Stop(note)
+          }
+          if(!pageProgress.inconclusive(review))return Outcome.Stop("没有找到可核对的结果，尚未完成。",true,
+            proof.awaitingPost(app) && PostNavigation.safe(page))
+          events.retry("unverified")
+          record("缺少可核实的依据，请引用当前可见的条目或实际文字。")
+        }
+        "ask"->{
+          if(!pageProgress.reconsider(d)){
+            if(d.reason==PostNavigation.GAP && named==null && proof.awaitingPost(app) &&
+               PostNavigation.safe(page) && PublicQuery.supports(page.app,request))
+              return Outcome.Stop(postReport(service.englishUi()),missingPost=true)
+            return Outcome.Stop(d.value.ifBlank{"请补充查找位置。"},true)
+          }
+          events.retry("unverified")
+          if(d.reason==PostNavigation.GAP && post(page))settle.reset(seek=true)
+          last=null
+          return Outcome.Wait
+        }
+        "look"->{
+          if(!cleanImage(page) || !watch.accept(proof.readLoopState(app,page,d),d))return Outcome.Stop("无法安全查看当前画面。")
+          // Capture this freshly validated page, never the tree that asked for it.
+          last=page.actionState
+          imageNext=true
+        }
+        "wait"->{
+          val route=proof.readLoopState(app,page,d)
+          if(!watch.accept(route,d)){
+            if(named!=null || page.hasDraft || page.hasEditor || waitedRoute==route || !pageProgress.waitMiss())
+              return Outcome.Stop("页面没有继续变化。")
+            if(proof.stableReadControl(app,page,page,d))waitedRoute=route
+            events.retry("no_change")
+            last=null
+            return Outcome.Wait
+          }
+        }
+        else->{
+          if(!VisibleNavigation.allowed(page,d,request,query))
+            return Outcome.Stop("没有找到可安全操作的控件。")
+          val scroll=readScroll(page,d)
+          if(!watch.permits(VisibleNavigation.routeState(page,d,request,query,scroll),d,scroll)){
+            if(scroll!=null && pageProgress.stalledScroll(scroll) ||
+               named==null && proof.awaitingPost(app) && pageProgress.stalledEntry(page,d,request)){
+              events.retry("no_change")
+              last=null
+              return Outcome.Wait
+            }
+            return Outcome.Stop("没有找到可安全操作的控件。")
+          }
+          memory.remember(app,before)
+          proof.record(app,before,page)
+          treeAction=treeOnly
+          return Outcome.Act(d)
+        }
+      }
+    }
+    val publicPost=post(page)
+    val prior=settlingPage
+    settlingPage=null
+    val movingRead=!publicPost && named==null && !imageNext && last!=null &&
+      prior!=null && prior!=page && page.sameLayout(prior)
+    if(publicPost && !imageNext){
+      nextReadMs=settle.delay(page,android.os.SystemClock.elapsedRealtime())
+      last=page.actionState
+      if(nextReadMs>0)return Outcome.Wait
+      nextReadMs=240L
+    }else if(last!=page.actionState && !movingRead){
+      settlingPage=page
+      last=page.actionState
+      imageNext=false
+      settle.reset()
+      return Outcome.Wait
+    }
+    proof.observe(app,page)
+    val moving=movingRead || named==null && (publicPost && settle.moving || stale>0 || staleBeforeDispatch>0 ||
+      !publicPost && failures>0)
+    last=page.actionState
+    settle.reset()
+    return decide(page,moving)
+  }
+
+  // While awaiting an asynchronous OS screenshot, switching to another
+  // window must invalidate that capture before any model request is made.
+  private fun validNow(client:AgentPlanner,page:ObservedPage):Boolean{
+    if(planner!==client)return false
+    val result=CompletableFuture<Boolean>()
+    main.post{
+      result.complete(runCatching{
+        planner===client && permit() && host.visibleConfiguration(ticket)!=null &&
+          livePage()?.let{query?.readable(it,request)?:it}==page
+      }.getOrDefault(false))
+    }
+    return runCatching{result.get(1200,TimeUnit.MILLISECONDS)}.getOrDefault(false)
+  }
+
+  private fun decide(page:ObservedPage,moving:Boolean):Outcome {
+    val profile=host.visibleConfiguration(ticket)?:return Outcome.Stop("模型或操作权限已改变。")
+    if(profile.optString("id")!=ticket.profile || !permit())return Outcome.Stop("读取授权已改变。")
+    val canLook=cleanImage(page)
+    if(named==null && proof.awaitingPost(app))query=query?.afterResults(page,request)
+    val capture=imageNext
+    if(capture && !canLook)return Outcome.Stop("无法安全查看当前画面。")
+    val client=AgentPlanner(link={ModelLink.current(service)}).apply{if(ticket.profile==OFFLINE)onDevice(host)}
+    val live=pageProgress.liveOptions(page)
+    val controls=pageProgress.options(page).filter{it in live}.mapNotNull{VisibleNavigation.offered(page,it,request,query)}
+    // A changing feed can invalidate a screenshot between capture and OCR.
+    // Keep explicit image requests exact. Prefer the current accessible
+    // controls for navigation when the feed is the only moving part.
+    val treeOnly=moving && !capture && (named==null && !proof.awaitingPost(app) ||
+      controls.any{VisibleNavigation.priority(page.app,it)>0})
+    val exposed=page.copy(nodes=if(named!=null)controls.filter{it.kind in setOf("up","down")}
+      else VisibleNavigation.ordered(page.app,controls))
+    val trace=if(named!=null)listOfNotNull(named?.context) else log.toList()
+    val prior=if(named!=null)emptyList() else memory.read(scope,page)
+    val requirements=proof.requirements(scope,if(named==null)null else app)
+    val references=proof.references(app,page,prior)
+    planning=page
+    planner=client
+    val trail=pageProgress
+    val receipt=TaskRead(events,app.title,capture)
+    trail.versionHint=if(named==null && proof.awaitingPost(app))research.postHint(page.app) else null
+    trail.postQuery=if(named==null && proof.awaitingPost(app))research.postQuery(page.app) else null
+    thread(name="kivio-visible-read"){
+      val reply=runCatching{
+        val pixels=if(!treeOnly && canLook && Build.VERSION.SDK_INT>=34 && validNow(client,page))
+            visibleFrame(service,page.window) else null
+        try {
+          if(capture && (pixels==null || !validNow(client,page)))
+            return@runCatching Reply(page,null,"",DecisionError("未取得当前应用的可靠画面。"),missingCapture=true)
+          val reading=pixels?.let{ScreenReading.read(it,page.viewport)}
+          if(reading?.sensitive==true || capture && reading?.privateImage==true)throw DecisionError("画面含有受保护内容")
+          check(planner===client && (pixels==null || validNow(client,page)))
+          val d=client.decide(profile,request,scope,app,exposed,trace,canLook,pixels?.takeIf{capture},prior,
+            mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail)
+          var missing=false
+          val text=if(pixels!=null && Build.VERSION.SDK_INT>=34 && planner===client &&
+              d.checks.any{it.page==null && page.text.none{line->line.contains(it.quote,true)}}){
+            val local=reading?.text?:readImageText(pixels)
+            if(validNow(client,page)){
+              val check=visibleFrame(service,page.window)
+              try{
+                if(check!=null && pixels.sameAs(check)){
+                  missing=local==null
+                  local.orEmpty()
+                }else ""
+              }finally{check?.recycle()}
+            }else ""
+          }else ""
+          Reply(page,d,text,null,missing,pixelsUsed=pixels!=null)
+        } finally{pixels?.recycle()}
+      }.getOrElse{e->Reply(page,null,"",e.takeIf{it is DecisionError || it is PageProgress.Rejected})}
+      main.post{
+        if(planner===client){
+          receipt.finish(reply.decision!=null,reply.failure)
+          received=reply
+          planner=null
+        }
+      }
+    }
+    return Outcome.Wait
+  }
+}

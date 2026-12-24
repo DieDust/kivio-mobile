@@ -164,10 +164,15 @@ export type ProviderModelGroup<T extends ModelLike = ModelLike> = {
   models: T[]
 }
 
+export function isCatalogModel(a: ModelLike, b?: ModelLike) {
+  return !!b && a.id === b.id && (a.providerId ?? '') === (b.providerId ?? '')
+}
+
 export function groupModelsByProvider<T extends ModelLike>(
   models: readonly T[],
   t: TranslateFn,
   agentName?: string,
+  current?: T,
 ): ProviderModelGroup<T>[] {
   const buckets = new Map<string, T[]>()
   for (const m of models) {
@@ -235,6 +240,17 @@ export function groupModelsByProvider<T extends ModelLike>(
       brand: soleBrand,
       models: list,
     })
+  }
+  // Keep channel numbering and the ordering of all other entries stable.
+  // The current model should be visible even before expanding the first 40.
+  if (current) {
+    for (const [index, group] of groups.entries()) {
+      const row = group.models.findIndex((m) => isCatalogModel(m, current))
+      if (row < 0) continue
+      if (row > 0) group.models.unshift(...group.models.splice(row, 1))
+      if (index > 0) groups.unshift(...groups.splice(index, 1))
+      break
+    }
   }
   return groups
 }

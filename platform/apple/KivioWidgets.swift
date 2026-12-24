@@ -360,6 +360,83 @@ private struct StatusWidget: Widget {
   }
 }
 
+// MARK: - Private, destination-only shortcuts
+
+// This widget has no access to the contents of the activity timeline. Links
+// open screens; the user still chooses the host and connects to the terminal.
+private struct QuickEntry: TimelineEntry {
+  let date = Date()
+}
+
+private struct QuickProvider: TimelineProvider {
+  func placeholder(in context: Context) -> QuickEntry { QuickEntry() }
+  func getSnapshot(in context: Context, completion: @escaping (QuickEntry) -> Void) {
+    completion(QuickEntry())
+  }
+  func getTimeline(in context: Context, completion: @escaping (Timeline<QuickEntry>) -> Void) {
+    completion(Timeline(entries: [QuickEntry()], policy: .never))
+  }
+}
+
+private struct QuickLinks: View {
+  @Environment(\.locale) private var locale
+
+  @ViewBuilder
+  private func item(_ action: String, _ icon: String, _ zh: String, _ en: String) -> some View {
+    let title = locale.language.languageCode?.identifier == "zh" ? zh : en
+    if let url = URL(string: "kiviomobile://quick/\(action)") {
+      Link(destination: url) {
+        HStack(spacing: 8) {
+          Image(systemName: icon)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(.blue)
+            .widgetAccentable()
+            .frame(width: 21)
+          Text(title)
+            .font(.system(size: 14, weight: .semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+      }
+      .accessibilityLabel(Text(title))
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 8) {
+      HStack(spacing: 8) {
+        item("new", "square.and.pencil", "新建对话", "New chat")
+        item("terminal", "terminal", "电脑终端", "Terminal")
+      }
+      HStack(spacing: 8) {
+        item("projects", "folder", "项目", "Projects")
+        item("pending", "checkmark.circle", "待处理", "Needs you")
+      }
+    }
+    .widgetURL(URL(string: "kiviomobile://quick/computers"))
+  }
+}
+
+private struct QuickWidget: Widget {
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: "app.kivio.mobile.quick", provider: QuickProvider()) { _ in
+      if #available(iOSApplicationExtension 17.0, *) {
+        QuickLinks().containerBackground(.background, for: .widget)
+      } else {
+        QuickLinks().padding(14)
+      }
+    }
+    .configurationDisplayName("Kivio · Quick actions")
+    .description("New chat, terminal, projects and approvals")
+    .supportedFamilies([.systemMedium])
+  }
+}
+
 // MARK: - Live Activity & Dynamic Island (T3 Code Mobile Discipline)
 
 private struct DynamicIslandLeadingView: View {
@@ -554,6 +631,7 @@ private struct WorkActivity: Widget {
 struct KivioWidgets: WidgetBundle {
   var body: some Widget {
     StatusWidget()
+    QuickWidget()
     WorkActivity()
   }
 }

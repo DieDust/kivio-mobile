@@ -1,0 +1,24 @@
+{"id":"guide-01","previous":"Write a very long story about a lighthouse by the sea.","question":"Stop the story. Only tell me the capital of France.","route":"chat","expected":"Paris","exclude":"lighthouse|story|refus|apolog|sorry"}
+{"id":"guide-02","previous":"What is the capital of Canada?","question":"Sorry I meant Japan.","route":"chat","expected":"Tokyo","exclude":"Ottawa"}
+{"id":"guide-03","previous":"A package has the label W57.","question":"Correction. Its label is Q62. Which label does it have?","route":"chat","expected":"Q62","exclude":"W57"}
+{"id":"guide-04","previous":"What color is the sky?","question":"Actually what is the capital of Italy?","route":"chat","expected":"Rome","exclude":"sky"}
+{"id":"guide-05","previous":"写个长故事。","question":"别写了，只说法国首都的名字。","route":"chat","expected":"巴黎","exclude":"故事"}
+{"id":"guide-06","previous":"帮我写一篇北京游记。","question":"算了，告诉我日本首都在哪里。","route":"chat","expected":"东京","exclude":"北京"}
+{"id":"guide-07","previous":"上一句是去春晓厅。","question":"更正一下，去未央厅，最后是去哪个厅？","route":"chat","expected":"未央厅","exclude":"春晓厅"}
+{"id":"guide-08","previous":"加拿大的首都是哪？","question":"我问错了，问的是意大利。","route":"chat","expected":"罗马","exclude":"加拿大"}
+{"id":"guide-09","previous":"用计算器算一算17+32。","question":"取消，不要打开任何应用。","route":"chat"}
+{"id":"guide-10","previous":"Please open the camera.","question":"No, stop. Just explain how cameras work.","route":"chat"}
+{"id":"guide-11","previous":"查一下手机状态。","question":"不用查了，帮我翻译一句话。","route":"chat"}
+{"id":"guide-12","previous":"请帮我读取当前屏幕。","question":"不用读屏了，讲个故事吧。","route":"chat"}
+{"id":"guide-13","previous":"Open the calculator.","question":"Actually, what time is it?","route":"status","fields":"time"}
+{"id":"guide-14","previous":"打开相册。","question":"我只想知道现在手机还有多少电。","route":"status","fields":"battery"}
+{"id":"guide-15","previous":"看下手机内存。","question":"改成看下剩余存储。","route":"status","fields":"storage"}
+{"id":"guide-16","previous":"Read the screenshot.","question":"Just tell me the battery level.","route":"status","fields":"battery"}
+{"id":"guide-17","previous":"帮我打开相机。","question":"改为打开日历。","route":"open","app":"calendar"}
+{"id":"guide-18","previous":"Set a timer for ten minutes.","question":"Set a timer for four minutes instead.","route":"timer","value":"4"}
+{"id":"guide-19","previous":"定个早上七点钟的闹钟。","question":"改成定个上午八点半的闹钟。","route":"alarm","value":"08:30"}
+{"id":"guide-20","previous":"请计算 3+2。","question":"重新算一下 17*3。","route":"calc","value":"17*3"}
+{"id":"guide-21","previous":"让电脑运行测试。","question":"别执行，描述一下什么是单元测试。","route":"chat"}
+{"id":"guide-22","previous":"请帮我打开地图。","question":"先不打开，告诉我怎么用地图。","route":"chat"}
+{"id":"guide-23","previous":"Read my current screen.","question":"No need to read the screen. What is the capital of Spain?","route":"chat","expected":"Madrid","exclude":"screen"}
+{"id":"guide-24","previous":"帮我设置一个五分钟的倒计时。","question":"改成计时十秒。","route":"timer","value":"10s"}

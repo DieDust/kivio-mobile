@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import React, { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Animated, FlatList, Image, Keyboard, Platform, RefreshControl, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -11,6 +12,7 @@ import {
   Inbox,
   Laptop,
   MessageCircleQuestion,
+  AudioLines,
   MessagesSquare,
   RefreshCw,
   Search,
@@ -81,6 +83,8 @@ import {
 import { ConversationLifecycleRows, ConversationRenameSheet } from './conversationWorkState'
 import { Outstanding } from './recovery'
 import { Welcome } from './welcome'
+import { AppleTools } from './appleTools'
+import { PhoneAgentButton } from './phoneAgent'
 import { setupOnly } from './connectionState'
 import { isTransientSyncError } from './localStability'
 import { useOptimisticHosts, useStabilizedConnections } from './useLocalStability'
@@ -205,7 +209,7 @@ const homeStyles = StyleSheet.create({
     alignItems: 'center',
     marginHorizontal: 8,
     marginVertical: 1,
-    borderRadius: 14,
+    borderRadius: corners.field,
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
@@ -217,7 +221,7 @@ const homeStyles = StyleSheet.create({
     minHeight: 62,
     justifyContent: 'center',
     gap: 3,
-    borderRadius: 14,
+    borderRadius: corners.field,
     borderCurve: 'continuous',
   },
   rowTop: {
@@ -246,7 +250,7 @@ const homeStyles = StyleSheet.create({
     top: 18.5,
     width: 6,
     height: 6,
-    borderRadius: 3,
+    borderRadius: corners.pill,
   },
   rowDivider: {
     position: 'absolute',
@@ -374,7 +378,7 @@ const ChatRow = memo(function ChatRow({
     <RunStatus value="Running" since={x?.updatedAt} showLabel />
   ) : item.failed ? (
     <View style={homeStyles.rowTrailing}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.danger }} />
+      <View style={{ width: 6, height: 6, borderRadius: corners.pill, backgroundColor: c.danger }} />
       <Txt kind="meta" numberOfLines={1} style={{ color: c.danger, fontWeight: '500' }}>
         {t('失败', 'Failed')}
       </Txt>
@@ -814,7 +818,7 @@ const ChangedActivityPill = memo(function ChangedActivityPill({
             height: 34,
             paddingHorizontal: 14,
             gap: 6,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.elevated,
             borderWidth: StyleSheet.hairlineWidth,
@@ -982,6 +986,11 @@ export function Home() {
     }
   }, [])
 
+  // An unpaired iPhone is already a functional assistant. Pairing, sign-in,
+  // help and the computer demo remain reachable through the monitor button.
+  if (Platform.OS === 'ios' && !state.hosts.length && !state.account)
+    return <AppleTools standalone />
+
   const hostLabel = selectedHost
     ? selectedHost.label
     : multi
@@ -1011,6 +1020,7 @@ export function Home() {
       showDirectoryError || data.deviceAlerts.length > 0 || bannerHosts.length > 0
     return (
       <View style={{ paddingTop: hasAlerts ? 4 : 2 }}>
+        <PhoneAgentButton connected />
         {showDirectoryError && (
           <SurfaceCard style={{ marginHorizontal: 20, marginTop: 4, marginBottom: 6 }}>
             <Row
@@ -1076,7 +1086,7 @@ export function Home() {
                             gap: 4,
                             paddingHorizontal: 10,
                             paddingVertical: 5,
-                            borderRadius: 999,
+                            borderRadius: corners.pill,
                             borderCurve: 'continuous',
                             backgroundColor: pressed ? c.hover : c.surface,
                             borderWidth: StyleSheet.hairlineWidth,
@@ -1198,6 +1208,9 @@ export function Home() {
                   label={t('项目', 'Projects')}
                   onPress={() => flow.tab('Workspace')}
                 />
+              )}
+              {Platform.OS === 'ios' && search == null && (
+                <IconButton icon={AudioLines} label={t('手机助手', 'Phone assistant')} onPress={() => flow.open({ name: 'appleTools' })} />
               )}
               <SearchToggle value={search} change={setSearch} />
             </View>

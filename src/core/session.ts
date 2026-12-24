@@ -26,7 +26,9 @@ import {
   blocksSend,
   canResume,
   isPlain,
+  isWorkspaceCreation,
   submit,
+  workspaceOperation,
   type Entry,
   type RPC,
   type Write,
@@ -202,12 +204,22 @@ export function settleCachedChat(c: Chat): Chat {
       : c.messages,
   }
 }
+function relayReport(r: Registration) {
+  const relayStatus = r.kind === 'link' ? r.relayStatus : undefined
+  return {
+    relayStatus,
+    offlineReason: relayStatus === 'offline' ? r.offlineReason : undefined,
+    endpointFailure: relayStatus === 'offline' ? r.endpointFailure : undefined,
+  }
+}
 function blank(r: Registration): Host {
   return {
     key: r.id,
     environmentId: r.environmentId,
     label: r.label,
     base: r.base,
+    lanAddress: r.lanAddress,
+    ...relayReport(r),
     kind: r.kind,
     ...(r.learned ? { learned: true } : {}),
     ...(r.tlsFingerprint ? { tlsFingerprint: r.tlsFingerprint } : {}),
@@ -248,6 +260,8 @@ export class Session {
   private connected = true
   private retired = false
   private attempt = 0
+  private lastLanSearch = -Infinity
+  private scanningLan = false
   private connecting?: Promise<void>
   private full = false
   private priorWrite = false
@@ -258,7 +272,7 @@ export class Session {
   private reloadForce = new Set<string>()
   private windows = new Map<string, Window>()
   private projections = new WeakMap<Window, symbol>()
-  private opening = new Map<string, { buffer: ChatProtocolEvent[]; busy: Promise<void>; retry: boolean }>()
+  private opening = new Map<string, { buffer: ChatProtocolEvent[]; busy: Promise<void>; retry: boolean; viewing: boolean }>()
   private paging = new Map<string, Promise<void>>()
   private preview?: {
     cid: string
@@ -269,8 +283,12 @@ export class Session {
   }
   private focus?: string
   private viewing: string | null = null
+  // An inbox may arrive after the first window. Focus alone (including a
+  // failed open or a preview) is not evidence that the window was shown.
+  private visibleLegacyWindow?: { cid: string; attempted: Set<string> }
   private storage = Promise.resolve()
   private jobs = new Set<string>()
+  private waitingFollowUps = new Set<string>()
   private lookups = new Map<string, Promise<void>>()
   private pendingReads = new Map<string, Promise<void>>()
   private inboxSeq = 0
@@ -348,6 +366,21 @@ export class Session {
   lock() {
     this.loginCleared = false
     this.lost(failure('LOGIN'))
+  }
+  updateAddress(address: string | undefined) {
+    if (address && this.state.lanAddress && this.state.lanAddress !== address)
+      this.patch({ lanAddress: address })
+  }
+  // Called only for a fresh Link response. The local catalog has no relay
+  // diagnostics. The caller publishes all routes together after reconciliation.
+  updateRelay(r: Registration) {
+    if (this.retired || this.state.kind !== 'link') return
+    const report = relayReport(r)
+    if (
+      this.state.relayStatus !== report.relayStatus ||
+      this.state.offlineReason !== report.offlineReason ||
+      this.state.endpointFailure !== report.endpointFailure
+    ) this.state = { ...this.state, ...report }
   }
   updateLabel(label: string) {
     if (this.retired || !label || label === this.state.label) return
@@ -629,9 +662,11 @@ export class Session {
     this.connecting = undefined
     this.directorySequence = -1
     this.opening.clear()
+    this.waitingFollowUps.clear()
     this.paging.clear()
     this.lookups.clear()
     this.pendingReads.clear()
+    this.visibleLegacyWindow = undefined
     this.preview = undefined
     this.fetchingModels = undefined
     this.agentReads.clear()
@@ -652,7 +687,8 @@ export class Session {
   }
   setActive(active: boolean, connected: boolean) {
     if (this.retired || (active === this.foreground && connected === this.connected)) return
-    if ((!active || !connected) && this.viewing && this.generation && this.state.status === 'online') {
+    if ((!active || !connected) && this.viewing && this.generation && this.state.status === 'online' &&
+        this.state.capabilities.reportView === true) {
       void this.native.reportView?.(this.key, this.generation, null)?.catch(drop)
     }
     this.foreground = active
@@ -667,6 +703,7 @@ export class Session {
         )
         this.patch({
           status: 'offline',
+          connectionError: connected ? undefined : 'OFFLINE',
           full: false,
           writable: false,
           canStop: false,
@@ -680,7 +717,12 @@ export class Session {
   setViewing(cid: string | null) {
     const next = cid ? id(cid) : null
     if (this.viewing === next) return
+    if (this.viewing) {
+      const loading = this.opening.get(this.viewing)
+      if (loading) loading.viewing = false
+    }
     this.viewing = next
+    this.visibleLegacyWindow = undefined
     if (next !== null) {
       this.focus = next
     } else {
@@ -694,7 +736,10 @@ export class Session {
     clearTimeout(this.timers.get('viewLease'))
     this.timers.delete('viewLease')
     const g = this.generation
-    if (!this.live(g) || this.state.status !== 'online') return
+    // Some 4.0.9 Hosts close the entire socket on unknown frames. The same
+    // version, push support and workspaceWatch do not negotiate report_view.
+    // Local focus and HTTP markViewed must continue working without a lease.
+    if (!this.live(g) || this.state.status !== 'online' || this.state.capabilities.reportView !== true) return
     void this.native.reportView?.(this.key, g, this.viewing)?.catch(drop)
     if (this.viewing) {
       this.timer('viewLease', 45000, () => this.sendViewingLease(), true)
@@ -790,6 +835,7 @@ export class Session {
       canStop: false,
       inboxReady: false,
       error: reason(error),
+      connectionError: code,
       ...(settledChats ? { chats: settledChats } : {}),
     })
     void this.expire()
@@ -817,9 +863,42 @@ export class Session {
     if (this.live(g)) this.connecting = job
     return job
   }
+  // A router can reassign a computer's address while this phone sleeps.
+  // Leave normal reconnect/backoff active during discovery. The native
+  // transport checks subnet, original TLS pin and environment before it
+  // updates the private catalog. Never dial a DNS-SD result from JS.
+  private async locatePairedComputer(error: unknown) {
+    const { lanAddress, kind, environmentId, base } = this.state
+    const now = Date.now()
+    if (
+      !lanAddress || kind !== 'direct' || !this.native.relocateLan ||
+      this.restricted || this.retired || !this.foreground || !this.connected ||
+      this.scanningLan || (now >= this.lastLanSearch && now - this.lastLanSearch < 60000) ||
+      !['NETWORK', 'LAN_UNREACHABLE', 'LAN_SUBNET'].includes(errorCode(error) ?? '')
+    ) return
+    this.scanningLan = true
+    this.lastLanSearch = now
+    try {
+      await this.native.relocateLan()
+      if (this.retired || !this.foreground || !this.connected) return
+      const records = await this.native.catalog()
+      if (this.retired || this.restricted || !this.foreground || !this.connected ||
+          this.state.lanAddress !== lanAddress) return
+      const next = records.hosts.find((h) =>
+        h.id === this.key && h.environmentId === environmentId && h.kind === kind &&
+        h.base === base && h.subjectId === this.subjectId,
+      )?.lanAddress
+      if (!next || next === lanAddress) return
+      this.updateAddress(next)
+      if (this.state.status === 'offline') this.checkRoute()
+    } finally {
+      this.scanningLan = false
+    }
+  }
   private async openConnection(g: string) {
     this.patch({
       status: this.restricted ?? 'connecting',
+      connectionError: undefined,
       taskListChecked: false,
       directoryReady: false,
       full: false,
@@ -827,8 +906,10 @@ export class Session {
       canStop: false,
       inboxReady: false,
     })
+    let dialing = true
     try {
       const d = await this.native.connect(this.key, g)
+      dialing = false
       if (!this.live(g)) return
       if (
         d.environmentId !== this.state.environmentId ||
@@ -932,7 +1013,9 @@ export class Session {
       } else this.backgroundData(true)
       this.timer('periodic', 45000, this.periodic)
     } catch (error) {
-      if (this.live(g)) this.lost(error)
+      if (!this.live(g)) return
+      this.lost(error)
+      if (dialing) void this.locatePairedComputer(error).catch(drop)
     }
   }
   private periodic = () => {
@@ -961,6 +1044,11 @@ export class Session {
         if (this.live(g)) this.fetchingModels = undefined
       })
     return this.fetchingModels
+  }
+  builtinAgents(): Agent[] {
+    if (this.retired || !this.live(this.generation) || this.state.status !== 'online' ||
+        !this.full || this.state.capabilities.mobileCatalog !== true || !this.models.length) return []
+    return work.builtinAgents(this.models.map(model => ({ ...model })))
   }
   agents(projectId?: string) {
     const current = this.agentReads.get(projectId)
@@ -1445,26 +1533,33 @@ export class Session {
     check(notice, 'STALE')
     if (notice.read) return
     check(this.state.writable, 'DENIED')
+    return this.markNoticesRead([noticeId])
+  }
+  private markNoticesRead(ids: string[]) {
     const g = this.generation
-    const marking = this.request(true)('device_notifications_read', { ids: [noticeId] }, this.uuid())
+    const selected = new Set(ids)
+    const marking = this.request(true)('device_notifications_read', { ids }, this.uuid())
       .then(() => {
         if (!this.live(g)) return
-        if (this.state.notices.some((n) => n.id === noticeId && !n.read)) {
-          this.patch({
-            notices: this.state.notices.map((n) => (n.id === noticeId ? { ...n, read: true } : n)),
-            unread: Math.max(0, this.state.unread - 1),
-          })
+        let count = 0
+        const notices = this.state.notices.map(n => {
+          if (n.read || !selected.has(n.id)) return n
+          count++
+          return { ...n, read: true }
+        })
+        if (count) {
+          this.patch({ notices, unread: Math.max(0, this.state.unread - count) })
           this.syncDeliveredPushNotices()
           this.persist()
         }
         void this.inbox().catch(drop)
       })
       .finally(() => {
-        if (this.pendingReads.get(noticeId) !== marking) return
-        this.pendingReads.delete(noticeId)
+        if (!this.live(g)) return
+        for (const id of ids) if (this.pendingReads.get(id) === marking) this.pendingReads.delete(id)
         this.changed()
       })
-    this.pendingReads.set(noticeId, marking)
+    for (const id of ids) this.pendingReads.set(id, marking)
     this.changed()
     return marking
   }
@@ -1525,6 +1620,9 @@ export class Session {
       check(seq === this.inboxSeq, 'STALE')
       check(!feedFailed, 'NETWORK')
     }
+    // Do not let the read receipt's reconciliation supersede the pending
+    // interaction half of the very same strict inbox read.
+    if (!feedFailed && seq === this.inboxSeq) this.acknowledgeVisibleNotices()
     this.persist()
   }
   private syncDeliveredPushNotices() {
@@ -1535,12 +1633,31 @@ export class Session {
     }
     void this.native.syncPushNotices(this.key, [...activeIds]).catch(drop)
   }
+  private acknowledgeVisibleNotices() {
+    const window = this.visibleLegacyWindow
+    if (!window || this.viewing !== window.cid || this.focus !== window.cid ||
+        this.state.capabilities.reportView === true || !this.state.full ||
+        !this.state.writable || !this.state.inboxReady || !this.live(this.generation)) return
+    // Window markViewed updates the thread on older Hosts, but their
+    // notification inbox needs an explicit acknowledgement by notification ID.
+    // Remember attempts for this open only. A delayed feed or a lost reply
+    // must not trigger an infinite sequence of writes and inbox refreshes.
+    const ids = this.state.notices.filter(n => !n.read && n.conversationId === window.cid &&
+      !n.interactionId && !this.pendingReads.has(n.id) && !window.attempted.has(n.id) &&
+      (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted')).map(n => n.id).slice(0, 200)
+    if (!ids.length) return
+    for (const id of ids) window.attempted.add(id)
+    void this.markNoticesRead(ids).catch(drop)
+  }
   private markConversationViewedOptimistic(cid: string) {
+    const legacy = this.state.capabilities.reportView !== true
+    this.visibleLegacyWindow = legacy ? { cid, attempted: new Set() } : undefined
+    if (legacy) this.acknowledgeVisibleNotices()
     let unread = this.state.unread
     let noticesChanged = false
     const notices = this.state.notices.map((n) => {
       if (
-        !n.read &&
+        !legacy && !n.read && !n.interactionId &&
         n.conversationId === cid &&
         (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted')
       ) {
@@ -1757,16 +1874,20 @@ export class Session {
     if (this.state.status !== 'online' && this.state.chats[cid]) return
     const g = this.generation
     const current = this.opening.get(cid)
+    const show = focus && this.viewing === cid
     if (current) {
       if (anchor || force) {
         await current.busy.catch(drop)
         check(this.live(g), 'STALE')
-        return this.open(cid, anchor, true, false)
+        return this.open(cid, anchor, true, show && this.viewing === cid && this.focus === cid)
       }
+      // A foreground open can join a reload already started by a stream
+      // update. Promote that read, but only publish the view after it succeeds.
+      if (show) current.viewing = true
       return current.busy
     }
     const rpc = this.request()
-    const load = { buffer: [] as ChatProtocolEvent[], retry: false, busy: Promise.resolve() }
+    const load = { buffer: [] as ChatProtocolEvent[], retry: false, busy: Promise.resolve(), viewing: show }
     this.opening.set(cid, load)
     load.busy = (async () => {
       let w: Window | undefined
@@ -1782,7 +1903,20 @@ export class Session {
         Date.now() - preview.started < previewLifetime
       )
         old = await preview.result
-      if (old && !anchor && !force) {
+      const isVisible = () => load.viewing && this.viewing === cid && this.focus === cid
+      const viewingNow = isVisible()
+      const unreadThread = viewingNow && this.state.threads.some((t) => t.id === cid && t.unread)
+      const hasUnread = viewingNow && (
+        unreadThread ||
+        this.state.notices.some(
+          (n) => !n.read && n.conversationId === cid &&
+            (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted'),
+        )
+      )
+      // Older hosts support markViewed on a window read but do not implement
+      // the separate chat_mark_conversation_viewed RPC for cached windows.
+      const refreshUnread = unreadThread && this.state.capabilities.reportView !== true
+      if (old && !anchor && !force && !refreshUnread) {
         const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, old)), cid)
         // Paging may have committed a prefix during this sync. Only this
         // open can replace the source, and incoming events are buffered.
@@ -1791,13 +1925,13 @@ export class Session {
         if (recover(copy, result)) w = copy
         if (w && this.live(g)) this.enrich(requests(result))
       }
-      const viewingNow = focus && this.viewing === cid
       let markedOnServer = false
       // A concurrent write may invalidate a window before sync. Retry the
       // read once, never show a partially applied recovery or loop forever.
       for (let attempt = 0; !w && attempt < 2; attempt++) {
-        const candidate = await this.readWindow(rpc, cid, anchor, viewingNow)
-        if (viewingNow) markedOnServer = true
+        const mark = isVisible()
+        const candidate = await this.readWindow(rpc, cid, anchor, mark)
+        if (mark) markedOnServer = true
         const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, candidate)), cid)
         if (recover(candidate, result)) {
           w = candidate
@@ -1816,20 +1950,23 @@ export class Session {
       if (!w.chat.delegationParent && priorChat?.delegationParent) {
         w.chat = { ...w.chat, delegationParent: priorChat.delegationParent }
       }
-      if (viewingNow) {
-        const hasUnread =
-          this.state.threads.some((t) => t.id === cid && t.unread) ||
-          this.state.notices.some(
-            (n) =>
-              !n.read &&
-              n.conversationId === cid &&
-              (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted'),
-          )
-        if (!markedOnServer && hasUnread) {
+      if (isVisible()) {
+        const supportsView = this.state.capabilities.reportView === true
+        const unread = hasUnread || (!viewingNow && (
+          this.state.threads.some(t => t.id === cid && t.unread) ||
+          this.state.notices.some(n => n.conversationId === cid && !n.read && !n.interactionId &&
+            (n.kind === 'completed' || n.kind === 'failed' || n.kind === 'interrupted'))
+        ))
+        if (!markedOnServer && unread && supportsView) {
           void rpc('chat_mark_conversation_viewed', { conversationId: cid }).catch(drop)
         }
+        if (!markedOnServer && !supportsView && this.state.threads.some(t => t.id === cid && t.unread)) {
+          // A reload already on the wire used markViewed=false. Only a
+          // genuinely unread legacy thread also needs a server window mark.
+          void this.readWindow(rpc, cid, undefined, true).catch(drop)
+        }
         this.markConversationViewedOptimistic(cid)
-        if (hasUnread) this.timer('inbox', 180, () => void this.inbox().catch(drop))
+        if (unread && supportsView) this.timer('inbox', 180, () => void this.inbox().catch(drop))
       }
       this.windows.delete(cid)
       this.windows.set(cid, w)
@@ -1845,6 +1982,7 @@ export class Session {
       if (!this.live(g)) return
       if (load.retry) this.reload(cid)
       else for (const e of load.buffer) this.receive(e)
+      this.notifyFollowUp(cid)
     })
     return load.busy
   }
@@ -1928,6 +2066,33 @@ export class Session {
     this.publishChat(latest)
   }
 
+  // run_completed can precede both the receipt and the authoritative window.
+  // A queued turn stays editable until *both* have settled, without a sleep
+  // or speculative retry. Manual sends still use the normal revision checks.
+  private settling(cid: string) {
+    return this.jobs.has('send:' + cid) || this.opening.has(cid) || this.timers.has('load:' + cid)
+  }
+  canInjectFollowUp(cid: string, runId: string, agentId?: string) {
+    // The public snapshot batches stream events. During a reload even the
+    // live window may lag buffered events, so don't target it until settled.
+    const chat = this.windows.get(cid)?.chat
+    return this.live(this.generation) && this.state.status === 'online' && this.state.writable &&
+      !this.opening.has(cid) && !this.timers.has('load:' + cid) &&
+      chat?.runId === runId && chat.agentId === agentId && !chat.archived &&
+      !this.state.pending.some((p) => p.conversationId === cid)
+  }
+  canReleaseFollowUp(cid: string) {
+    if (!this.foreground || this.retired || !this.state.writable || this.state.status !== 'online') return false
+    if (this.settling(cid)) {
+      this.waitingFollowUps.add(cid)
+      return false
+    }
+    const chat = this.windows.get(cid)?.chat ?? this.state.chats[cid]
+    return !!chat && !chat.runId && !chat.archived && !this.state.pending.some((p) => p.conversationId === cid)
+  }
+  private notifyFollowUp(cid: string) {
+    if (!this.settling(cid) && this.waitingFollowUps.delete(cid)) this.patch({})
+  }
   blocks(job: string) {
     return this.restoring || this.jobs.has(job) || this.journal.pending(job, true)
   }
@@ -1939,6 +2104,56 @@ export class Session {
       return await run()
     } finally {
       this.jobs.delete(key)
+      if (key.startsWith('send:')) this.notifyFollowUp(key.slice(5))
+    }
+  }
+  async createWorkspace(kind: 'project' | 'set', name: string) {
+    check((kind === 'project' || kind === 'set') && typeof name === 'string', 'INVALID')
+    const clean = name.trim()
+    check(
+      clean &&
+        [...clean].length <= 80 &&
+        !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(clean) &&
+        !Object.hasOwn(Object.prototype, clean) &&
+        isPlain(clean),
+      'INVALID',
+    )
+    const command = kind === 'project' ? 'chat_create_project' : 'chat_create_set'
+    const key = workspaceOperation(command, clean)
+    const g = this.generation
+    return this.exclusive(key, async () => {
+      this.checkWorkspaceCreation(command, clean)
+      // 4.0.9 permits a name-only remote project, never a local folder or clone.
+      const result = await this.write({
+        command,
+        args: { name: clean },
+        conversationId: command,
+        workspacePeer: this.state.hostKeyId,
+      })
+      check(this.live(g) && this.isPrimaryRoute(), 'STALE')
+      return { id: result.target }
+    })
+  }
+  private checkWorkspaceCreation(command: string, name: string) {
+    check(this.live(this.generation) && this.state.status === 'online', 'OFFLINE')
+    check(this.state.writable, 'DENIED')
+    check(this.state.hostKeyId && this.isPrimaryRoute() && this.state.directoryReady, 'STALE')
+    const groups = command === 'chat_create_project' ? this.state.projects : this.state.sets
+    check(!groups.some((group) => group.name.trim() === name), 'CONFLICT')
+  }
+  private verifyWorkspace(entry: Entry) {
+    if (!isWorkspaceCreation(entry.command)) return
+    const g = this.generation
+    return async (target: string) => {
+      const confirmed = () => {
+        const groups = entry.command === 'chat_create_project' ? this.state.projects : this.state.sets
+        return this.state.directoryReady && groups.some((group) => group.id === target && group.name === entry.args?.name)
+      }
+      // The WS event can beat the receipt. An older in-flight directory read
+      // may predate creation, so wait for it before issuing a fresh read.
+      if (!confirmed() && this.refreshJob) await this.refreshJob.promise
+      if (!confirmed() && this.live(g)) await this.resync()
+      check(this.live(g) && confirmed(), 'UNKNOWN')
     }
   }
   async write(request: Write, ephemeral?: Row) {
@@ -1952,6 +2167,10 @@ export class Session {
     // during the disk write must not dispatch into a changed conversation.
     try {
       check(this.live(g), 'STALE')
+      if (isWorkspaceCreation(entry.command)) {
+        check(entry.workspacePeer === this.state.hostKeyId, 'STALE')
+        this.checkWorkspaceCreation(entry.command, id(entry.args?.name))
+      }
       if (message) check(this.ensureSendable(entry.conversationId, false, entry) === context, 'STALE')
     } catch (error) {
       await this.journal.transition(entry, 'paused').catch(() => this.journal.uncertain(entry))
@@ -1960,8 +2179,19 @@ export class Session {
     return this.dispatch(entry, rpc, ephemeral)
   }
   private async dispatch(entry: Entry, rpc: RPC, ephemeral?: Row) {
+    const g = this.generation
     try {
-      return await submit(this.journal, entry, rpc, false, ephemeral)
+      return await submit(this.journal, entry, rpc, false, ephemeral, this.verifyWorkspace(entry))
+    } catch (error) {
+      // A dropped 4.0.9 reply can leave only a directory row. Expose that row
+      // for review without treating a same-name group as the original receipt.
+      if (
+        isWorkspaceCreation(entry.command) &&
+        this.live(g) &&
+        this.journal.entries.some((e) => e.id === entry.id && e.state === 'unknown' && e.conversationId === e.command)
+      )
+        await this.resync()
+      throw error
     } finally {
       this.lookupAttempt = 0
       this.scheduleLookup()
@@ -1993,6 +2223,10 @@ export class Session {
     for (const e of this.journal.entries) {
       if (!this.live(g)) return
       if (e.state !== 'unknown' || (commandId !== undefined && commandId !== e.id)) continue
+      // A restarted app must not disclose a pending name to a replacement
+      // computer, even if the environment and local registration survived.
+      if (isWorkspaceCreation(e.command) && (!e.workspacePeer || e.workspacePeer !== this.state.hostKeyId))
+        continue
       if (
         !this.state.full &&
         [
@@ -2012,7 +2246,7 @@ export class Session {
         continue
       }
       if (!this.journal.entries.includes(e)) continue
-      const checkStatus = submit(this.journal, e, rpc, true)
+      const checkStatus = submit(this.journal, e, rpc, true, undefined, this.verifyWorkspace(e))
         .then((out) => {
           if (!this.live(g)) return
           if (e.command === 'chat_send_message' || e.command === 'chat_create_conversation')

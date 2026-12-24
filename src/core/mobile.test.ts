@@ -196,6 +196,140 @@ function environment(stage = 3) {
   }
 }
 
+test('switching effort on a bound desktop conversation respects the provider and explicitly resets to default', async (t) => {
+  const { mobile, native, start, host } = environment()
+  t.after(() => mobile.stop())
+  const rpc = native.rpc!
+  const updates: Record<string, unknown>[] = []
+  let level = 'low'
+  let changes = 0
+  native.rpc = async (...args) => {
+    if (args[2] === 'chat_thinking_capabilities_for_model') {
+      assert.deepEqual(args[3], { model: 'm', providerId: 'alt' })
+      return { levels: ['low', 'high', 'max'], offMode: 'unsupported' }
+    }
+    if (args[2] === 'chat_set_agent_runtime') changes++
+    if (args[2] === 'chat_update_conversation') {
+      updates.push(args[3])
+      level = String(args[3].thinkingLevel)
+      return { success: true }
+    }
+    if (args[2] === 'chat_get_conversation_window') {
+      const view = rawChat()
+      return {
+        ...view,
+        conversation: {
+          ...view.conversation,
+          model: 'm',
+          provider_id: 'alt',
+          thinking_level: level || null,
+          runtime_locked: true,
+        },
+      }
+    }
+    return rpc(...args)
+  }
+  await start()
+  await mobile.open('A', 'conv')
+  assert.deepEqual(await mobile.modelEffort!('A', 'm', 'alt'), ['low', 'high', 'max'])
+  for (const reasoning of ['max', '']) {
+    await mobile.setRuntime!('A', 'conv', { agentId: 'builtin', providerId: 'alt', model: 'm', reasoning })
+    assert.equal(host('A').chats.conv.reasoningEffort, reasoning || undefined)
+    assert.equal(host('A').chats.conv.providerId, 'alt')
+    assert.deepEqual(updates.at(-1), {
+      conversationId: 'conv',
+      providerId: 'alt',
+      model: 'm',
+      thinkingLevel: reasoning,
+    })
+  }
+  assert.equal(changes, 0)
+})
+
+test('the first remote turn uses the selected provider and waits for the desktop effort', async (t) => {
+  const { mobile, native, start, host } = environment()
+  t.after(() => mobile.stop())
+  const rpc = native.rpc!
+  const order: string[] = []
+  let createArgs: Record<string, unknown> = {}
+  native.rpc = async (...args) => {
+    if (args[2] === 'chat_create_conversation') {
+      createArgs = args[3]
+      order.push('create')
+    }
+    if (args[2] === 'chat_update_conversation') {
+      assert.deepEqual(args[3], { conversationId: 'created', thinkingLevel: 'xhigh' })
+      order.push('effort')
+      return { success: true }
+    }
+    if (args[2] === 'chat_get_conversation_window' && args[3].conversationId === 'created') {
+      order.push('confirm')
+      const view = rawChat('created')
+      return {
+        ...view,
+        conversation: { ...view.conversation, model: 'm', provider_id: 'alt', thinking_level: 'xhigh' },
+      }
+    }
+    return rpc(...args)
+  }
+  await start()
+  assert.equal(
+    await mobile.create('A', {
+      projectId: 'same',
+      agentId: 'builtin',
+      model: 'm',
+      providerId: 'alt',
+      reasoning: 'xhigh',
+    }),
+    'created',
+  )
+  assert.deepEqual(order, ['create', 'effort', 'confirm'])
+  assert.deepEqual(createArgs, { projectId: 'same', model: 'm', providerId: 'alt' })
+  assert.equal(host('A').chats.created.reasoningEffort, 'xhigh')
+})
+
+test('a host substituting the wrong provider at default effort cannot receive the first draft', async (t) => {
+  const { mobile, native, host, start, calls } = environment()
+  t.after(() => mobile.stop())
+  const rpc = native.rpc!
+  native.rpc = async (...args) => {
+    if (args[2] === 'chat_get_conversation_window' && args[3].conversationId === 'created') {
+      const view = rawChat('created')
+      return { ...view, conversation: { ...view.conversation, model: 'shared', provider_id: 'other' } }
+    }
+    return rpc(...args)
+  }
+  await start()
+  const id = 'new:' + JSON.stringify(['same', undefined])
+  await mobile.draft('A', id, 'retain provider choice')
+  await assert.rejects(
+    mobile.create('A', { projectId: 'same', agentId: 'builtin', model: 'shared', providerId: 'chosen' }),
+  )
+  assert.equal(host('A').drafts[id], 'retain provider choice')
+  assert.equal(
+    calls.some((x) => x.cmd === 'chat_send_message' || x.cmd === 'chat_update_conversation'),
+    false,
+  )
+})
+
+test('an older host ignoring an explicit first-turn effort preserves the unsent draft', async (t) => {
+  const { mobile, native, host, start, calls } = environment()
+  t.after(() => mobile.stop())
+  const rpc = native.rpc!
+  native.rpc = async (...args) => {
+    if (args[2] === 'chat_update_conversation') return { success: true }
+    if (args[2] === 'chat_get_conversation_window' && args[3].conversationId === 'created')
+      return rawChat('created')
+    return rpc(...args)
+  }
+  await start()
+  const id = 'new:' + JSON.stringify(['same', undefined])
+  await mobile.draft('A', id, 'keep this')
+  await assert.rejects(mobile.create('A', { projectId: 'same', agentId: 'builtin', reasoning: 'high' }))
+  assert.equal(host('A').drafts[id], 'keep this')
+  assert.equal(calls.filter((x) => x.cmd === 'chat_send_message').length, 0)
+})
+
 test('A1 / A5 same IDs, disconnect, old generation callbacks, logout and scoped purge', async (t) => {
   const env = environment()
   const { mobile, host, start, frame, calls, store, generations } = env
@@ -257,6 +391,91 @@ test('only a sustained, synchronized connection resets retry delays and short fl
   await tick(26000)
   assert.equal(host('A').directoryReady, false)
   await flap(4000)
+})
+
+test('a verified DHCP move wakes one native retry and does not touch the other route', async (t) => {
+  const { native, mobile, start, host, failures, generations, calls } = environment()
+  t.after(() => mobile.stop())
+  const route = (await native.catalog!()).hosts.find((h) => h.id === 'B')!
+  route.lanAddress = '192.168.10.2:4946'
+  const initial = native.connect!
+  let moves = 0, dials = 0
+  native.connect = async (...args) => {
+    if (args[0] === 'B') dials++
+    return initial(...args)
+  }
+  native.relocateLan = async () => {
+    moves++
+    route.lanAddress = '192.168.10.4:4946'
+    failures.delete('B')
+  }
+  await start()
+  const other = generations.get('A')
+  failures.add('B')
+  await mobile.retry('B')
+  await wait(18)
+  assert.equal(moves, 1)
+  assert.equal(dials, 3)
+  assert.equal(other, generations.get('A'))
+  assert.equal(host('B').status, 'online')
+  assert.equal(host('B').lanAddress, route.lanAddress)
+  assert.equal(calls.some((c) => c.cmd === 'chat_send_message'), false)
+})
+
+test('LAN repair ignores Link, ordinary HTTPS, auth errors, stale responses and repeated failures', async (t) => {
+  const { native, mobile, start, host, failures } = environment()
+  t.after(() => mobile.stop())
+  const route = (await native.catalog!()).hosts.find((h) => h.id === 'B')!
+  let count = 0
+  native.relocateLan = async () => { count++ }
+  await start()
+  failures.add('A')
+  failures.add('B')
+  await mobile.retry('A')
+  await mobile.retry('B')
+  assert.equal(count, 0)
+  mobile.stop()
+  route.lanAddress = '192.168.2.4:4946'
+  const connect = native.connect!
+  native.connect = async () => { throw new TransportError('HTTPS') }
+  await start()
+  assert.equal(count, 0)
+  native.connect = connect
+  const gate1 = gate()
+  native.relocateLan = async () => {
+    count++
+    await gate1.wait
+    route.lanAddress = '192.168.2.7:4946'
+  }
+  await mobile.retry('B')
+  await mobile.retry('B')
+  assert.equal(count, 1)
+  mobile.setActive(false)
+  gate1.open()
+  await wait(10)
+  assert.equal(host('B').status, 'offline')
+  assert.equal(host('B').lanAddress, '192.168.2.4:4946')
+})
+
+test('nearby discovery cannot replace a pairing identity or bypass the backoff', async (t) => {
+  const { native, mobile, start, host, failures } = environment()
+  t.after(() => mobile.stop())
+  const route = (await native.catalog!()).hosts.find((h) => h.id === 'B')!
+  route.lanAddress = '10.0.0.8:4946'
+  let count = 0
+  native.relocateLan = async () => {
+    count++
+    route.lanAddress = '10.0.0.9:4946'
+    route.subjectId = 'unrelated'
+  }
+  await start()
+  failures.add('B')
+  await mobile.retry('B')
+  await wait(5)
+  await mobile.retry('B')
+  assert.equal(count, 1)
+  assert.equal(host('B').status, 'offline')
+  assert.equal(host('B').lanAddress, '10.0.0.8:4946')
 })
 
 test('a Wi-Fi/cellular handoff checks live sockets, wakes one retry and preserves a pending write', async (t) => {
@@ -391,6 +610,227 @@ test('M0-01 old / read-only / incompatible Host isolation', async (t) => {
   await mobile.retry('A')
   assert.equal(host('A').status, 'upgrade')
   assert.equal(host('B').status, 'online')
+})
+
+test('workspace creation sends only a trimmed name, verifies the host directory and coalesces competing taps', async (t) => {
+  const { mobile, start, native, frame, host, store, descriptors } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.hostKeyId = 'peer-A'
+  descriptors.get('A')!.scopes = ['access:write']
+  const name = '研发' + '📱'.repeat(78)
+  const project = { id: 'new-project', name }
+  const set = { id: 'new-set', name }
+  const snapshot = (showSet: boolean) => ({
+    ...initial,
+    snapshot: {
+      ...initial.snapshot, snapshotSequence: showSet ? 12 : 11,
+      projects: [...initial.snapshot.projects, project], sets: showSet ? [set] : [],
+    },
+  })
+  const rpc = native.rpc!
+  const writes: unknown[] = []
+  let reads = 0
+  native.shell = async () => {
+    reads++
+    return snapshot(true)
+  }
+  native.rpc = async (...p) => {
+    const [key, g, cmd, args, commandId] = p
+    if (cmd !== 'chat_create_project' && cmd !== 'chat_create_set') return rpc(...p)
+    writes.push([key, cmd, args, !!commandId])
+    if (cmd === 'chat_create_project') {
+      frame(key, snapshot(false), g)
+      return { success: true, project }
+    }
+    return { success: true, set }
+  }
+  await start()
+  await assert.rejects(mobile.createWorkspace('A', 'project', ' 项目 '), /CONFLICT/)
+  for (const bad of ['', ' \t', 'a\nb', 'a\u0000b', '\ud800', '__proto__', 'password:dummy', name + '1'])
+    await assert.rejects(mobile.createWorkspace('A', 'set', bad), /INVALID/)
+  assert.equal(host('A').deliveries.length, 0)
+  const first = mobile.createWorkspace('A', 'project', '  ' + name + ' ')
+  await assert.rejects(mobile.createWorkspace('A', 'project', name), /STALE/)
+  assert.deepEqual(await first, { id: project.id })
+  assert.equal(reads, 0)
+  assert.deepEqual(await mobile.createWorkspace('A', 'set', name), { id: set.id })
+  assert.equal(reads, 1)
+  await assert.rejects(mobile.createWorkspace('A', 'set', name), /CONFLICT/)
+  assert.deepEqual(writes, [
+    ['A', 'chat_create_project', { name }, true],
+    ['A', 'chat_create_set', { name }, true],
+  ])
+  assert.deepEqual(host('A').deliveries.map((d) => [d.conversationId, d.state]), [
+    [project.id, 'accepted'], [set.id, 'accepted'],
+  ])
+  assert.equal(store.saved.get('mobile.1.A.intent')!.includes(name), false)
+  assert.equal(host('B').projects.length, 1)
+  assert.equal(host('B').sets.length, 0)
+})
+
+test('workspace creation needs an authenticated online writable route with a current directory', async (t) => {
+  const { mobile, start, native, calls, descriptors, host, frame } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('B')!.hostKeyId = 'peer-B'
+  descriptors.get('B')!.scopes = ['access:read']
+  const subscribe = native.subscribe!
+  native.subscribe = async (...p) => {
+    if (p[0] === 'B') await subscribe(...p)
+  }
+  await start()
+  await assert.rejects(mobile.createWorkspace('removed', 'set', 'new'), /REVOKED/)
+  await assert.rejects(mobile.createWorkspace('B', 'set', 'new'), /DENIED/)
+  await assert.rejects(mobile.createWorkspace('A', 'project', 'new'), /STALE/)
+  frame('A', initial)
+  await assert.rejects(mobile.createWorkspace('A', 'project', 'new'), /STALE/)
+  frame('B', { type: 'disconnected' })
+  await assert.rejects(mobile.createWorkspace('B', 'set', 'new'), /OFFLINE/)
+  assert.equal(host('B').deliveries.length, 0)
+  assert.equal(host('A').deliveries.length, 0)
+  assert.equal(calls.filter((c) => c.cmd.startsWith('chat_create_')).length, 0)
+})
+
+test('workspace creation checks the selected route again after writing the intent and never moves a lost write', async (t) => {
+  const { mobile, start, native, descriptors, calls, frame } = environment()
+  t.after(() => mobile.stop())
+  for (const h of (await native.catalog!()).hosts) {
+    const identity = { environmentId: 'shared', hostKeyId: 'pin', subjectId: 'subject-' + h.id }
+    Object.assign(h, identity)
+    Object.assign(descriptors.get(h.id)!, identity)
+  }
+  await start()
+  const write = native.write!, saving = gate(), release = gate()
+  native.write = async (key, value) => {
+    if (key === 'mobile.1.A.intent' && value.includes('chat_create_project')) {
+      saving.open()
+      await release.wait
+    }
+    await write(key, value)
+  }
+  const stale = mobile.createWorkspace('A', 'project', 'no longer selected')
+  await saving.wait
+  mobile.selectRoute('B')
+  release.open()
+  await assert.rejects(stale, /STALE/)
+  await assert.rejects(mobile.createWorkspace('A', 'project', 'still not selected'), /STALE/)
+  assert.equal(calls.filter((c) => c.cmd === 'chat_create_project').length, 0)
+  await assert.rejects(mobile.createWorkspace('B', 'set', 'unknown'), /UNKNOWN/)
+  frame('B', { type: 'disconnected' })
+  await assert.rejects(mobile.createWorkspace('A', 'set', 'unknown'), /UNKNOWN/)
+  await mobile.reconcile('A')
+  assert.deepEqual(calls.filter((c) => c.cmd === 'chat_create_set').map((c) => c.key), ['B'])
+  assert.equal(calls.filter((c) => c.cmd === 'kivio_command_status').length, 0)
+})
+
+test('workspace creation keeps a lost response unknown across restarts despite a same-name directory row', async (t) => {
+  const { mobile, start, native, descriptors, host, calls } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.hostKeyId = 'peer-A'
+  const set = { id: 's', name: 'missing reply' }
+  const rpc = native.rpc!
+  let confirmed = false
+  native.shell = async () => ({ ...initial, snapshot: { ...initial.snapshot, snapshotSequence: 11, sets: [set] } })
+  native.rpc = async (...p) => {
+    if (p[2] === 'chat_create_set') {
+      calls.push({ key: p[0], cmd: p[2], args: p[3], commandId: p[4] })
+      throw Object.assign(new Error('Lost reply'), { code: 'NETWORK' })
+    }
+    if (p[2] === 'kivio_command_status' && confirmed) return { success: true, set }
+    return rpc(...p)
+  }
+  await start()
+  await assert.rejects(mobile.createWorkspace('A', 'set', set.name), /UNKNOWN/)
+  assert.equal(host('A').sets[0].id, set.id)
+  const original = calls.find((c) => c.cmd === 'chat_create_set')!
+  mobile.stop()
+  descriptors.get('A')!.hostKeyId = 'replacement'
+  await start()
+  assert.equal(host('A').hostKeyId, 'replacement')
+  await mobile.reconcile('A', original.commandId)
+  assert.equal(calls.filter((c) => c.cmd === 'kivio_command_status').length, 0)
+  mobile.stop()
+  descriptors.get('A')!.hostKeyId = 'peer-A'
+  await start()
+  assert.equal(host('A').deliveries[0].state, 'unknown')
+  await assert.rejects(mobile.createWorkspace('A', 'set', set.name), /UNKNOWN/)
+  assert.deepEqual(calls.find((c) => c.cmd === 'kivio_command_status')!.args,
+    { cmd: original.cmd, args: original.args, commandId: original.commandId })
+  confirmed = true
+  await mobile.reconcile('A', original.commandId)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(host('A').deliveries[0].conversationId, set.id)
+  assert.equal(calls.filter((c) => c.cmd === original.cmd).length, 1)
+})
+
+test('workspace creation gets a fresh directory when an older refresh was already in flight', async (t) => {
+  const { mobile, start, native, host, descriptors } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.hostKeyId = 'peer-A'
+  const set = { name: 'fresh', id: 'new-set' }
+  const rpc = native.rpc!
+  const started = gate(), submitted = gate(), release = gate()
+  let reads = 0
+  native.shell = async () => {
+    if (++reads === 1) {
+      started.open()
+      await release.wait
+      return initial
+    }
+    return { ...initial, snapshot: { ...initial.snapshot, snapshotSequence: 11, sets: [set] } }
+  }
+  native.rpc = async (...p) => {
+    if (p[2] !== 'chat_create_set') return rpc(...p)
+    submitted.open()
+    return { success: true, set }
+  }
+  await start()
+  const old = mobile.loadAll('A')
+  await started.wait
+  const creation = mobile.createWorkspace('A', 'set', set.name)
+  await submitted.wait
+  await new Promise<void>((done) => setImmediate(done))
+  assert.equal(host('A').deliveries[0].state, 'sending')
+  release.open()
+  await old
+  assert.deepEqual(await creation, { id: set.id })
+  assert.equal(host('A').sets[0].id, set.id)
+  assert.equal(reads, 2)
+})
+
+test('workspace creation requires valid receipt type, name, id and no local root; directory id must match', async (t) => {
+  const { mobile, start, native, descriptors, host } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.hostKeyId = 'peer-A'
+  const rpc = native.rpc!
+  const project = { name: 'late', id: 'p' }
+  let visible = false, lookups = 0
+  native.shell = async () => ({
+    ...initial, snapshot: {
+      ...initial.snapshot, snapshotSequence: visible ? 12 : 11,
+      projects: [visible ? project : { ...project, id: 'wrong-id' }],
+    },
+  })
+  native.rpc = async (...p) => {
+    if (p[2] === 'kivio_command_status') lookups++
+    if (p[2] !== 'chat_create_project') return rpc(...p)
+    const name = p[3].name
+    if (name === 'set') return { success: true, set: { name, id: 's' } }
+    if (name === 'id') return { success: true, project: { name, id: '' } }
+    if (name === 'root') return { success: true, project: { name, id: 'p', root_path: '/folder' } }
+    if (name === 'negative') return { success: false, project: { name, id: 'p' } }
+    return { success: true, project }
+  }
+  await start()
+  await assert.rejects(mobile.createWorkspace('A', 'project', project.name), /UNKNOWN/)
+  const delayed = host('A').deliveries[0]
+  assert.equal(delayed.state, 'unknown')
+  visible = true
+  await mobile.reconcile('A', delayed.id)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(lookups, 0)
+  for (const invalid of ['set', 'id', 'root', 'negative', 'wrong-name'])
+    await assert.rejects(mobile.createWorkspace('A', 'project', invalid), /UNKNOWN/)
+  assert.ok(host('A').deliveries.slice(1).every((d) => d.state === 'unknown'))
 })
 
 test('A2 lost response, process restart, status lookup by exact ID + payload only', async (t) => {
@@ -755,6 +1195,147 @@ test('A4 acknowledges only complete batches and ignores a suspended generation',
   assert.ok(!acks.includes(28))
 })
 
+test('Link reports change independently of the socket and survive local catalog refreshes', async (t) => {
+  const { mobile, native, host, start, generations } = environment()
+  t.after(() => mobile.stop())
+  const catalog = await native.catalog!()
+  const failed = { relayStatus: 'offline', offlineReason: 'health_timeout', endpointFailure: 'timeout' } as const
+  native.refreshLink = async () => ({ ...catalog, hosts: catalog.hosts.map((h) => ({ ...h, ...failed })) })
+  await start()
+  assert.equal(mobile.snapshot().linkDirectory, 'ready')
+  assert.equal(host('A').relayStatus, 'offline')
+  assert.equal(host('A').offlineReason, 'health_timeout')
+  assert.equal(host('A').status, 'online')
+  assert.equal(host('B').relayStatus, undefined)
+  const generation = generations.get('A')
+  await mobile.refresh('local')
+  assert.equal(host('A').endpointFailure, 'timeout')
+  native.refreshLink = async () => ({
+    ...catalog,
+    hosts: catalog.hosts.map((h) => ({ ...h, ...failed, relayStatus: 'online' })),
+  })
+  await mobile.refresh('discovery')
+  assert.equal(host('A').relayStatus, 'online')
+  assert.equal(host('A').offlineReason, undefined)
+  assert.equal(host('A').endpointFailure, undefined)
+  assert.equal(generations.get('A'), generation)
+  native.refreshLink = async () => catalog
+  await mobile.refresh('discovery')
+  assert.equal(host('A').relayStatus, undefined)
+  assert.equal(host('A').status, 'online')
+})
+
+test('Link reports never block a direct retry or claim an unverified connection', async (t) => {
+  const { mobile, native, host, start, failures } = environment()
+  t.after(() => mobile.stop())
+  failures.add('A')
+  const catalog = await native.catalog!()
+  const route = catalog.hosts[0]
+  const report = (relayStatus: 'online' | 'offline') => async () => ({
+    ...catalog, hosts: [{ ...route, relayStatus }, catalog.hosts[1]],
+  })
+  native.refreshLink = report('online')
+  await start()
+  assert.equal(host('A').status, 'offline')
+  assert.equal(host('A').connectionError, 'NETWORK')
+  assert.equal(host('A').relayStatus, 'online')
+  native.refreshLink = report('offline')
+  await mobile.refresh('discovery')
+  failures.delete('A')
+  await mobile.retry('A')
+  assert.equal(host('A').relayStatus, 'offline')
+  assert.equal(host('A').status, 'online')
+  assert.equal(host('A').connectionError, undefined)
+})
+
+test('Link directory distinguishes no network, failed lookup, successful zero devices and sign-out', async (t) => {
+  const { mobile, native } = environment()
+  t.after(() => mobile.stop())
+  const catalog = await native.catalog!()
+  catalog.hosts = []
+  let lookups = 0
+  native.refreshLink = async () => {
+    lookups++
+    throw new TransportError('NETWORK')
+  }
+  mobile.setActive(true, false)
+  await mobile.start()
+  assert.equal(mobile.snapshot().linkDirectory, 'offline')
+  assert.equal(lookups, 0)
+  mobile.setActive(true, true)
+  await assert.rejects(mobile.refresh('discovery'))
+  assert.equal(lookups, 1)
+  assert.equal(mobile.snapshot().linkDirectory, 'failed')
+  await mobile.refresh('local')
+  assert.equal(mobile.snapshot().linkDirectory, 'failed')
+  assert.equal(mobile.snapshot().error, 'NETWORK')
+  native.refreshLink = async () => {
+    assert.equal(mobile.snapshot().linkDirectory, 'checking')
+    return catalog
+  }
+  await mobile.refresh()
+  assert.equal(mobile.snapshot().linkDirectory, 'ready')
+  assert.equal(mobile.snapshot().error, undefined)
+  assert.equal(mobile.snapshot().hosts.length, 0)
+  await mobile.logout()
+  assert.equal(mobile.snapshot().linkDirectory, undefined)
+})
+
+test('the Computer tab joins startup Link discovery and never reuses a previous account result', async (t) => {
+  const { mobile, native } = environment()
+  t.after(() => mobile.stop())
+  let calls = 0
+  let release!: () => void
+  const ready = new Promise<void>((done) => { release = done })
+  const catalog = await native.catalog!()
+  native.refreshLink = async () => {
+    calls++
+    await ready
+    return catalog
+  }
+  const startup = mobile.start()
+  const first = mobile.refresh('discovery')
+  const next = mobile.refresh('discovery')
+  assert.equal(first, next)
+  release()
+  await Promise.all([first, next, startup])
+  assert.equal(calls, 1)
+  await mobile.refresh('discovery')
+  assert.equal(calls, 2)
+  await mobile.refresh('local')
+  assert.equal(calls, 2)
+})
+
+test('a pending Link lookup cannot replace the new account or reuse its ignored count', async (t) => {
+  const { mobile, native } = environment()
+  t.after(() => mobile.stop())
+  const account = { email: 'same@example.invalid', relay: 'https://link.example' }
+  const old: Catalog = { hosts: [], account: { ...account, userId: 'old' }, ignoredCount: 3 }
+  const next: Catalog = { hosts: [], account: { ...account, userId: 'new' } }
+  native.catalog = native.refreshLink = async () => old
+  await mobile.start()
+  const pending = gate()
+  native.refreshLink = async () => {
+    await pending.wait
+    return old
+  }
+  const stale = mobile.refreshDirectory!({ force: true })
+  let lookups = 0
+  native.catalog = async () => next
+  native.refreshLink = async () => {
+    lookups++
+    return next
+  }
+  const fresh = mobile.refresh()
+  await new Promise<void>((done) => setImmediate(done))
+  pending.open()
+  await Promise.all([fresh, stale])
+  assert.equal(lookups, 1)
+  assert.equal(mobile.snapshot().account?.userId, 'new')
+  assert.equal(mobile.snapshot().ignoredCount, 0)
+  assert.equal(mobile.snapshot().linkDirectory, 'ready')
+})
+
 test('A5 losing Link authentication hides sensitive state across failed retries and restarts', async (t) => {
   const { mobile, start, host, failures, native } = environment()
   t.after(() => mobile.stop())
@@ -904,6 +1485,52 @@ test('M3 a lost single-task transfer uses Host status only and never stores a ta
     true,
   )
   assert.equal(restarted.entries[0].state, 'accepted')
+})
+
+test('follow-up waits for the previous receipt and its window refresh, scoped to one PC and chat', async (t) => {
+  const { mobile, start, native, calls } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  await mobile.open('A', 'conv')
+  await mobile.open('B', 'conv')
+  const ready = () => mobile.canReleaseFollowUp('A', 'A', 'conv')
+  assert.equal(ready(), true)
+  assert.equal(mobile.canReleaseFollowUp('A', 'B', 'conv'), false)
+  const gate = () => {
+    let release = () => {}
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    return { pending, release }
+  }
+  const sent = gate(), receipt = gate(), reading = gate(), reviewed = gate()
+  const rpc = native.rpc!
+  native.rpc = async (...args) => {
+    const value = await rpc(...args)
+    if (args[0] === 'A' && args[2] === 'chat_send_message') {
+      sent.release()
+      await receipt.pending
+    }
+    if (args[0] === 'A' && args[2] === 'chat_get_conversation_window') {
+      reading.release()
+      await reviewed.pending
+    }
+    return value
+  }
+  const submit = mobile.send('A', 'conv', 'Message')
+  await sent.pending
+  assert.equal(ready(), false)
+  assert.equal(mobile.canReleaseFollowUp('B','B','conv'), true)
+  receipt.release()
+  await submit
+  await reading.pending
+  assert.equal(ready(), false)
+  let observed = false
+  const unsubscribe = mobile.subscribe(() => { if (ready()) observed = true })
+  reviewed.release()
+  await wait(10)
+  unsubscribe()
+  assert.equal(observed, true)
+  assert.equal(ready(), true)
+  assert.equal(calls.filter((r) => r.cmd === 'chat_send_message').length, 1)
 })
 
 test('A2 a stale HTTP completion cannot overwrite drafts saved after an immediate restart', async (t) => {
@@ -1484,6 +2111,24 @@ test('M2 foreground loss during durable queue transition cannot submit', async (
   assert.ok(!calls.some((c) => c.cmd === 'chat_send_message'))
 })
 
+test('import can only page listed conversations without viewing them or publishing a live chat',async t=>{
+  const {mobile,start,calls,host}=environment()
+  t.after(()=>mobile.stop())
+  await start()
+  const {read}=mobile.library('A')
+  const n=calls.length
+  assert.throws(()=>read('chat_get_conversation_window',{conversationId:'not-in-directory'}))
+  assert.equal(calls.length,n)
+  await read('chat_get_conversation_window',{
+    conversationId:'conv', markViewed:true,deferToolResults:false,other:'unused',
+  })
+  const latest=calls.at(-1)!
+  assert.equal(latest.cmd,'chat_get_conversation_window')
+  assert.deepEqual(latest.args,{conversationId:'conv',markViewed:false,deferToolResults:true})
+  assert.equal(latest.commandId,undefined)
+  assert.equal(host('A').chats.conv,undefined)
+})
+
 test('A4 load-all requested during recovery waits for a complete directory', async (t) => {
   const { mobile, start, native, frame, host } = environment()
   t.after(() => mobile.stop())
@@ -1584,6 +2229,38 @@ test('M1 pending model discovery is shared with an early agent picker', async (t
   assert.equal(scans, 1)
   await Promise.all([mobile.agents('A', 'same'), mobile.agents('A', 'other')])
   assert.equal(scans, 3)
+})
+
+test('builtin agents are ready while CLI discovery is stalled, scoped to a live host and grant', async (t) => {
+  const { mobile, start, native, descriptors } = environment()
+  t.after(() => mobile.stop())
+  descriptors.get('A')!.capabilities.mobileCatalog = true
+  const started = gate(), slow = gate()
+  const rpc = native.rpc!
+  let scans = 0
+  native.rpc = async (...args) => {
+    if (args[2] === 'mobile_catalog') return { models: [{ id: 'model', name: 'Model', providerId: 'lab' }] }
+    if (args[2] === 'chat_detect_external_agents') {
+      scans++
+      started.open()
+      await slow.wait
+    }
+    return rpc(...args)
+  }
+  await start()
+  const eventual = mobile.agents('A')
+  await started.wait
+  const local = mobile.builtinAgents!('A')
+  assert.deepEqual(local.map(a => a.id), ['builtin', 'chat'])
+  assert.equal(local[1].models[0].id, 'model')
+  local[0].models.length = 0
+  assert.equal(mobile.builtinAgents!('A')[0].models.length, 1)
+  assert.deepEqual(mobile.builtinAgents!('B'), [])
+  assert.equal(scans, 1)
+  slow.open()
+  await eventual
+  mobile.setActive(false, true)
+  assert.deepEqual(mobile.builtinAgents!('A'), [])
 })
 
 test('M2 foreground flight mode accepts text locally without network or background requests', async (t) => {
@@ -2676,6 +3353,27 @@ test('attachment uploads route supported pasted image MIME types to chat_save_pa
   ])
 })
 
+test('the phone sends a named desktop conversation request through its authenticated session only', async () => {
+  const { decideComputer, dispatchComputer } = await import('../ui/phoneRemote')
+  const { mobile, start, calls } = environment(4)
+  try {
+    await start()
+    const hosts = mobile.snapshot().hosts
+    const decision = { tool:'computer', entity:'thread', target:'共享', objective:'运行测试', delivery:'inspect' } as const
+    const ambiguous = decideComputer(hosts, { ...decision, prompt:'让电脑上的共享会话，运行测试' })
+    assert.equal(ambiguous?.direct, false)
+    assert.equal(ambiguous?.matches.length, 2)
+    const prompt = '让电脑 B 上的共享会话，运行测试'
+    const request = decideComputer(hosts, { ...decision, machine:'B', prompt })!
+    assert.equal(request.direct, true)
+    await dispatchComputer(mobile, request.matches[0], request.text)
+    const writes = calls.filter((c) => c.cmd === 'chat_send_message')
+    assert.deepEqual(writes.map((c) => [c.key, c.args.conversationId, c.args.content]), [['B', 'conv', prompt]])
+  } finally {
+    mobile.stop()
+  }
+})
+
 test('applyDirectory reconciles waiting statuses, demotes omitted olderSettled running threads, and handles subagent/archived patches', () => {
   const snap1 = applyDirectory(undefined, {
     type: 'shell_snapshot',
@@ -2827,8 +3525,13 @@ test('cold cache restore and flushCache strip transient runId and streaming flag
 })
 
 test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffering, and directory-chat run reconciliation', async (t) => {
-  const { mobile, start, host, frame, native, pending } = environment()
+  const { mobile, host, frame, native, pending } = environment()
   t.after(() => mobile.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
   pending.push({ conversationId: 'conv', interactionId: 'consent_1', runId: 'run_c', kind: 'consent' })
 
   const makeSnapshot = (
@@ -2881,7 +3584,8 @@ test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffer
     return baseRpc(...p)
   }
 
-  await start()
+  await mobile.start()
+  await advance(0)
   await mobile.open('A', 'conv')
   assert.equal(host('A').chats.conv.runId, 'run_c')
   assert.equal(host('A').pending.length, 1)
@@ -2901,7 +3605,7 @@ test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffer
       type: 'session_consent_resolved',
     },
   })
-  await wait(120)
+  await advance(80)
   assert.equal(host('A').pending.length, 0)
 
   // 2. Missed WS run_completed is healed when shell directory transitions conv to idle
@@ -2916,13 +3620,16 @@ test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffer
       payload: { status: 'idle', is_running: false },
     },
   })
-  await wait(430)
+  // Each callback schedules the next timer relative to when it runs.
+  await advance(12) // directory batch
+  await advance(250) // reconcile the active run
+  await advance(120) // forced reload
   assert.equal(host('A').chats.conv.runId, undefined)
 
   // 3. chat-protocol-channel-reset reloads focused chat and catches up active run
   activeRunSnapshot = makeSnapshot('run_after_lag', 'm_lag', 3, 'Recovered after WS lag')
   frame('A', { type: 'tauri_event', event: 'chat-protocol-channel-reset', payload: null })
-  await wait(180)
+  await advance(120)
   assert.equal(host('A').chats.conv.runId, 'run_after_lag')
 
   // 4. resync() buffers live shell_event arriving while HTTP shell snapshot is in flight
@@ -2944,7 +3651,7 @@ test('session_consent_resolved, chat-protocol-channel-reset, resync shell buffer
   }
 
   const refreshing = mobile.loadAll('A')
-  await wait(15)
+  await advance(0)
   frame('A', {
     type: 'shell_event',
     event: {
@@ -3005,8 +3712,196 @@ test('logical device route failover, activeRouteFor handoff, and 60s flap cooldo
   assert.equal(cooled[0]?.key, 'B')
 })
 
+test('unnegotiated view reports cannot close legacy Link or direct sockets on focus, blur or resume', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const reports: string[] = []
+  for (const d of e.descriptors.values()) {
+    d.serverVersion = '4.0.9'
+    d.workspaceWatch = true
+    Object.assign(d.capabilities, { nativePushRelay: 1, mobilePushLeaseSeconds: 3600, connectionProbe: true })
+  }
+  // This build already accepts other optional frames but closes on report_view.
+  e.native.reportView = async (key, generation) => {
+    reports.push(key)
+    e.frame(key, { type: 'disconnected' }, generation)
+  }
+  await e.start()
+  for (const key of ['A', 'B']) {
+    const g = e.generations.get(key)
+    e.mobile.setViewing?.(key, 'conv')
+    assert.equal(e.host(key).status, 'online')
+    await e.mobile.open(key, 'conv')
+    assert.equal(e.host(key).chats.conv.messages[0]?.content, 'First')
+    assert.equal(e.calls.find(c => c.key === key && c.cmd === 'chat_get_conversation_window')?.args.markViewed, true)
+    e.mobile.setViewing?.(key, null)
+    e.mobile.setViewing?.(key, 'conv')
+    assert.equal(e.generations.get(key), g)
+  }
+  e.mobile.setActive(false, true)
+  e.mobile.setActive(true, true)
+  await wait(30)
+  for (const key of ['A', 'B']) {
+    assert.equal(e.host(key).status, 'online')
+    await e.mobile.open(key, 'conv')
+    assert.equal(e.host(key).chats.conv.messages.length, 1)
+  }
+  assert.deepEqual(reports, [])
+})
+
+test('legacy windows acknowledge only terminal notices on that computer and roll back failed receipts', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const rpc = e.native.rpc!
+  const ack: string[][] = []
+  const items = ['completed', 'failed', 'interrupted', 'approval', 'question', 'completed'].map((kind, i) =>
+    ({ id: 'n' + i, createdAt: 10 + i, kind, conversationId: i === 5 ? 'other' : 'conv', read: false }))
+  const remote = new Set<string>()
+  const first = gate()
+  e.native.rpc = async (...p) => {
+    const [key, , cmd, args, commandId] = p
+    if (cmd === 'device_notifications') {
+      const feed = items.map(n => ({ ...n, read: key === 'A' && remote.has(n.id) }))
+      return { unread: feed.filter(n => !n.read).length, items: feed }
+    }
+    if (cmd === 'device_notifications_read') {
+      assert.ok(commandId)
+      assert.equal(key, 'A')
+      const ids = args.ids as string[]
+      ack.push(ids)
+      if (ack.length === 1) {
+        await first.wait
+        throw new Error('offline')
+      }
+      ids.forEach(id => remote.add(id))
+      return null
+    }
+    return rpc(...p)
+  }
+  await e.start()
+  e.mobile.prefetch('A', 'conv')
+  await wait(10)
+  assert.equal(ack.length, 0)
+  e.mobile.setViewing?.('A', 'conv')
+  await e.mobile.open('A', 'conv')
+  assert.deepEqual(ack, [['n0', 'n1', 'n2']])
+  assert.equal(e.host('A').unread, 3)
+  assert.equal(e.host('B').unread, 6)
+  first.open()
+  await wait(10)
+  assert.equal(e.host('A').unread, 6)
+  await e.mobile.open('A', 'conv')
+  await wait(10)
+  await e.mobile.refreshInbox('A')
+  assert.deepEqual([...remote], ['n0', 'n1', 'n2'])
+  assert.deepEqual(e.host('A').notices.filter(n => !n.read).map(n => n.id), ['n3', 'n4', 'n5'])
+  assert.equal(e.host('B').unread, 6)
+  assert.ok(!e.calls.some(c => c.cmd === 'chat_mark_conversation_viewed'))
+  assert.equal(e.calls.filter(c => c.cmd === 'chat_get_conversation_window').length, 1)
+})
+
+test('legacy windows reconcile a late inbox once per visible window, including stale responses', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const rpc = e.native.rpc!
+  const ack: string[][] = []
+  let pending = ''
+  e.native.rpc = async (...p) => {
+    const [key, , cmd, args] = p
+    if (key === 'A' && cmd === 'device_notifications') {
+      // A stale replica keeps returning the very same unread id after ack.
+      const item = { id: pending, createdAt: 12, kind: 'completed', conversationId: 'conv', read: false }
+      return pending ? { items: [item, { ...item, id: 'interactive', interactionId: 'request' }], unread: 2 }
+        : { items: [], unread: 0 }
+    }
+    if (cmd === 'device_notifications_read') {
+      assert.equal(key, 'A')
+      ack.push(args.ids as string[])
+      return null
+    }
+    return rpc(...p)
+  }
+  await e.start()
+  e.mobile.setViewing?.('A', 'conv')
+  pending = 'focus-only'
+  await e.mobile.refreshInbox('A')
+  assert.deepEqual(ack, [])
+  pending = ''
+  await e.mobile.refreshInbox('A')
+  await e.mobile.open('A', 'conv')
+  pending = 'late'
+  await e.mobile.refreshInbox('A')
+  await wait(10)
+  await e.mobile.refreshInbox('A')
+  assert.deepEqual(ack, [['late']])
+  e.mobile.setViewing?.('A', null)
+  pending = 'blurred'
+  await e.mobile.refreshInbox('A')
+  e.mobile.setViewing?.('A', 'conv')
+  await e.mobile.refreshInbox('A')
+  assert.deepEqual(ack, [['late']])
+})
+
+test('legacy windows opened during a background reload require a successful focused open', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const started = gate(), released = gate()
+  const rpc = e.native.rpc!
+  let count = 0, late = false
+  e.native.rpc = async (...args) => {
+    if (args[0] === 'A') {
+      switch (args[2]) {
+        case 'chat_steer_message': return true
+        case 'chat_get_conversation_window':
+          started.open()
+          await released.wait
+          break
+        case 'device_notifications':
+          return late && !count ? { items: [
+            { id: 'notice', conversationId: 'conv', kind: 'completed', read: false, createdAt: 101 },
+          ], unread: 1 } : { items: [], unread: 0 }
+        case 'device_notifications_read':
+          count++
+          return null
+      }
+    }
+    return rpc(...args)
+  }
+  await e.start()
+  await e.mobile.steer!('A', 'conv', 'test')
+  await started.wait
+  e.mobile.setViewing?.('A', 'conv')
+  const focused = e.mobile.open('A', 'conv')
+  released.open()
+  await focused
+  late = true
+  await e.mobile.refreshInbox('A')
+  await wait(15)
+  assert.equal(count, 1)
+  assert.equal(e.calls.filter(c => c.cmd === 'chat_get_conversation_window').length, 1)
+})
+
+test('viewing lease support is scoped to the current connection', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const reports: (string | null)[] = []
+  e.native.reportView = async (_key, _g, cid) => { reports.push(cid) }
+  const d = e.descriptors.get('A')!
+  d.capabilities.reportView = true
+  await e.start()
+  e.mobile.setViewing?.('A', 'conv')
+  e.mobile.setActive(false, true)
+  assert.deepEqual(reports, ['conv', null])
+  d.capabilities.reportView = 'true'
+  e.mobile.setActive(true, true)
+  await wait(30)
+  e.mobile.setViewing?.('A', null)
+  assert.deepEqual(reports, ['conv', null])
+})
+
 test('viewing leases, markViewed read convergence, and native push notice reconciliation stay aligned', async (t) => {
   const e = environment()
+  e.descriptors.get('A')!.capabilities.reportView = true
   t.after(() => e.mobile.stop())
   const viewReports: { id: string; cid: string | null }[] = []
   const syncedPushes: { id: string; unread: string[] }[] = []
@@ -3292,6 +4187,98 @@ test('idle conversation_updated reloads window, conversation.deleted evicts chat
   assert.equal(e.host('A').chats.conv, undefined)
   assert.equal(e.host('A').threads.find((th) => th.id === 'conv'), undefined)
 })
+
+for (const [mode, change] of [
+  ['steer', 'completed'],
+  ['followUp', 'unrendered replacement'],
+  ['steer', 'approval'],
+  ['steer', 'streaming'],
+  ['followUp', 'streaming'],
+] as const) {
+  test(`${mode} rechecks the live turn after delayed uploads (${change})`, async (t) => {
+    const { mobile, host, native, descriptors, frame, pending } = environment()
+    t.after(() => mobile.stop())
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    descriptors.get('A')!.capabilities.attachmentUploads = true
+    const started = gate(), resume = gate()
+    const rpc = native.rpc!
+    const injected: { command: string; args: Record<string, unknown> }[] = []
+    let uploads = 0
+    native.rpc = async (...args) => {
+      const command = args[2]
+      if (command === 'chat_get_conversation_window') {
+        const view = rawChat()
+        const agent_runtime = { kind: 'external', externalAgentId: 'codex' }
+        return { ...view, conversation: { ...view.conversation, agent_runtime } }
+      }
+      if (command === 'chat_save_pasted_image') {
+        uploads++
+        started.open()
+        await resume.wait
+        return { success: true, path: '/attachments/screen.png' }
+      }
+      if (command === 'chat_steer_message' || command === 'chat_follow_up_message') {
+        injected.push({ command, args: args[3] })
+        return true
+      }
+      return rpc(...args)
+    }
+    await mobile.start()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await mobile.open('A', 'conv')
+    const begin = (runId: string) => frame('A', {
+      type: 'chat_protocol',
+      event: { type: 'run_started', protocolVersion: 1, scope: 'run', conversationId: 'conv',
+        runId, messageId: 'out_' + runId, seq: 1, baseRevision: 2, recovery: null },
+    })
+    begin('original')
+    t.mock.timers.tick(40)
+    assert.equal(host('A').chats.conv.runId, 'original')
+    const file = { name: 'screen.png', mimeType: 'image/png', base64: 'YQ==' }
+    const sending = mobile[mode]!('A', 'conv', 'For the original turn', [file, file], 'item')
+    await started.wait
+    if (change === 'streaming') {
+      frame('A', {
+        type: 'chat_protocol',
+        event: { type: 'text_delta', protocolVersion: 1, scope: 'run', conversationId: 'conv',
+          runId: 'original', messageId: 'out_original', seq: 2, baseRevision: 2, delta: 'working', segment: null },
+      })
+      resume.open()
+      assert.equal(await sending, true)
+      assert.equal(uploads, 2)
+      assert.deepEqual(injected, [{
+        command: mode === 'steer' ? 'chat_steer_message' : 'chat_follow_up_message',
+        args: {
+          conversationId: 'conv',
+          [mode === 'steer' ? 'steerId' : 'followUpId']: 'item',
+          content: 'For the original turn',
+          attachments: ['/attachments/screen.png', '/attachments/screen.png'],
+        },
+      }])
+      return
+    }
+    if (change === 'completed') {
+      frame('A', {
+        type: 'chat_protocol',
+        event: { type: 'run_completed', protocolVersion: 1, scope: 'run', conversationId: 'conv',
+          runId: 'original', messageId: 'out_original', seq: 2, baseRevision: 2, full: 'Done', conversationRevision: 3 },
+      })
+      begin('replacement')
+    } else if (change === 'approval') {
+      pending.push({ conversationId: 'conv', interactionId: 'request', runId: 'original', kind: 'approval' })
+      await mobile.refreshInbox('A')
+      assert.equal(host('A').pending.length, 1)
+    } else {
+      begin('replacement')
+      // The published view still shows the original run for one batch.
+      assert.equal(host('A').chats.conv.runId, 'original')
+    }
+    resume.open()
+    await assert.rejects(sending, /FOLLOW_UP_TURN_CHANGED/)
+    assert.equal(uploads, 1)
+    assert.deepEqual(injected, [])
+  })
+}
 
 test('mobile steer, followUp, protocol segments, lifecycle actions, and Plan/Goal/Subagent controls', async (t) => {
   const e = environment()

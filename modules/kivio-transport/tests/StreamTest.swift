@@ -323,8 +323,24 @@ private extension Hub {
     precondition(linkSubjectId == learnedSubjectId)
     precondition(linkRow["presence"] as? String == "online")
     precondition(learnedRow["presence"] as? String == "online")
+    precondition(linkRow["relayStatus"] as? String == "online")
+    precondition(learnedRow["relayStatus"] == nil)
     precondition((cat1["account"] as? Row)?["userId"] as? String == "user-1")
     precondition(cat1["ignoredCount"] as? Int == 0)
+
+    // Directory diagnostics belong only to this refresh of the Link route.
+    var offlineRow = healthyRow
+    offlineRow["status"] = "offline"
+    offlineRow["offlineReason"] = "tunnel_released"
+    offlineRow["endpointFailure"] = "tunnel_down"
+    dWire.payload = ["environments": [offlineRow]]
+    let offline = try await dHub.discover()
+    let offlineHosts = offline["hosts"] as? [Row] ?? []
+    let offlineLink = offlineHosts.first { $0["kind"] as? String == "link" }
+    precondition(offlineLink?["relayStatus"] as? String == "offline")
+    precondition(offlineLink?["offlineReason"] as? String == "tunnel_released")
+    precondition(offlineLink?["endpointFailure"] as? String == "tunnel_down")
+    precondition(offlineHosts.first { $0.flag("learned") }?["relayStatus"] == nil)
 
     // Malformed row rejects snapshot fail-closed and preserves existing stored hosts
     dWire.delayNs = 0
@@ -335,6 +351,7 @@ private extension Hub {
     } catch let fault as Fault where fault.code == "MISMATCH" {}
     let preserved = try await dHub.catalog()
     precondition((preserved["hosts"] as? [Row] ?? []).count == 2)
+    precondition((preserved["hosts"] as? [Row] ?? []).allSatisfy { $0["relayStatus"] == nil })
 
     // Reactive 401 refresh recovers discover() transparently once
     dWire.payload = ["environments": [healthyRow]]

@@ -338,10 +338,13 @@ class KivioWidget : AppWidgetProvider() {
         builder.setTimeoutAfter(4 * 60 * 60 * 1000L)
       }
 
-      // Android 16 (API 36) Live Updates status-bar pill promotion (T3 Code parity).
-      if (Build.VERSION.SDK_INT >= 36) {
+      // AndroidX writes a compat extra on 36.0 where the platform setter isn't available.
+      if (Build.VERSION.SDK_INT >= 36 &&
+        context.getSharedPreferences("kivio-device", 0).getString("island", "1") != "0" &&
+        runCatching { nm.canPostPromotedNotifications() &&
+          nm.getNotificationChannel(channel).importance >= NotificationManager.IMPORTANCE_LOW }.getOrDefault(false)) {
         val chip = buildShortChip(payload, hero, zh)
-        builder.setRequestPromotedOngoing(true)
+        builder.extras.putBoolean(androidx.core.app.NotificationCompat.EXTRA_REQUEST_PROMOTED_ONGOING, true)
         if (chip.isNotEmpty()) builder.setShortCriticalText(chip)
       }
 
@@ -730,6 +733,13 @@ class KivioSystemModule : Module() {
             })
             listener.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
               putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+              val tag = context.getSharedPreferences("kivio-device", 0).getString("speechLanguage", null)
+              if (!tag.isNullOrBlank()) {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+              } else if (android.os.Build.VERSION.SDK_INT >= 34) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+              }
+              putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
               putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             })
             main.postDelayed({ if (recognizer === listener) finish(null) }, 60000L)

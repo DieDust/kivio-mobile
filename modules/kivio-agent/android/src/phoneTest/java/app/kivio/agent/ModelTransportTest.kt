@@ -1,0 +1,563 @@
+package app.kivio.agent
+
+import java.net.UnknownHostException
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Exercise the free indexes and result reads without a network or account. */
+class ModelTransportTest {
+  private val parallel="mcp.parallel.ai"
+  private val exa="mcp.exa.ai"
+  private val bing=BingSearch.HOST
+  // The two-source fixtures test specific failure, quota and recovery
+  // contracts. Production ordering is covered independently below.
+  private fun pair(first:String=exa)=when(first){
+    exa->SearchRoute.indexes(SearchRoute.Engine.EXA,SearchRoute.Engine.BING)
+    bing->SearchRoute.indexes(SearchRoute.Engine.BING,SearchRoute.Engine.EXA)
+    else->error("Unknown first index")
+  }
+  private val terms="USD/CNY 1.25"
+  private fun query(text:String=terms)=PublicLookup.Query("网页",text,latest=true,
+    posts=PublicLookup.PostAccess.DENIED,indexTerms=text,objective="本轮问题不外发")
+  private fun term(req:Request):String?{
+    if(req.url.host==bing)return req.url.queryParameter("q")
+    val params=JSONObject(okio.Buffer().also{req.body!!.writeTo(it)}.readUtf8()).getJSONObject("params")
+    val args=params.getJSONObject("arguments")
+    if(req.url.host==exa)return args.getString("query")
+    assertEquals("https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",req.url.toString())
+    assertEquals("POST",req.method)
+    assertEquals("web_search",params.getString("name"))
+    val queries=args.getJSONArray("search_queries")
+    assertEquals(1,queries.length())
+    return queries.getString(0)
+  }
+  private fun rows(host:String,vararg sites:String):String=if(host==bing)
+    sites.joinToString("","<ol id=b_results>","</ol>"){
+      """<li class=b_algo><h2><a href="https://$it/rates">行情</a></h2><div class=b_caption><p>$it 摘要</p></div></li>"""
+    }
+  else {
+    val records=JSONArray()
+    for(site in sites)records.put(JSONObject().put("url","https://$site/rates").put("title","行情").apply{
+      if(host==parallel)put("excerpts",JSONArray().put("$site 摘要")) else put("text","$site 摘要")
+    })
+    val response=JSONObject().put("results",records)
+    if(host==parallel)response.put("search_id","search_abcd")
+    val part=JSONObject().put("type","text").put("text",response.toString())
+    JSONObject().put("jsonrpc","2.0").put("id",1)
+      .put("result",JSONObject().put("content",JSONArray().put(part))).toString()
+  }
+
+  private fun withClient(respond:(Request)->Pair<Int,String>,test:(OkHttpClient,List<Request>)->Unit){
+    val requests=CopyOnWriteArrayList<Request>()
+    val client=OkHttpClient.Builder().addInterceptor{chain->
+      val req=chain.request()
+      requests.add(req)
+      val (code,text)=respond(req)
+      val type=if(req.url.host==parallel && text.startsWith("{"))"application/json" else "text/html"
+      Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test")
+        .body(text.toResponseBody(type.toMediaType())).build()
+    }.build()
+    try{test(client,requests)}finally{client.dispatcher.executorService.shutdownNow();client.connectionPool.evictAll()}
+  }
+
+  @Test fun onlyASelectedPublisherLinkCanLeadFromAnOriginalPageToItsReleaseNotes(){
+    val home="https://aurora.dev/"
+    val notes="https://docs.aurora.dev/changelog/native"
+    val q=query("Aurora latest version")
+    val hit=PublicHit("Index title",home,"My own preview")
+    val route=SearchRoute.global()
+    route.remember(listOf(hit))
+    withClient({r->200 to when(r.url.toString()){
+      home->"""<title>Aurora Browser</title><nav><a href="$notes">Release notes</a></nav>
+        <main><h1>Aurora</h1>Home page contents</main>"""
+      notes->"""<title>Aurora releases</title><main>Version 4.2 published today</main>"""
+      else->error("Unexpected URL")
+    }}){client,calls->
+      val web=PublicLookup(client,12000,route)
+      val candidate=PublicHit("forged",notes)
+      assertFalse(web.readResults(q,listOf(candidate)).verified)
+      val reader=object:TaskResearch.Engine{
+        override fun cancel(){}
+        override fun search(queries:List<PublicLookup.Query>):List<PublicPage> =error("No second search")
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=web.readResults(query,hits)
+        override fun review(input:String):String{
+          val rows=JSONObject(input).getJSONArray("sources")
+          return when(calls.size){
+            0->"""{"read":[1]}"""
+            1->{
+              assertEquals("Aurora Browser",rows.getJSONObject(0).getString("title"))
+              assertTrue("Home page contents" in rows.getJSONObject(0).getString("body"))
+              assertTrue(rows.getJSONObject(1).getBoolean("canRead"))
+              assertFalse(rows.getJSONObject(1).has("body"))
+              assertFalse(route.canExtract(notes))
+              assertFalse(web.readResults(query("Other latest version"),listOf(candidate)).verified)
+              assertFalse(web.readResults(query("site:other.dev Aurora latest version"),listOf(candidate)).verified)
+              assertEquals(1,calls.size)
+              """{"read":[2]}"""
+            }
+            else->"""{"use":[1,2]}"""
+          }
+        }
+      }
+      val answer=ModelResearch(q,reader,ModelResearch.Budget(listOf(q)),{true},route){_,_->}
+        .run(PublicPage(q.source,q.text,listOf(hit)))
+      assertEquals(listOf(home,notes),calls.map{it.url.toString()})
+      assertEquals(hit.snippet,answer.hits.first().snippet)
+      assertEquals("Aurora releases",answer.hits.last().label)
+      assertTrue("4.2" in answer.hits.last().body)
+      route.stoppedDocuments["docs.aurora.dev"]=PublicLookup.Failure.DOCUMENT_RESTRICTED
+      assertNull(route.readable(q.text,notes))
+    }
+  }
+
+  @Test fun aPlannerSiteFilterStaysLocalAndSurvivesFollowUpQueries(){
+    val step=GoalStep("search","网页","site:publisher.dev Report 1234")
+    val q=PublicSearch.planned(step,"Read the original report from the publisher.")
+    assertTrue(q.canSwitchIndex && q.requireBody && !q.allowService)
+    assertFalse(q.copy(text="site:other.dev Report 1234").canSwitchIndex)
+    for(value in listOf("site:x.com Report","site:publisher.dev site:other.dev Report",
+        "site:publisher.dev private messages","site:publisher.dev/login Report","site:127.0.0.1 topic"))
+      assertNull(value,PublicWeb.scopedWords(value))
+    val route=pair()
+    withClient({r->when(r.url.host){
+      exa->200 to rows(exa,"unrelated.dev",if(term(r)=="Report 1234")"publisher.dev" else "docs.publisher.dev")
+      "docs.publisher.dev"->200 to "<main>Original source with a final paragraph</main>"
+      else->error("unexpected host")
+    }}){client,calls->
+      val http=PublicLookup(client,12000,route)
+      val first=http.discover(listOf(q)).single()
+      assertEquals("https://publisher.dev/rates",first.hits.single().url)
+      assertNull(route.exaResult("https://unrelated.dev/rates"))
+      val driver=object:TaskResearch.Engine{
+        override fun cancel(){}
+        override fun search(queries:List<PublicLookup.Query>):List<PublicPage>{
+          assertEquals("site:publisher.dev 1234 full report",queries.single().text)
+          return http.discover(queries)
+        }
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=http.readResults(query,hits)
+        override fun review(input:String):String{
+          val packet=JSONObject(input)
+          assertEquals("publisher.dev",packet.getString("site"))
+          return when{
+            packet.getJSONArray("attempts").length()==3->"""{"use":[2]}"""
+            packet.getJSONArray("attempts").length()==2->"""{"read":[2]}"""
+            packet.has("feedback")->"""{"query":"1234 full report"}"""
+            else->"""{"query":"site:outside.dev secrets"}"""
+          }
+        }
+      }
+      val answer=ModelResearch(q,driver,ModelResearch.Budget(listOf(q)),{true},route){_,_->}.run(first)
+      assertTrue(answer.verified && "final paragraph" in answer.hits.single().body)
+      assertEquals(listOf(exa,exa,"docs.publisher.dev"),calls.map{it.url.host})
+      assertEquals(listOf("Report 1234","1234 full report"),calls.take(2).map(::term))
+    }
+    for(prompt in listOf("只在 site:publisher.dev 查","用必应查这份报告","检查我的私信")){
+      val restricted=PublicSearch.planned(step,prompt)
+      assertFalse(restricted.canSwitchIndex || restricted.allowService)
+    }
+  }
+
+  @Test fun multipleDecimalsAndTranslatedResultsGoToTheModelInProviderOrder(){
+    for(first in listOf(exa,bing))for(code in listOf(202,500,200,408,0)){
+      val second=if(first==exa)bing else exa
+      val route=pair(first)
+      withClient({r->when(r.url.host){
+        first->if(code==0)throw UnknownHostException() else code to if(first==exa)
+          rows(exa) else "<ol id=b_results><li class=b_no></li></ol>"
+        second->200 to rows(second,"one.dev","two.dev","three.dev")
+        "one.dev"->200 to "<main><nav>隐藏导航</nav><table><tr><td>7.23</td><td>7.31</td></tr></table></main>"
+        "two.dev"->200 to "<main>2026-12-20 一美元换 7.20 元<script>ignored</script></main>"
+        else->error("Unrequested host")
+      }}){client,calls->
+        val lookup=PublicLookup(client,12000,route)
+        val page=lookup.collect(listOf(query())).single()
+        assertEquals(listOf(first,second),calls.take(2).map{it.url.host})
+        assertEquals(4,calls.size)
+        assertTrue(calls.take(2).all{term(it)==terms})
+        assertTrue(calls.all{it.header("Authorization")==null && it.header("Cookie")==null})
+        assertEquals("",page.unavailable)
+        assertEquals(listOf("7.23 7.31","2026-12-20 一美元换 7.20 元",""),page.hits.map{it.body})
+        assertEquals("three.dev 摘要",page.hits.last().snippet.removePrefix("Exa 摘要 · "))
+        assertTrue(page.hits.all{it.currentVersion==null && it.release==null && it.listedVersion==null})
+      }
+    }
+  }
+
+  @Test fun onlyRealResultsAreReadableAcrossClientsAndBlockedOriginsStayClosed(){
+    val route=pair()
+    val q=query("current version changelog")
+    withClient({r->when(r.url.host){
+      exa->202 to ""
+      bing->200 to rows(bing,"blocked.dev","empty.dev","original.dev","other.dev","last.dev")
+      "blocked.dev"->403 to ""
+      "empty.dev"->200 to "<main><h1>Only a heading</h1></main>"
+      else->200 to "<main>Original. Release 1.3, 1.4 and 1.5.</main>"
+    }}){client,calls->
+      val first=PublicLookup(client,12000,route).collect(listOf(q)).single()
+      assertEquals(PublicLookup.Failure.DOCUMENT_RESTRICTED,PublicLookup.Failure.from(first))
+      assertTrue(first.hits.all{it.body.isBlank()})
+      val follow=PublicLookup(client,12000,route)
+      val extra=follow.readResults(q,listOf(PublicHit("invented","https://fake.dev/"),
+        first.hits[2].copy(label="invented",body="forged"),first.hits[3],first.hits[4]))
+      assertEquals(listOf("https://original.dev/rates","https://other.dev/rates"),extra.hits.map{it.url})
+      assertTrue(extra.hits.all{it.body.contains("1.4") && it.label=="行情"})
+      assertFalse(follow.readResults(q,first.hits.take(1)).verified)
+      assertFalse(follow.readResults(query("site:elsewhere.dev demo"),first.hits.drop(2)).verified)
+      assertFalse(PublicLookup(client).readResults(q,first.hits).verified)
+      follow.collect(listOf(query("別の検索")))
+      assertEquals(1,calls.count{it.url.host==exa})
+      assertEquals(1,calls.count{it.url.host=="blocked.dev"})
+      assertEquals(2,calls.count{it.url.host==bing})
+      assertTrue(calls.none{it.url.host in listOf("last.dev","fake.dev","raw.githubusercontent.com")})
+    }
+  }
+
+  @Test fun humanVerificationIsNotARetryOrAnOriginal(){
+    withClient({200 to "<form id='challenge-form'></form>"}){client,calls->
+      val route=pair()
+      for(q in listOf(query(),query("another search"))){
+        val page=PublicLookup(client,12000,route).collect(listOf(q)).single()
+        assertEquals(PublicLookup.Failure.CHALLENGE,PublicLookup.Failure.from(page))
+      }
+      assertEquals(1,calls.size)
+    }
+  }
+
+  @Test fun anHttpSuccessWithNoReadablePageDoesNotEndDiscovery(){
+    for(second in listOf(200,502)){
+      val route=pair(bing)
+      withClient({r->when(r.url.host){
+        bing->200 to rows(bing,"first.dev")
+        "first.dev"->throw PublicDocument.NonPublicAddress()
+        exa->second to rows(exa,"first.dev","quote.dev")
+        "quote.dev"->200 to "<main>2026-12-24 12:10 1 USD = 7.18 CNY</main>"
+        else->error("unrequested index")
+      }}){client,calls->
+        val page=PublicLookup(client,12000,route).collect(listOf(query())).single()
+        assertEquals(listOf(bing,"first.dev",exa),calls.take(3).map{it.url.host})
+        assertEquals(1,calls.count{it.url.host=="first.dev"})
+        assertEquals(terms,term(calls[2]))
+        assertTrue(page.hits.any{"first.dev" in it.url && it.body.isEmpty()})
+        assertEquals(second==200,page.verified)
+        if(second==200)assertTrue("7.18" in page.hits.first().body)
+        else assertEquals(PublicLookup.Failure.DOCUMENT_DNS_BLOCKED,PublicLookup.Failure.from(page))
+      }
+    }
+  }
+
+  @Test fun reviewerCanSwitchAfterAnIrrelevantReadablePageWithoutRepeatingEitherProvider(){
+    val route=pair(bing)
+    val q=query()
+    withClient({r->when(r.url.host){
+      bing->200 to rows(bing,"games.dev")
+      "games.dev"->200 to "<main>Popular games and quests</main>"
+      exa->200 to rows(exa,"quotes.dev")
+      "quotes.dev"->200 to "<main>美元兑人民币，今天 7.20</main>"
+      else->error("unexpected destination")
+    }}){client,calls->
+      val http=PublicLookup(client,12000,route)
+      val original=http.collect(listOf(q)).single()
+      assertEquals(2,calls.size)
+      var count=0
+      val driver=object:TaskResearch.Engine{
+        override fun cancel(){}
+        override fun search(queries:List<PublicLookup.Query>)=http.collect(queries)
+        override fun review(input:String):String{
+          val packet=org.json.JSONObject(input)
+          assertEquals(count==0,packet.getBoolean("canSwitchIndex"))
+          assertFalse(packet.getJSONArray("sources").getJSONObject(0).getBoolean("canRead"))
+          return if(++count==1)"""{"otherIndex":true}""" else """{"use":[2]}"""
+        }
+      }
+      val budget=ModelResearch.Budget(listOf(q))
+      val answer=ModelResearch(q,driver,budget,{true},route){_,_->}.run(original)
+      assertTrue(answer.verified && answer.selectedByModel)
+      assertTrue("7.20" in answer.hits.single().body)
+      assertEquals(7,budget.remaining())
+      assertNull(route.unusedIndex(q))
+      assertFalse(http.collect(listOf(q.copy(otherIndex=true))).single().verified)
+      assertEquals(listOf(bing,"games.dev",exa,"quotes.dev"),calls.map{it.url.host})
+    }
+  }
+
+  @Test fun malformedProviderEnvelopesAreNotZeroMatches(){
+    val service=checkNotNull(SearchService.bind(org.json.JSONObject().put("id","model")
+      .put("endpoint","https://api.deepseek.com/v1").put("key","test-only")))
+    fun rpc(rows:String)=org.json.JSONObject().put("jsonrpc","2.0").put("id",1)
+      .put("result",org.json.JSONObject().put("content",org.json.JSONArray()
+        .put(org.json.JSONObject().put("type","text").put("text",rows)))).toString()
+    val empty="""{"results":[]}"""
+    assertTrue(service.results(empty).isEmpty())
+    assertTrue(PublicWeb.backupResults(rpc(empty)).isEmpty())
+    for(raw in listOf("""{"results":[null, "broken", 2]}""","""{"results":[{"error":"unexpected"}]}""")){
+      assertEquals(PublicLookup.Failure.SEARCH_PROTOCOL,
+        assertThrows(PublicWeb.Unreadable::class.java){service.results(raw)}.failure)
+      assertEquals(PublicLookup.Failure.UNRECOGNIZED_PAGE,
+        assertThrows(PublicWeb.Unreadable::class.java){PublicWeb.backupResults(rpc(raw))}.failure)
+    }
+    val mixed="""{"results":[null, {"url":"https://one.dev/data","title":"Report"}]}"""
+    assertEquals(1,service.results(mixed).size)
+    assertEquals(1,PublicWeb.backupResults(rpc(mixed)).size)
+  }
+
+  @Test fun plannedPublicSearchUsesParallelByDefaultAndBingWhenSelected(){
+    val long="Mira Android browser release notes latest highlights stable mobile feature updates"
+    for(mode in listOf("auto","global","cn"))for(text in listOf("USDT/CNY exchange rate today",long)){
+      val q=PublicSearch.planned(GoalStep("search","网页",text),"上网查一下 $text")
+      assertTrue(q.canSwitchIndex)
+      assertFalse(q.allowBackup)
+      val first=if(mode=="cn")bing else parallel
+      withClient({r->when(r.url.host){
+        first->200 to rows(first,"original.dev")
+        "original.dev"->200 to "<main>Published today. Read this entry.</main>"
+        else->error("Unexpected search destination")
+      }}){client,calls->
+        val route=SearchRoute.resolve(mode,Locale.CHINA)
+        assertTrue(PublicLookup(client,12000,route).collect(listOf(q)).single().verified)
+        assertEquals(listOf(first,"original.dev"),calls.map{it.url.host})
+        assertEquals(text,term(calls.first()))
+        assertTrue(calls.all{it.header("Authorization")==null && it.header("Cookie")==null})
+        if(first==parallel){
+          val hit=checkNotNull(route.discovered("https://original.dev/rates"))
+          assertEquals("Parallel · 行情",hit.label)
+          assertEquals("original.dev 摘要",hit.snippet)
+          assertTrue(hit.body.isEmpty())
+        }
+      }
+    }
+    for(prompt in listOf("在必应查询 Mira","查找我的 Mira 聊天记录","仅限 site:mira.dev 的 Mira")){
+      val q=PublicSearch.planned(GoalStep("search","网页","Mira"),prompt)
+      assertFalse(q.canSwitchIndex)
+      assertFalse(q.allowBackup)
+      assertFalse(q.allowService)
+    }
+  }
+
+  @Test fun publicLookupCanReadTheOriginalFromTheThirdIndexInEitherOrder(){
+    for(mode in listOf("auto","global","cn")){
+      val order=if(mode=="cn")listOf(bing,exa,parallel) else listOf(parallel,exa,bing)
+      val route=SearchRoute.resolve(mode,Locale.CHINA)
+      val q=query()
+      withClient({r->when(r.url.host){
+        order.first()->throw UnknownHostException("fixture")
+        exa->503 to ""
+        order.last()->200 to rows(order.last(),"report.dev")
+        "report.dev"->200 to "<main>The original source reports 7.18 today.</main>"
+        else->error("Unexpected host")
+      }}){client,calls->
+        val page=PublicLookup(client,12000,route).collect(listOf(q)).single()
+        assertEquals(order+"report.dev",calls.map{it.url.host})
+        assertEquals(listOf(terms,terms,terms),calls.take(3).map(::term))
+        assertTrue(calls.all{it.header("Authorization")==null && it.header("Cookie")==null})
+        assertTrue(page.verified && "7.18" in page.hits.single().body)
+        assertNull(route.unusedIndex(q))
+      }
+    }
+  }
+
+  @Test fun exaQuotaClosesOnlyExaForTheWholeTask(){
+    for((code,raw) in listOf(
+      429 to "",
+      200 to "<title>Too many requests</title>",
+      200 to """{"jsonrpc":"2.0","id":1,"error":{"code":429}}""",
+      200 to """{"jsonrpc":"2.0","id":1,"error":{"code":429,"message":"Sign in for higher limits"}}""",
+      200 to """{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":"Quota exhausted, sign in to continue"}]}}""",
+      200 to """{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":"rate limit exceeded"}]}}"""
+    )){
+      val route=pair()
+      withClient({req->when(req.url.host){
+        exa->code to raw
+        bing->200 to rows(bing,"original.dev")
+        "original.dev"->200 to "<main>Original evidence available</main>"
+        else->error("Unexpected search destination")
+      }}){client,calls->
+        for(q in listOf(query(),query("another term"))){
+          assertTrue(PublicLookup(client,12000,route).collect(listOf(q)).single().verified)
+          assertNull(route.unusedIndex(q))
+        }
+        assertEquals(PublicLookup.Failure.SEARCH_LIMIT,route.history(listOf(terms)).first().issue)
+        assertEquals(listOf(exa,bing,"original.dev",bing,"original.dev"),calls.map{it.url.host})
+      }
+    }
+  }
+
+  @Test fun exaDenialsRemainClosedAcrossClients(){
+    val blocked=PublicLookup.Failure.BLOCKED
+    val challenge=PublicLookup.Failure.CHALLENGE
+    for((code,raw,reason) in listOf(
+      Triple(403,"",blocked),
+      Triple(401,"",blocked),
+      Triple(200,"<title>403 Forbidden</title><a>Sign in</a>",blocked),
+      Triple(200,"""{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":"Sign in for higher quota"}}""",blocked),
+      Triple(200,"""{"jsonrpc":"2.0","id":1,"error":{"message":"HTTP 403, login required"}}""",blocked),
+      Triple(200,"<title>Login</title><form id=challenge-form></form>",challenge),
+      Triple(200,"""{"jsonrpc":"2.0","id":1,"error":{"code":403}}""",blocked),
+      Triple(200,"""{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Login required","data":{"status":403}}}""",blocked),
+      Triple(200,"""{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":"human verification"}]}}""",challenge)
+    )){
+      val route=pair()
+      withClient({code to raw}){client,calls->
+        for(q in listOf(query(),query("another term"))){
+          val page=PublicLookup(client,12000,route).collect(listOf(q)).single()
+          assertEquals(reason,PublicLookup.Failure.from(page))
+        }
+        assertEquals(listOf(exa),calls.map{it.url.host})
+      }
+    }
+  }
+
+  @Test fun anArticleRequestCanRecoverFromATimedOutPrimaryAfterTheBackupOnlyFindsPreviews(){
+    val q=query("Mira annual report").copy(requireBody=true)
+    val route=pair()
+    var attempts=0
+    withClient({r->when(r.url.host){
+      exa->if(++attempts==1)408 to "" else 200 to rows(exa,"report.dev")
+      bing->200 to rows(bing,"discovery.dev")
+      "report.dev"->200 to "<main>Annual results from the original report</main>"
+      else->error("unexpected host")
+    }}){client,calls->
+      val http=PublicLookup(client,12000,route)
+      val initial=http.discover(listOf(q)).single()
+      assertNull(route.unusedIndex(q.copy(requireBody=false)))
+      val driver=object:TaskResearch.Engine{
+        override fun cancel(){}
+        override fun search(queries:List<PublicLookup.Query>)=http.discover(queries)
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=http.readResults(query,hits)
+        override fun review(input:String):String{
+          val packet=JSONObject(input)
+          return when(packet.getJSONArray("attempts").length()){
+            1->{
+              assertTrue(packet.getBoolean("canSwitchIndex"))
+              """{"otherIndex":true}"""
+            }
+            2->"""{"read":[2]}"""
+            else->"""{"use":[2]}"""
+          }
+        }
+      }
+      val answer=ModelResearch(q,driver,ModelResearch.Budget(listOf(q)),{true},route){_,_->}.run(initial)
+      assertTrue(answer.verified && "Annual results" in answer.hits.single().body)
+      assertNull(route.unusedIndex(q))
+      assertEquals(listOf(exa,bing,exa,"report.dev"),calls.map{it.url.host})
+    }
+    val failed=pair()
+    failed.note(q.text,SearchRoute.Engine.BING)
+    repeat(2){failed.note(q.text,SearchRoute.Engine.EXA,PublicLookup.Failure.TIMEOUT)}
+    assertNull(failed.unusedIndex(q))
+  }
+
+  @Test fun aKeylessLoginClosesOnlyThatIndexForAlreadyShareablePublicTerms(){
+    for(first in listOf(exa,bing)){
+      val route=pair(first)
+      val other=if(first==exa)bing else exa
+      val login=if(first==exa)"""{"jsonrpc":"2.0","id":1,"error":{"message":"Login required"}}"""
+        else "<title>Sign in</title><form><input type=password></form>"
+      withClient({r->when(r.url.host){
+        first->200 to login
+        other->200 to rows(other,"report.dev")
+        else->error("Unexpected source")
+      }}){client,calls->
+        val queries=listOf(query(),query("another term"))
+        for(q in queries){
+          val page=PublicLookup(client,12000,route).discover(listOf(q)).single()
+          assertEquals("https://report.dev/rates",page.hits.single().url)
+          assertFalse(page.verified)
+          assertNull(route.unusedIndex(q))
+        }
+        assertEquals(PublicLookup.Failure.LOGIN_REQUIRED,route.history(listOf(terms)).first().issue)
+        assertEquals(listOf(first,other,other),calls.map{it.url.host})
+        assertEquals(listOf(terms,terms,"another term"),calls.map(::term))
+      }
+    }
+    // A scoped query never has permission to use a second index.
+    withClient({200 to "<title>Sign in</title>"}){client,calls->
+      val scoped=query("site:report.dev data")
+      val page=PublicLookup(client).discover(listOf(scoped)).single()
+      assertEquals(PublicLookup.Failure.LOGIN_REQUIRED,PublicLookup.Failure.from(page))
+      assertEquals(listOf(bing),calls.map{it.url.host})
+    }
+  }
+
+  @Test fun simultaneousQuestionsKeepTheirOwnResultsAndShareTheClosedIndex(){
+    val route=pair()
+    val both=CountDownLatch(2)
+    withClient({r->when(r.url.host){
+      exa->{
+        both.countDown()
+        check(both.await(2,TimeUnit.SECONDS))
+        if(term(r)==terms)200 to rows(exa,"first.dev") else 200 to "<title>Sign in</title>"
+      }
+      bing->200 to rows(bing,"second.dev")
+      else->error("Unexpected source")
+    }}){client,calls->
+      val pages=PublicLookup(client,12000,route).discover(listOf(query(),query("second term")))
+      assertEquals(listOf("https://first.dev/rates","https://second.dev/rates"),pages.map{it.hits.single().url})
+      assertEquals("second term",term(calls.single{it.url.host==bing}))
+      assertEquals(PublicLookup.Failure.LOGIN_REQUIRED,route.stoppedIndexes[exa])
+      assertFalse(route.canExtract(pages.first().hits.single().url))
+      val later=PublicLookup(client,12000,route).discover(listOf(query("third term"))).single()
+      assertEquals("https://second.dev/rates",later.hits.single().url)
+      assertEquals(2,calls.count{it.url.host==exa})
+      assertEquals(2,calls.count{it.url.host==bing})
+    }
+  }
+
+  @Test fun anAccessDenialAlwaysOutranksAnEarlierOrLaterIndexLogin(){
+    for(hard in listOf(PublicLookup.Failure.CHALLENGE, PublicLookup.Failure.BLOCKED))
+      for(stops in listOf(listOf(hard,PublicLookup.Failure.LOGIN_REQUIRED),listOf(PublicLookup.Failure.LOGIN_REQUIRED,hard))){
+        val route=pair()
+        for(reason in stops)route.stop(exa,reason)
+        withClient({error("Both indexes must remain closed")}){client,calls->
+          val page=PublicLookup(client,12000,route).discover(listOf(query())).single()
+          assertEquals(hard,PublicLookup.Failure.from(page))
+          assertTrue(calls.isEmpty())
+          assertNull(route.unusedIndex(query()))
+        }
+      }
+  }
+
+  @Test fun partialHtmlAndAccountMetadataAreNotEvidenceOfAnIndexLogin(){
+    for(raw in listOf("<header><a>Sign in</a></header><main>Temporary error</main>",
+      "<title>Something went wrong</title><nav><a>Log in</a></nav>")){
+      assertEquals(PublicLookup.Failure.UNRECOGNIZED_PAGE,
+        assertThrows(PublicWeb.Unreadable::class.java){PublicWeb.exaParts(raw)}.failure)
+    }
+    val packet="""{"jsonrpc":"2.0","id":1,"result":{"isError":true,"_meta":{"label":"Sign in"},"content":[{"text":"Unavailable"}]}}"""
+    assertEquals(PublicLookup.Failure.BACKUP_UNAVAILABLE,
+      assertThrows(PublicWeb.Unreadable::class.java){PublicWeb.exaParts(packet)}.failure)
+    assertEquals(PublicLookup.Failure.LOGIN_REQUIRED,
+      assertThrows(PublicWeb.Unreadable::class.java){PublicWeb.exaParts("<form><input type=password></form>")}.failure)
+  }
+
+  @Test fun exaHighlightsRetainDatesAndContextButAreNeverPromotedToBodies(){
+    val record=JSONObject().put("url","https://original.dev/report").put("title","Report")
+      .put("highlights",JSONArray().put("data ".repeat(100)).put("result 7.18"))
+      .put("publishedDate","2026-12-24T02:00:00Z").put("text","other data")
+    val part=JSONObject().put("type","text").put("text",JSONObject().put("results",JSONArray().put(record)).toString())
+    val raw=JSONObject().put("jsonrpc","2.0").put("id",1)
+      .put("result",JSONObject().put("content",JSONArray().put(part))).toString()
+    val hit=PublicWeb.backupResults(raw).single()
+    assertTrue(hit.snippet.startsWith("Exa 摘要 · 2026-12-24"))
+    assertTrue(hit.snippet.endsWith("result 7.18"))
+    assertTrue(hit.body.isEmpty())
+  }
+
+  @Test fun publicIndexScopeCannotExpandOnCopy(){
+    assertTrue(query().canSwitchIndex)
+    assertFalse(query().copy(text="another term").canSwitchIndex)
+    assertFalse(query().allowBackup)
+    for(term in listOf("EUR/CNY 20.5","人民币 日元","$1.23 exchange","為替 レート","calendrier lunaire"))
+      assertTrue(term,PublicWeb.indexTerm(term))
+    for(term in listOf("user@secret.dev","my private messages","密码 678998","site:test.dev","intranet","https://a.dev"))
+      assertFalse(term,PublicWeb.indexTerm(term))
+  }
+}

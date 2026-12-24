@@ -36,6 +36,18 @@ export interface ActivitySnapshot {
   payload: ActivityPayload
 }
 
+// Repainting a widget, changing language or restarting the app does not
+// establish a fresh sync. A combined count is as old as its oldest source.
+export function shortcutSyncTime(hosts: readonly Host[]) {
+  const sources = hosts.filter((h) => !['login', 'revoked', 'approval', 'mismatch'].includes(h.status))
+  if (
+    !sources.length ||
+    sources.some((h) => h.status !== 'online' || !h.inboxReady || !h.lastSync || !Number.isFinite(h.lastSync))
+  )
+    return
+  return Math.min(...sources.map((h) => h.lastSync!))
+}
+
 function clampText(value: string | undefined, maxChars: number): string {
   const clean = (value ?? '').replace(/\s+/g, ' ').trim()
   if (!clean) return ''

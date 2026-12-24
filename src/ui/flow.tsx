@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { activeRouteFor, routeFor } from '../core/devices'
 import { retryAfterSeconds } from '../core/decode'
 import React, {
@@ -14,6 +15,8 @@ import { Animated, StyleSheet, View } from 'react-native'
 import { CircleAlert, Laptop, Monitor, MonitorSmartphone, RefreshCw, Server, Smartphone } from 'lucide-react-native'
 import { mobile, type Host, type Task } from '../core'
 import { machineClass, makeNamedSnapshot } from './catalog'
+import { deviceStatus } from './linkStatus'
+export { deviceStatus } from './linkStatus'
 export { source } from './catalog'
 import { formatRunStatus, makeDirectorySnapshot, makeTimelineSnapshot, runTone } from './feed'
 import { Button, EASE_OUT, IconButton, SurfaceCard, Txt, styles, useKit, type Translate } from './kit'
@@ -24,6 +27,14 @@ export { formatElapsed, useElapsed }
 export type TabName = 'Home' | 'Bots' | 'Workspace' | 'Tasks' | 'Settings'
 export type Target = {
   hostId: string
+  phoneDock?: 'terminal' | 'files' | 'diff'
+  phoneEnvironment?: string
+  phonePeer?: string
+  phoneSaved?: true
+  phoneBotId?: string
+  phoneNew?: boolean
+  phoneProjectId?: string
+  phoneSetId?: string
   conversationId?: string
   interactionId?: string
   notificationId?: string
@@ -34,14 +45,21 @@ export type Target = {
 }
 type Entity = { hostId: string }
 export type Page =
-  | { name: 'settings' | 'link' | 'pair' | 'notifications' | 'proxy' | 'choose' | 'runs' | 'receipts' | 'usage' }
+  | { name: 'quickTools'; tool: 'terminal' | 'files' | 'diff' }
+  | { name: 'pair'; fromPhone?: boolean; scanNow?: boolean }
+  | { name: 'link'; fromPhone?: boolean }
+  | { name: 'desktopTasks' }
+  | { name: 'settings' | 'notifications' | 'proxy' | 'runs' | 'receipts' | 'usage' }
+  | { name: 'choose'; draftTicket?: number }
+  | { name: 'appleConnect' }
+  | { name: 'appleTools'; draftTicket?: number; voiceTicket?: number; scheduleId?: string }
   | { name: 'feed'; section: 'inbox' | 'pending' | 'running' | 'results' }
   | ({ name: 'device' } & Entity)
   | ({ name: 'reminder'; notificationId: string } & Entity)
   | ({ name: 'bot'; id: string } & Entity)
   | ({ name: 'item'; botId: string; id: string } & Entity)
   | ({ name: 'team'; botId: string; mode: 'groups' | 'room' | 'new' | 'transfer'; id?: string } & Entity)
-  | ({ name: 'new'; projectId?: string; setId?: string } & Entity)
+  | ({ name: 'new'; projectId?: string; setId?: string; draftTicket?: number } & Entity)
   | ({ name: 'chat'; conversationId: string; fromEvent?: boolean } & Target)
   | ({
       name: 'tools'
@@ -57,6 +75,7 @@ type Flow = {
   open: (page: Page) => void
   replace: (page: Page) => void
   back: () => void
+  showDraft: (hostId: string, conversationId: string) => void
   root: () => void
   tab: (name: TabName) => void
   isVisible: () => boolean
@@ -91,15 +110,40 @@ export function useHost(key?: string, timeline = false, exactRoute = false) {
   )
 }
 
+export function pairingInstructions(t: Translate, includeDirect: boolean) {
+  const https = t(
+    '打开电脑「设置 → 远程访问 → 网页访问」。在「一次性配对」选择已开启的 Tailscale HTTPS，或选 Kivio Mobile · HTTPS 并填入手机可访问的可信地址，生成二维码。',
+    'Open Settings → Remote Access → Web access on your computer. Under One-time pairing, select Tailscale HTTPS if enabled, or choose Kivio Mobile · HTTPS and enter a trusted URL your phone can reach. Generate the QR code.',
+  )
+  if (!includeDirect) return https
+  return https + '\n' + t(
+    '同一局域网下，也可在 Windows 上另开 Kivio Direct，扫描窗口中的二维码。',
+    'On the same network, you can also launch Kivio Direct separately on Windows and scan its QR code.',
+  )
+}
+
 export function problem(e: unknown, t: Translate) {
   const code = typeof e === 'string' ? e : e instanceof Error ? e.message : ''
   switch (code) {
     case 'MISMATCH':
       return t('电脑身份不一致，请核对设备后重新授权。', 'Computer identity changed. Verify the device before reconnecting.')
+    case 'LAN_WIFI':
+      return t('请将手机连接到电脑所在的局域网后重试。', 'Connect your phone to the same local network as your computer and try again.')
+    case 'LAN_SUBNET':
+      return t('请让手机和电脑处于同一网段，再扫描电脑上的新二维码。', 'Connect both devices to the same subnet and scan a new code.')
+    case 'LAN_DISCOVERY':
+      return t('无法搜索附近电脑，可以扫码连接。','Nearby search is unavailable. Try scanning a code.')
+    case 'LAN_UNREACHABLE':
+      return t(
+        '连不上电脑。请保持 Windows 上的 Kivio 和 Kivio Direct 窗口打开，并确认手机与电脑在同一局域网。',
+        'Cannot reach the computer. Keep Kivio and Kivio Direct open on Windows and check that both devices are on the same network.',
+      )
+    case 'LAN_IDENTITY':
+      return t('电脑的直连身份有变化。请在电脑上重新生成直连码。','The computer’s identity changed. Generate a new direct pairing code on your computer.')
     case 'HTTPS':
       return t(
-        'HTTP 地址供浏览器使用。请改用 Kivio Link 或输入可信 HTTPS 地址。',
-        'HTTP addresses are for browsers. Use Kivio Link or enter a trusted HTTPS address.',
+        '请使用受信任的 HTTPS 地址或配对码，也可在两端登录同一 Kivio Link 账号。',
+        'Use a trusted HTTPS address or HTTPS pairing code, or sign in to the same Kivio Link account on both devices.',
       )
     case 'EXPIRED':
       return t('验证码已过期，请重新获取。', 'This code has expired. Request a new code.')
@@ -261,7 +305,7 @@ export function Loading({
       <SurfaceCard
         style={{
           padding: 14,
-          borderRadius: 16,
+          borderRadius: corners.field,
           gap: 12,
           borderColor: c.dangerSoft,
         }}
@@ -273,7 +317,7 @@ export function Loading({
               {
                 width: 28,
                 height: 28,
-                borderRadius: 9,
+                borderRadius: corners.icon,
                 borderCurve: 'continuous',
                 backgroundColor: c.dangerSoft,
                 flexShrink: 0,
@@ -318,25 +362,6 @@ export function stamp(at?: number, full = false) {
       .filter(Boolean)
       .join('/') + (full ? ' ' + hhmm : '')
   )
-}
-export function deviceStatus(h: Host, t: Translate) {
-  switch (h.status) {
-    case 'mismatch':
-      return t('需重新核验身份', 'Verify identity')
-    case 'connecting':
-      return t('正在连接', 'Connecting')
-    case 'online':
-      return h.writable ? t('已连接', 'Connected') : t('只读', 'Read only')
-    case 'offline':
-      return t('离线', 'Offline')
-    case 'upgrade':
-      return t('版本不兼容', 'Update required')
-    case 'approval':
-      return t('等待电脑确认', 'Awaiting verification')
-    case 'login':
-    case 'revoked':
-      return t('请重新授权', 'Reconnect required')
-  }
 }
 export function freshness(h: Host, t: Translate) {
   return h.status === 'online'
@@ -399,7 +424,7 @@ function PulsingHalo({ color }: { color: string }) {
         position: 'absolute',
         width: 6,
         height: 6,
-        borderRadius: 3,
+        borderRadius: corners.pill,
         backgroundColor: color,
         opacity: halo.interpolate({
           inputRange: [0, 1],
@@ -479,7 +504,7 @@ export function ConnectionStatus({
           style={{
             width: 6,
             height: 6,
-            borderRadius: 3,
+            borderRadius: corners.pill,
             backgroundColor: color,
             transform: [{ scale: dotPop }],
           }}
@@ -511,7 +536,7 @@ export function ConnectionStatus({
             gap: 5,
             paddingHorizontal: 9,
             paddingVertical: 3,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: tintBg,
             borderWidth: StyleSheet.hairlineWidth,
@@ -579,7 +604,7 @@ function StatusPulseHalo({ color }: { color: string }) {
         position: 'absolute',
         width: 8,
         height: 8,
-        borderRadius: 4,
+        borderRadius: corners.pill,
         backgroundColor: color,
         opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }),
         transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 2.6] }) }],
@@ -599,7 +624,7 @@ const StatusDot = memo(function StatusDot({ color, live }: { color: string; live
   return (
     <View style={[styles.centered, { width: 8, height: 8 }]}>
       {animate && <StatusPulseHalo color={color} />}
-      <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />
+      <View style={{ width: 7, height: 7, borderRadius: corners.pill, backgroundColor: color }} />
     </View>
   )
 })

@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Animated, Image, Keyboard, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import { useFocusEffect, useIsFocused } from '@react-navigation/native'
@@ -36,13 +37,17 @@ import {
 } from './attachmentFlow'
 import { encodeLocalPickedAssets, pickAttachmentFiles } from './composer'
 import { TopSyncBar } from './chatLoading'
-import { AgentBrandIcon, ModelBrandIcon } from './brandIcons'
-import { AgentSelectorRow, ModelGroupList } from './agentModelPicker'
+import { RuntimePickerSheet } from './conversationWorkState'
+import { ComputerChatHeader, ComputerEditorRow, useComputerDock, useComputerRuntime } from './computerChat'
+import { ComposerHint } from './composerHint'
+import { DesktopStart } from './desktopStartView'
+import { starterTarget } from './desktopStart'
+import { chatFrame, editorHeight } from './chatLayout'
+import { ActionMenu } from './phoneMotion'
 import { FocusablePressable as Pressable } from './gestures'
 import {
   Avatar,
   Button,
-  DelayedSpinner,
   Empty,
   FilterPill,
   Header,
@@ -65,7 +70,6 @@ import {
   usePress,
   useReadingExtraPad,
   useRotation,
-  useScalePress,
   useWindowMetrics,
 } from './kit'
 import {
@@ -74,17 +78,16 @@ import {
   RunStatus,
   freshness,
   join,
-  machine,
   problem,
   source,
   stamp,
   useAction,
   useDirectory,
   useFlow,
-  useHasMultipleHosts,
   useLoad,
 } from './flow'
 import { replaceLiveDraft, useDraft } from './draft'
+import { shortcutScope, intentDrafts, appendShortcutText } from './intentDrafts'
 import { shouldUpdateViewportState } from './keyboardMath'
 import {
   beginLocalSend,
@@ -97,7 +100,6 @@ import { getComposeMemory, saveComposeRun, saveComposeTarget, subscribeComposeMe
 import {
   composeScopeKey,
   conversationModel,
-  formatComposerModelLabel,
   moveFirstMessage,
   resolveDefaultRun,
 } from './newConversation'
@@ -312,7 +314,7 @@ const ProjectGroupRow = memo(function ProjectGroupRow({
           marginHorizontal: 8,
           marginVertical: 1,
           paddingEnd: choose ? 0 : 4,
-          borderRadius: 14,
+          borderRadius: corners.field,
           borderCurve: 'continuous',
           overflow: 'hidden',
         }}
@@ -338,7 +340,7 @@ const ProjectGroupRow = memo(function ProjectGroupRow({
               paddingEnd: choose ? 12 : 6,
               paddingVertical: 10,
               alignItems: 'center',
-              borderRadius: 14,
+              borderRadius: corners.field,
               borderCurve: 'continuous',
               backgroundColor: pressed && Platform.OS !== 'android' ? c.hover : undefined,
             },
@@ -397,11 +399,11 @@ const ProjectGroupRow = memo(function ProjectGroupRow({
   )
 })
 
-export function Workspace({ choose = false, filter }: { choose?: boolean; filter?: WorkspaceFilter }) {
+export function Workspace({ choose = false, filter, draftTicket }: { choose?: boolean; filter?: WorkspaceFilter; draftTicket?:number }) {
   const { hosts: rawHosts } = useDirectory()
   const hosts = useOptimisticHosts(rawHosts)
   const conn = useStabilizedConnections(hosts)
-  const { t, feedback } = useKit()
+  const { t, feedback, notice } = useKit()
   const { back, open, replace, tab } = useFlow()
   const refresh = useRefresh()
   const multi = hosts.length > 1
@@ -486,13 +488,32 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
   )
   const handleAddGroup = useCallback(
     (hostKey: string, groupId: string, isSet: boolean) => {
-      ;(choose ? replace : open)({
-        name: 'new',
+      const page = {
+        name: 'new' as const,
         hostId: hostKey,
         ...(isSet ? { setId: groupId } : { projectId: groupId }),
-      })
+      }
+      if (choose && draftTicket !== undefined) {
+        const host = rawHosts.find((h) => h.key === hostKey)
+        if (!intentDrafts.pending(draftTicket))
+          return notice(
+            t(
+              '内容已过期，请返回本机工具再试。',
+              'This draft expired. Go back to on-device tools to try again.',
+            ),
+          )
+        if (
+          !host ||
+          host.directoryReady === false ||
+          !(isSet ? host.sets : host.projects).some((g) => g.id === groupId) ||
+          !intentDrafts.bind(draftTicket, host, page)
+        )
+          return notice(t('请选择在线且可写的项目。', 'Choose an online, writable project.'))
+        replace({ ...page, draftTicket })
+      } else if (choose) replace(page)
+      else open(page)
     },
-    [choose, replace, open],
+    [choose, draftTicket, rawHosts, replace, open, notice, t],
   )
 
   const render = useCallback(
@@ -680,11 +701,13 @@ export function Workspace({ choose = false, filter }: { choose?: boolean; filter
       />
       <TopSyncBar inline visible={conn.anySyncBar} />
       <Segments
-        items={[...(!choose ? [t('最近', 'Recent')] : []), t('项目', 'Projects'), t('集', 'Sets')]}
-        index={index - Number(choose)}
+        items={[...(!choose ? [t('最近', 'Recent')] : []), t('集', 'Sets'), t('项目', 'Projects')]}
+        index={(index === 0 ? 0 : 3 - index) - Number(choose)}
         onChange={(i) => {
-          const next = i + Number(choose)
-          if (next === 0 || next === 1 || next === 2) select(next)
+          // Keep the original workspace link indices (1 = project, 2 = set).
+          const position = i + Number(choose)
+          if (position === 0 || position === 1 || position === 2)
+            select(position === 0 ? 0 : position === 1 ? 2 : 1)
         }}
       />
       <DirectoryList
@@ -716,84 +739,128 @@ function shortWorkspacePath(path?: string) {
 }
 
 function NewConversationInputCapsule({
+  inputRef,
   text,
   busy,
-  compact,
+  recording,
   viewport,
   header,
   onChangeText,
   onFocusChange,
-  children,
+  onProject,
+  onAttach,
+  onVoice,
+  canSend,
+  needsProject,
+  onSubmit,
 }: {
+  inputRef: React.RefObject<React.ComponentRef<typeof TextInput> | null>
   text: string
   busy: boolean
-  compact: boolean
+  recording: boolean
   viewport: number
   header?: ReactNode
   onChangeText: (v: string) => void
   onFocusChange: (focused: boolean) => void
-  children: ReactNode
+  onProject: () => void
+  onAttach?: () => void
+  onVoice: () => void
+  canSend: boolean
+  needsProject: boolean
+  onSubmit: () => void
 }) {
   const { c, dark, t } = useKit()
   const [focused, setFocused] = useState(false)
+  const voice = stage >= 2 && ((!text.trim() && !header) || recording) && !busy
+  const hint = t('说说要做的事', 'Ask Kivio')
   return (
     <View
       style={{
-        borderWidth: 1,
+        ...chatFrame.composer,
+        flexDirection: 'row',
+        alignItems: 'flex-end',
         borderColor: focused ? c.accent : c.border,
-        borderRadius: 24,
         borderCurve: 'continuous',
         backgroundColor: c.card,
-        boxShadow: focused
-          ? `0 0 0 3px ${c.soft}`
-          : `0 6px 18px -10px ${c.shadowStrong}`,
-        paddingHorizontal: 6,
-        paddingTop: 6,
-        paddingBottom: 4,
+        boxShadow: dark ? undefined : '0 2px 6px rgba(10,20,40,0.05)',
       }}
     >
-      {header}
-      <TextInput
-        autoComplete="off"
-        importantForAutofill="no"
-        multiline
-        submitBehavior="newline"
-        textBreakStrategy="simple"
-        textAlignVertical="top"
-        accessibilityLabel={t('第一条消息', 'First message')}
-        placeholder={
-          compact
-            ? t('描述要完成的工作…', 'What to build…')
-            : t('描述要完成的工作…', 'Describe what you want to work on…')
-        }
-        placeholderTextColor={c.muted}
-        cursorColor={c.accent}
-        selectionColor={c.accent}
-        keyboardAppearance={dark ? 'dark' : 'light'}
-        value={text}
-        editable={!busy}
-        onFocus={() => {
-          setFocused(true)
-          onFocusChange(true)
-        }}
-        onBlur={() => {
-          setFocused(false)
-          onFocusChange(false)
-        }}
-        onChangeText={onChangeText}
-        style={[
-          styles.body,
+      <ActionMenu
+        icon={Plus}
+        label={t('添加', 'Add')}
+        size={40}
+        glyphSize={21}
+        nearKeyboard
+        actions={[
+          onAttach && { icon: ClipboardPaste, label: t('添加附件', 'Attach'), run: onAttach, disabled: busy || recording },
           {
-            minHeight: 44,
-            maxHeight: Math.max(88, Math.min(180, viewport * 0.36)),
-            paddingHorizontal: 12,
-            paddingTop: 8,
-            paddingBottom: 6,
-            color: c.text,
+            icon: Folder,
+            label: t('切换项目或集', 'Switch project or set'),
+            run: onProject,
+            disabled: busy || recording,
+          },
+          stage >= 2 && {
+            icon: recording ? Square : Mic,
+            label: recording ? t('取消听写', 'Cancel dictation') : t('本机听写', 'On-device dictation'),
+            run: onVoice,
+            disabled: busy,
           },
         ]}
       />
-      {children}
+      <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
+        {header}
+        <TextInput
+          ref={inputRef}
+          disableFullscreenUI
+          autoComplete="off"
+          importantForAutofill="no"
+          multiline
+          submitBehavior="newline"
+          textBreakStrategy="simple"
+          textAlignVertical="center"
+          accessibilityLabel={t('第一条消息', 'First message')}
+          cursorColor={c.accent}
+          selectionColor={c.accent}
+          keyboardAppearance={dark ? 'dark' : 'light'}
+          value={text}
+          editable={!busy}
+          onFocus={() => {
+            setFocused(true)
+            onFocusChange(true)
+          }}
+          onBlur={() => {
+            setFocused(false)
+            onFocusChange(false)
+          }}
+          onChangeText={onChangeText}
+          style={{ ...chatFrame.field, maxHeight: editorHeight(text, viewport), color: c.text }}
+        />
+        {!text.length && !header && <ComposerHint label={hint} color={c.muted} />}
+      </View>
+      {voice ? (
+        <IconButton
+          key="voice"
+          label={recording ? t('取消听写', 'Cancel dictation') : t('本机听写', 'On-device dictation')}
+          icon={recording ? Square : Mic}
+          size={19}
+          compact
+          color={recording ? c.danger : c.text}
+          onPress={onVoice}
+        />
+      ) : (
+        <IconButton
+          key="send"
+          icon={needsProject ? Folder : ArrowUp}
+          size={19}
+          compact
+          label={needsProject ? t('选择项目', 'Choose project') : t('创建并发送', 'Create and send')}
+          fill={canSend ? c.prominent : c.hover}
+          color={canSend ? c.onProminent : c.muted}
+          disabled={!canSend}
+          busy={busy}
+          onPress={onSubmit}
+        />
+      )}
     </View>
   )
 }
@@ -802,15 +869,17 @@ export function NewConversation({
   host: h,
   projectId,
   setId,
+  draftTicket,
 }: {
+  draftTicket?: number
   host: Host
   projectId?: string
   setId?: string
 }) {
   const flow = useFlow()
-  const multiHosts = useHasMultipleHosts()
-  const { t, c, feedback, reduceMotion, notice } = useKit()
-  const { height, width, fontScale } = useWindowMetrics()
+  const { t, c, feedback, notice } = useKit()
+  const { height } = useWindowMetrics()
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null)
   const extraPad = useReadingExtraPad()
   const [viewport, setViewport] = useState(height)
   const focusedRef = useRef(false)
@@ -818,13 +887,20 @@ export function NewConversation({
   const listening = useRef(false)
   const dictationSeq = useRef(0)
   const group = projectId ? h.projects.find((g) => g.id === projectId) : h.sets.find((g) => g.id === setId)
-  const [pathOpen, showPath] = useState(false)
-  const path = group?.workspaceRoot
-  const shortPath = shortWorkspacePath(path)
   const id = 'new:' + JSON.stringify([projectId, setId])
   const [userAgent, select] = useState<string>()
   const [choice, choose] = useState<Agent['models'][number]>()
-  const [picker, show] = useState<'run' | 'project' | 'add'>()
+  const [picker, show] = useState<'project' | 'add'>()
+  const {
+    target: runtimeTarget,
+    agentTarget,
+    agents: openAgents,
+    visible: runtime,
+    open: openRuntime,
+    close: closeRuntime,
+  } = useComputerRuntime()
+  const [pickedEffort, setEffort] = useState('')
+  const dock = useComputerDock(recording || !!picker, extraPad)
   const [pickerDismissing, setPickerDismissing] = useState(false)
   const [uploads, setUploads] = useState<Upload[]>([])
   const [attaching, setAttaching] = useState(false)
@@ -866,13 +942,14 @@ export function NewConversation({
   useEffect(() => {
     select(undefined)
     choose(undefined)
-    showPath(false)
+    setEffort('')
+    closeRuntime()
     setUploads([])
     ++attachSeqRef.current
     pickingRef.current = false
     setAttaching(false)
     fail('')
-  }, [h.key, projectId, setId])
+  }, [h.key, h.environmentId, projectId, setId, closeRuntime])
 
   useEffect(() => {
     if (picker !== 'add' || !canUpload) {
@@ -912,8 +989,9 @@ export function NewConversation({
   const resolvedDefault = useMemo(() => resolveDefaultRun(list.data, savedRun), [list.data, savedRun])
   const agent = userAgent ? list.data?.find((a) => a.id === userAgent) : resolvedDefault.agent
   const model = userAgent || choice ? conversationModel(agent, choice) : resolvedDefault.model
-  const staleModel = !!choice && !model
-  const { text, edit, flush } = useDraft(h, id)
+  const effort = userAgent ? pickedEffort : resolvedDefault.effort || ''
+  const staleModel = (!!choice && !model) || (!userAgent && !!resolvedDefault.needsProvider)
+  const { text, edit, flush, canFill } = useDraft(h, id)
 
   const latest = h.deliveries
     .slice()
@@ -921,14 +999,46 @@ export function NewConversation({
     .find((d) => d.command === 'chat_create_conversation' && d.originId === id)
   const needsLookup = latest?.state === 'unknown' || latest?.state === 'sending'
   const [dismissed, dismiss] = useState('')
-  const recovered =
+  const hasUnsentConversation =
     latest?.state === 'accepted' &&
     latest.id !== dismissed &&
-    !busy &&
-    !!text.trim() &&
     !h.deliveries.some((d) => d.command === 'chat_send_message' && d.conversationId === latest.conversationId)
-      ? latest
-      : undefined
+  const recovered = hasUnsentConversation && !busy && !!text.trim() ? latest : undefined
+  const shortcutScopeId = shortcutScope(h, { projectId, setId })
+  const [shortcut, setShortcut] = useState<{ scope: string; text: string }>()
+  useEffect(() => {
+    if (draftTicket === undefined || !group || busy || recording || needsLookup) return
+    const incoming = intentDrafts.take(draftTicket, h, { projectId, setId })
+    if (!incoming) return
+    if (!text.trim() && !hasUnsentConversation) {
+      void edit(incoming, true)
+    } else {
+      setShortcut({ scope: shortcutScopeId, text: incoming })
+    }
+  }, [
+    draftTicket,
+    h,
+    group,
+    busy,
+    recording,
+    needsLookup,
+    hasUnsentConversation,
+    text,
+    projectId,
+    setId,
+    shortcutScopeId,
+    edit,
+  ])
+  useEffect(() => {
+    if (!shortcut) return
+    if (shortcut.scope !== shortcutScopeId || !h.writable || h.status !== 'online') {
+      setShortcut(undefined)
+      return
+    }
+    const expire = setTimeout(() => setShortcut(undefined), 300_000)
+    return () => clearTimeout(expire)
+  }, [shortcut, shortcutScopeId, h.writable, h.status])
+
   const review = () =>
     run(async () => {
       if (!recovered) return
@@ -1027,8 +1137,14 @@ export function NewConversation({
     })
   }, [active])
 
-  const projectSpring = useScalePress(reduceMotion, 0.97)
-  const modelSpring = useScalePress(reduceMotion, 0.97)
+  const unbound = !projectId && !setId
+  const chooseFirst = unbound && !attaching && (!!text.trim() || uploads.length > 0) && !recording && !needsLookup && !recovered
+
+  const switchProject = () => {
+    if (busy || recording) return
+    Keyboard.dismiss()
+    show('project')
+  }
 
   async function speak() {
     const turn = ++dictationSeq.current
@@ -1063,6 +1179,7 @@ export function NewConversation({
   }
 
   function submit() {
+    if (chooseFirst) return switchProject()
     if (!canSend || !agent) return
     feedback('confirm')
     run(async () => {
@@ -1071,6 +1188,7 @@ export function NewConversation({
         agentId: agent.id,
         modelId: model?.id,
         providerId: model?.providerId,
+        reasoning: effort || undefined,
       })
       const currentText = await flush()
       const sentUploads = uploadsRef.current.slice()
@@ -1080,6 +1198,7 @@ export function NewConversation({
         agentId: agent.id,
         model: model?.id,
         providerId: model?.providerId,
+        reasoning: effort || undefined,
       })
       if (currentText) {
         const moved = await moveFirstMessage(mobile, h, id, conversationId, currentText)
@@ -1141,9 +1260,13 @@ export function NewConversation({
       if (focusedRef.current) submitRef.current()
     })
   }, [])
-  const handleFocusChange = useCallback((next: boolean) => {
-    focusedRef.current = next
-  }, [])
+  const handleFocusChange = useCallback(
+    (next: boolean) => {
+      focusedRef.current = next
+      dock.focus(next)
+    },
+    [dock.focus],
+  )
   const handleTextChange = useCallback(
     (v: string) => {
       edit(v)
@@ -1151,6 +1274,57 @@ export function NewConversation({
     },
     [edit],
   )
+
+  function chooseProject(targetHost: Host, targetGroup: Group, isSet: boolean) {
+    show(undefined)
+    run(async () => {
+      const destination = isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }
+      // A draft written in All conversations has no project yet. Only
+      // carry it to its first project on this same linked computer.
+      const localChoice = unbound && h.key === targetHost.key && h.environmentId === targetHost.environmentId
+      let keepChoice = localChoice
+      if (localChoice && text.trim()) {
+        const draft = await flush()
+        const target = 'new:' + JSON.stringify([destination.projectId, destination.setId])
+        if (!(await moveFirstMessage(mobile, h, id, target, draft))) {
+          keepChoice = false
+          notice(
+            t(
+              '没有替换项目草稿，原草稿留在「全部对话」。',
+              'Project draft unchanged. Find the original in All chats.',
+            ),
+          )
+        }
+      }
+      if (!flow.isVisible()) return
+      if (keepChoice && userAgent && choice) {
+        saveComposeRun(h.environmentId, destination.projectId, destination.setId, {
+          agentId: userAgent,
+          modelId: choice.id,
+          providerId: choice.providerId,
+          reasoning: pickedEffort || undefined,
+        })
+      }
+      saveComposeTarget({
+        hostId: targetHost.key,
+        environmentId: targetHost.environmentId,
+        ...destination,
+      })
+      flow.replace({ name: 'new', hostId: targetHost.key, ...destination })
+    }, fail)
+  }
+  const starter = active && !busy && !recording && !attaching && !picker && !runtime && !shortcut && !needsLookup
+    ? starterTarget(h, id, agent?.id) : ''
+  const liveStarter = useRef(starter)
+  liveStarter.current = starter
+  function insertStarter(value: string) {
+    if (!starter || liveStarter.current !== starter || !mountedRef.current || uploadsRef.current.length || !canFill()) return
+    const next = appendShortcutText(text, value)
+    if (next === undefined)
+      return notice(t('合并后过长，请先精简草稿。', 'Shorten your draft before appending.'))
+    void edit(next, true)
+    inputRef.current?.focus()
+  }
 
   const loadingAgents = list.busy && !list.data
   const hasRunIssue = !loadingAgents && (staleModel || !agent || !!agent.unavailable)
@@ -1160,22 +1334,39 @@ export function NewConversation({
       ? t('重选模型', 'Choose model')
       : !agent
         ? t('选择代理', 'Choose agent')
-        : formatComposerModelLabel(agent.name, model?.name) || agent.name
+        : model?.id === 'default'
+          ? t('默认模型', 'Default model')
+          : model?.name || agent.name
 
   const shortViewport = viewport > 0 && viewport < 360
   const tight = viewport < 4 * touch
-  const compact = width < 360 || fontScale > 1.2
-  const MachineIcon = machine(h)
-  const statusDotColor =
-    h.status === 'online' ? c.success : h.status === 'connecting' ? c.warning : c.danger
 
   return (
     <>
-      <Header
+      <ComputerChatHeader
         title={t('新建对话', 'New thread')}
-        subtitle={freshness(h, t) || undefined}
+        status={freshness(h, t) || undefined}
         onBack={flow.back}
-        right={<HostAction host={h} />}
+        onTitle={switchProject}
+        model={modelPillLabel}
+        effort={effort}
+        alert={hasRunIssue}
+        target={runtimeTarget}
+        pick={busy || recording ? undefined : openRuntime}
+        quick={h.status !== 'online' ? <HostAction host={h} compact /> : undefined}
+        more={[
+          {
+            icon: Folder,
+            label: t('切换项目或集', 'Switch project or set'),
+            run: switchProject,
+            disabled: busy || recording,
+          },
+          {
+            icon: SlidersHorizontal,
+            label: t('电脑设置', 'Computer settings'),
+            run: () => flow.open({ name: 'device', hostId: h.key }),
+          },
+        ]}
       />
       <View
         style={{ flex: 1 }}
@@ -1186,6 +1377,7 @@ export function NewConversation({
       >
         <ScrollView
           style={{ flex: 1 }}
+          onTouchStart={dock.leaveEditor}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           contentInsetAdjustmentBehavior="never"
@@ -1193,161 +1385,29 @@ export function NewConversation({
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{
             flexGrow: 1,
-            justifyContent: shortViewport ? 'flex-end' : 'center',
-            paddingHorizontal: 24 + extraPad,
-            paddingVertical: shortViewport ? 8 : 20,
+            paddingHorizontal: chatFrame.gutter + extraPad,
+            paddingVertical: shortViewport ? 8 : chatFrame.start,
             gap: 12,
           }}
         >
-          {!shortViewport && (
-            <View style={{ alignItems: 'center', width: '100%' }}>
-              <View style={{ marginBottom: 14 }}>
-                <ProjectBadge
-                  name={group?.name || 'K'}
-                  size={42}
-                  round={!!setId}
-                  icon={setId ? Layers : undefined}
-                />
-              </View>
-              <View
-                style={{
-                  flexDirection: 'row',
-                  flexWrap: 'wrap',
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  rowGap: 6,
-                  columnGap: 6,
-                  maxWidth: 340,
-                }}
-              >
-                <Txt
-                  kind="headline"
-                  style={{ fontSize: 22, lineHeight: 30, textAlign: 'center', letterSpacing: -0.4 }}
-                >
-                  {t('要在', setId ? 'Work on' : 'What should we build in')}
-                </Txt>
-                <Animated.View style={{ transform: [{ scale: projectSpring.scale }] }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      t('切换项目或集', 'Switch project or set') + (group ? ' · ' + group.name : '')
-                    }
-                    onPressIn={projectSpring.onPressIn}
-                    onPressOut={projectSpring.onPressOut}
-                    onPress={() => {
-                      feedback('select')
-                      Keyboard.dismiss()
-                      show('project')
-                    }}
-                    style={({ pressed }) => ({
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 4,
-                      paddingHorizontal: 10,
-                      paddingVertical: 3,
-                      borderRadius: 11,
-                      borderCurve: 'continuous',
-                      backgroundColor: pressed ? c.hover : c.surface,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: group ? c.border : c.danger,
-                      maxWidth: Math.min(260, width - 84),
-                    })}
-                  >
-                    <Txt
-                      kind="headline"
-                      numberOfLines={1}
-                      style={{
-                        fontSize: 20,
-                        lineHeight: 27,
-                        color: group ? c.text : c.danger,
-                        flexShrink: 1,
-                      }}
-                    >
-                      {group?.name || t('选择项目', 'Choose project')}
-                    </Txt>
-                    <ChevronDown size={15} strokeWidth={2} color={c.muted} />
-                  </Pressable>
-                </Animated.View>
-                <Txt
-                  kind="headline"
-                  style={{ fontSize: 22, lineHeight: 30, textAlign: 'center', letterSpacing: -0.4 }}
-                >
-                  {t(setId ? '集中做什么？' : '里做什么？', '?')}
-                </Txt>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
-                accessibilityLabel={join(h.label, freshness(h, t) || t('已连接', 'Connected'))}
-                onPress={() => {
-                  feedback('select')
-                  Keyboard.dismiss()
-                  if (multiHosts) show('project')
-                  else flow.open({ name: 'device', hostId: h.key })
-                }}
-                style={({ pressed }) => [
-                  styles.row,
-                  {
-                    marginTop: 14,
-                    gap: 6,
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 999,
-                    borderCurve: 'continuous',
-                    backgroundColor: pressed ? c.hover : c.surface,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                    maxWidth: '88%',
-                    transform: pressed ? [{ scale: 0.97 }] : undefined,
-                  },
-                ]}
-              >
-                <View
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: 3.5,
-                    backgroundColor: statusDotColor,
-                  }}
-                />
-                <MachineIcon size={13} strokeWidth={1.85} color={c.secondary} />
-                <Txt
-                  kind="meta"
-                  numberOfLines={1}
-                  style={{ color: c.secondary, fontWeight: '500', flexShrink: 1 }}
-                >
-                  {h.label}
-                </Txt>
-                {multiHosts && <ChevronDown size={13} strokeWidth={1.85} color={c.muted} />}
-              </Pressable>
-              {!!shortPath && (
-                <Pressable
-                  accessibilityRole={shortPath === path ? undefined : 'button'}
-                  disabled={shortPath === path}
-                  onPress={() => {
-                    feedback('select')
-                    showPath((v) => !v)
-                  }}
-                  style={({ pressed }) => ({
-                    marginTop: 8,
-                    paddingHorizontal: 10,
-                    paddingVertical: 2,
-                    opacity: pressed ? 0.65 : 1,
-                    maxWidth: '92%',
-                  })}
-                >
-                  <Txt
-                    kind="meta"
-                    numberOfLines={pathOpen ? 3 : 1}
-                    ellipsizeMode="middle"
-                    style={{ textAlign: 'center', fontSize: 11.5, color: c.muted }}
-                  >
-                    {pathOpen ? path : shortPath}
-                  </Txt>
-                </Pressable>
-              )}
-            </View>
-          )}
+          <DesktopStart
+            host={h}
+            group={group}
+            set={!!setId}
+            agent={agent}
+            target={agentTarget}
+            onAgent={openAgents}
+            onProject={switchProject}
+            select={chooseProject}
+            choosing={!!runtime||!!picker}
+            open={(conversationId,request) => flow.open({ name:'chat',hostId:h.key, conversationId,...(request?{interactionId:request.interactionId,runId:request.runId}:{}) })}
+            prompt={insertStarter}
+            busy={busy || recording}
+            blocked={needsLookup || !!recovered || !!shortcut}
+            hasText={!!text || !!uploads.length || attaching}
+            compact={shortViewport}
+            editing={!!dock.leaveEditor}
+          />
           {!!list.failure && <Loading state={list} />}
           {needsLookup && (
             <SurfaceCard style={{ padding: 14, gap: 10 }}>
@@ -1383,105 +1443,34 @@ export function NewConversation({
           )}
         </ScrollView>
 
-        {/* Adaptive draft context chips right above composer when keyboard hides the Hero */}
-        {shortViewport && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{
-              paddingHorizontal: 16 + extraPad,
-              paddingBottom: 6,
-              gap: 8,
-              alignItems: 'center',
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-              accessibilityLabel={t('切换项目或集', 'Switch project or set')}
-              onPress={() => {
-                feedback('select')
-                Keyboard.dismiss()
-                show('project')
-              }}
-              style={({ pressed }) => [
-                styles.row,
-                {
-                  gap: 6,
-                  minHeight: 32,
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: 999,
-                  borderCurve: 'continuous',
-                  backgroundColor: pressed ? c.hover : c.surface,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: group ? c.border : c.danger,
-                  maxWidth: 220,
-                  transform: pressed ? [{ scale: 0.97 }] : undefined,
-                },
-              ]}
-            >
-              <ProjectBadge
-                name={group?.name || 'K'}
-                size={16}
-                round={!!setId}
-                icon={setId ? Layers : undefined}
-              />
-              <Txt
-                kind="meta"
-                numberOfLines={1}
-                style={{ color: group ? c.text : c.danger, fontWeight: '500', flexShrink: 1 }}
-              >
-                {group?.name || t('选择项目', 'Choose project')}
-              </Txt>
-              <ChevronDown size={12} strokeWidth={2} color={c.muted} />
-            </Pressable>
-            {(multiHosts || h.status !== 'online') && (
-              <Pressable
-                accessibilityRole="button"
-                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                accessibilityLabel={h.label}
+        {shortcut && shortcut.scope === shortcutScopeId && h.writable && h.status === 'online' && (
+          <SurfaceCard style={{ padding: 12, gap: 8 }}>
+            <Txt kind="body" numberOfLines={2}>
+              {shortcut.text}
+            </Txt>
+            <View style={[styles.wrap, { gap: 8 }]}>
+              <Button
+                label={t('追加到草稿', 'Append to draft')}
+                disabled={busy || recording || needsLookup || !!recovered}
                 onPress={() => {
-                  feedback('select')
-                  Keyboard.dismiss()
-                  if (multiHosts) show('project')
-                  else flow.open({ name: 'device', hostId: h.key })
+                  const next = appendShortcutText(text, shortcut.text)
+                  if (next === undefined)
+                    return notice(t('合并后过长，请先精简草稿。', 'Shorten your draft before appending.'))
+                  if (hasUnsentConversation && latest) dismiss(latest.id)
+                  void edit(next, true)
+                  setShortcut(undefined)
                 }}
-                style={({ pressed }) => [
-                  styles.row,
-                  {
-                    gap: 5,
-                    minHeight: 32,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 999,
-                    borderCurve: 'continuous',
-                    backgroundColor: pressed ? c.hover : c.surface,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: c.border,
-                    transform: pressed ? [{ scale: 0.97 }] : undefined,
-                  },
-                ]}
-              >
-                <View
-                  style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDotColor }}
-                />
-                <MachineIcon size={12} strokeWidth={1.85} color={c.secondary} />
-                <Txt kind="meta" numberOfLines={1} style={{ color: c.secondary, fontWeight: '500' }}>
-                  {h.label}
-                </Txt>
-              </Pressable>
-            )}
-          </ScrollView>
+              />
+              <Button label={t('保留原稿', 'Keep original')} onPress={() => setShortcut(undefined)} />
+            </View>
+          </SurfaceCard>
         )}
-
         {/* Bottom Composer Surface — same tactile capsule language as active Conversation */}
         <View
           style={{
-            paddingHorizontal: 16 + extraPad,
+            paddingHorizontal: chatFrame.composerMargin + extraPad,
             paddingTop: 8,
-            paddingBottom: tight ? 4 : 10,
+            paddingBottom: tight ? 4 : chatFrame.composerBottom,
             gap: 6,
             backgroundImage: easedBackdropGradient(c.bg, 62),
           }}
@@ -1506,11 +1495,8 @@ export function NewConversation({
               {t('正在准备附件…', 'Preparing attachments…')}
             </Txt>
           )}
-          <NewConversationInputCapsule
-            text={text}
-            busy={busy}
-            compact={compact}
-            viewport={viewport}
+          <ComputerEditorRow reserve={dock.reserve}>
+            <NewConversationInputCapsule
             header={
               uploads.length > 0 ? (
                 <ScrollView
@@ -1527,7 +1513,7 @@ export function NewConversation({
                         styles.row,
                         {
                           backgroundColor: c.surface,
-                          borderRadius: 11,
+                          borderRadius: corners.inset,
                           borderCurve: 'continuous',
                           borderWidth: StyleSheet.hairlineWidth,
                           borderColor: c.border,
@@ -1541,7 +1527,7 @@ export function NewConversation({
                       {f.mimeType.startsWith('image/') ? (
                         <Image
                           source={{ uri: 'data:' + f.mimeType + ';base64,' + f.base64 }}
-                          style={{ width: 28, height: 28, borderRadius: 6, flexShrink: 0 }}
+                          style={{ width: 28, height: 28, borderRadius: corners.icon, flexShrink: 0 }}
                         />
                       ) : (
                         <FileText size={15} strokeWidth={1.75} color={c.muted} style={{ flexShrink: 0 }} />
@@ -1561,204 +1547,48 @@ export function NewConversation({
                 </ScrollView>
               ) : undefined
             }
-            onChangeText={handleTextChange}
-            onFocusChange={handleFocusChange}
-          >
-            <View
-              style={[
-                styles.row,
-                {
-                  justifyContent: 'space-between',
-                  paddingStart: 2,
-                  paddingEnd: 0,
-                  gap: 6,
-                },
-              ]}
-            >
-              <View style={[styles.row, { flex: 1, minWidth: 0, gap: 4 }]}>
-                {canUpload && (
-                  <IconButton
-                    compact
-                    icon={Plus}
-                    size={19}
-                    color={c.secondary}
-                    label={t('添加附件', 'Add attachment')}
-                    disabled={busy || attaching}
-                    onPress={() => {
-                      feedback('select')
-                      Keyboard.dismiss()
-                      setPickerDismissing(false)
-                      show('add')
-                    }}
-                  />
-                )}
-                <Animated.View style={{ flexShrink: 1, transform: [{ scale: modelSpring.scale }] }}>
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
-                  accessibilityLabel={
-                    t('代理与模型', 'Agent and model') + ' · ' + modelPillLabel
-                  }
-                  disabled={busy || loadingAgents || !list.data}
-                  onPressIn={modelSpring.onPressIn}
-                  onPressOut={modelSpring.onPressOut}
-                  onPress={() => {
-                    feedback('select')
-                    Keyboard.dismiss()
-                    show('run')
-                  }}
-                  style={({ pressed }) => [
-                    styles.row,
-                    {
-                      minHeight: 36,
-                      paddingHorizontal: 11,
-                      paddingVertical: 6,
-                      gap: 6,
-                      borderRadius: 999,
-                      borderCurve: 'continuous',
-                      backgroundColor: hasRunIssue
-                        ? c.dangerSoft
-                        : pressed
-                          ? c.hover
-                          : c.surface,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: hasRunIssue ? c.danger : c.border,
-                      opacity: busy ? 0.6 : 1,
-                    },
-                  ]}
-                >
-                  {loadingAgents ? (
-                    <DelayedSpinner size="small" color={c.accent} />
-                  ) : model ? (
-                    <ModelBrandIcon model={model.id} name={model.name} size={15} />
-                  ) : (
-                    <AgentBrandIcon id={agent?.id} name={agent?.name} size={15} />
-                  )}
-                  <Txt
-                    kind="meta"
-                    numberOfLines={1}
-                    style={{
-                      fontSize: 13,
-                      lineHeight: 17,
-                      fontWeight: '500',
-                      color: hasRunIssue ? c.danger : c.text,
-                      flexShrink: 1,
-                    }}
-                  >
-                    {modelPillLabel}
-                  </Txt>
-                  {!loadingAgents && (
-                    <ChevronDown
-                      size={13}
-                      strokeWidth={1.85}
-                      color={hasRunIssue ? c.danger : c.muted}
-                    />
-                  )}
-                </Pressable>
-              </Animated.View>
-              </View>
-
-              <View style={[styles.row, { gap: 0 }]}>
-                {stage >= 2 && (
-                  <IconButton
-                    label={
-                      recording ? t('取消听写', 'Cancel dictation') : t('本机听写', 'On-device dictation')
-                    }
-                    icon={recording ? Square : Mic}
-                    size={19}
-                    color={recording ? c.danger : c.secondary}
-                    disabled={busy}
-                    onPress={speak}
-                  />
-                )}
-                <IconButton
-                  icon={ArrowUp}
-                  size={18}
-                  label={t('创建并发送', 'Create and send')}
-                  fill={canSend ? c.prominent : c.hover}
-                  color={canSend ? c.onProminent : c.muted}
-                  disabled={!canSend}
-                  busy={busy}
-                  onPress={submit}
-                />
-              </View>
-            </View>
-          </NewConversationInputCapsule>
+              inputRef={inputRef}
+              onAttach={canUpload ? () => { Keyboard.dismiss(); show('add') } : undefined}
+              text={text}
+              busy={busy}
+              viewport={viewport}
+              recording={recording}
+              onChangeText={handleTextChange}
+              onFocusChange={handleFocusChange}
+              canSend={canSend || chooseFirst}
+              needsProject={unbound}
+              onSubmit={submit}
+              onProject={switchProject}
+              onVoice={speak}
+            />
+          </ComputerEditorRow>
         </View>
+        {dock.overlay}
       </View>
-
-      {picker === 'run' && (
-        <Sheet title={t('代理与模型', 'Agent & model')} close={() => show(undefined)} tall>
-          {!!list.data?.length && (
-            <AgentSelectorRow
-              agents={list.data}
-              selectedId={agent?.id}
-              onSelect={(a) => {
-                select(a.id)
-                choose(undefined)
-                saveComposeRun(h.environmentId, projectId, setId, {
-                  agentId: a.id,
-                  modelId: a.models[0]?.id,
-                  providerId: a.models[0]?.providerId,
-                })
-              }}
-            />
-          )}
-          {!!agent?.unavailable && (
-            <Txt kind="meta" style={{ color: c.danger, paddingHorizontal: 20, paddingTop: 6 }}>
-              {agent.unavailable}
-            </Txt>
-          )}
-          {h.full &&
-            h.capabilities.mobileCatalog !== true &&
-            (agent?.id === 'builtin' || agent?.id === 'chat') && (
-              <Txt kind="meta" style={{ paddingHorizontal: 20, paddingTop: 8 }}>
-                {t(
-                  '沿用电脑配置，更新电脑端后可选模型。',
-                  'Using Host settings. Update the Host to choose a model.',
-                )}
-              </Txt>
-            )}
-          {staleModel && !agent?.models.length && (
-            <View style={{ paddingTop: 10 }}>
-              <Row
-                title={t('沿用代理配置', 'Use agent configuration')}
-                onPress={() => {
-                  choose(undefined)
-                  show(undefined)
-                }}
-              />
-            </View>
-          )}
-          {agent && agent.models.length > 0 ? (
-            <ModelGroupList
-              models={agent.models}
-              selected={model}
-              agentName={agent.name}
-              onSelect={(m) => {
-                select(agent.id)
-                choose(m)
-                saveComposeRun(h.environmentId, projectId, setId, {
-                  agentId: agent.id,
-                  modelId: m.id,
-                  providerId: m.providerId,
-                })
-                show(undefined)
-              }}
-            />
-          ) : (
-            <View style={{ paddingTop: 10 }}>
-              <Section title={t('模型', 'Model')} />
-              <Row
-                title={t('沿用代理默认模型', 'Use agent default model')}
-                chevron={false}
-                selected
-                right={<Check color={c.accent} size={20} />}
-                onPress={() => show(undefined)}
-              />
-            </View>
-          )}
-        </Sheet>
+      {!!runtime && (
+        <RuntimePickerSheet
+          host={h}
+          conversationId={id}
+          projectId={projectId}
+          currentAgentId={agent?.id}
+          currentAgentName={agent?.name}
+          currentModel={model?.id}
+          currentProviderId={model?.providerId}
+          currentReasoning={effort}
+          {...runtime}
+          close={closeRuntime}
+          onDraft={(next, picked, level) => {
+            select(next.id)
+            choose(picked)
+            setEffort(level)
+            saveComposeRun(h.environmentId, projectId, setId, {
+              agentId: next.id,
+              modelId: picked?.id,
+              providerId: picked?.providerId,
+              reasoning: level || undefined,
+            })
+          }}
+        />
       )}
 
       {picker === 'add' && (
@@ -1789,19 +1619,7 @@ export function NewConversation({
           currentProjectId={projectId}
           currentSetId={setId}
           close={() => show(undefined)}
-          onSelect={(targetHost, targetGroup, isSet) => {
-            show(undefined)
-            saveComposeTarget({
-              hostId: targetHost.key,
-              environmentId: targetHost.environmentId,
-              ...(isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }),
-            })
-            flow.replace({
-              name: 'new',
-              hostId: targetHost.key,
-              ...(isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }),
-            })
-          }}
+          onSelect={chooseProject}
         />
       )}
     </>

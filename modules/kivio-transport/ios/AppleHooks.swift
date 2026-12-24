@@ -182,7 +182,22 @@
       _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
       withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-      let fields = response.notification.request.content.userInfo
+      let request = response.notification.request
+      let fields = request.content.userInfo
+      if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+         request.trigger is UNCalendarNotificationTrigger || request.trigger is UNTimeIntervalNotificationTrigger,
+         let id = fields["kivioSchedule"] as? String, UUID(uuidString: id) != nil,
+         request.identifier.hasPrefix("kivio.schedule." + id + ".") {
+        // The JS bridge may not have started yet on a cold launch. Pass just
+        // an opaque local id, never the notification body or a command.
+        UserDefaults.standard.set(["id": id, "at": Date().timeIntervalSince1970],
+                                  forKey: "kivio.schedule.open")
+        DispatchQueue.main.async {
+          NotificationCenter.default.post(name: .init("KivioIntentReady"), object: nil)
+        }
+        completionHandler()
+        return
+      }
       guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
         let route = fields["route"] as? String, let notice = fields["notice"] as? String
       else {

@@ -144,3 +144,35 @@ test('computeSpacerTargetHeight enforces baseInset, focus isolation, modal scope
     16,
   )
 })
+
+test('Android measures IME overlap at the window bottom, including hardware IME and split screens', () => {
+  const spacer = (
+    androidBottom: number,
+    androidTop?: number,
+    active = true,
+    modalScopeDepth = 0,
+    inModal = false,
+  ) =>
+    computeSpacerTargetHeight({
+      platform: 'android',
+      baseInset: 14,
+      keyboardOverlap: 355,
+      active,
+      inModal,
+      modalScopeDepth,
+      previousHeight: 22,
+      androidBottom,
+      androidTop,
+    })
+  assert.equal(spacer(997, 630), 367)
+  assert.equal(spacer(630, 630), 14)
+  assert.equal(spacer(997, 949), 48)
+  assert.equal(spacer(750, 640), 110)
+  assert.equal(spacer(710, 730), 14)
+  assert.equal(spacer(880), 14)
+  assert.equal(spacer(880, NaN), 14)
+  assert.equal(spacer(880, 0), 14)
+  assert.equal(spacer(880, 421, false), 14)
+  assert.equal(spacer(880, 421, true, 1), 22)
+  assert.equal(spacer(880, 421, true, 1, true), 459)
+})

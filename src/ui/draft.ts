@@ -16,6 +16,7 @@ export function draftText(host: Host, id: string) {
 
 type DraftLoader = {
   replace: (next: string, focus?: boolean) => void
+  canFill?: () => boolean
   appendQuote: (passage: string) => void
   flush?: () => Promise<string>
 }
@@ -54,6 +55,13 @@ export function replaceLiveDraft(
     return
   }
   void mobile.draft(host.key, conversationId, next).catch(() => {})
+}
+
+// A suggestion is optional. Never fall back to a stored draft if the live
+// editor disappeared or the IME has a pending edit inside the debounce window.
+export function fillLiveStarter(host: Host, id: string, value: string) {
+  const loader = activeDraftLoaders.get(composerScopeKey(host.key, host.environmentId, id))
+  if (loader?.canFill?.()) loader.replace(value, true)
 }
 
 export function quoteIntoLiveDraft(host: Host, conversationId: string, passage: string) {
@@ -226,5 +234,10 @@ export function useDraft(host: Host, id: string) {
     [persistNow],
   )
 
-  return { text, edit, flush }
+  const canFill = useCallback(() => {
+    const current = scopeStateRef.current
+    return current.scope === scope && current.hostKeyId === hostKeyId && current.hostStatus === 'online' &&
+      !latestRef.current && !getExternalDraft()
+  }, [scope, hostKeyId, getExternalDraft])
+  return { text, edit, flush, canFill }
 }

@@ -5,3 +5,4 @@ plugins {
 group = 'app.kivio.system'
 version = '1.0.0'
 android { namespace "app.kivio.system" }
+dependencies { implementation 'androidx.core:core:1.18.0' }

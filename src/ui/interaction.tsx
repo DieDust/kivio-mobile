@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { routesOf } from '../core/devices'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -41,7 +42,7 @@ import { join, useAction, useFlow } from './flow'
 
 const card = StyleSheet.create({
   shell: {
-    borderRadius: 20,
+    borderRadius: corners.card,
     borderCurve: 'continuous',
     marginHorizontal: 12,
     marginVertical: 6,
@@ -66,7 +67,7 @@ const card = StyleSheet.create({
   },
   mark: { width: 18, height: 18 },
   submit: { justifyContent: 'center', minHeight: touch - 4, maxWidth: '100%' },
-  pill: { borderRadius: 999, paddingHorizontal: 18, paddingVertical: 9, gap: 6 },
+  pill: { borderRadius: corners.field, paddingHorizontal: 18, paddingVertical: 9, gap: 6 },
 })
 
 const Choice = memo(function Choice({
@@ -113,7 +114,7 @@ const Choice = memo(function Choice({
           styles.row,
           card.option,
           {
-            borderRadius: 10,
+            borderRadius: corners.inset,
             borderCurve: 'continuous',
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: selected ? c.softLine : 'transparent',
@@ -138,7 +139,7 @@ const Choice = memo(function Choice({
             (multiple ? (
               <Check size={12} strokeWidth={2.6} color={c.onProminent} />
             ) : (
-              <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.onProminent }} />
+              <View style={{ width: 7, height: 7, borderRadius: corners.pill, backgroundColor: c.onProminent }} />
             ))}
         </View>
         <View style={{ flex: 1, gap: 2 }}>
@@ -495,7 +496,7 @@ export const Question = memo(function Question({
                   <View
                     style={{
                       backgroundColor: c.surface,
-                      borderRadius: 12,
+                      borderRadius: corners.inset,
                       borderCurve: 'continuous',
                       borderWidth: StyleSheet.hairlineWidth,
                       borderColor: c.border,
@@ -602,7 +603,7 @@ export const Question = memo(function Question({
                       {!!q.options.length && (
                         <View
                           style={{
-                            borderRadius: 14,
+                            borderRadius: corners.field,
                             borderCurve: 'continuous',
                             backgroundColor: c.surface,
                             borderWidth: StyleSheet.hairlineWidth,
@@ -673,7 +674,7 @@ export const Question = memo(function Question({
                           onBlur={() => focusAnswer(undefined)}
                           style={{
                             maxHeight: bodyHeight ? Math.max(touch, Math.min(144, bodyHeight - 8)) : 144,
-                            borderRadius: 12,
+                            borderRadius: corners.inset,
                           }}
                           placeholder={
                             q.isSecret ? t('输入凭据', 'Enter credential') : t('输入你的回答…', 'Type your answer…')

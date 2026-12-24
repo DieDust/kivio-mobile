@@ -1,0 +1,173 @@
+import type { Host } from '../core/types'
+import type { Page } from './flow'
+import type { ComposeTarget } from './newConversation'
+import { parseQuickUrl, type QuickAction } from './quickAccess'
+
+type Project = Extract<Page, { name: 'new' }>
+type Receiver = Pick<Host, 'key' | 'environmentId' | 'hostKeyId' | 'status' | 'writable'>
+type Delivery = { id: number; text: string; at: number; deviceOnly: boolean; scope?: string }
+const ttl = 5 * 60_000
+
+export function reuseShortcutDraft(current: Page | undefined, next: Page) {
+  return (
+    next.name === 'new' &&
+    next.draftTicket !== undefined &&
+    current?.name === 'new' &&
+    current.hostId === next.hostId &&
+    current.projectId === next.projectId &&
+    current.setId === next.setId
+  )
+}
+
+export function shortcutScope(host: Receiver, page: Pick<Project, 'projectId' | 'setId'>) {
+  return JSON.stringify([host.key, host.environmentId, host.hostKeyId, page.projectId, page.setId])
+}
+
+// A public URL never enters this function. Native Shortcuts supply the text
+// in-process, and navigation receives only an expiring, single-use number.
+export function createIntentDrafts(now: () => number = Date.now) {
+  let ticket = 0
+  let pending: Delivery | undefined
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  function clear() {
+    pending = undefined
+    clearTimeout(expiry)
+    expiry = undefined
+  }
+  function live(id: number) {
+    if (!pending || pending.id !== id) return
+    const age = now() - pending.at
+    if (age < 0 || age >= ttl) {
+      clear()
+      return
+    }
+    return pending
+  }
+  return {
+    clear,
+    open(raw: unknown): { quick: QuickAction; draftTicket?: number } | undefined {
+      if (!raw || typeof raw !== 'object') return
+      const { action, draft } = raw as { action: unknown; draft?: unknown }
+      if (typeof action !== 'string') return
+      // The authenticated phone intent uses the existing draft route, but its
+      // ticket cannot bind to a remembered computer, even if it is writable.
+      const deviceOnly = action === 'device'
+      if (deviceOnly && (draft === undefined || Object.keys(raw).length !== 2)) return
+      const quick = deviceOnly ? 'new' : parseQuickUrl('kiviomobile://quick/' + action, false)
+      if (!quick) return
+      if (draft === undefined) {
+        clear()
+        return { quick }
+      }
+      if (
+        quick !== 'new' ||
+        typeof draft !== 'string' ||
+        !draft.trim() ||
+        draft.length > 12000 ||
+        draft.includes('\0')
+      )
+        return
+      clear()
+      pending = { id: ++ticket, at: now(), text: draft.trim(), deviceOnly }
+      expiry = setTimeout(clear, ttl)
+      return { quick, draftTicket: ticket }
+    },
+    pending(id: number) {
+      const item = live(id)
+      return !!item && !item.scope
+    },
+    takeForDevice(id: number) {
+      const value = live(id)
+      if (!value || value.scope) return
+      clear()
+      return value.text
+    },
+    bind(id: number, host: Receiver, page: Project) {
+      const value = live(id)
+      if (
+        !value ||
+        value.deviceOnly ||
+        value.scope ||
+        page.hostId !== host.key ||
+        !host.writable ||
+        host.status !== 'online' ||
+        !!page.projectId === !!page.setId
+      )
+        return false
+      value.scope = shortcutScope(host, page)
+      return true
+    },
+    take(id: number, host: Receiver, page: Pick<Project, 'projectId' | 'setId'>) {
+      const value = live(id)
+      if (!value || value.deviceOnly) return
+      clear()
+      return host.status === 'online' && host.writable && value.scope === shortcutScope(host, page)
+        ? value.text
+        : undefined
+    },
+  }
+}
+
+// A recent thread alone isn't permission to put dictated text on another
+// machine. With no remembered destination, keep the text on this device.
+export function shortcutReceiver<T extends Receiver & { directoryReady?: boolean }>(
+  hosts: readonly T[],
+  remembered: ComposeTarget | undefined,
+  page?: Page,
+) {
+  if (
+    !remembered ||
+    page?.name !== 'new' ||
+    page.hostId !== remembered.hostId ||
+    page.projectId !== remembered.projectId ||
+    page.setId !== remembered.setId ||
+    !!page.projectId === !!page.setId
+  )
+    return
+  return hosts.find(
+    (h) =>
+      h.key === page.hostId &&
+      h.environmentId === remembered.environmentId &&
+      h.status === 'online' &&
+      h.directoryReady !== false &&
+      h.writable,
+  )
+}
+
+// Only an authenticated in-process App Intent can issue this one-use ticket.
+// Do not add voice to the public URL destination table.
+export function createVoiceLaunch(now = Date.now) {
+  let serial = 0
+  let foreground: ((ticket: number) => void) | undefined
+  let live: { id: number; at: number } | undefined
+  return {
+    open(raw: unknown) {
+      if (!raw || typeof raw !== 'object' || Object.keys(raw).length !== 1 ||
+        !('action' in raw) || raw.action !== 'voice') return
+      live = { id: ++serial, at: now() }
+      return { voiceTicket: live.id }
+    },
+    subscribe(onLaunch: (ticket: number) => void) {
+      foreground = onLaunch
+      return () => { if (foreground === onLaunch) foreground = undefined }
+    },
+    deliver(id: number) {
+      if (!foreground || id !== live?.id) return false
+      foreground(id)
+      return true
+    },
+    take(id: number) {
+      if (!live || live.id !== id) return false
+      const age = now() - live.at
+      live = undefined
+      return age >= 0 && age < 12000
+    },
+  }
+}
+export const voiceLaunch = createVoiceLaunch()
+export const intentDrafts = createIntentDrafts()
+
+export function appendShortcutText(current: string, incoming: string) {
+  const next = current.trim() ? current + '\n\n' + incoming : incoming
+  return next.length <= 12000 ? next : undefined
+}

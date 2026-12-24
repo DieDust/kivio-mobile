@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Progress, ToolEvent, Turn } from '../../modules/kivio-agent'
+import { chatDisplayTurn } from './phoneChatMode'
+import { citedReply, referenceText } from './phoneCitedReply'
+import { citationTurn, phoneReplyContent, phoneTaskTurn } from './phoneTaskTurn'
+import { present } from './phoneVisual'
+
+const url = 'https://docs.aside.com/changelog/native'
+const status = '网页 · 未核实 · 只取到搜索摘要，尚未核实正文'
+const webResult = status + '\n' + url
+const question = '接下来去哪里查？'
+const turn: Turn = {
+  prompt: '查一下 Aside 版本，也可以用 X 一起查',
+  recordId: 'a',
+  task: 'task-a',
+  webResult,
+  text: webResult + '\n\n' + question,
+  completed: false,
+  reported: true,
+  citations: [{ url, title: 'Changelog for Aside Browser', kind: 'snippet' }],
+}
+const search: ToolEvent = {
+  kind: 'search', state: 'failed', target: '网页', links: [{ url, label: 'ignored' }],
+}
+const live: Progress = { record: 'a', calls: [], text: 'checking…', activity: [search] }
+
+function render(row: Turn, review: boolean, running: boolean, progress?: Progress, stage?: ToolEvent[]) {
+  const view = phoneReplyContent(row, review, running, progress)
+  const rich = present(view.text, view.streaming)
+  const refs = view.streaming || !view.text || row.error ? undefined
+    : citedReply(rich.body, rich.suffix, citationTurn(row, progress, stage))
+  return { ...view, rich, refs }
+}
+
+test('an unfinished app search keeps the one public snippet above the separate clarification', () => {
+  for (const running of [true, false]) {
+    const current = render(turn, true, running, live)
+    assert.equal(current.text, webResult)
+    assert.equal(current.streaming, false)
+    assert.equal(current.hideActions, true)
+    assert.ok(current.refs)
+    assert.deepEqual(referenceText(current.refs.body, current.refs.references, source => source.url),
+      [status, url, ''])
+    assert.equal(current.refs.sources.length, 1)
+    assert.equal(current.refs.sources[0].kind, 'snippet')
+  }
+  const history = render(chatDisplayTurn(turn, true), false, false)
+  assert.equal(history.text, turn.text)
+  assert.equal(history.refs?.sources.length, 1)
+  assert.equal(history.refs?.body.split(question).length, 2)
+  assert.equal(history.refs?.body.includes(url), false)
+})
+
+test('a question before launch and a pending action both expose just the approved evidence', () => {
+  const ask: Turn = { ...turn, task: undefined, reported: undefined, receipt: true }
+  assert.equal(render(ask, true, false).text, webResult)
+  const action = { kind: 'reviewMessage', label: question, value: 'not a link' }
+  assert.equal(render({ ...ask, action }, false, false).text, webResult)
+  const duplicate = { ...ask, action: { ...action, kind: 'ask' }, text: question }
+  assert.equal(render(duplicate, false, false).text, webResult)
+  assert.equal(render({ ...duplicate, webResult: undefined }, false, false).text, '')
+  assert.equal(render({ ...ask, text: '' }, false, false).text, webResult)
+  for (const blocked of [{ privateResult: true }, { error: 'stopped' }, { webResult: '' }]) {
+    const result = render({ ...ask, ...blocked }, true, true, live)
+    assert.equal(result.text, '')
+    assert.equal(result.refs, undefined)
+  }
+})
+
+test('a running task keeps a completed public result stable, then renders the full transcript once', () => {
+  const pending = { ...turn, reported: false }
+  const device = { background: 'X', taskKey: turn.task, taskPhase: 'paused' as const }
+  const shown = phoneTaskTurn(pending, device, true, (zh) => zh)
+  const interim = render(shown, false, true, live)
+  assert.equal(interim.text, webResult)
+  assert.equal(interim.streaming, false)
+  assert.equal(interim.refs?.sources.length, 1)
+  const finished = render(turn, false, true, live)
+  assert.equal(finished.text, turn.text)
+  assert.equal(finished.refs?.sources.length, 1)
+  assert.equal(render({ ...pending, webResult: undefined }, false, true, live).text, live.text)
+  assert.equal(render({ ...pending, webResult: undefined }, false, true, { ...live, record: 'old' }).text, '')
+})
+
+test('legacy links only follow matching task receipts and never override native exclusions', () => {
+  const legacy: Turn = { recordId: 'a', task: 'task-a', prompt: turn.prompt, webResult }
+  assert.equal(render(legacy, true, true, live).refs?.sources[0].kind, 'unknown')
+  assert.equal(render(legacy, true, true, { ...live, record: 'old' }).refs, undefined)
+  assert.equal(render({ ...legacy, reported: true }, true, false, live, [search]).refs, undefined)
+  assert.equal(render({ ...legacy, citations: [] }, true, true, live, [search]).refs, undefined)
+  assert.equal(render({ ...legacy, task: undefined }, true, false, undefined, [search]).refs, undefined)
+  assert.equal(render(legacy, true, false, undefined, [search]).refs?.sources[0].url, url)
+})
+
+test('the stable question body uses the same interactive visual and references as an ordinary reply', () => {
+  const data = { type: 'checklist', title: 'Update', items: [['Read the notes'], ['Check version']] }
+  const publicPart = [webResult, '```kivio', JSON.stringify(data), '```', '', 'Details ' + url].join('\n')
+  const result = render({ ...turn, webResult: publicPart, reported: false }, true, true)
+  assert.equal(result.rich.visual?.type, 'checklist')
+  assert.ok(result.refs?.body.includes('[1]'))
+  assert.ok(result.refs?.suffix?.includes('[1]'))
+  assert.equal(result.refs?.sources.length, 1)
+  assert.equal(result.rich.plain.includes(question), false)
+  assert.equal(result.rich.plain.includes(url), true)
+})
+
+test('numeric cards keep cited paragraphs and never promote missing data or unverified sources', () => {
+  const source = { url, title: 'Sample', kind: 'snippet' as const }
+  const data = { type: 'line', title: 'Price', unit: '$', items: [['Jan', -2.5], ['Feb', 0]] }
+  const text = ['Example ' + url, '', '```kivio', JSON.stringify(data), '```', '', 'March unavailable.'].join('\n')
+  const result = render({ prompt: 'Compare', text, citations: [source] }, false, false)
+  assert.equal(result.rich.visual?.type, 'line')
+  assert.equal(result.rich.visual?.items.length, 2)
+  assert.ok(result.rich.plain.includes('Jan  -$2.5'))
+  assert.ok(result.rich.plain.includes('Feb  $0'))
+  assert.equal(result.refs?.sources.length, 1)
+  assert.equal(result.refs?.sources[0].kind, 'snippet')
+  assert.equal(result.refs?.suffix, 'March unavailable.')
+  assert.equal(render({ prompt: 'Compare', text, citations: [] }, false, false).refs, undefined)
+  assert.equal(present(text.replace('["Feb",0]', '["Feb",null]')).visual, undefined)
+})

@@ -1,6 +1,7 @@
+import { corners } from './corners'
+import { usePrompt } from './prompts'
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert,
   Animated,
   FlatList,
   Keyboard,
@@ -126,7 +127,7 @@ function ScheduleState({ enabled }: { enabled: boolean }) {
         style={{
           width: 6,
           height: 6,
-          borderRadius: 3,
+          borderRadius: corners.pill,
           backgroundColor: enabled ? c.success : c.muted,
         }}
       />
@@ -214,7 +215,7 @@ const TaskRow = memo(function TaskRow({
   )
 })
 
-export function Tasks({ history = false }: { history?: boolean }) {
+export function Tasks({ history = false, fromPhone = false }: { history?: boolean; fromPhone?:boolean }) {
   const { hosts } = useDirectory()
   const conn = useStabilizedConnections(hosts)
   const { t, settings, change } = useKit()
@@ -368,8 +369,8 @@ export function Tasks({ history = false }: { history?: boolean }) {
   return (
     <>
       <Header
-        title={history ? t('最近运行', 'Recent runs') : t('任务', 'Tasks')}
-        onBack={history ? back : undefined}
+        title={history ? t('最近运行', 'Recent runs') : fromPhone?t('电脑任务','Desktop tasks'):t('任务', 'Tasks')}
+        onBack={history || fromPhone ? back : undefined}
         search={{
           value: q,
           onChange: set,
@@ -492,7 +493,7 @@ function MinuteStops({
               {
                 minHeight: touch - 8,
                 paddingHorizontal: 14,
-                borderRadius: 999,
+                borderRadius: corners.pill,
                 borderCurve: 'continuous',
                 backgroundColor: selected ? c.prominent : c.surface,
                 borderWidth: StyleSheet.hairlineWidth,
@@ -523,6 +524,7 @@ function MinuteStops({
 function Plan({ host: h, task: x }: { host: Host; task: Task }) {
   const { back, open, isVisible } = useFlow()
   const { t, c, zh, notice, feedback, reduceMotion } = useKit()
+  const ask = usePrompt()
   const hostList = useMemo(() => [h], [h])
   const conn = useStabilizedConnections(hostList)
   const focused = useIsFocused()
@@ -685,7 +687,7 @@ function Plan({ host: h, task: x }: { host: Host; task: Task }) {
                             disabled={busy || unresolved}
                             label={t('停止本次运行', 'Stop this run')}
                             onPress={() =>
-                              Alert.alert(
+                              ask(
                                 t('停止本次运行？', 'Stop this run?'),
                                 join(
                                   h.label,
@@ -885,7 +887,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                 <View
                   style={{
                     backgroundColor: c.dangerSoft,
-                    borderRadius: 10,
+                    borderRadius: corners.inset,
                     padding: 10,
                   }}
                 >
@@ -904,7 +906,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                 <View
                   style={{
                     backgroundColor: c.surface,
-                    borderRadius: 10,
+                    borderRadius: corners.inset,
                     borderCurve: 'continuous',
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: c.border,
@@ -950,7 +952,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                     paddingHorizontal: 16,
                     paddingVertical: 10,
                     gap: 8,
-                    borderRadius: 999,
+                    borderRadius: corners.field,
                     borderCurve: 'continuous',
                     backgroundColor: pressed ? c.hover : c.surface,
                     borderWidth: StyleSheet.hairlineWidth,
@@ -1020,7 +1022,7 @@ function Run({ host: h, task: x, runId }: { host: Host; task: Task; runId: strin
                         <View
                           style={{
                             backgroundColor: c.surface,
-                            borderRadius: 10,
+                            borderRadius: corners.inset,
                             borderCurve: 'continuous',
                             borderWidth: StyleSheet.hairlineWidth,
                             borderColor: c.border,

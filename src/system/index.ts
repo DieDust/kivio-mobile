@@ -6,7 +6,7 @@ import { transport, resolvePush } from '../../modules/kivio-transport'
 import type { State } from '../core/types'
 import type { Target } from '../ui/flow'
 import { stage } from '../stage'
-import { buildActivitySnapshot, runningChatPhaseSignature } from './activityModel'
+import { buildActivitySnapshot, runningChatPhaseSignature, shortcutSyncTime } from './activityModel'
 
 export type ShortcutAction =
   | 'commandPalette'
@@ -34,9 +34,32 @@ export type ImagePasteEvent = {
 
 type Status = 'available' | 'denied' | 'granted' | 'unsupported'
 const native = requireNativeModule<{
+  returnScheme?: string
+  schedule?(op: string, payload: string): Promise<string>
+  takeAppIntent?(): Promise<{ action?: string; draft?: string; id?: string }>
+  deviceDocument?(uri: string): Promise<string>
+  phoneModelInfo?(): Promise<AppleProfile>
+  phoneModelList?(info: AppleList): Promise<string>
+  phoneModelSave?(info: AppleConfig): Promise<AppleProfile>
+  phoneModelUse?(online: boolean): Promise<AppleProfile>
+  phoneModelRemove?(): Promise<void>
+  projectBrief?(text:string,expected:AppleProfile):Promise<string>
+  starterPrompts?(text: string, expected: AppleProfile): Promise<string>
+  reviewSkill?(text: string, expected: AppleProfile): Promise<string>
+  phoneModelRun?(text: string, system: string, decision: boolean, expected: AppleProfile): Promise<string>
+  devicePlan?(text: string, system: string): Promise<string>
+  deviceMaterialPlan?(text: string, system: string): Promise<string>
+  cancelPhoneModel?(): Promise<void>
+  localActionAvailability?(): Promise<{reminders:boolean;messages:boolean}>
+  addDeviceReminder?(title:string,due:number):Promise<string>
+  reviewMessageDraft?(phone:string,text:string):Promise<string>
+  reviewCalendarEvent?(title: string, location: string, start: number, end: number): Promise<boolean>
+  deviceModel?(): Promise<string>
+  deviceOCR?(uri: string): Promise<string>
+  deviceText?(text: string, mode: string): Promise<string>
   haptic?(confirm: boolean): Promise<void>
   addListener?(
-    name: 'commandPalette' | 'shortcut' | 'imagePaste',
+    name: 'commandPalette' | 'shortcut' | 'imagePaste' | 'intentReady',
     listener: (payload?: Record<string, unknown>) => void,
   ): { remove(): void }
   setImagePasteEnabled?(enabled: boolean): Promise<void>
@@ -47,6 +70,112 @@ const native = requireNativeModule<{
   notificationState(): Promise<Status>
   publish(label: string, time: string, route: string, active: boolean, payloadJson?: string): Promise<void>
 }>('KivioSystem')
+export type AppleProfile = {
+  support: 'rust' | 'unavailable'
+  catalog?: string
+  revision?: string
+  edited?: string
+  chatId?: string
+  decisionId?: string
+  lightId?: string
+  lightBase?: string
+  enabled?: 'yes' | 'no'
+  base?: string
+  model?: string
+  decision?: string
+  levels?: string
+  light?: string
+  lightLevels?: string
+  lightOff?: 'yes' | 'no'
+  effort?: string
+  nested?: 'yes' | 'no'
+}
+export type AppleConfig = { revision: string } & (
+  | { action: 'chat' | 'decision' | 'light'; id: string }
+  | { action: 'group'; group: string; base: string; key: string; name: string; entries: string }
+  | { action: 'remove'; group: string }
+)
+
+type AppleList = { revision: string; base: string; key: string; group: string }
+
+// Do not echo unrelated provider URLs and model catalogs across the native
+// bridge on every token-generating request.
+function appleExpected({ catalog, edited, ...expected }: AppleProfile) {
+  return expected
+}
+
+export const appleDevice = {
+  returnScheme: native.returnScheme === 'kiviolocal' ? 'kiviolocal' : 'kiviomobile',
+  schedule: async (op: string, body: string) => {
+    if (!native.schedule) throw new Error('Schedules unavailable')
+    return native.schedule(op, body)
+  },
+  profile: async (): Promise<AppleProfile> => (await native.phoneModelInfo?.()) ?? { support: 'unavailable' },
+  list: async (info: AppleList) => native.phoneModelList?.(info),
+  save: async (info: AppleConfig) => native.phoneModelSave?.(info),
+  use: async (online: boolean) => native.phoneModelUse?.(online),
+  remove: async () => native.phoneModelRemove?.(),
+  projectBrief: async (text:string,expected:AppleProfile) => native.projectBrief?.(text,appleExpected(expected)),
+  starterPrompts: async (text: string, expected: AppleProfile) => native.starterPrompts?.(text, appleExpected(expected)),
+  reviewSkill: async (text: string, expected: AppleProfile) => native.reviewSkill?.(text, appleExpected(expected)),
+  online: async (text: string, system: string, decision: boolean, expected: AppleProfile) =>
+    native.phoneModelRun?.(text, system, decision, appleExpected(expected)),
+  plan: async (text: string, system: string, material = false) => material && native.deviceMaterialPlan
+    ? native.deviceMaterialPlan(text, system)
+    : native.devicePlan?.(text, system),
+  cancel: async () => native.cancelPhoneModel?.(),
+  document: async (uri: string) => native.deviceDocument?.(uri),
+  localActions: async () => (await native.localActionAvailability?.()) ?? {messages:false,reminders:false},
+  addReminder: async (title:string,due:number) => (await native.addDeviceReminder?.(title,due)) ?? 'unavailable',
+  composeMessage: async (phone:string,text:string) => (await native.reviewMessageDraft?.(phone,text)) ?? 'unavailable',
+  calendar: async (title: string, location: string, start: number, end: number) =>
+    native.reviewCalendarEvent?.(title, location, start, end),
+  state: async () => (await native.deviceModel?.()) || 'unsupported',
+  recognize: async (uri: string) => native.deviceOCR?.(uri),
+  process: async (text: string, mode: string) => native.deviceText?.(text, mode),
+}
+
+// App Intents may arrive before React mounts, while Siri is in front, or while
+// the app is already active. Both paths drain the same single-use native item.
+export function observeAppIntent(receive: (item: unknown) => void) {
+  if (Platform.OS !== 'ios' || !native.takeAppIntent) return
+  let live = true,
+    reading = false,
+    again = false
+  const drain = async () => {
+    if (!live || AppState.currentState !== 'active') return
+    if (reading) {
+      again = true
+      return
+    }
+    reading = true
+    try {
+      do {
+        again = false
+        const input = await native.takeAppIntent?.().catch(() => undefined)
+        if (live && input?.action) {
+          receive(input)
+          if (input.action === 'schedule') again = true
+        }
+      } while (live && again && AppState.currentState === 'active')
+    } finally {
+      reading = false
+    }
+  }
+  const signal = native.addListener?.('intentReady', () => {
+    void drain()
+  })
+  const foreground = AppState.addEventListener('change', (s) => {
+    if (s === 'active') void drain()
+  })
+  void drain()
+  return () => {
+    live = false
+    signal?.remove()
+    foreground.remove()
+  }
+}
+
 export function haptic(kind: 'select' | 'confirm') {
   if (AppState.currentState === 'active') void native.haptic?.(kind === 'confirm').catch(() => {})
 }
@@ -272,7 +401,9 @@ export function activityPublisher() {
     const background = AppState.currentState !== 'active'
     const snap = buildActivitySnapshot(state.hosts, zh, background)
     if (!snap) return
-    const payloadJson = JSON.stringify(snap.payload)
+    const payloadJson = JSON.stringify(
+      Platform.OS === 'ios' ? { ...snap.payload, sourceSyncMs: shortcutSyncTime(state.hosts) } : snap.payload,
+    )
     const key = JSON.stringify([snap.target, snap.label, snap.stamp, payloadJson])
     if (key === current && !force) return
     current = key

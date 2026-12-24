@@ -1,5 +1,6 @@
 import { exchange } from './collaboration'
 import { check, id, integer, object, record, rows, str, time, unique, type Row } from './decode'
+import { externalEffort } from './modelEffort'
 import type { RPC } from './journal'
 import type { Agent, BotItem, Collaboration, Connector, Task, TaskRun } from './types'
 
@@ -275,11 +276,14 @@ export function catalog(value: unknown) {
   const body = object(value)
   return { timeZone: str(body.timeZone), models: models(body.models) }
 }
-export async function agents(rpc: RPC, localModels: Agent['models'], projectId?: string): Promise<Agent[]> {
-  const local = [
+export function builtinAgents(localModels: Agent['models']): Agent[] {
+  return [
     { id: 'builtin', name: 'Kivio Agent', models: localModels },
     { id: 'chat', name: 'Kivio Chat', models: localModels },
   ]
+}
+export async function agents(rpc: RPC, localModels: Agent['models'], projectId?: string): Promise<Agent[]> {
+  const local = builtinAgents(localModels)
   const raw = await rpc('chat_detect_external_agents').catch(() => null)
   if (!raw) return local
   const cli = await Promise.all(
@@ -297,6 +301,7 @@ export async function agents(rpc: RPC, localModels: Agent['models'], projectId?:
       }).catch(() => null)
       if (record(response) && Array.isArray(response.models) && response.models.length)
         agent.models = models(response.models)
+      externalEffort(agentId, agent.models, record(response) ? { ...r, ...response } : r)
       return agent
     }),
   )

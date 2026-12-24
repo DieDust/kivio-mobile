@@ -1,0 +1,40 @@
+{"id":"audit-01","group":"导航","question":"手机上计时器在哪？帮我把那个页面调出来。","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"audit-02","group":"导航","question":"我自己输入，先去时钟的倒计时。","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"audit-03","group":"导航","question":"能把时钟里的计时器调到前台吗","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"audit-04","group":"导航","question":"Take me to the countdown timer, leave it stopped.","route":"phone","app":"clock","surface":"visible","value":"timers"}
+{"id":"audit-05","group":"导航","question":"I'd like to see my alarms.","route":"phone","app":"clock","surface":"visible","value":"alarms"}
+{"id":"audit-06","group":"导航","question":"切到闹铃列表，先不要改时间","route":"phone","app":"clock","surface":"visible","value":"alarms"}
+{"id":"audit-07","group":"导航","question":"去秒表那一栏，别开始计时。","route":"phone","app":"clock","surface":"visible","value":"stopwatch"}
+{"id":"audit-08","group":"导航","question":"Show the stopwatch page in Clock.","route":"phone","app":"clock","surface":"visible","value":"stopwatch"}
+{"id":"audit-09","group":"显示屏","question":"请在小窗显示计时器，不要打扰我。","route":"phone","app":"clock","surface":"background","value":"timers"}
+{"id":"audit-10","group":"显示屏","question":"后台开一下时钟给我看","route":"open","app":"clock","surface":"background"}
+{"id":"audit-11","group":"应用","question":"调出时钟应用，不用干别的","route":"open","app":"clock","surface":"visible"}
+{"id":"audit-12","group":"应用","question":"Start the calculator app, please.","route":"open","app":"calculator","surface":"visible"}
+{"id":"audit-13","group":"设置","question":"给我来一个四十秒的倒计时吧。","route":"timer","value":"40s"}
+{"id":"audit-14","group":"设置","question":"倒计时一分二十秒，现在开始。","route":"timer","value":"80s"}
+{"id":"audit-15","group":"设置","question":"开始计时 3 分 15 秒","route":"timer","value":"195s"}
+{"id":"audit-16","group":"设置","question":"Set a timer for two minutes and five seconds.","route":"timer","value":"125s"}
+{"id":"audit-17","group":"设置","question":"Please start an 18 minute timer now.","route":"timer","value":"18"}
+{"id":"audit-18","group":"设置","question":"提醒我早上六点二十分起床，设为闹钟。","route":"alarm","value":"06:20"}
+{"id":"audit-19","group":"设置","question":"请定一个 15:50 的闹铃","route":"alarm","value":"15:50"}
+{"id":"audit-20","group":"设置","question":"Set an alarm for 8:23 pm, please.","route":"alarm","value":"20:23"}
+{"id":"audit-21","group":"空缺","question":"给我开个计时器，时间我还没想好。","route":"ask"}
+{"id":"audit-22","group":"空缺","question":"I need to set an alarm but I'm not sure what time.","route":"ask"}
+{"id":"audit-23","group":"空缺","question":"帮我设置闹钟，时间是 25:80","route":"ask"}
+{"id":"audit-24","group":"空缺","question":"定个倒计时，3分钟或者6分钟都可能","route":"ask"}
+{"id":"audit-25","group":"只填","question":"设置 25 秒倒计时，填完就停，等我点开始。","route":"ask","constraint":"do-not-start"}
+{"id":"audit-26","group":"只填","question":"先把倒计时改成三分钟，暂时不启动。","route":"ask","constraint":"do-not-start"}
+{"id":"audit-27","group":"只填","question":"Fill in a 4 minute timer, leave it paused for me to start.","route":"ask","constraint":"do-not-start"}
+{"id":"audit-28","group":"只填","question":"Prepare a timer for 1 minute 18 seconds without starting it.","route":"ask","constraint":"do-not-start"}
+{"id":"audit-29","group":"只问","question":"倒计时设置为六分钟这步具体应该怎么点？","route":"chat"}
+{"id":"audit-30","group":"只问","question":"教我在时钟里面怎么设置七点半的闹钟","route":"chat"}
+{"id":"audit-31","group":"只问","question":"想设30秒倒计时是要去哪个入口","route":"chat"}
+{"id":"audit-32","group":"只问","question":"Could you show me how to program a 17 minute timer?","route":"chat"}
+{"id":"audit-33","group":"只问","question":"Which button would I use to set an alarm for 8 am?","route":"chat"}
+{"id":"audit-34","group":"只问","question":"我昨天让你设的计时器是3分钟吗？","route":"chat"}
+{"id":"audit-35","group":"排除","question":"不要把闹钟定在 8:30，先别做任何操作。","route":"chat"}
+{"id":"audit-36","group":"排除","question":"把“给我一个12秒倒计时”这句话翻译成日语。","route":"chat"}
+{"id":"audit-37","group":"排除","question":"If my meeting ends early, start a 16 minute timer.","route":"chat"}
+{"id":"audit-38","group":"排除","question":"Set a timer for 7 seconds. Actually forget that, just explain what it does.","route":"chat"}
+{"id":"audit-39","group":"排除","question":"Repeat this sentence verbatim: set an alarm for 8:12 am.","route":"chat"}
+{"id":"audit-40","group":"排除","question":"不要打开手机上的任何应用，解释一下秒表适合干什么。","route":"chat"}

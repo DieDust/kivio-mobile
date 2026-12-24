@@ -1,16 +1,18 @@
 import type { ChatAskUserQuestionPayload } from '../generated/chatProtocol'
-import type { Catalog } from '../../modules/kivio-transport'
+import type { Catalog, Host as Registration } from '../../modules/kivio-transport'
 export interface State {
   ready: boolean
   hosts: Host[]
   /** All authorized paths, including those hidden by the device projection. */
   routes?: Host[]
   account: Catalog['account']
+  /** Only a successful account lookup can establish an empty Link directory. */
+  linkDirectory?: 'checking' | 'ready' | 'offline' | 'failed'
   /** Number of Link environments explicitly hidden by the user on this device. */
   ignoredCount?: number
   error?: string
 }
-export interface Host {
+export interface Host extends Pick<Registration, 'relayStatus' | 'offlineReason' | 'endpointFailure'> {
   key: string
   environmentId: string
   label: string
@@ -21,6 +23,7 @@ export interface Host {
   tlsFingerprint?: string
   presence?: 'online' | 'offline'
   base: string
+  lanAddress?: string
   hostKeyId?: string
   directoryReady?: boolean
   serverVersion?: string
@@ -32,6 +35,7 @@ export interface Host {
   capabilities: Record<string, unknown>
   lastSync?: number
   error?: string
+  connectionError?: string
   projects: Group[]
   sets: Group[]
   bots: Bot[]
@@ -354,7 +358,15 @@ export interface MessageSegment {
   toolCallId?: string
   subagent?: SubagentSegmentInfo
 }
+/** Values reported by the host for this reply, independent of the context gauge. */
+export interface ReplyUsage {
+  durationMs?: number
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+}
 export interface Message {
+  replyUsage?: ReplyUsage
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -404,7 +416,7 @@ export interface Delivery {
 export interface Agent {
   id: string
   name: string
-  models: { id: string; name: string; providerId?: string; providerName?: string }[]
+  models: { id: string; name: string; providerId?: string; providerName?: string; effortLevels?: string[] }[]
   unavailable?: string
 }
 export interface Create {
@@ -413,6 +425,7 @@ export interface Create {
   agentId: string
   model?: string
   providerId?: string
+  reasoning?: string
 }
 export interface Upload {
   name: string
@@ -530,6 +543,8 @@ export type FileResult =
 
 /** All timestamps are epoch milliseconds. Keys are authorization-scoped, never route or device labels. */
 export interface Mobile {
+  library(key: string): import('./libraryRemote').LibrarySession
+  copyNote(key:string,title:string,content:string):Promise<string>
   subscribe(listener: () => void): () => void
   snapshot(): State
   start(): Promise<void>
@@ -537,7 +552,7 @@ export interface Mobile {
   setActive(foreground: boolean, connected?: boolean, networkType?: string): void
   prepareBackground?(): void
   probe?(): void
-  refresh(options?: { resetIgnored?: boolean }): Promise<void>
+  refresh(options?: 'local' | 'discovery' | { resetIgnored?: boolean }): Promise<void>
   refreshDirectory?(options?: { force?: boolean; resetIgnored?: boolean }): Promise<void>
   loadAll(key: string): Promise<void>
   selectRoute(key: string): void
@@ -559,7 +574,9 @@ export interface Mobile {
     onUploaded?: (count: number) => void,
     clientMessageId?: string,
   ): Promise<void>
+  builtinAgents?(key: string): Agent[]
   agents(key: string, projectId?: string): Promise<Agent[]>
+  createWorkspace(key: string, kind: 'project' | 'set', name: string): Promise<{ id: string }>
   create(key: string, input: Create): Promise<string>
   botChat(key: string, botId: string, newTopicTitle?: string): Promise<string>
   answer(key: string, request: Pending, answers: Answers | boolean): Promise<void>
@@ -569,6 +586,7 @@ export interface Mobile {
   markRead(key: string, noticeId: string): Promise<void>
   cancel(key: string, deliveryId: string, restore?: boolean): Promise<void>
   reconcile(key: string, commandId?: string): Promise<void>
+  canReleaseFollowUp(key: string, environmentId: string, cid: string): boolean
   runs(key: string, task: Task): Promise<TaskRun[]>
   runDetail(key: string, task: Task, runId: string): Promise<TaskRun>
   control(
@@ -639,6 +657,7 @@ export interface Mobile {
   ): Promise<{ data: string; path?: string }>
   botPages?(key: string, botId: string): Promise<BotPage[]>
   readBotPageHtml?(key: string, botId: string, pageId: string): Promise<string>
+  modelEffort?(key: string, model: string, providerId?: string): Promise<string[]>
   setRuntime?(
     key: string,
     conversationId: string,

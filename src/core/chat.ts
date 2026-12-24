@@ -23,6 +23,7 @@ import type {
   GoalState,
   HtmlRenderRef,
   Message,
+  ReplyUsage,
   MessageSegment,
   Notice,
   Pending,
@@ -359,6 +360,23 @@ function tool(raw: unknown): Tool {
 
 function isCompactingPhase(phase?: string | null): boolean {
   return Boolean(phase && !/^(completed|done|failed|idle|cancelled)$/i.test(phase.trim()))
+}
+
+// Kivio stores provider counts for a whole reply in usage. anchor_usage
+// only describes the last model call, and context_state covers the thread.
+function readReplyUsage(message: Row): ReplyUsage | undefined {
+  const count = (n: unknown, limit = 999_999_999) =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= limit ? n : undefined
+  if (message.role !== 'assistant') return
+  const usage = record(message.usage) ? message.usage : {}
+  const durationMs = count(message.run_duration_ms ?? message.runDurationMs, 604_800_000)
+  const inputTokens = count(usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens)
+  const outputTokens = count(usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens)
+  const total = count(usage.total_tokens ?? usage.totalTokens)
+  const totalTokens = total && total >= (inputTokens ?? 0) + (outputTokens ?? 0) ? total : undefined
+  if (!durationMs && !inputTokens && !outputTokens && !totalTokens) return
+  return { ...(durationMs ? {durationMs} : {}), ...(inputTokens ? {inputTokens} : {}),
+    ...(outputTokens ? {outputTokens} : {}), ...(totalTokens ? {totalTokens} : {}) }
 }
 
 function parseTurnModelSelection(raw: unknown): TurnModelSelection | undefined {
@@ -701,7 +719,9 @@ function messages(raw: unknown, inBotConversation = false): { list: Message[]; w
               ...(rawIrc.progress === true ? { progress: true } : {}),
             }
           : undefined
+      const replyUsage = readReplyUsage(m)
       return {
+        ...(replyUsage ? { replyUsage } : {}),
         id: id(m.id),
         role: m.role === 'assistant' || m.role === 'user' ? m.role : 'system',
         content: m.content,
@@ -791,7 +811,7 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       botId,
       projectId: str(c.project_id),
       setId: str(c.set_id),
-      providerId: str(c.provider_id),
+      providerId: str(c.provider_id ?? c.providerId),
       archived: c.archived === true,
       cwd: str(c.external_cwd ?? (record(c.worktree) ? c.worktree.path : undefined)),
       warning: str(result.warning),

@@ -1,7 +1,13 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { Alert, Image, Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { corners } from './corners'
+import { referenceText, type ReplyReferences } from './phoneCitedReply'
+import { useOpenReplyLink } from './phoneSources'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Image, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextProps } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { AlertCircle, Check, CheckSquare, ChevronRight, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
+import { metricWidths, proseWidths, tableLayout, tableMetrics } from './tableMetrics'
+import { chartFocus } from './phoneVisual'
+import { VisualCard } from './phoneCards'
+import { AlertCircle, ChevronRight, ChartNoAxesColumn, ChartNoAxesCombined, Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -28,6 +34,11 @@ import type { Artifact } from '../core'
 export const ReplyFileHandlerContext = createContext<((link: FileLink) => void) | undefined>(undefined)
 export const ReplyImageContext = createContext<{ hostId: string; conversationId: string; online: boolean } | undefined>(undefined)
 export const ReplyArtifactsContext = createContext<ReadonlyMap<string, Artifact> | undefined>(undefined)
+// Opt in only for chat prose. Code blocks, error details and file controls
+// retain their own selection and copy behavior.
+export type ReplyTextActions = Pick<TextProps, 'onLongPress' | 'accessibilityActions' | 'onAccessibilityAction' | 'accessibilityHint' | 'accessibilityRole'>
+const ProseActions = createContext<ReplyTextActions | undefined>(undefined)
+const References = createContext<ReplyReferences | undefined>(undefined)
 
 const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
@@ -63,6 +74,7 @@ const replyStyles = StyleSheet.create({
   italic: { fontStyle: 'italic' },
   inlineCode: { fontSize: 13.5, lineHeight: 20 },
   link: { textDecorationLine: 'underline' },
+  footnote: { fontSize: 12.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
   fileLabel: { fontWeight: '500' },
   listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   checkboxWrap: { paddingTop: 4 },
@@ -72,7 +84,7 @@ const replyStyles = StyleSheet.create({
   listBodyChecked: { flex: 1, opacity: 0.72 },
   tableBorder: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
+    borderRadius: corners.inset,
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
@@ -81,7 +93,7 @@ const replyStyles = StyleSheet.create({
   hr: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   quote: { borderLeftWidth: 3, paddingLeft: 12, paddingVertical: 2 },
   codeCard: {
-    borderRadius: 14,
+    borderRadius: corners.field,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
@@ -125,6 +137,7 @@ const PlainSpan = memo(function PlainSpan({
   showCursor,
 }: RichSpanProps) {
   const { c } = useKit()
+  const actions = useContext(ProseActions)
   const headingStyle = headingLevel
     ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
     : undefined
@@ -137,8 +150,9 @@ const PlainSpan = memo(function PlainSpan({
   return (
     <Txt
       kind={headingLevel ? 'title' : 'body'}
-      selectable
-      accessibilityRole={headingLevel ? 'header' : undefined}
+      selectable={!actions}
+      {...actions}
+      accessibilityRole={headingLevel ? 'header' : actions?.accessibilityRole}
       style={[
         headingStyle ?? replyStyles.bodyText,
         headingMargin,
@@ -162,11 +176,13 @@ const InlineImageLinkText = memo(function InlineImageLinkText({
   onOpenLightBox: (box: { uri: string; title?: string }) => void
 }) {
   const { c, t, feedback } = useKit()
+  const actions = useContext(ProseActions)
   const artifactsById = useContext(ReplyArtifactsContext)
   const resolved = img.kind === 'artifact' && img.artifactId ? artifactsById?.get(img.artifactId) : undefined
   return (
     <Text
       accessibilityRole="button"
+      onLongPress={actions?.onLongPress}
       onPress={() => {
         feedback('select')
         if (img.kind === 'web' || img.kind === 'data') {
@@ -210,20 +226,24 @@ const FormattedSpan = memo(function FormattedSpan({
   showCursor,
 }: RichSpanProps) {
   const { c, dark, t, feedback, notice } = useKit()
+  const actions = useContext(ProseActions)
+  const references = useContext(References)
   const onOpenFile = useContext(ReplyFileHandlerContext)
   const artifactsById = useContext(ReplyArtifactsContext)
   const [inlineLightBox, setInlineLightBox] = useState<{ uri: string; title?: string } | null>(null)
-  const open = useCallback(
-    (url: string) =>
-      Alert.alert(t('在浏览器打开？', 'Open in browser?'), url, [
-        { text: t('取消', 'Cancel'), style: 'cancel' },
-        {
-          text: t('打开', 'Open'),
-          onPress: () => Linking.openURL(url).catch(() => notice(t('无法打开链接', 'Cannot open link'))),
-        },
-      ]),
-    [t, notice],
-  )
+  const open = useOpenReplyLink()
+  const prose = (value: string) => referenceText(value, references, (source, index) => (
+    <Text
+      key={index}
+      accessibilityRole="link"
+      accessibilityLabel={t('来源', 'Source') + ' ' + source.id + ' · ' + source.host + ' · ' + source.title}
+      onLongPress={actions?.onLongPress}
+      onPress={() => open(source.url)}
+      style={[replyStyles.footnote, { color: c.accent }]}
+    >
+      {'\u2009[' + source.id + ']\u2009'}
+    </Text>
+  ))
   const openFile = useCallback(
     (fl: FileLink) => {
       feedback('select')
@@ -292,8 +312,9 @@ const FormattedSpan = memo(function FormattedSpan({
     <>
       <Txt
         kind={headingLevel ? 'title' : 'body'}
-        selectable
-        accessibilityRole={headingLevel ? 'header' : undefined}
+        selectable={!actions}
+        {...actions}
+        accessibilityRole={headingLevel ? 'header' : actions?.accessibilityRole}
         style={[
           headingStyle ?? replyStyles.bodyText,
           headingMargin,
@@ -302,7 +323,7 @@ const FormattedSpan = memo(function FormattedSpan({
         ]}
       >
         {parts.map((part, i) => {
-          if (i % 2 === 0) return part
+          if (i % 2 === 0) return prose(part)
           if (part.startsWith('![')) {
             const img = imageLink(part)
             if (img) {
@@ -335,7 +356,7 @@ const FormattedSpan = memo(function FormattedSpan({
                       {'\u2009' + seg.value + '\u2009'}
                     </Text>
                   ) : (
-                    seg.value
+                    prose(seg.value)
                   ),
                 )}
               </Text>
@@ -344,13 +365,13 @@ const FormattedSpan = memo(function FormattedSpan({
           if (part.startsWith('~~'))
             return (
               <Text key={i} style={[replyStyles.strike, { color: c.muted }]}>
-                {part.slice(2, -2)}
+                {prose(part.slice(2, -2))}
               </Text>
             )
           if (part.startsWith('*') && part.endsWith('*') && part.length > 2)
             return (
               <Text key={i} style={replyStyles.italic}>
-                {part.slice(1, -1)}
+                {prose(part.slice(1, -1))}
               </Text>
             )
           if (part.startsWith('\x60'))
@@ -372,6 +393,7 @@ const FormattedSpan = memo(function FormattedSpan({
               <Text
                 key={i}
                 accessibilityRole="link"
+                onLongPress={actions?.onLongPress}
                 onPress={() => open(link.url)}
                 style={[replyStyles.link, { color: c.accent }]}
               >
@@ -391,6 +413,7 @@ const FormattedSpan = memo(function FormattedSpan({
               <Text
                 key={i}
                 accessibilityRole="button"
+                onLongPress={actions?.onLongPress}
                 onPress={() => openFile(fl)}
                 style={[replyStyles.fileLabel, { color: c.accent }]}
               >
@@ -413,6 +436,7 @@ const FormattedSpan = memo(function FormattedSpan({
               <Text
                 key={i}
                 accessibilityRole="button"
+                onLongPress={actions?.onLongPress}
                 onPress={() => openArtifact(al)}
                 style={[replyStyles.fileLabel, { color: c.accent }]}
               >
@@ -610,7 +634,7 @@ const StandaloneMarkdownImage = memo(function StandaloneMarkdownImage({ image }:
           alignSelf: 'flex-start',
           paddingHorizontal: 11,
           paddingVertical: 7,
-          borderRadius: 10,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: c.surface,
           borderWidth: StyleSheet.hairlineWidth,
@@ -666,7 +690,7 @@ const StandaloneMarkdownImage = memo(function StandaloneMarkdownImage({ image }:
           alignSelf: 'flex-start',
           paddingHorizontal: 11,
           paddingVertical: 7,
-          borderRadius: 10,
+          borderRadius: corners.pill,
           borderCurve: 'continuous',
           backgroundColor: pressed ? c.hover : c.surface,
           borderWidth: StyleSheet.hairlineWidth,
@@ -690,7 +714,7 @@ const StandaloneMarkdownImage = memo(function StandaloneMarkdownImage({ image }:
           setOpen(true)
         }}
         style={({ pressed }) => ({
-          borderRadius: 14,
+          borderRadius: corners.field,
           borderCurve: 'continuous',
           overflow: 'hidden',
           borderWidth: StyleSheet.hairlineWidth,
@@ -782,53 +806,149 @@ const RichBlock = memo(function RichBlock({
   )
 })
 
-function measureCellDisplayUnits(raw: string): number {
-  let text = raw.trim()
-  if (!text) return 0
-  if (text.includes('](')) {
-    text = text.replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
-  }
-  let units = 0
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i)
-    // Skip common inline markdown markers (`*`, `~`, `` ` ``) from visual width estimate
-    if (ch === 42 || ch === 126 || ch === 96) continue
-    units += ch > 0x024f ? 1.85 : 1
-  }
-  return units
+type TableChoice = [column: number, row: number]
+type TableState = {
+  part: 'a' | 'b'
+  picks?: Record<string, TableChoice>
+  save?: (id: string, choice?: TableChoice) => void
 }
-
-function computeTableColumnWidths(rows: string[][], fontScale: number, streaming = false): number[] {
-  const colCount = rows[0]?.length ?? 0
-  if (!colCount) return []
-  const scale = Math.max(1, fontScale)
-  const minW = Math.ceil(92 * scale)
-  const maxW = Math.ceil(220 * scale)
-  const step = streaming ? Math.ceil(24 * scale) : 1
-  const widths = new Array<number>(colCount)
-  for (let j = 0; j < colCount; j++) {
-    let maxUnits = 0
-    for (let i = 0; i < rows.length; i++) {
-      const cell = rows[i]?.[j]
-      if (!cell) continue
-      const u = measureCellDisplayUnits(cell) * (i === 0 ? 1.06 : 1)
-      if (u > maxUnits) maxUnits = u
-    }
-    const raw = Math.ceil((28 + maxUnits * 8.5) * scale)
-    const quantized = step > 1 ? Math.ceil(raw / step) * step : raw
-    widths[j] = Math.max(minW, Math.min(maxW, quantized))
+type Projection = { tableId?: string; tables?: TableState }
+function MetricTabs({
+  columns,
+  active,
+  select,
+}: {
+  columns: ReturnType<typeof tableMetrics>
+  active: number
+  select: (column: number) => void
+}) {
+  const { c, feedback, t } = useKit()
+  const strip = useRef<React.ComponentRef<typeof ScrollView>>(null)
+  const width = useRef(0)
+  const positions = useRef(new Map<number, { x: number; width: number }>())
+  const reveal = () => {
+    const tab = positions.current.get(active)
+    if (width.current && tab)
+      strip.current?.scrollTo({ x: Math.max(0, tab.x + tab.width / 2 - width.current / 2), animated: false })
   }
-  return widths
-}
-
-const Table = memo(function Table({ rows, active = false }: { rows: string[][]; active?: boolean }) {
-  const { c } = useKit()
-  const { fontScale } = useWindowDimensions()
-  const colWidths = useMemo(() => computeTableColumnWidths(rows, fontScale, active), [rows, fontScale, active])
-  const fallbackColWidth = Math.ceil(128 * Math.max(1, fontScale))
+  useEffect(reveal, [active])
   return (
-    <ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator={false}>
-      <View style={[replyStyles.tableBorder, { borderColor: c.border }]}>
+    <ScrollView
+      horizontal
+      directionalLockEnabled
+      nestedScrollEnabled
+      showsHorizontalScrollIndicator={false}
+      ref={strip}
+      onLayout={({ nativeEvent: { layout } }) => {
+        width.current = layout.width
+        reveal()
+      }}
+      onContentSizeChange={reveal}
+      style={{ flexGrow: 0 }}
+      contentContainerStyle={{ alignItems: 'center' }}
+    >
+      <View style={{ backgroundColor: c.soft, padding: 3, borderRadius: corners.pill, flexDirection: 'row' }}>
+        {Array.from(columns, ([column, data]) => {
+          const selected = active === column
+          return (
+            <Pressable
+              key={column}
+              onLayout={({ nativeEvent: { layout } }) => {
+                positions.current.set(column, layout)
+                if (selected) reveal()
+              }}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel={(data.type === 'line' ? t('查看走势', 'Show trend for ') : t('对比', 'Compare ')) + data.title}
+              onPress={() => {
+                if (!selected) {
+                  feedback('select')
+                  select(column)
+                }
+              }}
+              style={({ pressed }) => ({
+                borderRadius: corners.pill,
+                justifyContent: 'center',
+                minHeight: 44,
+                paddingHorizontal: 14,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: selected ? c.border : 'transparent',
+                backgroundColor: selected ? c.card : 'transparent',
+                opacity: pressed ? 0.65 : 1,
+              })}
+            >
+              <Text style={{ color: selected ? c.accent : c.secondary, fontSize: 14, fontWeight: '600' }}>
+                {data.title}
+              </Text>
+            </Pressable>
+          )
+        })}
+      </View>
+    </ScrollView>
+  )
+}
+const Table = memo(function Table({ rows, tableId, tables }: { rows: string[][] } & Projection) {
+  const { c, feedback, t } = useKit()
+  const { fontScale } = useWindowDimensions()
+  const metrics = useMemo(() => tableMetrics(rows), [rows])
+  const initial = tableId ? tables?.picks?.[tableId] : undefined
+  const [picked, setPick] = useState<TableChoice | undefined>(initial)
+  const dirty = useRef(false)
+  const series = picked ? metrics.get(picked[0]) : undefined
+  const select = (choice?: TableChoice) => {
+    setPick(choice)
+    if (!tableId || !tables) return
+    if (tables.save) tables.save(tableId, choice)
+    else dirty.current = true
+  }
+  const column = initial?.[0],
+    index = initial?.[1]
+  // An optimistic tap must not be reset by an unchanged persisted value.
+  useEffect(() => {
+    if (!dirty.current) setPick(column == null || index == null ? undefined : [column, index])
+  }, [column, index, tableId])
+  useEffect(() => {
+    if (!dirty.current || !tableId || !tables?.save) return
+    dirty.current = false
+    if (!picked || (series && picked[1] < series.items.length)) tables.save(tableId, picked)
+    else setPick(undefined)
+  }, [picked, series, tableId, tables])
+  const { compact, columns } = useMemo(() => tableLayout(rows, fontScale, metrics), [rows, fontScale, metrics])
+  const fallbackColWidth = Math.ceil(128 * Math.max(1, fontScale))
+  const [area, measure] = useState(0)
+  const fit = metrics.size ? metricWidths : proseWidths
+  const fitted = fit(columns.map(c => c.width), area - 2, fontScale)
+  const fill = metrics.size > 0
+  const tight = fill && fitted && fitted[1] < columns[1].width
+  const overflow = !fitted || fitted.reduce((sum, value) => sum + value, 0) > area - 2
+  if (series && picked) {
+    const tabs =
+      metrics.size > 1 && new Set(Array.from(metrics.values(), (data) => data.title)).size === metrics.size
+    return (
+      <VisualCard
+        visual={series}
+        animate
+        focus={picked[1]}
+        heading={
+          tabs ? (
+            <MetricTabs columns={metrics} active={picked[0]} select={(column) => select([column, picked[1]])} />
+          ) : undefined
+        }
+        onPlot={(index, showTable) => select(showTable ? undefined : [picked[0], index])}
+      />
+    )
+  }
+  return (
+    <ScrollView
+      horizontal
+      nestedScrollEnabled
+      directionalLockEnabled
+      showsHorizontalScrollIndicator={overflow}
+      persistentScrollbar={fill && overflow}
+      onLayout={e => measure(Math.floor(e.nativeEvent.layout.width))}
+      contentContainerStyle={fill && { flexGrow: 1 }}
+    >
+      <View style={[replyStyles.tableBorder, { borderColor: c.border }, fill && { flexGrow: 1 }]}>
         {rows.map((row, i) => (
           <View
             key={i}
@@ -841,21 +961,60 @@ const Table = memo(function Table({ rows, active = false }: { rows: string[][]; 
               },
             ]}
           >
-            {row.map((text, j) => (
-              <View
-                key={j}
-                style={[
-                  replyStyles.tableCell,
-                  {
-                    width: colWidths[j] ?? fallbackColWidth,
-                    borderLeftWidth: j ? StyleSheet.hairlineWidth : 0,
-                    borderColor: c.border,
-                  },
-                ]}
-              >
-                <RichSpan text={text} weight={i ? undefined : '600'} />
-              </View>
-            ))}
+            {row.map((text, j) => {
+              const metric = metrics.get(j)
+              const column = columns[j]
+              const cell = [
+                replyStyles.tableCell,
+                fill && { flexGrow: 1 },
+                (compact || !!fitted) && { paddingHorizontal: tight ? 5 : 8 },
+                {
+                  width: fitted?.[j] ?? column?.width ?? fallbackColWidth,
+                  borderLeftWidth: j ? StyleSheet.hairlineWidth : 0,
+                  justifyContent: 'center' as const,
+                  borderColor: c.border,
+                },
+              ]
+              if (!i && metric) {
+                const ordered = metric.type === 'line'
+                const Chart = ordered ? ChartNoAxesCombined : ChartNoAxesColumn
+                return (
+                  <Pressable
+                    key={j}
+                    accessibilityRole="button"
+                    accessibilityLabel={(ordered ? t('查看走势', 'Show trend for ') : t('对比', 'Compare ')) + metric.title}
+                    onPress={() => {
+                      feedback('select')
+                      select([j, chartFocus(metric)])
+                    }}
+                    style={({ pressed }) => [
+                      cell,
+                      {
+                        flexDirection: 'row',
+                        justifyContent: 'flex-end',
+                        alignItems: 'center',
+                        gap: 5,
+                        minHeight: 44,
+                        opacity: pressed ? 0.6 : 1,
+                      },
+                    ]}
+                  >
+                    <Chart size={compact ? 13 : 15} color={c.accent} />
+                    <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>
+                      <Text style={{ color: c.accent, fontSize: 15, fontWeight: '600' }}>{column.label}</Text>
+                      {!!column.detail && (
+                        <Text style={{ color: c.secondary, fontSize: 12 }}>{column.detail}</Text>
+                      )}
+                    </View>
+                  </Pressable>
+                )
+              }
+              return (
+                <View key={j} style={[cell, metric && { alignItems: 'flex-end' }]}>
+                  <RichSpan text={text} weight={i ? undefined : '600'} />
+                </View>
+              )
+            })}
           </View>
         ))}
       </View>
@@ -907,7 +1066,7 @@ const ErrorDetailsDisclosure = memo(function ErrorDetailsDisclosure({ body }: { 
             gap: 6,
             paddingHorizontal: 10,
             paddingVertical: 5,
-            borderRadius: 999,
+            borderRadius: corners.pill,
             borderCurve: 'continuous',
             backgroundColor: pressed ? c.hover : c.surface,
             borderWidth: StyleSheet.hairlineWidth,
@@ -930,7 +1089,7 @@ const ErrorDetailsDisclosure = memo(function ErrorDetailsDisclosure({ body }: { 
         <View
           style={{
             backgroundColor: c.surface,
-            borderRadius: 10,
+            borderRadius: corners.inset,
             borderCurve: 'continuous',
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: c.border,
@@ -1103,26 +1262,25 @@ const CodePart = memo(function CodePart({ block, active = false }: { block: Bloc
 })
 
 const TablePart = memo(function TablePart({
-  block,
+  block,tableId,tables,
   active = false,
   showCursor = false,
 }: {
   block: Block
   active?: boolean
   showCursor?: boolean
-}) {
+} & Projection) {
   const rows = useMemo(
     () => (active ? (streamingTableRows(block.body) ?? tableRows(block.body)) : tableRows(block.body)),
     [block.body, active],
   )
   if (rows) {
-    if (!showCursor) return <Table rows={rows} active={active} />
     return (
       <View style={replyStyles.blockStack}>
-        <Table rows={rows} active={active} />
-        <View style={replyStyles.cursorRow}>
+        <Table rows={rows} tableId={tableId} tables={tables} />
+        {showCursor && <View style={replyStyles.cursorRow}>
           <StreamingCursor />
-        </View>
+        </View>}
       </View>
     )
   }
@@ -1130,7 +1288,7 @@ const TablePart = memo(function TablePart({
 })
 
 const Part = memo(function Part({
-  block,
+  block,tableId,tables,
   first = false,
   active = false,
   showCursor = false,
@@ -1139,7 +1297,7 @@ const Part = memo(function Part({
   first?: boolean
   active?: boolean
   showCursor?: boolean
-}) {
+} & Projection) {
   if (block.kind === 'hr') {
     if (!showCursor) return <HrPart />
     return (
@@ -1151,7 +1309,7 @@ const Part = memo(function Part({
       </View>
     )
   }
-  if (block.kind === 'table') return <TablePart block={block} active={active} showCursor={showCursor} />
+  if (block.kind === 'table') return <TablePart block={block} tableId={tableId} tables={tables} active={active} showCursor={showCursor} />
   if (block.kind === 'code') {
     if (isErrorDetailsFence(block.language)) return <ErrorDetailsDisclosure body={block.body} />
     return <CodePart block={block} active={active} />
@@ -1171,28 +1329,38 @@ const Part = memo(function Part({
   return <RichBlock text={renderedBody} showCursor={showCursor} />
 })
 
-export const Reply = memo(function Reply({ body, streaming = false }: { body: string; streaming?: boolean }) {
+export const Reply = memo(function Reply({ body, streaming = false, tables, textActions, references }: {
+  body: string; streaming?: boolean; tables?: TableState; textActions?: ReplyTextActions
+  references?: ReplyReferences
+}) {
   const read = useMemo(createReader, [])
   const blocks = read(body)
   const lastIndex = blocks.length - 1
   const lastBlock = lastIndex >= 0 ? blocks[lastIndex] : undefined
   const showTrailingCursor = streaming && lastBlock?.kind !== 'code'
+  let tableCount=0
   return (
-    <View style={replyStyles.root}>
-      {blocks.map((block, index) => (
-        <Part
-          key={block.start}
-          block={block}
-          first={index === 0}
-          active={streaming && index === lastIndex}
-          showCursor={showTrailingCursor && index === lastIndex}
-        />
-      ))}
-      {showTrailingCursor && blocks.length === 0 && (
-        <View style={replyStyles.cursorRow}>
-          <StreamingCursor />
+    <ProseActions.Provider value={textActions}>
+      <References.Provider value={references}>
+        <View style={replyStyles.root}>
+          {blocks.map((block, index) => (
+            <Part
+              key={block.start}
+              block={block}
+              tables={block.kind==='table'?tables:undefined}
+              tableId={block.kind==='table'&&tables&&tableCount<8?tables.part+tableCount++:undefined}
+              first={index === 0}
+              active={streaming && index === lastIndex}
+              showCursor={showTrailingCursor && index === lastIndex}
+            />
+          ))}
+          {showTrailingCursor && blocks.length === 0 && (
+            <View style={replyStyles.cursorRow}>
+              <StreamingCursor />
+            </View>
+          )}
         </View>
-      )}
-    </View>
+      </References.Provider>
+    </ProseActions.Provider>
   )
 })

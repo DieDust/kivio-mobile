@@ -1,0 +1,20 @@
+{"id":"fresh-01","group":"fresh","kind":"recall","history":[["本次试播的主题叫浮光。","好的，主题是浮光。"]],"question":"试播主题是什么？","expected":"浮光","exclude":""}
+{"id":"fresh-02","group":"fresh","kind":"recall","history":[["What language is primarily spoken in Vienna?","German is the primary language."]],"question":"Which language did you mention?","expected":"German","exclude":""}
+{"id":"fresh-03","group":"fresh","kind":"recall","history":[["我要做一道叫柠檬虾的菜。","柠檬虾很清爽。"]],"question":"上次说的那道菜叫什么？","expected":"柠檬虾","exclude":""}
+{"id":"fresh-04","group":"fresh","kind":"recall","history":[["The rehearsal is in studio F-6.","I understand."]],"question":"Which studio did I say?","expected":"F[\\s-]*6","exclude":""}
+{"id":"fresh-05","group":"fresh","kind":"correction","history":[["我的队友叫周旋。","好，周旋。"],["听写有误，他叫周璇。","知道了，周璇。"]],"question":"我的队友名字怎么写？","expected":"周璇","exclude":"周旋"}
+{"id":"fresh-06","group":"fresh","kind":"correction","history":[["I want the canvas bag.","You chose canvas."],["Actually I will use the leather bag.","Your new choice is leather."]],"question":"Which bag did I end up choosing?","expected":"leather","exclude":"canvas"}
+{"id":"fresh-07","group":"fresh","kind":"correction","history":[["聚餐定在松涛厅。","好。"],["更正一下，最后订的是秋月厅。","更新为秋月厅。"]],"question":"聚餐在哪个厅？","expected":"秋月厅","exclude":"松涛厅"}
+{"id":"fresh-08","group":"fresh","kind":"correction","history":[["My seat used to be 18A.","Okay."],["I switched to 22C.","Understood."]],"question":"What is my current seat?","expected":"22C","exclude":"18A"}
+{"id":"fresh-09","group":"fresh","kind":"binding","history":[["妈妈住在南京，姐姐住在昆明。","我知道了。"]],"question":"姐姐住在哪个城市？","expected":"昆明","exclude":"南京"}
+{"id":"fresh-10","group":"fresh","kind":"binding","history":[["The entry code for the fictional museum is N48.","Got it."],["The library ticket is J75.","Got it."]],"question":"What was the fictional museum code?","expected":"N48","exclude":"J75"}
+{"id":"fresh-11","group":"fresh","kind":"binding","history":[["第一组打排球。","明白。"],["第二组打羽毛球。","明白。"]],"question":"第一组参加什么运动？","expected":"排球","exclude":"羽毛球"}
+{"id":"fresh-12","group":"fresh","kind":"binding","history":[["I chose tulips for May and roses for June.","Okay."]],"question":"Which flowers were for June?","expected":"rose","exclude":"tulip"}
+{"id":"fresh-13","group":"fresh","kind":"missing","history":[["我坐船去南岸。","南岸见。"]],"question":"我有提到船票的价格吗？","expected":"","exclude":""}
+{"id":"fresh-14","group":"fresh","kind":"missing","history":[["The gallery is on Cedar Avenue.","Okay."]],"question":"What street number did I mention?","expected":"","exclude":""}
+{"id":"fresh-15","group":"fresh","kind":"missing","history":[["小曲想租辆车。","好的。"],["他要用三天。","三天。"]],"question":"有说他要什么品牌吗？","expected":"","exclude":""}
+{"id":"fresh-16","group":"fresh","kind":"missing","history":[["We meet in May.","Yes."],["We plan to bring snacks.","Sounds good."]],"question":"Which exact date did I give you?","expected":"","exclude":""}
+{"id":"fresh-17","group":"fresh","kind":"new-topic","history":[["我在湖边拍了几张照片。","很不错。"]],"question":"法国的首都是哪里？","expected":"巴黎|Paris","exclude":"湖边"}
+{"id":"fresh-18","group":"fresh","kind":"new-topic","history":[["We bought a bicycle.","Okay."],["It folds in half.","Good to know."]],"question":"What is the chemical symbol for gold?","expected":"\\bAu\\b","exclude":"bicycle"}
+{"id":"fresh-19","group":"fresh","kind":"new-topic","history":[["我准备染成蓝色。","蓝色。"],["还是改绿色吧。","好，绿色。"]],"question":"长颈鹿主要吃什么？","expected":"叶|树|植","exclude":"蓝色|绿色"}
+{"id":"fresh-20","group":"fresh","kind":"new-topic","history":[["I am planning a picnic.","Great."]],"question":"What is the name of the planet we live on?","expected":"Earth","exclude":"picnic"}

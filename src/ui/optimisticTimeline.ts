@@ -16,6 +16,12 @@ export type MessageDeliveryIssue =
   | { kind: 'queued'; delivery: Delivery }
   | { kind: 'failed'; delivery: Delivery }
 
+// Paused text has a single recovery control in the composer. Other failures
+// and attachment-only messages keep their actions next to the message.
+export function isPausedDraft(delivery: Delivery) {
+  return delivery.command === 'chat_send_message' && delivery.state === 'paused' && !!delivery.text
+}
+
 export type OptimisticTimelineProjection = {
   /** Newest-first messages ready for the inverted FlatList, with optimistic user messages in chronological order. */
   invertedMessages: Message[]

@@ -1,4 +1,4 @@
-import type { Upload } from '../core'
+import type { Message, Upload } from '../core/types'
 
 export type QueuedFollowUp = {
   id: string
@@ -7,9 +7,20 @@ export type QueuedFollowUp = {
   skillId?: string
   skillName?: string
   createdAt: number
+  host?: 'pending' | 'submitted' | 'uncertain' | 'restoring' | 'paused'
+  offered?: { runId: string; mode: 'queue' | 'steer' }
 }
 
 export type ActiveTurnSendMode = 'queue' | 'steer' | 'interrupt'
+
+// Desktop's inject_running_message handles disk attachments in external
+// sessions only. Built-in and Chat require the ordinary send/upload path.
+export function canInjectFollowUp(
+  agentId: string | undefined,
+  item: Pick<QueuedFollowUp, 'skillId' | 'uploads'>,
+) {
+  return !item.skillId && (!item.uploads.length || (agentId !== 'builtin' && agentId !== 'chat'))
+}
 
 export type SendButtonPresentation = {
   role: 'stop' | 'send' | 'queue'
@@ -106,13 +117,23 @@ function setQueue(scope: string, items: readonly QueuedFollowUp[]) {
     emit()
     return
   }
-  queues.delete(scope)
-  if (queues.size >= MAX_SCOPES) {
-    const oldest = queues.keys().next().value
-    if (oldest !== undefined) queues.delete(oldest)
-  }
-  queues.set(scope, Object.freeze(items.slice(0, MAX_ITEMS_PER_SCOPE)))
+  // Apply limits on admission only. A failed send may have to restore a
+  // reserved item after the user filled its slot or opened another thread.
+  queues.set(scope, Object.freeze(items))
   emit()
+}
+
+export function canEnqueueFollowUp(scope: string) {
+  const items = queues.get(scope)
+  return items ? items.length < MAX_ITEMS_PER_SCOPE : queues.size < MAX_SCOPES
+}
+
+export function prioritizeFollowUp(scope: string, id: string): boolean {
+  const prev = getQueuedFollowUps(scope)
+  const item = prev.find((x) => x.id === id)
+  if (!item || item.host) return false
+  if (item !== prev[0]) setQueue(scope, [item, ...prev.filter((x) => x.id !== id)])
+  return true
 }
 
 export function enqueueFollowUp(
@@ -125,7 +146,9 @@ export function enqueueFollowUp(
     skillName?: string
     createdAt?: number
   },
+  mode: ActiveTurnSendMode = 'queue',
 ): QueuedFollowUp {
+  if (!canEnqueueFollowUp(scope)) throw new Error('QUEUE_FULL')
   const item: QueuedFollowUp = {
     id: input.id ?? `q_${Date.now().toString(36)}_${(++seq).toString(36)}`,
     text: input.text,
@@ -135,8 +158,142 @@ export function enqueueFollowUp(
     createdAt: input.createdAt ?? Date.now(),
   }
   const prev = getQueuedFollowUps(scope)
-  setQueue(scope, [...prev, item])
+  setQueue(scope, mode === 'interrupt' ? [item, ...prev] : [...prev, item])
   return item
+}
+
+/**
+ * Match Desktop's useMessageQueue. A true RPC only puts an item in the
+ * running agent's mailbox. The history tool, carrying the same injection ID,
+ * is the receipt for consumption. A stop can discard an unread mailbox.
+ */
+export async function offerFollowUp(
+  scope: string,
+  item: QueuedFollowUp,
+  deliver: (id: string) => Promise<boolean>,
+  offered: NonNullable<QueuedFollowUp['offered']>,
+): Promise<'accepted' | 'queued' | 'uncertain' | 'paused' | 'stale'> {
+  const items = getQueuedFollowUps(scope)
+  if (item.host || !items.includes(item) || !offered.runId) return 'stale'
+  const reserved: QueuedFollowUp = { ...item, host: 'pending', offered }
+  setQueue(scope, items.map((entry) => entry === item ? reserved : entry))
+  let result: boolean | 'paused' | undefined
+  try {
+    result = await deliver(item.id)
+  } catch (error) {
+    // Only the pre-injection guard proves that no RPC was dispatched.
+    // Lost responses still need a receipt, even if the connection changed.
+    if (error instanceof Error && error.message === 'FOLLOW_UP_TURN_CHANGED') result = 'paused'
+  }
+  const current = getQueuedFollowUps(scope)
+  if (!current.includes(reserved)) return 'stale'
+  if (result === 'paused') {
+    const paused: QueuedFollowUp = { ...item, host: 'paused' }
+    setQueue(scope, current.map((entry) => entry === reserved ? paused : entry))
+    return 'paused'
+  }
+  const next: QueuedFollowUp = result === false
+    ? item
+    : { ...reserved, host: result === true ? 'submitted' : 'uncertain' }
+  setQueue(scope, current.map((entry) => entry === reserved ? next : entry))
+  return result === false ? 'queued' : result === true ? 'accepted' : 'uncertain'
+}
+
+export function reconcileFollowUps(
+  scope: string,
+  messages: readonly Pick<Message, 'tools'>[],
+  activeRun: string | undefined,
+  settled: boolean,
+) {
+  const items = getQueuedFollowUps(scope)
+  const waiting = new Map<string, 'steer' | 'queue'>()
+  for (const item of items) {
+    if (item.offered) waiting.set(item.id, item.offered.mode)
+  }
+  if (!waiting.size) return
+  for (let index = messages.length - 1; index >= 0 && waiting.size; index--) {
+    const message = messages[index]!
+    for (const tool of message.tools ?? []) {
+      const info = tool.structured
+      if (tool.source !== 'native' || !info || info.type !== tool.name) continue
+      if (tool.name !== 'user_steer' && tool.name !== 'user_follow_up') continue
+      const mode = tool.name === 'user_steer' ? 'steer' : 'queue'
+      const id = mode === 'steer' ? info.steer_id ?? info.steerId : info.follow_up_id ?? info.followUpId
+      if (typeof id === 'string' && waiting.get(id) === mode) waiting.delete(id)
+    }
+  }
+  let changed = false
+  const next: QueuedFollowUp[] = []
+  for (const item of items) {
+    if (item.offered && item.host !== 'restoring' && !waiting.has(item.id)) {
+      changed = true
+      continue
+    }
+    if (
+      item.host === 'submitted' && item.offered &&
+      (activeRun ? activeRun !== item.offered.runId : settled)
+    ) {
+      changed = true
+      next.push({ ...item, host: 'uncertain' })
+    } else next.push(item)
+  }
+  if (changed) setQueue(scope, next)
+}
+
+export function editableFollowUp(item: QueuedFollowUp) {
+  return !item.host || item.host === 'uncertain' || item.host === 'paused'
+}
+
+/** Some external runtimes restore a list of plain texts without IDs. Account
+ * for each returned text exactly once and keep file-bearing copies intact. */
+export function acknowledgeRestoredFollowUps(scope: string, restored: readonly string[]) {
+  const items = getQueuedFollowUps(scope)
+  const remaining = items.slice()
+  for (const text of restored) {
+    const index = remaining.findIndex(
+      (item) => item.offered && !item.uploads.length && item.host !== 'restoring' && item.text === text,
+    )
+    if (index >= 0) remaining.splice(index, 1)
+  }
+  if (remaining.length !== items.length) setQueue(scope, remaining)
+}
+
+/** Restore attachments before consuming the queue entry. A failed upload
+ * draft write keeps the original text, attachments and review status together. */
+export async function restoreFollowUp(
+  scope: string,
+  id: string,
+  restore: (item: QueuedFollowUp) => Promise<void>,
+) {
+  const items = getQueuedFollowUps(scope)
+  const item = items.find((entry) => entry.id === id)
+  if (!item || !editableFollowUp(item)) return false
+  const reserved: QueuedFollowUp = { ...item, host: 'restoring' }
+  setQueue(scope, items.map((entry) => entry === item ? reserved : entry))
+  let done = false
+  try {
+    await restore(item)
+    done = true
+    return true
+  } finally {
+    const current = getQueuedFollowUps(scope)
+    if (current.includes(reserved)) {
+      const retained: QueuedFollowUp = { ...item, host: item.host ?? 'paused' }
+      setQueue(scope, done
+        ? current.filter((entry) => entry !== reserved)
+        : current.map((entry) => entry === reserved ? retained : entry))
+    }
+  }
+}
+
+export function readyFollowUp(items: readonly QueuedFollowUp[]) {
+  return items[0]?.host ? undefined : items[0]
+}
+
+export function pauseFollowUp(scope: string, item: QueuedFollowUp) {
+  const items = getQueuedFollowUps(scope)
+  if (item.host || !items.includes(item)) return
+  setQueue(scope, items.map((entry) => (entry === item ? { ...item, host: 'paused' } : entry)))
 }
 
 export function requeueFrontFollowUp(scope: string, item: QueuedFollowUp) {
@@ -148,7 +305,7 @@ export function requeueFrontFollowUp(scope: string, item: QueuedFollowUp) {
 export function removeQueuedFollowUp(scope: string, itemId: string): QueuedFollowUp | undefined {
   const prev = getQueuedFollowUps(scope)
   const found = prev.find((x) => x.id === itemId)
-  if (!found) return undefined
+  if (!found || !editableFollowUp(found)) return undefined
   setQueue(
     scope,
     prev.filter((x) => x.id !== itemId),
@@ -161,7 +318,7 @@ export function moveQueuedFollowUp(scope: string, itemId: string, direction: 'up
   const index = prev.findIndex((x) => x.id === itemId)
   if (index < 0) return
   const target = direction === 'up' ? index - 1 : index + 1
-  if (target < 0 || target >= prev.length) return
+  if (target < 0 || target >= prev.length || prev[index]?.host || prev[target]?.host) return
   const next = prev.slice()
   const [picked] = next.splice(index, 1)
   next.splice(target, 0, picked!)

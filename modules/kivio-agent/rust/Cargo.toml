@@ -1,0 +1,31 @@
+[package]
+name = "kivio-phone"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+apple-host = []
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+jni = "0.21"
+vt100 = "0.18.1"
+
+[dependencies]
+kivio-agent-sdk = { git = "https://github.com/kivio-app/kivio-agent-sdk.git", rev = "7706c601cf4f6415692435e7b84e18800b574425", default-features = false }
+reqwest = { version = "0.13", features = ["rustls", "json", "stream"] }
+rustls = "0.23"
+webpki-roots = "1"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread","sync","time","macros"] }
+
+[profile.release]
+strip = "symbols"
+opt-level = "s"
+codegen-units = 8

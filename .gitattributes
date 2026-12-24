@@ -1,0 +1,5 @@
+# The bundled protocol check compares bytes, including newlines.
+src/generated/chatProtocol.ts text eol=lf
+src/generated/chatProtocol.schema.json text eol=lf
+src/generated/chatSync.schema.json text eol=lf
+src/generated/compiled.js text eol=lf

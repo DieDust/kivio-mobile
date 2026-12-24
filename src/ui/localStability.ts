@@ -114,6 +114,9 @@ function sanitizeAgentList(agents: readonly Agent[]): readonly Agent[] {
         name: m.name,
         ...(m.providerName ? { providerName: m.providerName } : {}),
         ...(m.providerId ? { providerId: m.providerId } : {}),
+        ...(Array.isArray(m.effortLevels) && m.effortLevels.length
+          ? { effortLevels: m.effortLevels.slice(0, 32).filter((v) => typeof v === 'string' && v.length <= 64) }
+          : {}),
       })),
     })),
   )
@@ -235,6 +238,7 @@ export type OptimisticRuntimePatch = {
   agentId: string
   agentName: string
   model?: string
+  providerId?: string
   reasoningEffort?: string
   appliedAt: number
 }
@@ -262,10 +266,44 @@ export function setOptimisticRuntime(scope: string, patch: OptimisticRuntimePatc
   emitRuntime()
 }
 
-export function clearOptimisticRuntime(scope: string) {
-  if (!optimisticRuntimes.has(scope)) return
+export function clearOptimisticRuntime(scope: string, expected?: OptimisticRuntimePatch) {
+  if (!optimisticRuntimes.has(scope) || (expected && optimisticRuntimes.get(scope) !== expected)) return
   optimisticRuntimes.delete(scope)
   emitRuntime()
+}
+
+// A tap updates the label immediately. The desktop serializes runtime
+// requests per conversation, so coalesce intervening taps while awaiting its
+// read-back. The reply to a slower earlier request must not reset a newer one.
+const runtimeWrites = new Map<string, Promise<void>>()
+
+export function isSwitchingRuntime(scope: string) {
+  return runtimeWrites.has(scope)
+}
+
+export function chooseRuntime(
+  scope: string,
+  patch: OptimisticRuntimePatch,
+  save: () => Promise<void>,
+  failed: (error: unknown) => void,
+) {
+  const previous = runtimeWrites.get(scope)
+  const write = (previous ?? Promise.resolve()).then(async () => {
+    if (getOptimisticRuntime(scope) !== patch) return
+    try {
+      await save()
+    } catch (error) {
+      if (getOptimisticRuntime(scope) === patch) failed(error)
+    }
+  }).finally(() => {
+    if (runtimeWrites.get(scope) !== write) return
+    runtimeWrites.delete(scope)
+    if (getOptimisticRuntime(scope) === patch) clearOptimisticRuntime(scope, patch)
+    else emitRuntime()
+  })
+  runtimeWrites.set(scope, write)
+  setOptimisticRuntime(scope, patch)
+  return write
 }
 
 export function pruneOptimisticRuntimes(validHostPairs: ReadonlySet<string>) {
@@ -295,6 +333,7 @@ export function applyOptimisticRuntimeToChat(
     agentId: patch.agentId,
     agent: patch.agentName,
     model: patch.model,
+    providerId: patch.providerId ?? chat.providerId,
     reasoningEffort: patch.reasoningEffort,
   }
 }

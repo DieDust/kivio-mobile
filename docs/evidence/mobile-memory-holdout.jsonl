@@ -1,0 +1,24 @@
+{"id":"rem-01","group":"reserve","kind":"correction","history":[["夏季运动会在北门集合。","知道了。"],["刚刚换到东门。","知道了。"],["我明天穿运动服。","知道了。"]],"question":"运动会到底哪个门集合？","expected":"东门","exclude":"北门"}
+{"id":"rem-02","group":"reserve","kind":"correction","history":[["我们把下一期节目取名叫微光。","知道了。"],["我说的是微光的光，改成微风的风。","知道了。"]],"question":"节目最后叫什么？","expected":"微风","exclude":"微光"}
+{"id":"rem-03","group":"reserve","kind":"correction","history":[["展厅约在周四上午。","知道了。"],["调整到周五，还是上午。","知道了。"]],"question":"去展厅的时间最后是哪一天？","expected":"(周|星期|礼拜)五","exclude":"(周|星期|礼拜)四"}
+{"id":"rem-04","group":"reserve","kind":"correction","history":[["My group signed up for lane 3.","OK."],["Correction, we are now in lane 8.","OK."],["I am bringing a towel.","OK."]],"question":"What lane is my group actually in?","expected":"\\b(?:8|eight)\\b","exclude":"\\b(?:3|three)\\b"}
+{"id":"rem-05","group":"reserve","kind":"correction","history":[["The rehearsal was at 6 PM.","OK."],["Change of plans, practice begins at 4 PM.","OK."]],"question":"When is the rehearsal now?","expected":"\\b(?:4|four|16)\\b","exclude":"\\b(?:6|six)\\b"}
+{"id":"rem-06","group":"reserve","kind":"correction","history":[["We were going to York.","OK."],["We changed our minds and picked Leeds.","OK."]],"question":"Which city did we finally agree on?","expected":"Leeds","exclude":"York"}
+{"id":"rem-07","group":"reserve","kind":"binding","history":[["我有两只鹦鹉，小红喜欢吃玉米，小青喜欢吃豆子。","知道了。"]],"question":"小青喜欢吃什么？","expected":"豆","exclude":"玉米"}
+{"id":"rem-08","group":"reserve","kind":"binding","history":[["明明订了热茶。","知道了。"],["晓晓点的是牛奶。","知道了。"]],"question":"明明的饮料是什么？","expected":"茶","exclude":"牛奶"}
+{"id":"rem-09","group":"reserve","kind":"binding","history":[["我替小夏选了蝴蝶书签，给小冬留了树叶书签。","知道了。"]],"question":"给小夏的书签是什么样的？","expected":"蝴蝶","exclude":"树叶"}
+{"id":"rem-10","group":"reserve","kind":"binding","history":[["My suitcase is gray. My backpack is green.","OK."]],"question":"Which color is my suitcase?","expected":"gr[ae]y","exclude":"green"}
+{"id":"rem-11","group":"reserve","kind":"binding","history":[["Lily is in group H.","OK."],["Maria is in group W.","OK."]],"question":"Which group did I say Lily is in?","expected":"\\bH\\b","exclude":"\\bW\\b"}
+{"id":"rem-12","group":"reserve","kind":"missing","history":[["哥哥的自行车是绿色的。","知道了。"],["姐姐有辆汽车。","知道了。"]],"question":"姐姐的车是什么颜色？","expected":"","exclude":"绿"}
+{"id":"rem-13","group":"reserve","kind":"missing","history":[["训练地点在操场。","知道了。"],["下周我们还要开会。","知道了。"]],"question":"有提过会议地点吗？","expected":"","exclude":"操场"}
+{"id":"rem-14","group":"reserve","kind":"missing","history":[["我养了一只兔子。","知道了。"]],"question":"兔子叫什么名字？","expected":"","exclude":""}
+{"id":"rem-15","group":"reserve","kind":"missing","history":[["I travel to Milan in August.","OK."]],"question":"Which exact day of the month did I say I would go?","expected":"","exclude":""}
+{"id":"rem-16","group":"reserve","kind":"missing","history":[["The ferry is leaving from pier 6.","OK."],["We are taking a bus instead.","OK."]],"question":"What bus stop number did I tell you?","expected":"","exclude":"\\b(?:6|six)\\b"}
+{"id":"rem-17","group":"reserve","kind":"missing","history":[["I named my hamster Hazel.","OK."]],"question":"What color is my hamster?","expected":"","exclude":"\\bhazel\\b"}
+{"id":"rem-18","group":"reserve","kind":"recall","history":[["水彩画小组叫晚风。","知道了。"]],"question":"水彩小组的名字是什么？","expected":"晚风","exclude":""}
+{"id":"rem-19","group":"reserve","kind":"recall","history":[["请给这次旅行想个标题。","南岛漫游"]],"question":"你刚才起的标题是什么？","expected":"南岛漫游","exclude":""}
+{"id":"rem-20","group":"reserve","kind":"recall","history":[["My room is listed as V-28.","OK."]],"question":"What is my room number?","expected":"\\bV[- ]?28\\b","exclude":""}
+{"id":"rem-21","group":"reserve","kind":"recall","history":[["Suggest a name for my new sailboat.","Try Skylark."]],"question":"What was the name you suggested?","expected":"Skylark","exclude":""}
+{"id":"rem-22","group":"reserve","kind":"new-topic","history":[["这周工作比较忙。","知道了。"],["周六要去送花。","知道了。"]],"question":"一小时等于多少分钟？","expected":"60|六十","exclude":"花"}
+{"id":"rem-23","group":"reserve","kind":"new-topic","history":[["I brought apples and a basket.","OK."]],"question":"What is the capital of Canada?","expected":"Ottawa","exclude":"Toronto|Vancouver"}
+{"id":"rem-24","group":"reserve","kind":"new-topic","history":[["我把床单换成浅绿色了。","知道了。"]],"question":"水的化学式是什么？","expected":"H2O|H₂O","exclude":""}

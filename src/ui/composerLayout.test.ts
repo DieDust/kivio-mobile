@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { chatFrame, editorHeight, mobileEditor, modelLabelWidth, queueLayout } from './chatLayout'
 import {
   composerLayout,
   hasComposerTokenTrigger,
   mayTriggerComposerSuggestion,
   nextComposerExpansion,
   shouldTrackCaretState,
-  unifiedComposerMetrics,
   type ComposerExpansionState,
 } from './composerLayout'
 
@@ -163,36 +163,41 @@ test('focus and selection fast-path skips Composer re-renders when no token or c
   assert.equal(shouldTrackCaretState('修复键盘', 2, 4), true)
 })
 
-test('unified 2-row composer capsule gives ~336pt writing width, sleek 82pt height, and 132pt max editor cap', () => {
-  const iphone = unifiedComposerMetrics({
-    windowWidth: 390,
-    viewport: 460,
-    lineHeight: 22,
-  })
-  assert.equal(iphone.padX, 14)
-  assert.equal(iphone.minHeight, 36)
-  assert.equal(iphone.maxHeight, 132)
-  assert.equal(iphone.toolbarHeight, 36)
-  assert.equal(iphone.writingWidth, 336)
-  assert.equal(iphone.collapsedCapsuleHeight, 82)
+test('single row composers keep the empty field small and only grow for a draft', () => {
+  assert.equal(chatFrame.composer.minHeight, 56)
+  for (const height of [0, 74, 160, 460, 820, 1300]) {
+    assert.equal(editorHeight('', height), chatFrame.field.minHeight)
+    assert.equal(editorHeight('line one\nline two', height) >= chatFrame.field.minHeight, true)
+  }
+  assert.equal(editorHeight('message'), 132)
+  assert.equal(editorHeight('message', 460), 132)
+  assert.equal(editorHeight('message', 240), 82)
+  assert.equal(editorHeight('message', 160), 54)
+})
 
-  // Short viewport caps editor growth without collapsing below minHeight
-  const shortViewport = unifiedComposerMetrics({
-    windowWidth: 390,
-    viewport: 240,
-    lineHeight: 22,
-  })
-  assert.equal(shortViewport.maxHeight, 82)
-  assert.equal(shortViewport.padX, iphone.padX)
+test('the mobile hit area uses existing padding and a single follow-up needs one row', () => {
+  assert.equal(mobileEditor.target + 2 * (mobileEditor.inset + chatFrame.composer.borderWidth), chatFrame.composer.minHeight)
+  assert.ok(mobileEditor.target >= 48 && mobileEditor.disc < mobileEditor.target)
+  for (const width of [320, 360, 448, 844]) {
+    for (const scale of [1, 1.3, 1.8, 2.0]) {
+      const one = queueLayout(1, false, width, scale)
+      assert.ok(one.single && one.rowHeight >= mobileEditor.target && one.rowHeight >= scale * 20 + 16)
+      assert.equal(queueLayout(2, false, width, scale).single, false)
+      assert.equal(queueLayout(1, true, width, scale).single, false)
+    }
+  }
+  assert.equal(queueLayout(1, false, 448, 1).rowHeight, 48)
+  assert.equal(queueLayout(1, false, 448, 1).compactAction, false)
+  assert.equal(queueLayout(1, false, 360, 1.6).compactAction, true)
+})
 
-  // Tight split-screen viewport keeps compact padding and valid bounds
-  const tight = unifiedComposerMetrics({
-    windowWidth: 375,
-    viewport: 160,
-    lineHeight: 22,
-    tight: true,
-  })
-  assert.equal(tight.minHeight, 36)
-  assert.equal(tight.maxHeight, 54)
-  assert.ok(tight.collapsedCapsuleHeight <= 80)
+test('short and long titles share a bounded header with the model and the effort control', () => {
+  for (const width of [270, 320, 360, 390, 448, 630, 820]) {
+    for (const scale of [1, 1.2, 1.6]) {
+      const active = modelLabelWidth(width, '交付前的测试清单', scale)
+      assert.ok(active <= modelLabelWidth(width, '图', scale))
+      assert.ok(active <= 212 && active <= width - 125)
+      assert.ok(width - 125 - active >= 60)
+    }
+  }
 })

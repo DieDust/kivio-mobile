@@ -48,12 +48,28 @@ export function computeSpacerTargetHeight(params: {
   inModal: boolean
   modalScopeDepth: number
   previousHeight: number
+  // A measured value distinguishes an edge-to-edge window from one already
+  // resized by the OS. Raw IME height alone is never enough on Android.
+  androidBottom?: number
+  androidTop?: number
 }): number {
   const safeBase = Math.max(0, Math.round(params.baseInset))
-  if (params.platform !== 'ios' || !params.active) return safeBase
-  const overlap = Number.isFinite(params.keyboardOverlap) && params.keyboardOverlap > 0
-    ? Math.round(params.keyboardOverlap)
-    : 0
+  if (!params.active) return safeBase
+  let overlap = 0
+  if (params.platform === 'ios') {
+    if (Number.isFinite(params.keyboardOverlap)) overlap = Math.round(params.keyboardOverlap)
+  } else if (params.platform === 'android') {
+    const { androidBottom: bottom, androidTop: top } = params
+    if (
+      typeof bottom === 'number' &&
+      typeof top === 'number' &&
+      Number.isFinite(bottom) &&
+      Number.isFinite(top) &&
+      top > 0 &&
+      top < bottom
+    )
+      overlap = Math.round(bottom - top)
+  }
   if (!params.inModal && params.modalScopeDepth > 0 && overlap > 0) {
     return Math.max(0, Math.round(params.previousHeight))
   }

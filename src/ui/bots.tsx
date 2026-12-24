@@ -1,18 +1,18 @@
+import { corners } from './corners'
+import { usePrompt } from './prompts'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   Easing,
   FlatList,
-  Modal,
   Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native'
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Circle } from 'react-native-svg'
 import {
   ArrowLeftRight,
@@ -39,6 +39,7 @@ import { MemoryEditor } from './memoryEditor'
 import { keepMemoryOpen } from './memoryDraft'
 import { botTurn } from './botTurn'
 import { mobile, type Bot, type BotItem, type BotPage, type Host } from '../core'
+import { MediaFrame } from './mediaFrame'
 import { deviceIdentityKey, matchesDeviceFilter } from '../core/devices'
 import { formatAgentName } from '../core/decode'
 import { observeEscape } from '../system'
@@ -258,7 +259,7 @@ const BotRosterChip = memo(function BotRosterChip({
             {
               width: 46,
               height: 46,
-              borderRadius: 23,
+              borderRadius: corners.pill,
               backgroundColor: halo,
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: working ? 'transparent' : c.border,
@@ -275,7 +276,7 @@ const BotRosterChip = memo(function BotRosterChip({
                 bottom: -1,
                 width: 12,
                 height: 12,
-                borderRadius: 6,
+                borderRadius: corners.pill,
                 backgroundColor: working ? c.sky : c.warning,
                 borderWidth: 2,
                 borderColor: c.bg,
@@ -686,7 +687,7 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
           marginHorizontal: 20,
           marginTop: 12,
           marginBottom: 4,
-          borderRadius: 18,
+          borderRadius: corners.card,
         }}
       >
         <Pressable
@@ -706,7 +707,7 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
           })}
         >
         <View style={[styles.row, { gap: 6 }]}>
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.warning, flexShrink: 0 }} />
+          <View style={{ width: 6, height: 6, borderRadius: corners.pill, backgroundColor: c.warning, flexShrink: 0 }} />
           <Txt kind="meta" numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0, color: c.warning, fontWeight: '600' }}>
             {join(b.name, kindLabel)}
           </Txt>
@@ -723,7 +724,7 @@ const BotQuickDecisionCard = memo(function BotQuickDecisionCard({
                 style={{
                   paddingHorizontal: 11,
                   paddingVertical: 5,
-                  borderRadius: 999,
+                  borderRadius: corners.pill,
                   backgroundColor: c.surface,
                   borderWidth: StyleSheet.hairlineWidth,
                   borderColor: c.border,
@@ -789,7 +790,7 @@ const BotMessageRow = memo(function BotMessageRow({
           alignItems: 'center',
           marginHorizontal: 8,
           marginVertical: 1,
-          borderRadius: 16,
+          borderRadius: corners.field,
           borderCurve: 'continuous',
           backgroundColor: selected ? c.soft : undefined,
           borderWidth: selected ? StyleSheet.hairlineWidth : 0,
@@ -822,7 +823,7 @@ const BotMessageRow = memo(function BotMessageRow({
               paddingVertical: 11,
               minHeight: 62,
               alignItems: 'center',
-              borderRadius: 16,
+              borderRadius: corners.field,
               borderCurve: 'continuous',
               backgroundColor:
                 pressed && Platform.OS !== 'android' ? (selected ? c.softDeep : c.hover) : undefined,
@@ -840,7 +841,7 @@ const BotMessageRow = memo(function BotMessageRow({
                 bottom: -1,
                 width: 11,
                 height: 11,
-                borderRadius: 5.5,
+                borderRadius: corners.pill,
                 backgroundColor: working ? c.sky : c.warning,
                 borderWidth: 2,
                 borderColor: c.bg,
@@ -891,7 +892,7 @@ const BotMessageRow = memo(function BotMessageRow({
                   minWidth: 19,
                   height: 19,
                   paddingHorizontal: 6,
-                  borderRadius: 9.5,
+                  borderRadius: corners.pill,
                   justifyContent: 'center',
                   alignItems: 'center',
                   backgroundColor: c.warningSoft,
@@ -909,7 +910,7 @@ const BotMessageRow = memo(function BotMessageRow({
                     minWidth: 18,
                     height: 18,
                     paddingHorizontal: 5,
-                    borderRadius: 9,
+                    borderRadius: corners.pill,
                     backgroundColor: c.prominent,
                   },
                 ]}
@@ -1060,7 +1061,7 @@ export function BotDetails({ host: h, id }: { host: Host; id: string }) {
                     {
                       width: 60,
                       height: 60,
-                      borderRadius: 30,
+                      borderRadius: corners.pill,
                       backgroundColor: tint.halo,
                       borderWidth: StyleSheet.hairlineWidth,
                       borderColor: botWorking ? 'transparent' : c.border,
@@ -1310,7 +1311,6 @@ function BotPageViewerModal({
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
 
-  useEffect(() => observeEscape(onClose), [onClose])
 
   useEffect(() => {
     if (!mobile.readBotPageHtml || h.status !== 'online') {
@@ -1341,7 +1341,6 @@ function BotPageViewerModal({
     const clean = prompt.trim()
     if (!clean) return
     const targetCid = page.sourceConversationId || bot.homeConversationId
-    onClose()
     if (!targetCid) {
       notice(t('请先打开 Bot 主对话再发送', 'Open the Bot chat first'))
       return
@@ -1361,62 +1360,16 @@ function BotPageViewerModal({
   }
 
   return (
-    <Modal
-      visible
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-      supportedOrientations={[
-        'portrait',
-        'portrait-upside-down',
-        'landscape',
-        'landscape-left',
-        'landscape-right',
-      ]}
-      onRequestClose={onClose}
-    >
-      <SafeAreaView
-        edges={Platform.OS === 'ios' ? ['bottom', 'left', 'right'] : undefined}
-        style={{ flex: 1, backgroundColor: c.bg }}
-      >
-        <View
-          style={[
-            styles.row,
-            {
-              paddingStart: 18,
-              paddingEnd: 8,
-              minHeight: 52,
-              borderBottomWidth: StyleSheet.hairlineWidth,
-              borderColor: c.border,
-              gap: 4,
-            },
-          ]}
-        >
-          <View style={{ flex: 1, gap: 1 }}>
-            <Txt kind="title" numberOfLines={1} style={{ fontSize: 16 }}>
-              {page.title}
-            </Txt>
-            <Txt kind="meta" numberOfLines={1} style={{ fontSize: 11.5 }}>
-              {join(bot.name, `/${page.slug}`, page.revision > 1 && `v${page.revision}`)}
-            </Txt>
-          </View>
-          <IconButton
-            icon={RefreshCw}
-            size={17}
-            color={c.muted}
-            label={t('重新加载', 'Reload')}
-            onPress={() => setAttempt((n) => n + 1)}
-          />
-          <IconButton icon={X} label={t('关闭', 'Close')} onPress={onClose} />
-        </View>
-        {html ? (
+    <MediaFrame title={page.title} subtitle={join(bot.name,`/${page.slug}`,page.revision>1&&`v${page.revision}`)}
+      onClose={onClose} actions={<IconButton icon={RefreshCw} size={17} color={c.muted}
+        label={t('重新加载','Reload')} onPress={()=>setAttempt(n=>n+1)}/>}>
+      {dismiss=>html ? (
           <HtmlCardWebView
             html={html}
             title={page.title}
             initialHeight={page.height}
             inline={false}
-            onSendPrompt={handleSendPrompt}
+            onSendPrompt={prompt=>dismiss(()=>handleSendPrompt(prompt))}
           />
         ) : loading ? (
           <View style={[styles.centered, { flex: 1, gap: 10 }]}>
@@ -1438,13 +1391,13 @@ function BotPageViewerModal({
             />
           </View>
         )}
-      </SafeAreaView>
-    </Modal>
+    </MediaFrame>
   )
 }
 
 function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => void }) {
   const { t, c } = useKit()
+  const ask = usePrompt()
   const { run, busy } = useAction()
   const channels = useLoad(() => mobile.connectors(h.key, bot.id), [h.key, bot.id])
   const [error, fail] = useState('')
@@ -1488,7 +1441,7 @@ function Channels({ host: h, bot, close }: { host: Host; bot: Bot; close: () => 
                       const action = x.enabled
                         ? t('停用渠道', 'Disable connector')
                         : t('启用渠道', 'Enable connector')
-                      Alert.alert(action, join(h.label, bot.name, x.name), [
+                      ask(action, join(h.label, bot.name, x.name), [
                         { text: t('取消', 'Cancel'), style: 'cancel' },
                         {
                           text: action,
@@ -1701,7 +1654,7 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
             {q.options.length > 0 && (
               <View
                 style={{
-                  borderRadius: 14,
+                  borderRadius: corners.field,
                   borderCurve: 'continuous',
                   backgroundColor: c.surface,
                   borderWidth: StyleSheet.hairlineWidth,
@@ -1734,7 +1687,7 @@ function Decision({ host, item, reload }: { host: Host; item: BotItem; reload: (
                           paddingHorizontal: 10,
                           paddingVertical: 9,
                           gap: 10,
-                          borderRadius: 10,
+                          borderRadius: corners.inset,
                           borderCurve: 'continuous',
                           borderWidth: StyleSheet.hairlineWidth,
                           borderColor: checked ? c.softLine : 'transparent',

@@ -1,3 +1,4 @@
+import { corners } from './corners'
 import { useReducer, useRef } from 'react'
 import { View } from 'react-native'
 import { Circle, CircleCheck, CircleDot, Laptop, MessageCircleQuestion } from 'lucide-react-native'
@@ -31,7 +32,7 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
             backgroundColor: c.bubble,
             paddingVertical: 10,
             paddingHorizontal: 15,
-            borderRadius: 18,
+            borderRadius: corners.card,
             borderBottomEndRadius: 6,
             borderCurve: 'continuous',
           }}
@@ -84,7 +85,7 @@ export function Demo({ onClose, onConnect }: { onClose: () => void; onConnect?: 
             <Txt style={{ fontWeight: '500' }}>
               {t('你想先看哪部分？', 'Which part would you like to see first?')}
             </Txt>
-            <SurfaceCard style={{ borderRadius: 14 }}>
+            <SurfaceCard style={{ borderRadius: corners.field }}>
               {(['progress', 'next'] as const).map((key, index) => {
                 const selected = key === state.answer
                 return (
