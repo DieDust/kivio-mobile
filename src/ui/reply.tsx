@@ -7,7 +7,7 @@ import * as Clipboard from 'expo-clipboard'
 import { metricWidths, proseWidths, tableLayout, tableMetrics } from './tableMetrics'
 import { chartFocus } from './phoneVisual'
 import { VisualCard } from './phoneCards'
-import { AlertCircle, ChevronRight, ChartNoAxesColumn, ChartNoAxesCombined, Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, WrapText } from 'lucide-react-native'
+import { AlertCircle, ChevronRight, ChartNoAxesColumn, ChartNoAxesCombined, Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, Table2, WrapText } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -18,12 +18,14 @@ import {
   isErrorDetailsFence,
   parseBoldInlineSegments,
   streamingTableRows,
+  tableAlignments,
   tableRows,
   webLink,
   type ArtifactLink,
   type Block,
   type FileLink,
   type ImageLink,
+  type TableAlignment,
 } from './markdown'
 import { formatCodeLanguage, highlightCode, syntaxTokenStyles } from './codeHighlight'
 import { AttachmentImageTile, CodePreviewSheet, ImageLightBox, isImageName } from './richMedia'
@@ -55,11 +57,18 @@ const INLINE_CODE_BG_LIGHT = 'rgba(28, 28, 30, 0.065)'
 const INLINE_CODE_BG_DARK = 'rgba(255, 255, 255, 0.09)'
 const CODE_HEADER_BG_LIGHT = 'rgba(28, 28, 30, 0.035)'
 const CODE_HEADER_BG_DARK = 'rgba(255, 255, 255, 0.04)'
+const TABLE_STRIPE_LIGHT = 'rgba(28, 28, 30, 0.024)'
+const TABLE_STRIPE_DARK = 'rgba(255, 255, 255, 0.028)'
+const TABLE_CELL_DIVIDER_LIGHT = 'rgba(28, 28, 30, 0.06)'
+const TABLE_CELL_DIVIDER_DARK = 'rgba(255, 255, 255, 0.07)'
+const EMPTY_METRICS = new Map<number, never>()
+const MAX_LIVE_HIGHLIGHT_CHARS = 12000
 
 const replyStyles = StyleSheet.create({
   root: { gap: 11 },
   blockStack: { gap: 6 },
   bodyText: { fontSize: 15.5, lineHeight: 24 },
+  tableBodyText: { fontSize: 13.5, lineHeight: 20, fontVariant: ['tabular-nums'] },
   headingTopLg: { marginTop: 10 },
   headingTopSm: { marginTop: 7 },
   inlineIconWrap: {
@@ -73,6 +82,7 @@ const replyStyles = StyleSheet.create({
   strike: { textDecorationLine: 'line-through' },
   italic: { fontStyle: 'italic' },
   inlineCode: { fontSize: 13.5, lineHeight: 20 },
+  tableInlineCode: { fontSize: 12.5, lineHeight: 18 },
   link: { textDecorationLine: 'underline' },
   footnote: { fontSize: 12.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
   fileLabel: { fontWeight: '500' },
@@ -82,14 +92,22 @@ const replyStyles = StyleSheet.create({
   orderedMarker: { minWidth: 18, fontSize: 15.5, lineHeight: 24, fontVariant: ['tabular-nums'] },
   listBody: { flex: 1 },
   listBodyChecked: { flex: 1, opacity: 0.72 },
-  tableBorder: {
+  tableCard: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: corners.inset,
+    borderRadius: corners.field,
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
+  tableHeader: {
+    paddingLeft: 12,
+    paddingRight: 4,
+    minHeight: 34,
+    gap: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tableTitle: { flex: 1, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'] },
   tableRow: { flexDirection: 'row' },
-  tableCell: { paddingHorizontal: 12, paddingVertical: 8 },
+  tableCell: { paddingHorizontal: 11, paddingVertical: 8 },
   hr: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   quote: { borderLeftWidth: 3, paddingLeft: 12, paddingVertical: 2 },
   codeCard: {
@@ -113,10 +131,10 @@ const replyStyles = StyleSheet.create({
 })
 
 const INLINE_MD_RE =
-  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|<?artifact:[a-z0-9_./:-]{1,200}>?|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*(?:\x60[^\x60\n]+\x60|[^*\n])+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
+  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|<?artifact:[a-z0-9_./:-]{1,200}>?|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*\*[^*\n]+\*\*\*|\*\*(?:\x60[^\x60\n]+\x60|[^*\n])+\*\*|__(?:\x60[^\x60\n]+\x60|[^_\n])+__|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
 
 function hasInlineMarkdownSyntax(text: string): boolean {
-  return text.includes('*') || text.includes('\x60') || text.includes('[') || text.includes('~')
+  return text.includes('*') || text.includes('\x60') || text.includes('[') || text.includes('~') || text.includes('__')
 }
 
 type RichSpanProps = {
@@ -124,6 +142,8 @@ type RichSpanProps = {
   headingLevel?: number
   headingTop?: boolean
   quote?: boolean
+  compact?: boolean
+  align?: TableAlignment
   weight?: '500' | '600'
   showCursor?: boolean
 }
@@ -133,6 +153,8 @@ const PlainSpan = memo(function PlainSpan({
   headingLevel,
   headingTop,
   quote,
+  compact,
+  align,
   weight,
   showCursor,
 }: RichSpanProps) {
@@ -154,9 +176,10 @@ const PlainSpan = memo(function PlainSpan({
       {...actions}
       accessibilityRole={headingLevel ? 'header' : actions?.accessibilityRole}
       style={[
-        headingStyle ?? replyStyles.bodyText,
+        headingStyle ?? (compact ? replyStyles.tableBodyText : replyStyles.bodyText),
         headingMargin,
         weight && WEIGHT_STYLES[weight],
+        align && align !== 'left' && { textAlign: align },
         quote && { color: c.secondary },
       ]}
     >
@@ -222,6 +245,8 @@ const FormattedSpan = memo(function FormattedSpan({
   headingLevel,
   headingTop,
   quote,
+  compact,
+  align,
   weight,
   showCursor,
 }: RichSpanProps) {
@@ -316,9 +341,10 @@ const FormattedSpan = memo(function FormattedSpan({
         {...actions}
         accessibilityRole={headingLevel ? 'header' : actions?.accessibilityRole}
         style={[
-          headingStyle ?? replyStyles.bodyText,
+          headingStyle ?? (compact ? replyStyles.tableBodyText : replyStyles.bodyText),
           headingMargin,
           weight && WEIGHT_STYLES[weight],
+          align && align !== 'left' && { textAlign: align },
           quote && { color: c.secondary },
         ]}
       >
@@ -338,7 +364,17 @@ const FormattedSpan = memo(function FormattedSpan({
             }
             return part
           }
-          if (part.startsWith('**')) {
+          if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
+            return (
+              <Text key={i} style={[replyStyles.bold, replyStyles.italic, { color: c.text }]}>
+                {prose(part.slice(3, -3))}
+              </Text>
+            )
+          }
+          if (
+            (part.startsWith('**') && part.endsWith('**') && part.length > 4) ||
+            (part.startsWith('__') && part.endsWith('__') && part.length > 4)
+          ) {
             const boldParts = parseBoldInlineSegments(part.slice(2, -2))
             return (
               <Text key={i} style={[replyStyles.bold, { color: c.text }]}>
@@ -348,7 +384,7 @@ const FormattedSpan = memo(function FormattedSpan({
                       key={j}
                       style={[
                         styles.mono,
-                        replyStyles.inlineCode,
+                        compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
                         replyStyles.bold,
                         { backgroundColor: inlineCodeBg, color: c.text },
                       ]}
@@ -380,7 +416,7 @@ const FormattedSpan = memo(function FormattedSpan({
                 key={i}
                 style={[
                   styles.mono,
-                  replyStyles.inlineCode,
+                  compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
                   { backgroundColor: inlineCodeBg, color: c.text },
                 ]}
               >
@@ -887,14 +923,33 @@ function MetricTabs({
     </ScrollView>
   )
 }
-const Table = memo(function Table({ rows, tableId, tables }: { rows: string[][] } & Projection) {
-  const { c, feedback, t } = useKit()
+const Table = memo(function Table({
+  rows,
+  rawBody,
+  active = false,
+  tableId,
+  tables,
+}: {
+  rows: string[][]
+  rawBody: string
+  active?: boolean
+} & Projection) {
+  const { c, dark, feedback, notice, t } = useKit()
   const { fontScale } = useWindowDimensions()
-  const metrics = useMemo(() => tableMetrics(rows), [rows])
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copied])
+  // Keep metric chart conversion dormant while the table is still streaming so
+  // numeric tables never flicker chart controls on/off mid-sentence.
+  const metrics = useMemo(() => (active ? EMPTY_METRICS : tableMetrics(rows)), [rows, active])
+  const alignments = useMemo(() => tableAlignments(rawBody), [rawBody])
   const initial = tableId ? tables?.picks?.[tableId] : undefined
   const [picked, setPick] = useState<TableChoice | undefined>(initial)
   const dirty = useRef(false)
-  const series = picked ? metrics.get(picked[0]) : undefined
+  const series = !active && picked ? metrics.get(picked[0]) : undefined
   const select = (choice?: TableChoice) => {
     setPick(choice)
     if (!tableId || !tables) return
@@ -914,13 +969,41 @@ const Table = memo(function Table({ rows, tableId, tables }: { rows: string[][] 
     else setPick(undefined)
   }, [picked, series, tableId, tables])
   const { compact, columns } = useMemo(() => tableLayout(rows, fontScale, metrics), [rows, fontScale, metrics])
-  const fallbackColWidth = Math.ceil(128 * Math.max(1, fontScale))
+  const stickyWidthsRef = useRef<{ cols: number; widths: number[] }>({ cols: 0, widths: [] })
+  const stabilizedWidths = useMemo(() => {
+    const raw = columns.map((col) => col.width)
+    if (!active) {
+      stickyWidthsRef.current = { cols: raw.length, widths: raw }
+      return raw
+    }
+    const prev = stickyWidthsRef.current
+    const next =
+      prev.cols === raw.length
+        ? raw.map((w, idx) => Math.max(w, prev.widths[idx] ?? w))
+        : raw
+    stickyWidthsRef.current = { cols: next.length, widths: next }
+    return next
+  }, [columns, active])
+  const fallbackColWidth = Math.ceil(116 * Math.max(1, fontScale))
   const [area, measure] = useState(0)
   const fit = metrics.size ? metricWidths : proseWidths
-  const fitted = fit(columns.map(c => c.width), area - 2, fontScale)
+  const fitted = area > 0 ? fit(stabilizedWidths, area - 2, fontScale) : undefined
   const fill = metrics.size > 0
-  const tight = fill && fitted && fitted[1] < columns[1].width
-  const overflow = !fitted || fitted.reduce((sum, value) => sum + value, 0) > area - 2
+  const tight = fill && fitted && fitted[1] < stabilizedWidths[1]
+  const totalWidth = (fitted ?? stabilizedWidths).reduce((sum, value) => sum + value, 0)
+  const overflow = area > 0 ? totalWidth > area - 2 : false
+  const bodyRowCount = Math.max(0, rows.length - 1)
+  const copyTable = useCallback(() => {
+    const text = rawBody.trim()
+    if (!text) return
+    Clipboard.setStringAsync(text)
+      .then(() => {
+        setCopied(true)
+        feedback('confirm')
+        notice(t('已复制表格', 'Table copied'))
+      })
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }, [rawBody, feedback, notice, t])
   if (series && picked) {
     const tabs =
       metrics.size > 1 && new Set(Array.from(metrics.values(), (data) => data.title)).size === metrics.size
@@ -938,87 +1021,139 @@ const Table = memo(function Table({ rows, tableId, tables }: { rows: string[][] 
       />
     )
   }
+  const headerBg = dark ? CODE_HEADER_BG_DARK : CODE_HEADER_BG_LIGHT
+  const stripeBg = dark ? TABLE_STRIPE_DARK : TABLE_STRIPE_LIGHT
+  const cellDivider = dark ? TABLE_CELL_DIVIDER_DARK : TABLE_CELL_DIVIDER_LIGHT
+  const tableLabel = active && bodyRowCount === 0
+    ? t('生成表格…', 'Building table…')
+    : t(`表格 · ${bodyRowCount} 行`, `Table · ${bodyRowCount} ${bodyRowCount === 1 ? 'row' : 'rows'}`)
   return (
-    <ScrollView
-      horizontal
-      nestedScrollEnabled
-      directionalLockEnabled
-      showsHorizontalScrollIndicator={overflow}
-      persistentScrollbar={fill && overflow}
-      onLayout={e => measure(Math.floor(e.nativeEvent.layout.width))}
-      contentContainerStyle={fill && { flexGrow: 1 }}
+    <View
+      onLayout={(e) => measure(Math.floor(e.nativeEvent.layout.width))}
+      style={[
+        replyStyles.tableCard,
+        {
+          backgroundColor: c.card,
+          borderColor: active ? c.softLine : c.border,
+        },
+      ]}
     >
-      <View style={[replyStyles.tableBorder, { borderColor: c.border }, fill && { flexGrow: 1 }]}>
-        {rows.map((row, i) => (
-          <View
-            key={i}
-            style={[
-              replyStyles.tableRow,
-              {
-                backgroundColor: i ? c.card : c.surface,
-                borderTopWidth: i ? StyleSheet.hairlineWidth : 0,
-                borderColor: c.border,
-              },
-            ]}
-          >
-            {row.map((text, j) => {
-              const metric = metrics.get(j)
-              const column = columns[j]
-              const cell = [
-                replyStyles.tableCell,
-                fill && { flexGrow: 1 },
-                (compact || !!fitted) && { paddingHorizontal: tight ? 5 : 8 },
-                {
-                  width: fitted?.[j] ?? column?.width ?? fallbackColWidth,
-                  borderLeftWidth: j ? StyleSheet.hairlineWidth : 0,
-                  justifyContent: 'center' as const,
-                  borderColor: c.border,
-                },
-              ]
-              if (!i && metric) {
-                const ordered = metric.type === 'line'
-                const Chart = ordered ? ChartNoAxesCombined : ChartNoAxesColumn
-                return (
-                  <Pressable
-                    key={j}
-                    accessibilityRole="button"
-                    accessibilityLabel={(ordered ? t('查看走势', 'Show trend for ') : t('对比', 'Compare ')) + metric.title}
-                    onPress={() => {
-                      feedback('select')
-                      select([j, chartFocus(metric)])
-                    }}
-                    style={({ pressed }) => [
-                      cell,
-                      {
-                        flexDirection: 'row',
-                        justifyContent: 'flex-end',
-                        alignItems: 'center',
-                        gap: 5,
-                        minHeight: 44,
-                        opacity: pressed ? 0.6 : 1,
-                      },
-                    ]}
-                  >
-                    <Chart size={compact ? 13 : 15} color={c.accent} />
-                    <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>
-                      <Text style={{ color: c.accent, fontSize: 15, fontWeight: '600' }}>{column.label}</Text>
-                      {!!column.detail && (
-                        <Text style={{ color: c.secondary, fontSize: 12 }}>{column.detail}</Text>
-                      )}
-                    </View>
-                  </Pressable>
-                )
-              }
-              return (
-                <View key={j} style={[cell, metric && { alignItems: 'flex-end' }]}>
-                  <RichSpan text={text} weight={i ? undefined : '600'} />
-                </View>
-              )
-            })}
-          </View>
-        ))}
+      <View
+        style={[
+          styles.row,
+          replyStyles.tableHeader,
+          { backgroundColor: headerBg, borderColor: c.border },
+        ]}
+      >
+        {active ? (
+          <ThinkingOrb size={13} color={c.accent} />
+        ) : (
+          <Table2 size={14} strokeWidth={1.75} color={c.muted} />
+        )}
+        <Txt kind="meta" numberOfLines={1} style={[replyStyles.tableTitle, { color: c.muted }]}>
+          {tableLabel}
+        </Txt>
+        {!active && (
+          <IconButton
+            icon={copied ? Check : Copy}
+            size={14.5}
+            compact
+            color={copied ? c.success : c.muted}
+            label={t('复制表格', 'Copy table')}
+            onPress={copyTable}
+          />
+        )}
       </View>
-    </ScrollView>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        directionalLockEnabled
+        showsHorizontalScrollIndicator={overflow}
+        persistentScrollbar={overflow}
+        contentContainerStyle={{ flexGrow: 1 }}
+      >
+        <View style={{ flexGrow: 1 }}>
+          {rows.map((row, i) => {
+            const isHeader = i === 0
+            const isActiveTailRow = active && i === rows.length - 1 && i > 0
+            const rowBg = isHeader ? c.surface : i % 2 === 0 ? stripeBg : c.card
+            return (
+              <View
+                key={i}
+                style={[
+                  replyStyles.tableRow,
+                  {
+                    backgroundColor: rowBg,
+                    borderTopWidth: isHeader ? 0 : StyleSheet.hairlineWidth,
+                    borderColor: c.border,
+                  },
+                ]}
+              >
+                {row.map((rawCell, j) => {
+                  const text = isActiveTailRow ? sanitizeStreamingInlineMarkdown(rawCell) : rawCell
+                  const metric = metrics.get(j)
+                  const column = columns[j]
+                  const colAlign: TableAlignment = metric ? 'right' : (alignments?.[j] ?? 'left')
+                  const alignItems: 'flex-start' | 'center' | 'flex-end' =
+                    colAlign === 'right' ? 'flex-end' : colAlign === 'center' ? 'center' : 'flex-start'
+                  const cell = [
+                    replyStyles.tableCell,
+                    { flexGrow: 1 },
+                    (compact || !!fitted) && { paddingHorizontal: tight ? 6 : 9 },
+                    {
+                      width: fitted?.[j] ?? stabilizedWidths[j] ?? fallbackColWidth,
+                      borderLeftWidth: j ? StyleSheet.hairlineWidth : 0,
+                      justifyContent: 'center' as const,
+                      alignItems,
+                      borderColor: cellDivider,
+                    },
+                  ]
+                  if (isHeader && metric) {
+                    const ordered = metric.type === 'line'
+                    const Chart = ordered ? ChartNoAxesCombined : ChartNoAxesColumn
+                    return (
+                      <Pressable
+                        key={j}
+                        accessibilityRole="button"
+                        accessibilityLabel={(ordered ? t('查看走势', 'Show trend for ') : t('对比', 'Compare ')) + metric.title}
+                        onPress={() => {
+                          feedback('select')
+                          select([j, chartFocus(metric)])
+                        }}
+                        style={({ pressed }) => [
+                          cell,
+                          {
+                            flexDirection: 'row',
+                            justifyContent: 'flex-end',
+                            alignItems: 'center',
+                            gap: 5,
+                            minHeight: 40,
+                            opacity: pressed ? 0.6 : 1,
+                          },
+                        ]}
+                      >
+                        <Chart size={compact ? 13 : 14.5} color={c.accent} />
+                        <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>
+                          <Text style={{ color: c.accent, fontSize: 13.5, fontWeight: '600' }}>{column.label}</Text>
+                          {!!column.detail && (
+                            <Text style={{ color: c.secondary, fontSize: 11.5 }}>{column.detail}</Text>
+                          )}
+                        </View>
+                      </Pressable>
+                    )
+                  }
+                  return (
+                    <View key={j} style={cell}>
+                      <RichSpan text={text} compact align={colAlign} weight={isHeader ? '600' : undefined} />
+                    </View>
+                  )
+                })}
+              </View>
+            )
+          })}
+        </View>
+      </ScrollView>
+    </View>
   )
 })
 
@@ -1138,7 +1273,10 @@ const CodePart = memo(function CodePart({ block, active = false }: { block: Bloc
           : undefined
       : undefined
   const tokens = useMemo(
-    () => (block.kind === 'code' && !active ? highlightCode(displayBody, block.language) : null),
+    () =>
+      block.kind === 'code' && (!active || displayBody.length <= MAX_LIVE_HIGHLIGHT_CHARS)
+        ? highlightCode(displayBody, block.language)
+        : null,
     [block.kind, displayBody, block.language, active],
   )
   const tokenStyles = syntaxTokenStyles(dark)
@@ -1277,7 +1415,7 @@ const TablePart = memo(function TablePart({
   if (rows) {
     return (
       <View style={replyStyles.blockStack}>
-        <Table rows={rows} tableId={tableId} tables={tables} />
+        <Table rows={rows} rawBody={block.body} active={active} tableId={tableId} tables={tables} />
         {showCursor && <View style={replyStyles.cursorRow}>
           <StreamingCursor />
         </View>}
@@ -1334,7 +1472,7 @@ export const Reply = memo(function Reply({ body, streaming = false, tables, text
   references?: ReplyReferences
 }) {
   const read = useMemo(createReader, [])
-  const blocks = read(body)
+  const blocks = read(body, streaming)
   const lastIndex = blocks.length - 1
   const lastBlock = lastIndex >= 0 ? blocks[lastIndex] : undefined
   const showTrailingCursor = streaming && lastBlock?.kind !== 'code'

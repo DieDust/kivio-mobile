@@ -9,6 +9,7 @@ import {
   parseBoldInlineSegments,
   relativePathInRoot,
   streamingTableRows,
+  tableAlignments,
   tableRows,
   webLink,
 } from './markdown'
@@ -388,4 +389,35 @@ test('kivio-error-details fence detection, bold nested inline code, and cleanPre
     cleanPreviewText('[静默巡检模式：无异常请回复 NO_CHANGE]\n\n检查 relay 连接数'),
     '检查 relay 连接数',
   )
+})
+
+test('streaming reader keeps tables rendered across partial separators and rows without thrashing back to text', () => {
+  const doc = [
+    '对比结果如下：',
+    '| 模型 | 速度 | 价格 |',
+    '| :--- | :---: | ---: |',
+    '| GPT-5 | 快 | $5 |',
+    '| Claude | 中 | $10 |',
+  ].join('\n')
+  const reader = createReader()
+  const sepReadyAt = doc.indexOf('| :---') + '| :---'.length
+  for (let i = sepReadyAt; i <= doc.length; i++) {
+    const prefix = doc.slice(0, i)
+    const blocks = reader(prefix, true)
+    assert.equal(
+      blocks.at(-1)?.kind,
+      'table',
+      `expected table block at streaming prefix ${JSON.stringify(prefix)}`,
+    )
+    const rows = streamingTableRows(blocks.at(-1)!.body)
+    assert.ok(rows && rows[0]?.length === 3, `expected 3-column streaming rows at ${i}`)
+  }
+  // Settling from streaming=true to streaming=false keeps the exact parsed table and alignments
+  const settled = reader(doc, false)
+  assert.deepEqual(settled.map((b) => b.kind), ['text', 'table'])
+  assert.deepEqual(tableAlignments(settled[1]!.body), ['left', 'center', 'right'])
+  assert.deepEqual(tableRows('| A | B |\n|--|--|\n| 1 | 2 |'), [
+    ['A', 'B'],
+    ['1', '2'],
+  ])
 })

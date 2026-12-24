@@ -91,7 +91,8 @@ import { PendingMessages, type PendingChoice, type PendingLine } from './phoneFo
 import { FollowUpChoices, GeneralSettings } from './phonePreferences'
 import type {BotWrite} from '../core/libraryBots'
 import { BookOpen as LibraryBook, Brain as PhoneMemory } from 'lucide-react-native'
-import { BotDesk, ThemeGallery } from './phoneWorkspace'
+import { ThemeGallery } from './phoneWorkspace'
+import { Bots } from './bots'
 import { SkillLibrary } from './skillLibrary'
 import { enabledSkills, skillDraft } from './phoneSkills'
 import { withFormat } from './skillRecipes'
@@ -1423,7 +1424,7 @@ export function AppleTools({
               </View>
             ) : (
               <>
-                {screen==='Workspace'?null:activeTab && !editing ? (
+                {screen==='Workspace' || screen==='Bots'?null:activeTab && !editing ? (
                   <View style={row}>
                     <Txt
                       style={{
@@ -1443,7 +1444,6 @@ export function AppleTools({
                   <Top
                     title={titleFor[screen]}
                     back={() => {
-                      if (screen === 'Bots' && botBack.current?.()) return
                       if (screen === 'Skills' && skillBack.current?.()) return
                       go(parent)
                     }}
@@ -1467,13 +1467,7 @@ export function AppleTools({
                   />
                 )}
                 {screen === 'Bots' && (
-                  <BotDesk
-                    sources={resources.sources} showItem={resources.showItem} library={()=>resources.open(undefined,'bot')}
-                    state={{ model: provider, bots: prefs.bots, history: prefs.threads }}
-                    run={runBot}
-                    onBack={botBack}
-                    editing={editBot}
-                  />
+                  <Bots embedded onConnect={() => go('Connections')} />
                 )}
                 {screen === 'Tasks' && (
                   <TaskList
@@ -1544,7 +1538,10 @@ export function AppleTools({
                         <Item
                           icon={Bot}
                           title={t('数字员工', 'Bots')}
-                          value={String(Object.keys(prefs.bots).length)}
+                          value={(() => {
+                            const count = hosts.reduce((n, h) => n + h.bots.length, 0)
+                            return count ? String(count) : undefined
+                          })()}
                           onPress={() => go('Bots')}
                         />
                         <Item

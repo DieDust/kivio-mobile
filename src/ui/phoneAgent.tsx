@@ -83,7 +83,7 @@ import {
   type Progress,
   type Turn,
 } from '../../modules/kivio-agent'
-import { currentDirectory, useDirectory, type Target } from './flow'
+import { FlowContext, currentDirectory, useDirectory, type Page as FlowPage, type Target } from './flow'
 import { WorkspaceIndex } from './workspaceIndex'
 import { ComputerHome, type ComputerActions } from './computerHome'
 import { homeFor as tabPages, isPhoneRoot, launchPhone } from './phonePlaces'
@@ -105,7 +105,8 @@ import { useDesktopCopies } from './desktopCopies'
 import {type BotWrite, canWriteBot} from '../core/libraryBots'
 import { BookOpen as LibraryBook } from 'lucide-react-native'
 import { PhoneRecall } from './phoneRecall'
-import { BotDesk, ThemeGallery } from './phoneWorkspace'
+import { ThemeGallery } from './phoneWorkspace'
+import { Bots } from './bots'
 import { phoneCommand, phoneSuggestions } from './phoneShortcuts'
 import { canSwitchChatMode, phoneChatMode, phoneStartRequest } from './phoneChatMode'
 import { mobile } from '../core'
@@ -124,7 +125,7 @@ import {
   type Destination,
   type Dispatch,
 } from './phoneRemote'
-import { Computers, ComputerDestinations, Segments } from './phoneComputers'
+import { Computers, ComputerDestinations } from './phoneComputers'
 import { approvalLabels, requiresReview } from './phoneIntent'
 import { effortPicker } from './phoneSelection'
 import {
@@ -525,6 +526,47 @@ function PhoneScreen({
   const labels=pageTitles(t), sheetLabels=modalTitles(t)
   const ask = usePrompt()
   const insets = useSafeAreaInsets()
+  const remoteBotCount = useDirectory().hosts.reduce((count, h) => count + h.bots.length, 0)
+  const remoteBotsFlow = useMemo(
+    () => ({
+      open(target: FlowPage) {
+        if (target.name === 'chat') {
+          desktop({
+            hostId: target.hostId,
+            conversationId: target.conversationId,
+            interactionId: target.interactionId,
+            messageId: target.messageId,
+          })
+        } else if (target.name === 'bot') {
+          desktop({ hostId: target.hostId, phoneBotId: target.id })
+        } else if (target.name === 'item') {
+          desktop({ hostId: target.hostId, phoneBotId: target.botId })
+        } else if (target.name === 'device') {
+          desktop({ hostId: target.hostId })
+        } else if (target.name === 'pair') {
+          desktop({ phonePair: target.scanNow ? 'scan' : true })
+        } else if (target.name === 'link') {
+          desktop({ phonePair: 'link' })
+        } else {
+          go('connections')
+        }
+      },
+      replace(target: FlowPage) {
+        this.open(target)
+      },
+      back: () => previousPage(),
+      showDraft: (hostId: string, conversationId: string) => desktop({ hostId, conversationId }),
+      root: () => go('chat'),
+      tab: (name: string) => {
+        if (name === 'Tasks') go('tasks')
+        else if (name === 'Settings') go('settings')
+        else if (name === 'Bots') go('bots')
+        else go('connections')
+      },
+      isVisible: () => true,
+    }),
+    [desktop],
+  )
   const [state, setState] = useState<PhoneView>()
   const chatMode = useSyncExternalStore(phoneChatMode.subscribe, phoneChatMode.snapshot)
   const chatOnly = !!(chatMode.selected && state && sameComposer(chatMode.selected, state))
@@ -534,8 +576,6 @@ function PhoneScreen({
   const computerActions:ComputerActions=useRef(null)
   useLayoutEffect(() => phoneSession.visit(page), [page])
   const [sheet, setSheet] = useState<Sheet>(null)
-  const [botEditing, editBot] = useState(false)
-  const [botTab, tab] = useState(0)
   const [pendingPC, setPC] = useState<Dispatch>()
   const submitted = useRef('')
   const directTurn = useRef<ComputerOrigin | null>(null)
@@ -543,7 +583,6 @@ function PhoneScreen({
   const settingsPosition = useRef(0)
   const confirmDiscard = useDiscardChanges()
   const navigation = useRef<Page[]>(initialPage === 'chat' ? [] : ['chat'])
-  const botBack = useRef<() => boolean>(null)
   const marks = useRef(Promise.resolve())
   const skillBack = useRef<() => boolean>(null)
   const memoryBack = useRef<() => boolean>(null)
@@ -886,7 +925,6 @@ function PhoneScreen({
     }
     if (page === 'chat') return false
     if (page === 'computers' && computerActions.current?.back())return true
-    if (page === 'bots' && botBack.current?.()) return true
     if (page === 'skills' && skillBack.current?.()) return true
     if (page === 'memory' && memoryBack.current?.()) return true
     if (page === 'rules' || page === 'rename' || page === 'draft' || page === 'attach') {
@@ -1036,7 +1074,7 @@ function PhoneScreen({
       await refresh()
     })
   async function botAction(op: string, data: BotWrite) {
-    if(op==='follow' && (disabled||locked.current||botEditing))return false
+    if(op==='follow' && (disabled||locked.current))return false
     if(op==='save'||op==='follow'){
       if(!state||!canWriteBot(state.bots,data)){
         if(op!=='follow')notice(t("角色有更新或已存在，请重新查看","This Bot changed or already exists. Check the latest version."))
@@ -1119,10 +1157,10 @@ function PhoneScreen({
   const [installing, installState] = useState('')
   useLayoutEffect(() => {
     protectForm.current =
-      !!sheet || !!libraryEditor || busy || recording || botEditing || !!installing || !!entry ||
+      !!sheet || !!libraryEditor || busy || recording || !!installing || !!entry ||
       !['chat', 'bots', 'settings', 'computers', 'tasks', 'permissions'].includes(page)
     return () => { protectForm.current = false }
-  }, [protectForm, sheet, libraryEditor, busy, recording, botEditing, installing, entry, page])
+  }, [protectForm, sheet, libraryEditor, busy, recording, installing, entry, page])
   function install(download = false) {
     if (disabled || installing) return
     void act(
@@ -1740,7 +1778,7 @@ function PhoneScreen({
     open('manage')
   }
   const copies = useDesktopCopies({
-    busy:disabled || botEditing,
+    busy:disabled,
     write: async body => JSON.parse(await bridge.library("importDesktop",JSON.stringify(body))),
     changed: refresh,
     openChat: select,
@@ -1753,7 +1791,7 @@ function PhoneScreen({
       show({name,text})
       go('attach')
     },
-    bot:botAction, bots:state?.bots,suspended:disabled||botEditing,
+    bot:botAction, bots:state?.bots,suspended:disabled,
     memory:state?.prefs.memory||'',
     writeMemory:async(previous,next)=>{
       if(disabled)return false
@@ -1805,8 +1843,6 @@ function PhoneScreen({
       </View>
     )
   const bot = state.bots?.[state.bot]
-  const availableBots = Object.values(state.bots || {}).filter((b) => !b.paused)
-  const wakeBot = availableBots.find((b) => b.id === state.prefs.wakeBot)
   const activeTab = (Object.keys(tabPages) as PhonePage[]).find(
     (name) => tabPages[name] === page,
   )
@@ -1970,10 +2006,10 @@ function PhoneScreen({
         <View
           style={{
             width: '100%',
-            maxWidth: page === 'bots' && botEditing ? 1040 : 760,
+            maxWidth: 760,
             alignSelf: 'center',
             flex: 1,
-            paddingBottom: !keyboard && ((page === 'bots' && !botEditing) || (state.readonly && page === 'chat')) ? 71 : 0,
+            paddingBottom: !keyboard && state.readonly && page === 'chat' ? 71 : 0,
           }}
         >
           {/* Keep the bounded list and its reading position across tab changes. */}
@@ -2208,7 +2244,7 @@ function PhoneScreen({
                 </>
               )}
           </View>
-          {page === 'chat' || page === 'memory' || page === 'computers' || (page==='terminal' && terminalFocus) ? null : activeTab && !botEditing ? (
+          {page === 'chat' || page === 'memory' || page === 'computers' || page === 'bots' || (page==='terminal' && terminalFocus) ? null : activeTab ? (
             <View style={[row, { paddingRight: 12 }]}>
               <Text
                 accessibilityRole="header"
@@ -2222,7 +2258,7 @@ function PhoneScreen({
                   paddingBottom: 12,
                 }}
               >
-                {page === 'bots' ? 'Bots' : labels[page]}
+                {labels[page]}
               </Text>
             </View>
           ) : (
@@ -2247,23 +2283,9 @@ function PhoneScreen({
           {page === 'computers' && <ComputerHome indexed={!!pinned} go={desktop} manage={()=>go('connections')} actions={computerActions}/>}
           {page === 'connections' && <Computers go={desktop}/>}
           {page === 'bots' && (
-            <>
-              {!botEditing && (
-                <Segments
-                  names={[t('本机','Device'),t('电脑','Computer')]}
-                  index={botTab}
-                  select={(i) => {
-                    botBack.current = null
-                    tab(i)
-                  }}
-                />
-              )}
-              {botTab ? (
-                <Computers bots go={desktop} sync={resources.open}/>
-              ) : (
-                <BotDesk sources={resources.sources} showItem={resources.showItem} library={()=>resources.open(undefined,'bot')} state={{...state,model:offline&&!state.modelInstalled?t("本机工具","On-device tools"):state.model||t("选择模型","Select a model")}} run={botAction} onBack={botBack} editing={editBot} />
-              )}
-            </>
+            <FlowContext.Provider value={remoteBotsFlow}>
+              <Bots embedded onConnect={() => go('connections')} />
+            </FlowContext.Provider>
           )}
           {page === 'themes' && <ThemeGallery />}
           {page === 'dock' && (
@@ -2304,12 +2326,6 @@ function PhoneScreen({
           {page === 'assistantSettings' && (
             <ScrollView contentContainerStyle={paper}>
               <Group title={t('呼出 Kivio','Launch Kivio')}>
-                <Item
-                  icon={Bot}
-                  title={t('默认唤醒','Default Bot')}
-                  value={wakeBot?.name || 'Kivio'}
-                  onPress={() => open('wakeBot')}
-                />
                 <Item
                   icon={Mic}
                   title={state.assistant ? t("测试系统唤醒","Test system wake") : t("试用助手","Try assistant")}
@@ -2414,7 +2430,6 @@ function PhoneScreen({
                   <Item
                     icon={Bot}
                     title={t('手机助手','Phone assistant')}
-                    value={wakeBot?.name || 'Kivio'}
                     onPress={() => go('assistantSettings')}
                   />
                 </Group>
@@ -2442,7 +2457,7 @@ function PhoneScreen({
                   <Item
                     icon={Bot}
                     title={t('数字员工','Bots')}
-                    value={String(Object.keys(state.bots).length)}
+                    value={remoteBotCount ? String(remoteBotCount) : undefined}
                     onPress={() => go('bots', 'settings')}
                   />
                   <Item icon={SlidersHorizontal} title={t('自定义指令','Instructions')} onPress={() => manageEdit('rules')} />
@@ -2627,7 +2642,7 @@ function PhoneScreen({
               )}
             </View>
           )}
-          {activeTab && !botEditing && (
+          {activeTab && (
             <NavPill
               active={activeTab}
               left={navOnLeft(state.prefs.navSide)}
@@ -2671,7 +2686,7 @@ function PhoneScreen({
               <Item
                 icon={Bot}
                 title={t('数字员工','Bots')}
-                value={String(Object.keys(state.bots).length)}
+                value={remoteBotCount ? String(remoteBotCount) : undefined}
                 onPress={() => go('bots')}
               />
               <Item icon={Monitor} title={t('电脑','Computers')} onPress={() => go('computers')} />
@@ -2742,21 +2757,6 @@ function PhoneScreen({
               choose={value=>pref('webSearch',value)} manage={()=>go('providers')}/>}
             {sheet === 'followUp' && <FollowUpChoices close={()=>panel(null)} />}
             {sheet==='newModelGroup' && <ProviderTemplates presets={state.presets} configure={configure}/>}
-            {sheet === 'wakeBot' && (
-              <Group>
-                <Item icon={Bot} title="Kivio" selected={!wakeBot} onPress={() => pref('wakeBot', '')} />
-                {availableBots.map((b) => (
-                  <Item
-                    key={b.id}
-                    icon={Bot}
-                    selected={b.id === wakeBot?.id}
-                    title={b.name}
-                    onPress={() => pref('wakeBot', b.id)}
-                  />
-                ))}
-                <Item icon={Plus} title={t('管理 Bots','Manage Bots')} onPress={() => go('bots')} />
-              </Group>
-            )}
             {sheet === 'dispatch' && pendingPC && (
               <ComputerDestinations
                 request={pendingPC}
@@ -2897,7 +2897,6 @@ function PhoneScreen({
             !!sheet ||
             !!libraryEditor ||
             !!pane.visible ||
-            botEditing ||
             !['chat', 'bots', 'tasks', 'settings', 'computers', 'terminal', 'files', 'dock'].includes(page)
           }
           primary={{
@@ -2916,7 +2915,7 @@ function PhoneScreen({
                   rows: recent.map((h) => ({
                     id: h.id,
                     label: h.title || t("未命名对话","Untitled chat"),
-                    detail: state.bots[h.bot]?.name || h.model,
+                    detail: h.model,
                     icon: MessageSquare,
                     onPress: () => select(h.id),
                   })),

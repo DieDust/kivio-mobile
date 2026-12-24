@@ -302,7 +302,13 @@ const BotRosterChip = memo(function BotRosterChip({
   )
 })
 
-export function Bots() {
+export function Bots({
+  embedded = false,
+  onConnect,
+}: {
+  embedded?: boolean
+  onConnect?: () => void
+} = {}) {
   const { hosts: rawHosts, ready } = useDirectory()
   const hosts = useOptimisticHosts(rawHosts)
   const conn = useStabilizedConnections(hosts)
@@ -507,11 +513,14 @@ export function Bots() {
         {query ? (
           <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => set('')} />
         ) : !hosts.length ? (
-          <Button label={t('前往连接电脑', 'Connect a computer')} onPress={() => tab('Home')} />
+          <Button
+            label={t('前往连接电脑', 'Connect a computer')}
+            onPress={() => (onConnect ? onConnect() : tab('Home'))}
+          />
         ) : null}
       </Empty>
     ),
-    [query, hosts.length, t, tab],
+    [query, hosts.length, t, tab, onConnect],
   )
   const renderBotItem = useCallback(
     ({ item: e }: { item: (typeof entries)[number] }) => {
@@ -552,6 +561,8 @@ export function Bots() {
     <>
       <Header
         title="Bots"
+        borderless={embedded}
+        noTopInset={embedded}
         search={{
           value,
           onChange: set,

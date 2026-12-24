@@ -42,7 +42,6 @@ import {
   type TextProps,
   type ViewStyle,
 } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
 import { SafeAreaInsetsContext, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { windowObserver, type WindowFold } from '../../modules/kivio-agent'
 import { appLanguage, chineseUi, type AppLanguage } from './appLanguage'
@@ -79,7 +78,7 @@ import {
 import { phoneLayoutVersion, readReplyLayout, savedPhoneLayout, type ReplyLayout } from './replyStats'
 import {ReducePressMotion} from './pressMotion'
 import { switchAxis, switchLevel, switchTravel, releaseSwitch, type Axis } from './motion'
-import { useAppActive } from './motionClock'
+import { useAppActive, useScreenFocused } from './motionClock'
 import { haptic, observeEscape, setActivityLanguage, setNavigationAppearance } from '../system'
 import { transport } from '../../modules/kivio-transport'
 
@@ -1226,16 +1225,15 @@ function InlineHeaderSearch({
     onChange(null)
   }, [feedback, onChange])
 
-  useFocusEffect(
-    useCallback(() => {
-      if (!atRoot) return
-      const back = BackHandler.addEventListener('hardwareBackPress', () => {
-        close()
-        return true
-      })
-      return () => back.remove()
-    }, [atRoot, close]),
-  )
+  const searchFocused = useScreenFocused(atRoot)
+  useEffect(() => {
+    if (!atRoot || !searchFocused) return
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      close()
+      return true
+    })
+    return () => back.remove()
+  }, [atRoot, searchFocused, close])
 
   return (
     <View
@@ -1446,6 +1444,7 @@ export function Header({
   onTitle,
   compact,
   borderless,
+  noTopInset,
   search,
 }: {
   title: string
@@ -1459,13 +1458,14 @@ export function Header({
   onTitle?: () => void
   compact?: boolean
   borderless?: boolean
+  noTopInset?: boolean
   search?: HeaderSearchConfig
 }) {
   const { c } = useKit()
   const { fontScale } = useWindowMetrics()
   const insets = useSafeAreaInsets()
   const inSheet = useContext(InsideSheet)
-  const topInset = inSheet ? 0 : insets.top
+  const topInset = inSheet || noTopInset ? 0 : insets.top
   const splitRoot = useContext(DetailAtRoot)
   const showBack = !!onBack && !splitRoot
   const showSidebarToggle = !!onBack && splitRoot
@@ -2101,16 +2101,15 @@ export function SearchToggle({
     },
     [feedback, change],
   )
-  useFocusEffect(
-    useCallback(() => {
-      if (!searching || !atRoot) return
-      const back = BackHandler.addEventListener('hardwareBackPress', () => {
-        toggle(null)
-        return true
-      })
-      return () => back.remove()
-    }, [searching, toggle, atRoot]),
-  )
+  const toggleFocused = useScreenFocused(searching && atRoot)
+  useEffect(() => {
+    if (!searching || !atRoot || !toggleFocused) return
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      toggle(null)
+      return true
+    })
+    return () => back.remove()
+  }, [searching, toggle, atRoot, toggleFocused])
   return (
     <IconButton
       icon={searching ? X : Search}

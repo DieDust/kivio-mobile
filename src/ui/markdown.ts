@@ -13,7 +13,8 @@ const FENCE_CLOSE_RE = /^(?:\x60+|~+)$/
 const HR_RE = /^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/
 const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+/
 const HEADING_FLUSH_RE = /^\s{0,3}(#{1,6})\s+/
-const TABLE_SEP_RE = /^[^\n]*\n\s*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}/
+const TABLE_SEP_RE = /^[^\n]*\n\s*\|?[ \t]*:?-{2,}:?[ \t]*\|[ \t]*:?-{2,}/
+const STREAMING_TABLE_SEP_RE = /^[ \t]*\|?[ \t]*:?-{1,}:?(?:[ \t]*\|[ \t]*(?::?-{1,}:?|:)?)*[ \t]*$/
 
 const COLD_PARSE_CACHE_LIMIT = 128
 const MAX_CACHED_SOURCE_LEN = 32000
@@ -54,8 +55,8 @@ const tableStart = new WeakMap<Block, number>()
 
 // Apply the same rules as ReplyBlocks on the cold-start voice surface. The
 // provider need not add an empty line around an otherwise well-formed table.
-function paragraph(body: string, start: number, blocks: Block[]) {
-  if (!body.includes('|') || !body.includes('---')) {
+function paragraph(body: string, start: number, blocks: Block[], streaming = false) {
+  if (!body.includes('|') || (!body.includes('--') && !(streaming && body.includes('-')))) {
     blocks.push({ start, kind: 'text', body })
     return
   }
@@ -76,14 +77,33 @@ function paragraph(body: string, start: number, blocks: Block[]) {
       })
   }
   for (let i = 0; i + 1 < lines.length; i++) {
-    if (!lines[i].includes('|') || !lines[i + 1].includes('---')) continue
-    const pair = lines[i] + '\n' + lines[i + 1]
-    if (!TABLE_SEP_RE.test(pair)) continue
+    const headerLine = lines[i]!
+    const sepLine = lines[i + 1]!
+    if (!headerLine.includes('|')) continue
+    const pair = headerLine + '\n' + sepLine
+    const strictSep = sepLine.includes('--') && TABLE_SEP_RE.test(pair)
+    const streamingTailSep =
+      streaming &&
+      !strictSep &&
+      i + 2 === lines.length &&
+      sepLine.includes('-') &&
+      STREAMING_TABLE_SEP_RE.test(sepLine.trim())
+    if (!strictSep && !streamingTailSep) continue
     let end = i + 2
-    while (end < lines.length && end - i <= 60 && lines[end].includes('|')) end++
+    while (end < lines.length && end - i <= 60) {
+      const rowLine = lines[end]!
+      const isActiveLast = streaming && end === lines.length - 1
+      if (rowLine.includes('|') || (isActiveLast && rowLine.trim().length > 0)) {
+        end++
+      } else {
+        break
+      }
+    }
     if (end - i > 60) continue
     const candidate = lines.slice(i, end).join('\n')
-    if (!tableRows(candidate)) continue
+    const isTail = streaming && end === lines.length
+    const valid = isTail ? Boolean(streamingTableRows(candidate) ?? tableRows(candidate)) : Boolean(tableRows(candidate))
+    if (!valid) continue
     text(i)
     blocks.push({ start: start + offsets[i], kind: 'table', body: candidate })
     i = end - 1
@@ -93,12 +113,12 @@ function paragraph(body: string, start: number, blocks: Block[]) {
   for (let n = first; n < blocks.length; n++) tableStart.set(blocks[n], start)
 }
 
-function read(source: string, offset = 0) {
+function read(source: string, offset = 0, streaming = false) {
   const blocks: Block[] = []
   let start = -1,
     at = offset
   let fence: { marker: string; start: number; body: number; language: string } | undefined
-  function flush(end: number) {
+  function flush(end: number, isFinal = false) {
     if (start < 0) return
     const body = source.slice(start, end).trimEnd()
     if (!body) {
@@ -115,10 +135,10 @@ function read(source: string, offset = 0) {
         level: header[1]!.length,
         body: body.slice(header[0].length),
       })
-    } else if (body.startsWith('> ')) {
+    } else if (body.startsWith('> ') || body === '>') {
       blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
     } else {
-      paragraph(body, start, blocks)
+      paragraph(body, start, blocks, streaming && isFinal)
     }
     start = -1
   }
@@ -174,7 +194,7 @@ function read(source: string, offset = 0) {
     at = end + 1
   }
   if (fence) code(source.length)
-  else flush(source.length)
+  else flush(source.length, true)
   return blocks
 }
 
@@ -182,37 +202,59 @@ function read(source: string, offset = 0) {
 // out-of-order update reverts to a clean parse from the canonical host text.
 export function createReader() {
   let previous = ''
+  let previousStreaming = false
   let blocks: Block[] = []
-  return (source: string) => {
-    if (source === previous) return blocks
+  return (source: string, streaming = false) => {
+    if (source === previous && streaming === previousStreaming) return blocks
     const last = blocks.at(-1)
     if (last && source.startsWith(previous)) {
       const from = tableStart.get(last) ?? last.start
       let i = blocks.length - 1
       while (i > 0 && blocks[i].start > from) i--
-      blocks = blocks.slice(0, i).concat(read(source, from))
-    } else blocks = readColdCached(source)
+      blocks = blocks.slice(0, i).concat(read(source, from, streaming))
+    } else blocks = streaming ? read(source, 0, true) : readColdCached(source)
     previous = source
+    previousStreaming = streaming
     return blocks
   }
 }
 
+export type TableAlignment = 'left' | 'center' | 'right'
+
+function parseTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\||\|$/g, '')
+    .split('|')
+    .map((cell) => cell.trim())
+}
+
+export function tableAlignments(body: string): TableAlignment[] | undefined {
+  if (!body) return undefined
+  const rawLines = body.split(/\r?\n/)
+  if (rawLines.length < 2) return undefined
+  const header = parseTableCells(rawLines[0]!)
+  const sep = parseTableCells(rawLines[1]!)
+  if (header.length < 2 || sep.length === 0) return undefined
+  return header.map((_, idx) => {
+    const token = (sep[idx] ?? '').trim()
+    if (/^:-+:$/.test(token)) return 'center'
+    if (/^-+:$/.test(token)) return 'right'
+    return 'left'
+  })
+}
+
 export function tableRows(body: string) {
-  const rows = body.split('\n').map((line) =>
-    line
-      .trim()
-      .replace(/^\||\|$/g, '')
-      .split('|')
-      .map((cell) => cell.trim()),
-  )
+  const rows = body.split(/\r?\n/).map(parseTableCells)
   if (
+    rows[0].length < 2 ||
     rows[0].length > 12 ||
     rows.length > 60 ||
     body.includes('\\|') ||
     !rows.every((row) => row.length === rows[0].length)
   )
     return
-  if (!rows[1]?.every((v) => /^:?-{3,}:?$/.test(v))) return
+  if (!rows[1]?.every((v) => /^:?-{2,}:?$/.test(v))) return
   rows.splice(1, 1)
   return rows
 }
@@ -220,26 +262,20 @@ export function tableRows(body: string) {
 /**
  * Tolerant table row parser used ONLY while the active tail block is still streaming,
  * padding incomplete trailing row cells so streaming tables never thrash between
- * `<Table>` and `<CodePart>` on every newly started row.
+ * `<Table>` and raw pipe text on every newly started row.
  */
 export function streamingTableRows(body: string): string[][] | undefined {
   if (!body || body.includes('\\|')) return undefined
   const rawLines = body.split(/\r?\n/)
   if (rawLines.length < 2 || rawLines.length > 60) return undefined
-  const parseCells = (line: string) =>
-    line
-      .trim()
-      .replace(/^\||\|$/g, '')
-      .split('|')
-      .map((cell) => cell.trim())
-  const header = parseCells(rawLines[0]!)
+  const header = parseTableCells(rawLines[0]!)
   const colCount = header.length
   if (colCount < 2 || colCount > 12) return undefined
-  const sep = parseCells(rawLines[1]!)
+  const sep = parseTableCells(rawLines[1]!)
   if (
     sep.length > colCount ||
-    !sep.some((v) => /^:?-{3,}:?$/.test(v)) ||
-    !sep.every((v) => v === '' || /^:?-+:?$/.test(v))
+    !sep.some((v) => /^:?-{2,}:?$/.test(v)) ||
+    !sep.every((v) => v === '' || v === ':' || /^:?-+:?$/.test(v))
   ) {
     return undefined
   }
@@ -249,7 +285,7 @@ export function streamingTableRows(body: string): string[][] | undefined {
     if (i === rawLines.length - 1 && (trimmed === '' || trimmed === '|')) {
       continue
     }
-    const cells = parseCells(rawLines[i]!)
+    const cells = parseTableCells(rawLines[i]!)
     if (cells.length > colCount) return undefined
     if (cells.length < colCount) {
       const padded = cells.slice()

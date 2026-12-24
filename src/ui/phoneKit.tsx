@@ -48,6 +48,7 @@ import {
 import { ChatPaper, ChatGreeting, LivingBot } from './chatWelcome'
 import { useKit } from './kit'
 import { Reply } from './reply'
+import { usePacedText } from './usePacedText'
 import { citedReply } from './phoneCitedReply'
 import { PhoneSources } from './phoneSources'
 import { ReplyBar } from './replyBar'
@@ -482,10 +483,11 @@ export function Message({
   const c = useColors()
   const { t } = useKit()
   const { text, reviewing, streaming, hideActions } = phoneReplyContent(turn, inReview, running, live)
+  const pacedText = usePacedText(text, streaming)
   const entered = useRef(running)
   const presentation = React.useMemo(
-    () => present(text, streaming, turn.marked, turn.servings),
-    [text, streaming, turn.marked, turn.servings],
+    () => present(pacedText, streaming, turn.marked, turn.servings),
+    [pacedText, streaming, turn.marked, turn.servings],
   )
   // A compact card may be complete while the rest of the answer is streaming.
   // Only commit its final interaction once a matching record has been persisted.
