@@ -90,7 +90,7 @@ class DynamicPageTest {
     for(label in listOf("周末赏花地图","防晒指数","出行提醒","晨练指南","春游路线","穿衣建议")){
       val fresh=rotate(label)
       assertNotEquals(before.actionState,fresh.actionState)
-      assertTrue(fresh.sameLayout(before))
+      assertTrue(fresh.sameReadSurface(before))
       assertTrue(proof.stableReadResult(app,before,fresh,reply))
       assertTrue(proof.stableReadRoute(app,before,fresh,tap,goal))
       assertFalse(proof.stableReadRoute(app,before,fresh,Decision("tap",banner.id),goal))
@@ -196,7 +196,7 @@ class DynamicPageTest {
       controls.map{it.label},headings=setOf("商城"),viewport=before.viewport)
     val first=store(search,details,card,advert)
     val fresh=store(search,details,card,advert.copy(label="饮品推荐"))
-    assertTrue(fresh.sameLayout(first))
+    assertTrue(fresh.sameReadSurface(first))
     for(entry in listOf(search,details))assertTrue(fresh.stableNavigation(first,Decision("tap",entry.id)))
     val pick=Decision("tap",card.id)
     assertFalse(fresh.stableNavigation(first,pick))
@@ -215,5 +215,24 @@ class DynamicPageTest {
       val now=store(search,payment,card,advert.copy(label="新品推荐"))
       assertFalse(label,now.stableNavigation(old,Decision("tap",payment.id)))
     }
+  }
+
+  @Test fun extraResizedOrMissingCardsDoNotInvalidateUnrelatedEvidenceOrResetWaits(){
+    val proof=proof()
+    val reply=done(proof)
+    val other=banner.copy(id=22,key="carousel",label="户外时间",bounds="0 660 1032 910")
+    val watch=LoopWatch()
+    val wait=Decision("wait")
+    assertTrue(watch.accept(proof.readLoopState(app,before,wait),wait))
+    for((i,nodes) in listOf(listOf(other,today,banner),listOf(today),listOf(today,other)).withIndex()){
+      val now=after.copy(nodes=nodes)
+      assertTrue(now.sameReadSurface(before))
+      assertTrue(proof.stableReadResult(app,before,now,reply))
+      assertTrue(proof.stableReadRoute(app,before,now,tap,goal))
+      assertEquals(i==0,watch.accept(proof.readLoopState(app,now,wait),wait))
+    }
+    val shifted=after.copy(nodes=listOf(other,today.copy(id=8)))
+    assertTrue(proof.stableReadResult(app,before,shifted,reply))
+    assertFalse(proof.stableReadRoute(app,before,shifted,tap,goal))
   }
 }

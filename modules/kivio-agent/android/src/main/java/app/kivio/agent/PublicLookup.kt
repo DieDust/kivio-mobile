@@ -303,7 +303,8 @@ internal class PublicLookup(
   }
 
   private class RegionalRedirect(val location:String):Exception()
-  private suspend fun readPage(request: Request,document:Boolean=false,publicLookup:Boolean=false):String=network.withPermit{
+  private suspend fun readPage(request: Request,document:Boolean=false,publicLookup:Boolean=false,
+                               onClip:()->Unit={}):String=network.withPermit{
     currentCoroutineContext().ensureActive()
     checkLive()
     val host=request.url.host
@@ -359,6 +360,7 @@ internal class PublicLookup(
                 val clipped=stream.request(1_024_001L)
                 val bytes=if(clipped)stream.readByteArray(1_024_000L) else stream.readByteArray()
                 val value=String(bytes,mime?.charset(Charsets.UTF_8)?:Charsets.UTF_8)
+                if(clipped || value.length>512_000)onClip()
                 value.take(512_000).trimEnd('\uFFFD').dropLastWhile{c->c.isHighSurrogate()}
               }else{
                 if(stream.request(512001L))throw Unavailable(Failure.TOO_LARGE.description)
@@ -421,20 +423,22 @@ internal class PublicLookup(
     val targets=if(model)hits.take(2).map{PublicDocument.Target(it,null,false,false)}
       else PublicDocument.targets(text,hits,current)
     val linked=java.util.concurrent.atomic.AtomicBoolean(false)
+    val clipped=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     suspend fun document(target:PublicDocument.Target):String {
       if(model)route.reading(target.hit.url)
       val request=Request.Builder().url(target.hit.url)
         .header("User-Agent","KivioMobile/1.0 (Android; public document)")
         .header("Accept","text/html,application/xhtml+xml,text/plain,text/markdown")
         .build()
-      return readPage(request,document=true,publicLookup=publicLookup).also{currentCoroutineContext().ensureActive();checkLive()}
+      return readPage(request,document=true,publicLookup=publicLookup,onClip={clipped.add(target.hit.url)})
+        .also{currentCoroutineContext().ensureActive();checkLive()}
     }
     fun parse(target:PublicDocument.Target,raw:String):PublicDocument.Read?{
       fun restricted(){
         stoppedHosts.putIfAbsent(target.hit.url.toHttpUrl().host,Failure.DOCUMENT_RESTRICTED)
         throw Unavailable(Failure.DOCUMENT_RESTRICTED.description)
       }
-      return if(model)PublicDocument.observe(target.hit,raw,::restricted)
+      return if(model)PublicDocument.observe(target.hit.copy(sourceTruncated=target.hit.url in clipped),raw,::restricted)
         else PublicDocument.read(target,raw,text,current,::restricted)
     }
     val outcomes=targets.map{target->async{

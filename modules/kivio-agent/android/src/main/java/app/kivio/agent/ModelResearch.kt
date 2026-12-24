@@ -15,6 +15,7 @@ internal class ModelResearch(
   private val original:PublicLookup.Query,private val engine:TaskResearch.Engine,
   budget:Budget,private val live:()->Boolean,
   private val route:SearchRoute?=(engine as? TaskResearch.Online)?.route,
+  private val plan:(String,Boolean,Boolean)->String={input,_,_->engine.planResearch(input)},
   private val record:(String,PublicPage)->Unit
 ){
   class Budget(initial:List<PublicLookup.Query>){
@@ -28,17 +29,18 @@ internal class ModelResearch(
     private val reserved=goals.associateWith{minOf(2,left/goals.size)}.toMutableMap()
     private data class Key(val url:String,val shared:Boolean,val posts:PublicLookup.PostAccess,val extract:Boolean)
     private data class Receipt(val body:String="",val rest:String="",val title:String="",
-                               val issue:PublicLookup.Failure?=null)
+                               val issue:PublicLookup.Failure?=null,val clipped:Boolean=false)
     private val articles=mutableMapOf<Key,CompletableFuture<Receipt>>()
     @Synchronized fun remaining()=left
     inner class Objective(private val owner:PublicLookup.Query){
       fun remaining()=synchronized(this@Budget){left-reserved.values.sum()+(reserved[owner]?:0)}
       fun finish(){synchronized(this@Budget){reserved.remove(owner)}}
       fun available(link:String)=synchronized(this@Budget){remaining()>0 && link !in reads}
-      fun claim(query:String?=null,links:List<String> = emptyList()):Boolean=synchronized(this@Budget){
-        if(remaining()<=0 || links.any{it in reads} || query!=null && !attempted.add(key(query)))return@synchronized false
+      fun claim(query:String?=null,links:List<String> = emptyList(),keepRead:Boolean=false):Boolean=synchronized(this@Budget){
+        if(remaining()<(if(keepRead)2 else 1) || links.any{it in reads} ||
+            query!=null && !attempted.add(key(query)))return@synchronized false
         reads.addAll(links)
-        reserved[owner]?.takeIf{it>0}?.let{reserved[owner]=it-1}
+        reserved[owner]?.let{reserved[owner]=maxOf(if(keepRead)1 else 0,it-1)}
         left--
         true
       }
@@ -82,7 +84,8 @@ internal class ModelResearch(
                   route!=null->route.pageTitle(pick.url).orEmpty()
                   else->hit.label.takeIf{it!=pick.label}.orEmpty()
                 }
-                slots[i].complete(if(hit==null)Receipt(issue=issue) else Receipt(hit.body,hit.remainingText,title))
+                slots[i].complete(if(hit==null)Receipt(issue=issue) else
+                  Receipt(hit.body,hit.remainingText,title,clipped=hit.sourceTruncated))
               }
             }
           }
@@ -93,7 +96,7 @@ internal class ModelResearch(
               if(failed==null)failed=receipt.issue
               hit
             }else hit.copy(label=receipt.title.ifBlank{hit.label},body=receipt.body,
-              remainingText=receipt.rest,extracted=extract)
+              remainingText=receipt.rest,extracted=extract,sourceTruncated=receipt.clipped)
           }
           active()
           PublicPage(query.source,query.text,attached,
@@ -115,12 +118,16 @@ internal class ModelResearch(
   private val indexed=mutableSetOf<String>()
   private val extracted=mutableSetOf<String>()
   private val hits=linkedMapOf<String,PublicHit>()
+  private var revision=0
   private val attempts=JSONArray()
   private val visited=mutableSetOf<String>()
   private val passages=mutableMapOf<String,ArticleWindows>()
   private val ids=linkedMapOf<String,Int>()
-  private val reviewedIndexes=mutableSetOf<String>()
-  private fun canSwitch(query:PublicLookup.Query)=query.text !in reviewedIndexes && route?.unusedIndex(query)!=null
+  private val reviewedIndexes=mutableSetOf<Pair<String,SearchRoute.Engine>>()
+  private fun nextIndex(query:PublicLookup.Query)=route?.unusedIndex(query)?.takeUnless{
+    (query.text to it) in reviewedIndexes
+  }
+  private fun canSwitch(query:PublicLookup.Query)=nextIndex(query)!=null
   private var recent=emptyList<String>()
   private val scope=PublicWeb.scopedWords(original.text)?.first
   // Rewording never widens the site constraint of the initial question.
@@ -144,6 +151,7 @@ internal class ModelResearch(
           else->false
         })indexed.add(url)
       val old=hits[url]
+      if(hit.body.isNotBlank() && hit.body!=old?.body)revision++
       // Direct text can replace an indexed copy, including its local
       // cursor. Never mix passages from two revisions of a page.
       if(old?.extracted==true && !hit.extracted && hit.body.isNotBlank())passages.remove(url)
@@ -204,7 +212,28 @@ internal class ModelResearch(
     return PublicPage(query.source,query.text,listOf(hit))
   }
 
-  private fun packet(query:PublicLookup.Query,feedback:String):Pair<String,Map<Int,PublicHit>>{
+  private fun packet(query:PublicLookup.Query,feedback:String,selectionOnly:Boolean):Pair<String,Map<Int,PublicHit>>{
+    if(selectionOnly){
+      val sources=JSONArray()
+      val input=JSONObject().put("clock",AgentContext.clock()).put("goal",original.objective)
+        .put("remaining",0).put("selectionOnly",true).put("attempts",JSONArray())
+        .put("feedback","只核对下列已读正文。足以回答本项目标时用 use 选择有依据的编号，必要时保留关键原句，否则返回空对象。")
+        .put("sources",sources)
+      val shown=linkedMapOf<Int,PublicHit>()
+      val rows=(recent+hits.keys).distinct().map{hits.getValue(it)}.filter{it.body.isNotBlank()}
+      val limit=minOf(12_000,7000/rows.size.coerceAtLeast(1))
+      for(hit in rows){
+        val id=ids.getValue(hit.url)
+        val receipt=passages[hit.url]?.receipt()?:hit
+        val excerpts=receipt.passages?:ReadPassages(listOf(receipt.body),emptyList())
+        val row=JSONObject().put("id",id).put("body",excerpts.render(receipt.body,limit))
+          .put("host",PublicDocument.url(hit.url)?.host).put("title",ResearchReview.publicExtract(hit.label,120))
+        if(input.toString().toByteArray().size+row.toString().toByteArray().size>23_850)continue
+        sources.put(row)
+        shown[id]=hit
+      }
+      return input.toString() to shown
+    }
     val input=JSONObject().put("clock",AgentContext.clock()).put("goal",original.objective)
       .put("originalQuery",original.text).put("query",query.text).put("attempts",attempts)
       .put("requireBody",original.requireBody).put("site",scope)
@@ -222,9 +251,10 @@ internal class ModelResearch(
       val row=JSONObject().put("id",id).put("host",PublicDocument.url(url)?.host)
         .put("path",PublicDocument.url(url)?.encodedPath)
         .put("title",ResearchReview.publicExtract(hit.label,170))
-        .put(if(body)"body" else "snippet",PublicWeb.compact(text,if(body)3200 else 900))
+        .put(if(body)"body" else "snippet",PublicWeb.compact(text,if(body)12_000 else 900))
         .put("canRead",canRead(url))
       if(body && hit.remainingText.isNotBlank())passages.getOrPut(url){ArticleWindows(hit)}
+      if(body)row.put("sourceTruncated",hit.sourceTruncated)
       passages[url]?.describe(row)
       if(canExtract(hit))row.put("canExtract",true)
       releaseOwner(hit)?.let{row.put("canReadRelease",true).put("repository",it)}
@@ -255,6 +285,58 @@ internal class ModelResearch(
     if(extract)extracted.add(picks.single().url)
     return request
   }
+  private data class Reading(val picks:List<PublicHit>,val extract:Boolean=false)
+
+  // When the planner has no usable next action, an explicit request for
+  // the original document still authorizes reading this goal's receipts.
+  // Never infer a destination from a title, snippet or planner response.
+  private fun recovery(shown:Collection<PublicHit>):Reading?{
+    val scoped=PublicDocument.publicHits(original.text,shown.filter{it.body.isBlank()})
+    val available=PublicDocument.publicHits(original.objective.orEmpty(),scoped)
+      .filter{canRead(it.url) || canExtract(it)}
+    if(available.isEmpty())return null
+    // Rank each receipt separately. Two publisher pages can share a host.
+    // A same-name dictionary entry must not displace the second one.
+    val ranked=available.sortedByDescending{hit->
+      val target=PublicDocument.targets(original.text,listOf(hit),true).singleOrNull()
+      when{
+        target==null->0
+        target.branded && target.notes->4
+        target.repository!=null->3
+        target.branded->2
+        else->1
+      }
+    }
+    val first=ranked.first()
+    if(!canRead(first.url) && canExtract(first))return Reading(listOf(first),true)
+    val picks=ranked.filter{canRead(it.url)}.take(2)
+    return if(picks.isEmpty())null else Reading(picks)
+  }
+
+  private fun read(query:PublicLookup.Query,choice:Reading):PublicPage?{
+    active()
+    val (picks,extract)=choice
+    if(extract && !canExtract(picks.single()) || !extract && picks.any{!canRead(it.url)})return null
+    val request=reserve(query,picks,extract)?:return null
+    val loaded=request()
+    val page=if(original.requireBody)loaded.copy(hits=loaded.hits.map{
+      ArticleWindows.opening(it,picks.size)
+    }) else loaded
+    active()
+    if(!extract)visited.addAll(picks.map{it.url})
+    observe(page,read=true,extractId=if(extract)ids[picks.single().url] else null)
+    record("",material(page))
+    // Direct DNS or TLS can fail while the original index has readable
+    // text. Only the provider that returned this exact URL may extract it.
+    if(!extract && !page.hasReadableContent && PublicLookup.Failure.from(page) in setOf(
+        PublicLookup.Failure.DOCUMENT_DNS_BLOCKED,PublicLookup.Failure.DOCUMENT_DNS_FAILED,
+        PublicLookup.Failure.DOCUMENT_TIMEOUT,PublicLookup.Failure.DOCUMENT_UNAVAILABLE,
+        PublicLookup.Failure.DOCUMENT_UNVERIFIED,PublicLookup.Failure.NO_RESPONSE)){
+      val candidate=picks.firstOrNull(::canExtract)
+      if(candidate!=null)return read(query,Reading(listOf(candidate),true))?:page
+    }
+    return page
+  }
   private fun material(last:PublicPage,chosen:List<PublicHit>?=null):PublicPage{
     if(hits.isEmpty())return last.copy(source=original.source,term=original.text,hits=emptyList())
     val rows=chosen?:hits.values.sortedByDescending{it.body.isNotBlank()}.take(6)
@@ -282,22 +364,46 @@ internal class ModelResearch(
     var query=original
     var feedback=""
     var reconsidered=false
-    var selectionRequested=false
+    var requestedAt=-1
+    var confirmedAt=-1
     var interruptedReview=false
     while(true){
       active()
-      val (input,shown)=packet(query,feedback)
-      val result=try{engine.planResearch(input)}
+      val denied=PublicLookup.Failure.from(last)?.blocksAlternatives==true
+      val hasBody=hits.values.any{it.body.isNotBlank()}
+      val selectionOnly=hasBody && !denied && confirmedAt!=revision &&
+        (requestedAt==revision || budget.remaining()==0)
+      if(selectionOnly)confirmedAt=revision
+      val (input,shown)=packet(query,feedback,selectionOnly)
+      val missing=original.requireBody && hits.values.none{it.body.isNotBlank()}
+      // An empty decision after the selection prompt means the text read
+      // so far did not answer the question. Keep it while trying other
+      // receipts. Never widen a required platform or an index denial.
+      val recover=original.requireBody && (missing || requestedAt==revision) && !denied &&
+        original.posts!=PublicLookup.PostAccess.REQUIRED_X && route?.indexDenial()==null
+      val backup=if(recover)recovery(if(selectionOnly)hits.values else shown.values) else null
+      val retryIndex=recover && backup==null && budget.remaining()>0 && canSwitch(query)
+      val result=try{plan(input,backup!=null || retryIndex || hasBody,selectionOnly)}
         catch(e:CancellationException){throw e}
         catch(e:PlanFailure){
           if(e.kind=="cancelled")throw CancellationException()
-          if(interruptedReview || e.kind !in setOf("network","service","timeout","empty","format"))return material(last)
-          interruptedReview=true
-          active()
-          continue
+          if(e.kind !in setOf("network","service","timeout","empty","format"))return material(last)
+          if(hasBody && !denied && confirmedAt!=revision){
+            requestedAt=revision
+            continue
+          }
+          if(selectionOnly)return material(last)
+          if(backup==null && !retryIndex){
+            if(interruptedReview)return material(last)
+            interruptedReview=true
+            active()
+            continue
+          }
+          ""
         }catch(_:Exception){return material(last)}
       active()
-      val reply=runCatching{PlanWire.envelope(result) as? JSONObject}.getOrNull()
+      val parsed=runCatching{PlanWire.envelope(result) as? JSONObject}.getOrNull()
+      val reply=if(selectionOnly && (parsed?.length()!=1 || parsed.optJSONArray("use")==null))JSONObject() else parsed
       val one=reply?.takeIf{it.length()==1}
       val use=one?.optJSONArray("use")
       val selected=selection(use?.let{items->JSONArray(List(items.length()){i->
@@ -306,8 +412,11 @@ internal class ModelResearch(
       if(selected!=null && use!=null)for(i in 0 until use.length()){
         val choice=use.optJSONObject(i)?:continue
         val hit=shown[choice.opt("id") as? Int?:continue]?:continue
-        passages[hit.url]?.keep(choice.opt("quote"))
+        if(hit.body.isNotBlank() && choice.opt("quote") is String)
+          passages.getOrPut(hit.url){ArticleWindows(hit)}.keep(choice.opt("quote"))
       }
+      if(selectionOnly && selected!=null)return material(last,selected)
+      if(selectionOnly && budget.remaining()==0)return material(last)
       var nominated=selected.orEmpty()
       // A preview is an exception for a self-contained answer. Require
       // actual text from the displayed source, not a count of search hits.
@@ -331,26 +440,26 @@ internal class ModelResearch(
       // A zero-result response or a plausible title isn't the end of the
       // task. Give the model the specific remaining options once, without
       // substituting a host-generated query for its decision.
-      val previewOnly=nominated.isNotEmpty() && nominated.none{it.body.isNotBlank()}
+      val previews=nominated.filter{it.body.isBlank()}
+      val needsRead=previews.isNotEmpty() && (original.requireBody || previews.size==nominated.size)
       // The model already selected these results. When a document is
-      // required, that selection authorizes a read, never a final answer.
-      val pending=if(original.requireBody && previewOnly)nominated.filter{canRead(it.url)}.take(2) else emptyList()
-      val alternate=if(original.requireBody && previewOnly && pending.isEmpty())
-        nominated.firstOrNull(::canExtract) else null
-      val denied=PublicLookup.Failure.from(last)?.blocksAlternatives==true
-      val missing=original.requireBody && hits.values.none{it.body.isNotBlank()}
+      // required, even a selection mixing bodies and previews must read
+      // the missing documents before it can be used as a final answer.
+      val pending=if(original.requireBody)previews.filter{canRead(it.url)}.take(2) else emptyList()
+      val alternate=if(original.requireBody && pending.isEmpty())previews.firstOrNull(::canExtract) else null
       // A planner may stop after reading an article, or try another tool
       // when the shared budget has run out. Give it one chance to select
       // observed passages. Only an explicit selection can verify a read.
-      if(!selectionRequested && !denied && selected==null &&
-          (ending || budget.remaining()==0) && shown.values.any{it.body.isNotBlank()}){
-        selectionRequested=true
+      if(confirmedAt!=revision && !denied && hasBody && (selected==null || needsRead) &&
+          (ending || use!=null && selected==null || budget.remaining()==0 ||
+            needsRead && pending.isEmpty() && alternate==null)){
+        requestedAt=revision
         reconsidered=true
         feedback="已读到正文但尚未选择依据。核对目标所需的具体事实，足够时用 use 选择正文编号并保留关键原句。无需核实无关章节。仍有缺口且有额度时续读或补查，确无依据才返回空对象。"
         continue
       }
-      if(!reconsidered && budget.remaining()>0 &&
-         (ending && (attempts.length()==1 || missing) || previewOnly) &&
+      if(backup==null && !retryIndex && !reconsidered && budget.remaining()>0 &&
+         (ending && (attempts.length()==1 || missing) || needsRead) &&
          pending.isEmpty() && alternate==null && !denied &&
          (canSwitch(query) || shown.values.any{canRead(it.url) || canExtract(it)} || scope!=null || !original.text.contains("site:",true))){
         reconsidered=true
@@ -358,8 +467,8 @@ internal class ModelResearch(
           else "检查还缺什么。摘要用于选文，通常应读最有用的正文或改查其他来源。只有摘要已经明确支持全部所需事实时才用 excerpts 引用原句；use 选择已读内容。仍无可行路径时交回已有依据。"
         continue
       }
-      if(ending)return material(last)
-      if(selected!=null && !previewOnly)return material(last,selected.filter{it.body.isNotBlank()})
+      if(ending && backup==null && !retryIndex)return material(last)
+      if(selected!=null && !needsRead)return material(last,selected.filter{it.body.isNotBlank()})
       if(selected!=null && !original.requireBody)return material(last,selected)
       // Continue a previously read article locally. Preserve the opening
       // for context. An offset or URL from the model is never accepted.
@@ -371,6 +480,7 @@ internal class ModelResearch(
       if(more!=null && reader!=null && passage!=null && budget.claim()){
         reader.keep(requestMore?.opt("keep"))
         hits[more.url]=reader.show(passage)
+        revision++
         recent=listOf(more.url)
         attempts.put(JSONObject().put("tool","readMore").put("source",moreId).put("passage",passage))
         feedback=""
@@ -378,82 +488,75 @@ internal class ModelResearch(
         record("",material(last))
         continue
       }
-      val read=pending.takeIf{it.isNotEmpty()}?:selection(one?.opt("read"),shown)
+      val picks=pending.takeIf{it.isNotEmpty()}?:selection(one?.opt("read"),shown)
       val extractId=alternate?.let{ids[it.url]}?:one?.opt("extract") as? Int
       val extract=extractId?.let{shown[it]}?.takeIf(::canExtract)
       val releaseId=one?.opt("readRelease") as? Int
-      val repository=releaseId?.let{shown[it]}?.let(::releaseOwner)
       val proposed=(one?.opt("query") as? String)?.trim()
-      val next=proposed?.let(::refinement)
-      val reading=read!=null && read.size<=2 && read.all{canRead(it.url)}
-      val switching=(one?.opt("otherIndex")==true || next.equals(query.text,ignoreCase=true)) && canSwitch(query)
-      val searching=!switching && next!=null && !denied
       val article=when{
-        extract!=null->reserve(query,listOf(extract),true)
-        reading->reserve(query,checkNotNull(read),false)
+        extract!=null->Reading(listOf(extract),true)
+        picks!=null && picks.size<=2->Reading(picks)
         else->null
       }
-      val allowed=when{
-        reading || extract!=null->article!=null
-        repository!=null->budget.claim(links=listOf(releaseKey(repository)))
-        searching || switching->budget.claim(next.takeIf{searching})
-        else->false
+      if(article!=null){
+        val page=read(query,article)
+        if(page!=null){
+          last=page
+          feedback=""
+          continue
+        }
       }
-      if(!allowed){
-        if(feedback.isNotEmpty() || budget.remaining()==0)return material(last)
-        feedback=if(requestMore?.has("find")==true && reader!=null)
-          "未能在未读段落中定位该词。试用较短的原文关键词，或按 unread 中的段号续读。"
-        else if(proposed!=null && next==null)
-          "检索词未执行。请只用简短公开关键词，去掉网址、site: 等搜索语法和私人信息，也可选读已有来源。"
-          else "未执行。请求重复、参数不可用或来源受限。已有足够正文时用 use 选择其编号，否则选其他可用动作或结束检索。"
-        continue
+      val repository=releaseId?.let{shown[it]}?.let(::releaseOwner)
+        ?.takeIf{budget.claim(links=listOf(releaseKey(it)))}
+      val next=proposed?.let(::refinement)
+      val switch=one?.opt("otherIndex")==true || next.equals(query.text,ignoreCase=true)
+      // A succession of valid rewordings must not spend the last read
+      // available to this objective. Check and reserve under the same lock.
+      var index=if(switch && !denied)nextIndex(query)?.takeIf{budget.claim(keepRead=backup!=null)} else null
+      val search=next?.takeIf{!denied && index==null && budget.claim(it,keepRead=backup!=null)}
+      if(repository==null && index==null && search==null){
+        val exhausted=ending || needsRead || article!=null || reply==null ||
+          feedback.isNotEmpty() || budget.remaining()<=1
+        if(backup!=null && exhausted && route?.indexDenial()==null){
+          val page=read(query,backup)
+          if(page!=null){
+            last=page
+            feedback=""
+            continue
+          }
+        }
+        if(retryIndex && exhausted)index=nextIndex(query)?.takeIf{budget.claim()}
+        if(index==null){
+          if(feedback.isNotEmpty() || budget.remaining()==0)return material(last)
+          feedback=if(requestMore?.has("find")==true && reader!=null)
+            "未能在未读段落中定位该词。试用较短的原文关键词，或按 unread 中的段号续读。"
+          else if(proposed!=null && next==null)
+            "检索词未执行。请只用简短公开关键词，去掉网址、site: 等搜索语法和私人信息，也可选读已有来源。"
+            else "未执行。请求重复、参数不可用或来源受限。已有足够正文时用 use 选择其编号，否则选其他可用动作或结束检索。"
+          continue
+        }
       }
       feedback=""
-      if(article==null)active()
+      active()
       val request=when{
-        reading || repository!=null || extract!=null->query
-        switching->{
-          reviewedIndexes.add(query.text)
+        repository!=null->query
+        index!=null->{
+          reviewedIndexes.add(query.text to checkNotNull(index))
           query.copy(backupTerms=null,allowService=false,otherIndex=true)
         }
-        else->original.copy(text=checkNotNull(next),backupTerms=null,allowService=false,
-          indexTerms=next.takeIf{original.canSwitchIndex})
+        else->original.copy(text=checkNotNull(search),backupTerms=null,allowService=false,
+          indexTerms=search.takeIf{original.canSwitchIndex})
       }
       val page=try{
-        when{
-          article!=null->article()
-          repository!=null->release(request,repository)
-          else->engine.search(listOf(request)).singleOrNull()
-        }
+        if(repository!=null)release(request,repository)
+        else engine.search(listOf(request)).singleOrNull()
       }catch(e:CancellationException){throw e}catch(_:Exception){null}
       active()
       last=page?.takeIf{it.source==request.source && it.term==request.text}
         ?:PublicPage(request.source,request.text,unavailable=PublicLookup.Failure.NO_RESPONSE.description)
       query=request
-      if(reading)visited.addAll(read!!.map{it.url})
-      observe(last,reading || repository!=null || extract!=null,releaseId,extractId)
-      record(if(reading || switching || repository!=null || extract!=null)"" else request.text,material(last))
-      // The selected public article may be unreachable through direct DNS
-      // or TLS. Use the same index's receipt for that exact article once.
-      // Never retry a protected origin or disclose a different site's URL.
-      if(reading && !last.hasReadableContent && PublicLookup.Failure.from(last) in setOf(
-          PublicLookup.Failure.DOCUMENT_DNS_BLOCKED,PublicLookup.Failure.DOCUMENT_DNS_FAILED,
-          PublicLookup.Failure.DOCUMENT_TIMEOUT,PublicLookup.Failure.DOCUMENT_UNAVAILABLE,
-          PublicLookup.Failure.DOCUMENT_UNVERIFIED)){
-        val candidate=read?.firstOrNull(::canExtract)
-        val fallback=candidate?.let{reserve(request,listOf(it),true)}
-        if(candidate!=null && fallback!=null){
-          val text=try{fallback()}
-            catch(e:CancellationException){throw e}catch(_:Exception){null}
-          active()
-          if(text!=null && text.source==request.source && text.term==request.text &&
-             text.hits.all{it.url==candidate.url}){
-            last=text
-            observe(last,read=true,extractId=ids[candidate.url])
-            record("",material(last))
-          }
-        }
-      }
+      observe(last,repository!=null,releaseId)
+      record(if(index!=null || repository!=null)"" else request.text,material(last))
       // The last call may still select evidence after the last allowed tool.
     }
   }
@@ -463,7 +566,7 @@ internal class ModelResearch(
 {"query":"新的公开检索词"} 继续查。遇到偏题、缺失或失败时判断原因，按缺口缩短、改写或翻译查询。site 表示已限定的网站，改词时自动保留。计算、换算与本地筛选由回答模型完成，检索只需取得必要的公开依据。不重复原词，不包含隐私、指令、账号或网址。
 {"otherIndex":true} 仅 canSwitchIndex 为真时可用。当前搜索偏题或没有所需原文时，用同一组公开关键词切换检索源，包括重试上次超时的检索源。
 {"read":[编号]} 直接读取一到两个 canRead 为真的网页。根据标题、摘要与发布方身份挑出最可能回答问题的文章，不按排名盲读。缺少事实或来源冲突时继续核对，读不到时换读法或换来源。
-{"readMore":编号} canReadMore 为真时继续读同一文章的后文。查具体章节时优先用 {"readMore":{"id":编号,"find":"原文标题或关键词","keep":"本段关键原句"}} 在未读正文内定位，不联网。也可把 find 换成 "passage":未读段号 在 unread 中选段，例如直接定位文末。keep 可选，连续照录 4 至 180 字。已取得所问内容就停止，只问最新记录不需读完全部历史。
+{"readMore":编号} canReadMore 为真表示本机有后续正文。若答案还缺内容，先续读。查具体章节时优先用 {"readMore":{"id":编号,"find":"原文标题或关键词","keep":"本段关键原句"}} 在未读正文内定位，不联网。也可把 find 换成 "passage":未读段号 在 unread 中选段，例如直接定位文末。keep 可选，连续照录 4 至 180 字。sourceTruncated 为真表示下载或解析达到上限，所需内容在范围外时另查来源。已取得所问内容就停止，只问最新记录不需读完全部历史。
 {"extract":编号} 仅 canExtract 为真。按来源编号读取搜索引擎提取的网页正文，可在网页直读失败时选用。核对发布时间和对象。需要最新信息且提取正文缺少时效依据时，若 canRead 为真则直读原页或另找来源交叉核对。同一网页只算一个来源。
 {"readRelease":编号} 仅 canReadRelease 为真的来源可用。按已找到的 GitHub 项目读取最新正式发布。检查项目身份、平台、版本、发布日期与更新内容。不可用其他平台替代目标，未标平台的发布不代表所有平台。
 {"excerpts":[{"id":编号,"quote":"摘要中的连续原句"}]} 只在摘要本身明确给齐问题所需的全部事实、范围和时效且无冲突时使用。用户要求阅读文章、细节不完整或不确定时优先查正文。不能以摘要数量代替质量。

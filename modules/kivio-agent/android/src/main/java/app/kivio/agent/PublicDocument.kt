@@ -314,7 +314,7 @@ internal object PublicDocument {
     }.distinctBy{it.url}
   }
 
-  private data class Content(val title:String,val main:org.jsoup.nodes.Element,val text:String)
+  private data class Content(val title:String,val main:org.jsoup.nodes.Element,val text:String,val clipped:Boolean)
   private fun content(raw:String,restricted:()->Unit):Content?{
     if(raw.length !in 20..512000 || '\u0000' in raw || '\uFFFD' in raw)return null
     val doc=Jsoup.parse(raw)
@@ -328,22 +328,23 @@ internal object PublicDocument {
     // sidebars before selecting the readable region or its release links.
     doc.select("script,style,noscript,svg,canvas,iframe,object,embed,template,nav,footer,aside,form,button,select,textarea,[hidden],[aria-hidden=true],[role=navigation],[role=complementary],[style*=display:none],[style*=display: none]").remove()
     val main=doc.selectFirst("main,[role=main]")?.takeIf{it.hasText()}?:doc.body()
-    val text=PublicWeb.compact(main.text(),48_000)
+    val text=PublicWeb.compact(main.text(),200_001)
     if(blocker.containsMatchIn(title+" "+text.take(400)) || PublicWeb.looksRestricted(title+" "+text.take(400))){
       restricted()
       return null
     }
-    return Content(title,main,text)
+    return Content(title,main,text.take(200_000).dropLastWhile{it.isHighSurrogate()},text.length>200_000)
   }
 
   fun observe(hit:PublicHit,raw:String,restricted:()->Unit):Read?{
-    val (title,main,text)=content(raw,restricted)?:return null
+    val (title,main,text,clipped)=content(raw,restricted)?:return null
     // A heading alone is still only a title. Short table cells, dates and
     // decimals are valid body content, including in another language.
     main.select("h1,h2,h3,h4,h5,h6,[role=heading]").remove()
     if(text==title || main.text().none(Char::isLetterOrDigit))return null
     val body=PublicWeb.compact(text,3200)
-    return Read(hit.copy(label=title.ifBlank{hit.label},body=body,remainingText=text.drop(body.length)),
+    return Read(hit.copy(label=title.ifBlank{hit.label},body=body,remainingText=text.drop(body.length),
+      sourceTruncated=hit.sourceTruncated || clipped),
       documentTitle=title)
   }
 

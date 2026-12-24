@@ -110,6 +110,9 @@ class BackgroundService : Service() {
   private val arrivalWait=DisplayArrival()
   private var windowGap=DisplayArrival.Gap.EMPTY
   private var settling=0
+  // One tree from the existing launch/retry wait. Only used to rank
+  // current evidence, never as an action target or as prior page text.
+  private var readSample:ObservedPage?=null
   private var retries=0
   private var unreadyKey=0
   private var profile=""
@@ -735,6 +738,7 @@ class BackgroundService : Service() {
   private var destinationStage:OnScreenStage?=null
   private var waitingForPage=0
   private fun launch(next:TargetApp) {
+    readSample=null
     searchEdit.clear()
     pageProgress=pageProgress.anotherPage()
     if(!valid()||next !in scope||!ClickService.permitted(next.packageId))return stop("目标超出本次授权")
@@ -1063,6 +1067,7 @@ class BackgroundService : Service() {
     pause(reason)
   }
   private fun invalidate(keepSearch:Boolean=false){
+    readSample=null
     searchEdit.clear()
     pageProgress=if(keepSearch)pageProgress.afterPause(ticket) else pageProgress.anotherPage()
     transfer?.forgetAssessment()
@@ -1290,6 +1295,7 @@ class BackgroundService : Service() {
 
   private fun observed(service:ClickService,top:ObservedPage?,clock:ObservedPage?,editor:ClickService.SearchNode?){
     if(top==null){
+      readSample=null
       if(frameVerified)discardFrame() else drainFrame(sink)
       val math=startingAt>0L && calculator!=null
       val delay=arrivalWait.waitFor(SystemClock.elapsedRealtime(),startingAt>0L,math)
@@ -1355,7 +1361,11 @@ class BackgroundService : Service() {
       events.add("open",target=app.title,ms=SystemClock.elapsedRealtime()-startingFrame)
       record("已进入 "+app.title)
       if(checkedBefore!=proof.count)return advanceVerified()
-      if(!keypadReady)return schedule(380)
+      if(!keypadReady){
+        if(!messaging && !protectedPage && profile!=OFFLINE && proof.stableReadScope(app,state,state))
+          readSample=state
+        return schedule(380)
+      }
       // Reuse this observed keypad only as a plan. applyDecision re-checks
       // the exact display, window, entry and key before the first tap.
       if(finished || ended || paused || !valid())return
@@ -2163,7 +2173,9 @@ class BackgroundService : Service() {
     val prior=if(binding!=null)emptyList()else proof.guidedPages(target,state,memory.read(approved,state))
     val plan=if(binding==null)objectives else emptyMap()
     val requirements=proof.requirements(approved,if(binding==null)null else target)
-    val references=proof.references(target,state,prior)
+    val sample=readSample?.takeIf{!look && !messaging && !protectedPage && binding==null && profile!=OFFLINE}
+    readSample=null
+    val references=proof.plannerReferences(target,state,prior,sample)
     val allowImage=vision || profile!=OFFLINE && access.automatic() && !access.granted(profile)
     val check=TaskRead(events,target.title,look)
     progress(if(look)"正在分析本次副屏图" else "正在判断下一步 · "+state.nodes.size+" 个控件")
@@ -2228,16 +2240,24 @@ class BackgroundService : Service() {
           return
         }
         planner=null
-        if(reply.isSuccess && !now.stillApplies(state,reply.getOrThrow()) &&
-           !(binding==null && !messaging && !protectedPage && pixels==null && reading?.privateImage!=true &&
-             (proof.stableReadControl(target,state,now,reply.getOrThrow()) ||
-              proof.stablePostResult(target,state,now,reply.getOrThrow()) ||
-              proof.stableReadResult(target,state,now,reply.getOrThrow()))) &&
-           !(offerLink && trail.appSearch.current(state,now,purpose,reply.getOrThrow()))){
+        val proposed=reply.getOrNull()
+        val ordinary=binding==null && !messaging && !protectedPage && reading?.privateImage!=true &&
+          (pixels==null || reading!=null && vision)
+        val verbatim=if(ordinary && proposed!=null)proof.verbatimRead(target,state,now,proposed) else null
+        val d=verbatim?:proposed
+        if(d!=null && verbatim==null && !now.stillApplies(state,d) &&
+           !(ordinary && (proof.missingReadChecks(target,state,now,d) || pixels==null &&
+             (proof.stableReadControl(target,state,now,d) ||
+              proof.stablePostResult(target,state,now,d) ||
+              proof.stableReadResult(target,state,now,d)))) &&
+           !(offerLink && trail.appSearch.current(state,now,purpose,d))){
           if(++retries>4)return pause("界面持续变化，请稍后继续")
           if(!trail.retry())return retryLimit(now)
-          trail.discarded(reply.getOrThrow())
-          proof.readRetryHint(target,state,now,reply.getOrThrow())?.let{verificationHint=it}
+          trail.discarded(d)
+          proof.readRetryHint(target,state,now,d)?.let{
+            verificationHint=it
+            if(!look && ordinary && profile!=OFFLINE)readSample=state
+          }
           events.retry("stale_content")
           progress(if(english)"Page changed. Checking again" else "页面有变化，正在重新核对")
           return schedule(210)
@@ -2250,7 +2270,7 @@ class BackgroundService : Service() {
         }
         if(reply.exceptionOrNull() is PageProgress.Rejected)
           return retryLimit(now,trail.rejectionMessage(english))
-        val d=reply.getOrNull()?:return pause((reply.exceptionOrNull() as? DecisionError)?.message?:"模型未返回有效操作，请检查服务或补充指令")
+        if(d==null)return pause((reply.exceptionOrNull() as? DecisionError)?.message?:"模型未返回有效操作，请检查服务或补充指令")
         if(binding==null && !messaging && proof.awaitingPost(target) && now.window==state.window){
           trail.searches.observe(now,purpose,english,state,trail.appSearch){
             events.postLinkResults(it,now.searchFeedback==SearchFeedback.EMPTY)
@@ -2273,7 +2293,7 @@ class BackgroundService : Service() {
           memory.remember(target,state)
           proof.record(target,state,now)
         }
-        val stableImage=source!=null && (if(pixels==null)access.automatic() else vision) && d.checks.isNotEmpty() &&
+        val stableImage=verbatim==null && source!=null && (if(pixels==null)access.automatic() else vision) && d.checks.isNotEmpty() &&
           !ScreenPrivacy.shouldHideImage(now) && frame()?.let{it===source || it.sameAs(source)}==true
         if(binding!=null && d.type=="done"){
           if(proof.acceptLookup(target,state,now,d,if(stableImage)imageText.orEmpty() else "")){
@@ -2319,6 +2339,7 @@ class BackgroundService : Service() {
               }
               else -> {
                 events.retry("unverified")
+                if(ordinary && profile!=OFFLINE && proof.stableReadScope(target,state,now))readSample=state
                 verificationHint="第 "+review.missing.joinToString("、")+" 项缺少匹配结果。请核对本轮 evidence 中对应 step 的 ref，用 checks 引用。没有对应内容就继续查找，不要重复已完成的操作。"
                 progress("正在核对任务 · "+proof.count+"/"+proof.size)
                 schedule(240)
@@ -2695,6 +2716,7 @@ class BackgroundService : Service() {
   }
   override fun onDestroy(){
     ended=true
+    readSample=null
     val parallel=research.parallel
     if(owner<0)rootWorker?.destroy()
     commands=null

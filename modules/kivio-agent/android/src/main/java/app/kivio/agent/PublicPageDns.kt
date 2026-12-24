@@ -12,22 +12,32 @@ import org.json.JSONObject
 
 /**
  * Some mobile VPNs answer every public hostname with a synthetic address
- * in 198.18.0.0/15. Never connect to that address. For public web results
+ * in 198.18.0.0/15, sometimes paired with a synthetic IPv6 address.
+ * Never connect to either address. For public web results
  * only, ask for A records over HTTPS using the normal network, then apply
  * the same address policy at socket resolution. No paths, search terms,
  * credentials or cookies go to the resolver.
  */
 internal object PublicPageDns {
-  private fun synthetic(ip:InetAddress):Boolean{
+  private fun syntheticV4(ip:InetAddress):Boolean{
     val bytes=ip.address
     return bytes.size==4 && bytes[0].toInt() and 255==198 && bytes[1].toInt() in 18..19
   }
+
+  // Only recognize the paired fake-IP pool fdfe:dcba:9876::/96.
+  // A ULA by itself, another prefix, or a mixed answer is never a reason
+  // to send a name to an external resolver.
+  private fun pairedV6(ip:InetAddress):Boolean{
+    val bytes=ip.address
+    return bytes.size==16 && syntheticPrefix.indices.all{bytes[it]==syntheticPrefix[it]}
+  }
+  private val syntheticPrefix=byteArrayOf(-3,-2,-36,-70,-104,118,0,0,0,0,0,0)
 
   fun guarded(system:Dns,resolve:(String)->List<InetAddress>):Dns =
     PublicDocument.guardedDns(object:Dns{
       override fun lookup(hostname:String):List<InetAddress>{
         val local=system.lookup(hostname)
-        if(local.isEmpty() || !local.all(::synthetic))return local
+        if(local.none(::syntheticV4) || !local.all{syntheticV4(it) || pairedV6(it)})return local
         return try{resolve(hostname)}catch(_:Exception){throw PublicDocument.NonPublicAddress()}
       }
     })

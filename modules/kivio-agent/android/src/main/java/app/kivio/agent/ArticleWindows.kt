@@ -6,6 +6,29 @@ import org.json.JSONObject
 /** Each objective has its own cursor over the downloaded text. Return only
  * windows actually shown to the reviewer, even when it skips to the end. */
 internal class ArticleWindows(private val first:PublicHit) {
+  companion object {
+    // Grow a requested document in memory. Leave room for the other
+    // selected source, the tool history and JSON in the 24 KB request.
+    fun opening(hit:PublicHit,count:Int):PublicHit{
+      if(hit.body.isBlank() || hit.remainingText.isEmpty())return hit
+      val text=hit.body+hit.remainingText
+      val cap=minOf(12_000,14_000/count.coerceAtLeast(1))
+      var end=minOf(cap,text.length)
+      while(end>hit.body.length){
+        val chunk=text.take(end).dropLastWhile{it.isHighSurrogate()}
+        val bytes=JSONObject.quote(chunk).toByteArray().size
+        if(bytes<=cap+2){
+          if(chunk.length==text.length)return hit.copy(body=chunk,remainingText="")
+          // Prefer a sentence ending near the cut, never skip its tail.
+          val stop=chunk.takeLast(300).indexOfLast{it in "。！？.!?"}
+          val cut=if(stop<0)chunk.length else maxOf(hit.body.length,chunk.length-299+stop)
+          return hit.copy(body=text.take(cut),remainingText=text.drop(cut))
+        }
+        end=minOf(end-1,end*cap/bytes)
+      }
+      return hit
+    }
+  }
   private val heading=Regex("""^\s+\d{1,3}\.\s+\p{Lu}[\p{L}-]{1,48}(?=\s|$)""")
   private fun boundary(text:String,nominal:Int):Int{
     if(nominal>=text.length)return text.length
@@ -45,6 +68,8 @@ internal class ArticleWindows(private val first:PublicHit) {
   private val unread get()=(1..parts.size).filter{it !in viewed}
   fun describe(row:JSONObject){
     row.put("passage",current).put("passages",parts.size)
+      .put("totalChars",first.body.length+first.remainingText.length)
+      .put("returnedChars",parts[current-1].length)
     if(viewed.size<parts.size)row.put("canReadMore",true).put("unread",JSONArray(unread))
     if(saved.isNotEmpty())row.put("kept",JSONArray(saved))
   }
@@ -72,7 +97,7 @@ internal class ArticleWindows(private val first:PublicHit) {
     return first.copy(body=lead+" … "+parts[page-1],remainingText="")
   }
   fun receipt():PublicHit{
-    if(viewed.size==1)return first.copy(remainingText="")
+    if(viewed.size==1 && saved.isEmpty())return first.copy(remainingText="")
     val read=viewed.map{page->
       val part=parts[page-1]
       if(first.extracted && page==1)part.removePrefix(first.extractPrefix) else part
@@ -100,9 +125,9 @@ internal data class ReadPassages(val parts:List<String>,val saved:List<String>){
       if(result.isNotEmpty())result.append(" … ")
       if(piece.length<=size)result.append(piece)
       else{
-        val half=(size-1)/2
-        result.append(piece.take(half).dropLastWhile{it.isHighSurrogate()}).append('…')
-        result.append(piece.takeLast(size-1-half).dropWhile{it.isLowSurrogate()})
+        val head=(size-1)*3/4
+        result.append(piece.take(head).dropLastWhile{it.isHighSurrogate()}).append('…')
+        result.append(piece.takeLast(size-1-head).dropWhile{it.isLowSurrogate()})
       }
     }
     for(quote in saved){

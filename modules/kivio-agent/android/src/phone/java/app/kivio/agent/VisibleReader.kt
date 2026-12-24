@@ -67,7 +67,8 @@ internal class VisibleReader(
   private var failures=0
   private var retryAt=0L
   private data class Reply(val page:ObservedPage, val decision:Decision?, val visual:String, val failure:Throwable?,
-                           val sameFrameWithoutReader:Boolean=false,val missingCapture:Boolean=false,val pixelsUsed:Boolean=false)
+                           val sameFrameWithoutReader:Boolean=false,val missingCapture:Boolean=false,val pixelsUsed:Boolean=false,
+                           val publicReading:Boolean=false)
   val busy get()=planner!=null || android.os.SystemClock.elapsedRealtime()<retryAt
   val status get()=when{
     retryAt>0L ->"重新连接"
@@ -266,7 +267,7 @@ internal class VisibleReader(
       planning=null
       imageNext=false
       if(host.visibleConfiguration(ticket)==null)return Outcome.Stop("当前模型或权限已更改。")
-      val d=reply.decision
+      val proposed=reply.decision
       // Preview is read-only. Retain the verified editor and past attempts,
       // but never dispatch an old action on a changed page after it closes.
       val recheck=focus.takeRecheck()
@@ -274,7 +275,7 @@ internal class VisibleReader(
         last=null
         return Outcome.Wait
       }
-      if(d==null){
+      if(proposed==null){
         if(reply.failure is PageProgress.Rejected){
           if(!pageProgress.repair(reply.failure))return Outcome.Stop(pageProgress.rejectionMessage(service.englishUi()),
             true,missingPost=post(page))
@@ -296,13 +297,19 @@ internal class VisibleReader(
       failures=0
       val before=reply.page
       val treeOnly=!recheck && !reply.pixelsUsed && reply.visual.isEmpty() && !reply.sameFrameWithoutReader
+      val ordinary=named==null && !recheck && (treeOnly || reply.publicReading)
+      val verbatim=if(ordinary)proof.verbatimRead(app,before,page,proposed) else null
+      val d=verbatim?:proposed
       val movingRoute=treeOnly && page.actionState!=before.actionState && stableRoute(before,page,d)
       val changed=!page.stillApplies(before,d) || page.actionState!=before.actionState && !movingRoute
-      val sameRead=changed && treeOnly && named==null && (proof.stableReadControl(app,before,page,d) ||
-        proof.stablePostResult(app,before,page,d) ||
-        proof.stableReadResult(app,before,page,d))
+      // Automatic OCR can accompany an answer proved entirely by native
+      // records. Never reuse its pixels, a requested image or an action.
+      val nativeResult=reply.visual.isEmpty() && !reply.sameFrameWithoutReader
+      val sameRead=changed && ordinary && (verbatim!=null || proof.missingReadChecks(app,before,page,d) ||
+        treeOnly && (proof.stableReadControl(app,before,page,d) || proof.stablePostResult(app,before,page,d)) ||
+        nativeResult && proof.stableReadResult(app,before,page,d))
       if(recheck && page!=before || changed && !sameRead ||
-        ((reply.visual.isNotEmpty() || reply.sameFrameWithoutReader) && (!cleanImage(page)||page.text!=before.text))){
+        (verbatim==null && !nativeResult && (!cleanImage(page)||page.text!=before.text))){
         if(++stale>3)return Outcome.Stop("页面持续变化，已停止。",missingPost=post(page))
         if(!pageProgress.retry())return retryLimit()
         events.retry("stale_content")
@@ -327,7 +334,8 @@ internal class VisibleReader(
         events.postPage(before,page)
       }
       if(named!=null && d.type=="done")proof.acceptLookup(app,before,page,d,reply.visual)
-      else if(named==null && d.checks.isNotEmpty())proof.accept(app,before,page,d.checks,memory.read(scope,before),reply.visual)
+      else if(named==null && d.checks.isNotEmpty())
+        proof.accept(app,before,page,d.checks,memory.read(scope,before),if(verbatim==null)reply.visual else "")
       when(d.type) {
         "done"->{
           val review=proof.review(d.value)
@@ -395,7 +403,7 @@ internal class VisibleReader(
     val prior=settlingPage
     settlingPage=null
     val movingRead=!publicPost && named==null && !imageNext && last!=null &&
-      prior!=null && prior!=page && page.sameLayout(prior)
+      prior!=null && prior!=page && page.sameReadSurface(prior)
     if(publicPost && !imageNext){
       nextReadMs=settle.delay(page,android.os.SystemClock.elapsedRealtime())
       last=page.actionState
@@ -413,7 +421,7 @@ internal class VisibleReader(
       !publicPost && failures>0)
     last=page.actionState
     settle.reset()
-    return decide(page,moving)
+    return decide(page,moving,prior)
   }
 
   // While awaiting an asynchronous OS screenshot, switching to another
@@ -430,7 +438,7 @@ internal class VisibleReader(
     return runCatching{result.get(1200,TimeUnit.MILLISECONDS)}.getOrDefault(false)
   }
 
-  private fun decide(page:ObservedPage,moving:Boolean):Outcome {
+  private fun decide(page:ObservedPage,moving:Boolean,sample:ObservedPage?):Outcome {
     val profile=host.visibleConfiguration(ticket)?:return Outcome.Stop("模型或操作权限已改变。")
     if(profile.optString("id")!=ticket.profile || !permit())return Outcome.Stop("读取授权已改变。")
     val canLook=cleanImage(page)
@@ -450,7 +458,7 @@ internal class VisibleReader(
     val trace=if(named!=null)listOfNotNull(named?.context) else log.toList()
     val prior=if(named!=null)emptyList() else memory.read(scope,page)
     val requirements=proof.requirements(scope,if(named==null)null else app)
-    val references=proof.references(app,page,prior)
+    val references=proof.plannerReferences(app,page,prior,sample?.takeIf{!capture && named==null && ticket.profile!=OFFLINE})
     planning=page
     planner=client
     val trail=pageProgress
@@ -483,7 +491,7 @@ internal class VisibleReader(
               }finally{check?.recycle()}
             }else ""
           }else ""
-          Reply(page,d,text,null,missing,pixelsUsed=pixels!=null)
+          Reply(page,d,text,null,missing,pixelsUsed=pixels!=null,publicReading=reading?.privateImage==false)
         } finally{pixels?.recycle()}
       }.getOrElse{e->Reply(page,null,"",e.takeIf{it is DecisionError || it is PageProgress.Rejected})}
       main.post{

@@ -2666,7 +2666,12 @@ internal class PhoneHost private constructor(private val context: Context) {
           verified=false
           return@runCatching answer(context.uiText("这次没查到能确认答案的公开资料。","I couldn't find a public source that confirms the answer.")).put("completed",false)
         }
-        val body=if(evidence.isEmpty())document else evidence.render(if(local)2700 else 10400)
+        val body=when{
+          evidence.isEmpty()->document
+          local->evidence.render(2700)
+          evidence.multiplePublicOnly->hostedEvidence(evidence::render)
+          else->evidence.render(10400)
+        }
         val currentMemory=learned?.takeIf{it.generation==recall.stamp}
         val style=MemoryShelf.clip(currentMemory?.book?.instructions(hints).orEmpty(),
           MemoryShelf.BUDGET-MemoryShelf.bytes(memory.text))
@@ -2686,7 +2691,7 @@ internal class PhoneHost private constructor(private val context: Context) {
         else {
           if(evidence.isNotEmpty()){
             val obtained=java.time.OffsetDateTime.now().withNano(0)
-            val note=if(searched)"Kivio 本轮公开检索资料，读取时间为 $obtained。每条来源分别标明原文、提取正文、搜索摘要或仅标题。按用户要求的范围回答。只在缺少所问内容时简述缺口，不额外评价无关部分是否读完。"
+            val note=if(searched)"Kivio 本轮公开检索资料，读取时间为 $obtained。每条来源分别标明原文、提取正文、搜索摘要或仅标题。原文中的省略号表示选段，不能据此判断网页被截断或已通读全文。按用户要求的范围回答。只在缺少所问内容时简述具体缺口。"
               else "Kivio 本轮工具观察记录"
             input.getJSONObject("context").put("observations",true).put("document",note+"\n"+body)
           }

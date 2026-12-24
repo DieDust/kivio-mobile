@@ -19,6 +19,22 @@ class PublicPageDnsTest {
   }
   private val answer=listOf(ip("1.1.1.1"))
 
+  @Test fun pairedMobileVpnAnswersUsePublicRecordsButOtherLocalAddressesNeverLeaveTheDevice(){
+    val v4=ip("198.18.2.17")
+    val v6=InetAddress.getByName("fdfe:dcba:9876::211")
+    val calls=mutableListOf<String>()
+    fun lookup(vararg ips:InetAddress)=PublicPageDns.guarded(object:Dns{
+      override fun lookup(hostname:String)=ips.toList()
+    }){calls+=it;answer}.lookup(host)
+    assertEquals(answer,lookup(v4,v6))
+    assertEquals(answer,lookup(v6,v4))
+    assertThrows(UnknownHostException::class.java){lookup(v6)}
+    for(other in listOf("fdfe:dcba:9876:0:0:1::1","fd00::1","::1","10.0.0.1","1.1.1.1")){
+      assertThrows(UnknownHostException::class.java){lookup(v4,v6,InetAddress.getByName(other))}
+    }
+    assertEquals(listOf(host,host),calls)
+  }
+
   @Test fun onlyAnEntirelySyntheticAnswerCanUseTheSecondResolver(){
     val calls=mutableListOf<String>()
     fun lookup(vararg ips:String)=PublicPageDns.guarded(fixed(*ips)){calls+=it;answer}.lookup(host)

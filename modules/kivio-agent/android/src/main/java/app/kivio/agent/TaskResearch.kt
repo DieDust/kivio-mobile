@@ -81,6 +81,7 @@ internal class TaskResearch(
   private val work=CoroutineScope(SupervisorJob()+Dispatchers.IO)
   private val listeners=mutableListOf<(TaskSources)->Unit>()
   private var started=false
+  private var startedNanos=0L
   @Volatile private var stopped=false
   val cancelled get()=stopped
   var includeReleaseNotes=false
@@ -288,6 +289,7 @@ internal class TaskResearch(
   private fun startWith(prefetched:List<PublicPage>?){
     if(started || !webPending)return
     started=true
+    startedNanos=System.nanoTime()
     work.launch {
       delay(budgetMs)
       dispatch{finish("网页核对超时")}
@@ -353,7 +355,29 @@ internal class TaskResearch(
   private fun review(query:PublicLookup.Query,first:PublicPage,index:Int):PublicPage{
     if(query.source!="网页" && queries.any{it.objective!=null})return first
     if(query.objective!=null){
-      return ModelResearch(query,engine,budget,{webPending && !stopped}){term,partial->
+      // A stalled selection must leave time for an actual read. Run only
+      // the planner in the web task's scope. A late answer cannot execute
+      // an action, and no second planner is started while it is outstanding.
+      var outstanding:Deferred<String>?=null
+      fun plan(input:String,canRecover:Boolean,selectionOnly:Boolean):String{
+        fun left()=budgetMs-(System.nanoTime()-startedNanos)/1_000_000L
+        val prior=outstanding
+        if(prior!=null && !prior.isCompleted){
+          if(!selectionOnly)throw PlanFailure("timeout")
+          // The previous answer refers to earlier evidence. Wait briefly
+          // for its session to finish, never reuse its choice of IDs.
+          runBlocking{withTimeoutOrNull(minOf(4_000L,left()/3)){prior.join()}}
+          if(!prior.isCompleted)throw PlanFailure("timeout")
+        }
+        if(!webPending || stopped)throw CancellationException()
+        if(!canRecover && !selectionOnly)return engine.planResearch(input)
+        val wait=minOf(8_000L,if(selectionOnly)left()-20L else left()/2)
+        if(wait<=0L)throw PlanFailure("timeout")
+        val answer=work.async{engine.planResearch(input)}
+        outstanding=answer
+        return runBlocking{withTimeoutOrNull(wait){answer.await()}}?:throw PlanFailure("timeout")
+      }
+      return ModelResearch(query,engine,budget,{webPending && !stopped},plan=::plan){term,partial->
         if(term.isNotBlank())attempted(index,term)
         dispatch{
           if(webPending){

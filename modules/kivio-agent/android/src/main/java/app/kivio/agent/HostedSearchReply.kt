@@ -47,7 +47,9 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
     return resolve(current,true){
       require(input.has("provider") && !input.has("dialogue") && !input.optBoolean("chat_only") &&
         (input.optJSONArray("recalled")?.length()?:0)==0)
-      val evidence=material(page.forAnswer())
+      val publicPage=page.forAnswer()
+      val evidence=if(publicPage.selectedByModel && publicPage.hasReadableContent)
+        hostedEvidence{publicPage.render(it,english)} else material(publicPage)
       require(evidence.isNotBlank() && evidence.toByteArray().size<=32768)
       val context=JSONObject().put("status","").put("native_planned",true)
         .put("observations",true).put("document",evidence)

@@ -19,7 +19,8 @@ internal data class PublicHit @JvmOverloads constructor(
   // Request-local continuation. Not part of the receipt, search terms or
   // chat transcript. Only a reviewer can request another bounded window.
   val remainingText:String="",
-  val passages:ReadPassages?=null
+  val passages:ReadPassages?=null,
+  val sourceTruncated:Boolean=false
 ) {
   // A provider badge belongs to the UI, never to the subject we match.
   val subjectText get()=label+" "+body.ifBlank{snippet.removePrefix("Exa 摘要 · ")}
@@ -90,8 +91,13 @@ internal data class PublicPage @JvmOverloads constructor(
       val left = limit - out.length
       val space = left - 3 - hit.url.length
       if (space < minOf(16, hit.label.length)) continue
-      // Leave room for the next link even when the first description is long.
-      val short = if (index == 0 && distinct.size > 1 && space > 280) maxOf(160, space / 2) else space
+      // Reserve all remaining citations, then share the text budget. A
+      // short source returns its unused space to subsequent documents.
+      val bodies=distinct.drop(index).takeWhile{it.body.isNotBlank()}
+      val short=if(bodies.size>1){
+        val room=left-bodies.sumOf{it.url.length+3}
+        if(room>=bodies.size*32)room/bodies.size else minOf(space,160)
+      }else if(index==0 && distinct.size>1 && space>280)maxOf(160,space/2) else space
       val text=when{
         source!="网页" && !publicationSet->hit.label
         hit.body.isNotBlank()->{
@@ -101,7 +107,8 @@ internal data class PublicPage @JvmOverloads constructor(
             else->"已读原文 · "
           }
           val content=if(hit.extracted)hit.body.removePrefix(hit.extractPrefix) else hit.body
-          prefix+(hit.passages?.render(content,short-prefix.length)?:content)
+          val spans=hit.passages?:ReadPassages(listOf(content),emptyList())
+          prefix+spans.render(content,short-prefix.length)
         }
         hit.snippet.isNotBlank()->(if(english)"Search snippet only · " else "仅搜索摘要 · ")+hit.label+"\n"+hit.snippet
         else->(if(english)"Title only · " else "仅标题 · ")+hit.label
@@ -109,6 +116,19 @@ internal data class PublicPage @JvmOverloads constructor(
       out.append("\n\n").append(clipEvidence(text, short)).append('\n').append(hit.url)
     }
     return if (out.length == title.length) clipEvidence(title+if(english)" · Insufficient space" else " · 篇幅不足，未附原文", limit) else out.toString()
+  }
+}
+
+// Hosted public evidence is bounded in UTF-8 bytes. Keep space for the
+// timestamp and provenance note. Reallocate before rendering, never cut
+// the resulting string through a quote, a code point or a citation.
+internal fun hostedEvidence(render:(Int)->String):String{
+  var limit=24_000
+  while(true){
+    val text=render(limit)
+    val bytes=text.toByteArray().size
+    if(bytes<=32_000)return text
+    limit=minOf(limit-1,limit*32_000/bytes)
   }
 }
 

@@ -63,26 +63,24 @@ internal data class ObservedPage(
   // A calculator keypad stays put while its display changes.
   val actionState get()=if(mathInput.isEmpty() && mathResult.isEmpty())structure
     else 31*(31*structure+mathInput.hashCode())+mathResult.hashCode()
-  /** Compare the ordered slots, not a hash of all their captions. A collector
-   * may renumber the tree, and a carousel can change both label and row text.
-   * This is a settling hint only. Neither a fact nor an action follows from it. */
-  fun sameLayout(before:ObservedPage):Boolean{
+  /** An ordinary read has its own anchors. A card can resize, insert a
+   * child, or drop out of the accessibility tree while it is off topic.
+   * Never use this comparison alone as a receipt or as a tap target. */
+  fun sameReadSurface(before:ObservedPage):Boolean{
     if(blocked || before.blocked || app!=before.app || window!=before.window ||
        viewport!=before.viewport || selectedTabs!=before.selectedTabs || headings!=before.headings ||
-       hasDraft!=before.hasDraft || hasEditor!=before.hasEditor || searchFeedback!=before.searchFeedback ||
-       mathInput!=before.mathInput || mathResult!=before.mathResult || nodes.size!=before.nodes.size)return false
-    return nodes.indices.all{i->
-      val old=before.nodes[i]
-      val now=nodes[i]
-      if(old.selected || old.kind=="search" || old.imeSearch.isNotEmpty() || old.clockTab || old.fileZone.isNotEmpty())
-        old.copy(id=now.id)==now
-      else old.copy(id=now.id,label=now.label,title=now.title,detail=now.detail)==now
-    }
+       hasDraft || before.hasDraft || hasEditor || before.hasEditor ||
+       searchFeedback!=before.searchFeedback || mathInput!=before.mathInput || mathResult!=before.mathResult)return false
+    return this===before || readAnchors()==before.readAnchors()
   }
+  fun readAnchors():List<Control> = nodes.filter{node->
+    node.kind=="search" || node.imeSearch.isNotEmpty() || node.clockTab || node.fileZone.isNotEmpty() ||
+      node.selected && !node.inCollection || !node.navigationSafe(app)
+  }.map{it.copy(id=0)}
   /** Only an unchanged, unambiguous navigation target may survive a refresh.
    * TaskEvidence also checks the live task and both request-specific permits. */
   fun stableNavigation(before:ObservedPage,d:Decision):Boolean{
-    if(hasEditor || hasDraft || !sameLayout(before) || !stillApplies(before,d))return false
+    if(!sameReadSurface(before) || !stillApplies(before,d))return false
     val target=before.nodes.singleOrNull{it.id==d.id}?:return false
     if(nodes.singleOrNull{it.id==d.id}!=target || target.bounds.isBlank() || target.selected ||
        target.inCollection || target.imeSearch.isNotEmpty() || !target.navigationSafe(app))return false
