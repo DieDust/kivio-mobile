@@ -4720,3 +4720,119 @@ test('SSE disconnected event restores 30s fallback polling and short-background 
   await new Promise<void>((r) => setImmediate(r))
   assert.equal(refreshCalls, 3)
 })
+
+test('cloud-managed learned LAN pinned-TLS routes follow Link logout/login lifecycle and filter conv_bgs_* seats', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const fp1 = 'sha256:' + 'ab'.repeat(32)
+  const fp2 = 'sha256:' + 'cd'.repeat(32)
+  const previewFps: (string | undefined)[] = []
+
+  const catalog = await e.native.catalog!()
+  catalog.hosts = [
+    {
+      ...registration('A', 'link'),
+      environmentId: 'env-1',
+      hostKeyId: 'pin-1',
+      subjectId: 'sub-link',
+    },
+    {
+      ...registration('A_LAN', 'direct'),
+      environmentId: 'env-1',
+      base: 'https://192.168.1.50:3774',
+      learned: true,
+      tlsFingerprint: fp1,
+      hostKeyId: 'pin-1',
+      subjectId: 'sub-lan',
+    },
+    {
+      ...registration('MANUAL_B', 'direct'),
+      environmentId: 'env-2',
+      base: 'https://manual.example',
+      hostKeyId: 'pin-2',
+      subjectId: 'sub-manual',
+    },
+  ]
+  for (const h of catalog.hosts) {
+    e.descriptors.set(h.id, {
+      environmentId: h.environmentId,
+      hostKeyId: h.hostKeyId,
+      subjectId: h.subjectId,
+      label: h.label,
+      serverVersion: '4.1.0',
+      protocolVersion: 1,
+      platform: { os: 'darwin', arch: 'arm64' },
+      scopes: ['environment:full'],
+      capabilities: { commandReceipts: true, commandStatusLookup: true, botGroups: true },
+    })
+  }
+  e.native.fetchPreview = async (_base, _path, fp) => {
+    previewFps.push(fp)
+    return '<html>pinned</html>'
+  }
+  const origRpc = e.native.rpc!
+  e.native.rpc = async (k, g, cmd, args, cid) => {
+    if (cmd === 'bots_open_page_preview') return { id: 'page_1' }
+    if (cmd === 'remote_sign_asset_url') return { relativeUrl: '/api/v1/preview/signed/tok' }
+    if (cmd === 'release_html_preview') return { ok: true }
+    return origRpc(k, g, cmd, args, cid)
+  }
+
+  await e.start()
+  const routes1 = e.mobile.snapshot().routes ?? []
+  const lanRoute = routes1.find((r) => r.key === 'A_LAN')
+  assert.equal(lanRoute?.learned, true)
+  assert.equal(lanRoute?.tlsFingerprint, fp1)
+
+  // fetchPreview forwards the route's pinned TLS fingerprint
+  const html = await e.mobile.readBotPageHtml!('A_LAN', 'bot_1', 'p1')
+  assert.equal(html, '<html>pinned</html>')
+  assert.deepEqual(previewFps, [fp1])
+
+  // Hidden Bot Group seat conversations (`conv_bgs_*`) are excluded from snapshot, changes, and events
+  // while advancing the directory sequence cursor gap-free.
+  const dirSnap = applyDirectory(undefined, {
+    type: 'shell_snapshot',
+    snapshot: {
+      snapshotSequence: 20,
+      sets: [],
+      projects: [],
+      bots: [{ id: 'bot_1', name: 'Architect', homeConversationId: 'conv_home' }],
+      threads: [
+        { id: 'conv_real', title: 'Real Topic', botId: 'bot_1', createdAt: 1, updatedAt: 2 },
+        { id: 'conv_bgs_seat_a', title: 'Internal Seat', botId: 'bot_1', createdAt: 1, updatedAt: 5, isRunning: true },
+      ],
+    },
+  })
+  assert.deepEqual(dirSnap.threads.map((th) => th.id), ['conv_real'])
+  const afterSeatEvent = applyDirectory(dirSnap, {
+    type: 'shell_event',
+    event: {
+      sequence: 21,
+      aggregateKind: 'conversation',
+      aggregateId: 'conv_bgs_seat_a',
+      eventType: 'conversation.updated',
+      payload: { id: 'conv_bgs_seat_a', title: 'Internal Seat', botId: 'bot_1', createdAt: 1, updatedAt: 9 },
+    },
+  })
+  assert.equal(afterSeatEvent.sequence, 21)
+  assert.deepEqual(afterSeatEvent.threads.map((th) => th.id), ['conv_real'])
+
+  // Fingerprint rotation on cloud refresh updates the learned route's pin
+  catalog.hosts[1] = { ...catalog.hosts[1]!, tlsFingerprint: fp2 }
+  await e.mobile.refresh()
+  await wait(20)
+  assert.equal(
+    e.mobile.snapshot().routes?.find((r) => r.key === 'A_LAN')?.tlsFingerprint,
+    fp2,
+  )
+
+  // Link logout purges BOTH Link and cloud-managed learned routes, while preserving manual direct routes
+  e.native.logout = async () => {
+    catalog.account = null
+    catalog.hosts = catalog.hosts.filter((h) => h.kind !== 'link' && !h.learned)
+  }
+  await e.mobile.logout()
+  const remaining = e.mobile.snapshot().routes ?? e.mobile.snapshot().hosts
+  assert.deepEqual(remaining.map((h) => h.key), ['MANUAL_B'])
+})
