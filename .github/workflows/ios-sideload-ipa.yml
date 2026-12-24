@@ -6,6 +6,7 @@ permissions:
 env:
   EXPO_NO_TELEMETRY: '1'
   EXPO_PUBLIC_KIVIO_STAGE: '4'
+  KIVIO_IOS_AGENT: 'required'
 jobs:
   unsigned-ipa:
     runs-on: macos-latest
@@ -18,6 +19,13 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: modules/kivio-agent/rust -> modules/kivio-agent/rust/target/apple
+      - run: command -v cmake >/dev/null || brew install cmake
       - run: npm ci
       - name: Build unsigned arm64 IPA for free Apple ID sideloading
         run: bash scripts/ios.sh unsigned-ipa
