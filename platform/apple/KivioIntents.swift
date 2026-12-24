@@ -1,6 +1,6 @@
 import AppIntents
 import Foundation
-import KivioSystem
+internal import KivioSystem
 import UniformTypeIdentifiers
 
 /// These are destinations, never commands. Computer access is checked again
