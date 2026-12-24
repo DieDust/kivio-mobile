@@ -5,20 +5,29 @@ cd "$(dirname "$0")/.."
 mode=${KIVIO_IOS_AGENT:-auto}
 case "$mode" in auto|required|off) ;; *) echo 'KIVIO_IOS_AGENT must be auto, required or off' >&2; exit 2 ;; esac
 if [[ $mode == off ]]; then exit 0; fi
+device_only=${KIVIO_IOS_DEVICE_ONLY:-0}
+if [[ $device_only == 1 ]]; then
+  targets=(aarch64-apple-ios)
+  need_msg="Kivio iOS agent needs Rust target. Run rustup target add aarch64-apple-ios"
+else
+  targets=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios)
+  need_msg="Kivio iOS agent needs Rust targets. Run rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
+fi
 missing() {
-  echo "Kivio iOS agent needs Rust targets. Run rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios" >&2
+  echo "$need_msg" >&2
   if [[ $mode == required ]]; then exit 1; fi
   echo "Using the available Apple features or a previously built XCFramework." >&2
   exit 0
 }
 command -v cargo >/dev/null && command -v rustup >/dev/null || missing
-targets=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios)
 installed=$(rustup target list --installed)
 for target in "${targets[@]}"; do
   grep -qx "$target" <<<"$installed" || missing
 done
 xcrun --sdk iphoneos --show-sdk-path >/dev/null
-xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
+if [[ $device_only != 1 ]]; then
+  xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
+fi
 export IPHONEOS_DEPLOYMENT_TARGET=16.4
 export CARGO_TARGET_DIR="$PWD/modules/kivio-agent/rust/target/apple"
 out="$PWD/modules/kivio-system/ios/Generated"
@@ -30,11 +39,12 @@ for target in "${targets[@]}"; do
     --target "$target" --lib --crate-type staticlib
 done
 library() { echo "$CARGO_TARGET_DIR/$1/release/libkivio_phone.a"; }
-# Check each slice before packaging. The Swift bridge calls every one of these C entry points.
+# Check each slice before packaging. Pass --no-llvm-bc so Apple's llvm-nm reads
+# Mach-O symbol tables rather than newer Rust LLVM bitcode sections in libstd.
 for target in "${targets[@]}"; do
   file=$(library "$target")
   test -s "$file"
-  xcrun nm -gU "$file" > "$stage/$target.exports"
+  xcrun nm --no-llvm-bc -gU "$file" > "$stage/$target.exports"
   for method in reserve request cancel free; do
     grep -Eq "[[:space:]]_kivio_apple_${method}$" "$stage/$target.exports" || {
       echo "Missing kivio_apple_${method} on $target" >&2
@@ -42,11 +52,17 @@ for target in "${targets[@]}"; do
     }
   done
 done
-xcrun lipo -create "$(library aarch64-apple-ios-sim)" "$(library x86_64-apple-ios)" -output "$stage/libkivio_phone.a"
-xcodebuild -create-xcframework \
-  -library "$(library aarch64-apple-ios)" -headers "$headers" \
-  -library "$stage/libkivio_phone.a" -headers "$headers" \
-  -output "$stage/KivioPhoneAgent.xcframework"
+if [[ $device_only == 1 ]]; then
+  xcodebuild -create-xcframework \
+    -library "$(library aarch64-apple-ios)" -headers "$headers" \
+    -output "$stage/KivioPhoneAgent.xcframework"
+else
+  xcrun lipo -create "$(library aarch64-apple-ios-sim)" "$(library x86_64-apple-ios)" -output "$stage/libkivio_phone.a"
+  xcodebuild -create-xcframework \
+    -library "$(library aarch64-apple-ios)" -headers "$headers" \
+    -library "$stage/libkivio_phone.a" -headers "$headers" \
+    -output "$stage/KivioPhoneAgent.xcframework"
+fi
 # Replace only this generated archive. A failed build leaves the previous one intact.
 node - "$stage" "$out" <<'NODE'
 const fs = require('node:fs'), path = require('node:path')

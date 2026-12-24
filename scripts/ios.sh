@@ -20,7 +20,11 @@ node scripts/check-ios.mjs
 if [ "$mode" = check ]; then exit; fi
 xcodebuild -version
 xcrun --sdk iphonesimulator --show-sdk-version
-bash scripts/build-ios-agent.sh
+if [ "$mode" = archive ] || [ "$mode" = unsigned-ipa ]; then
+  KIVIO_IOS_DEVICE_ONLY=1 bash scripts/build-ios-agent.sh
+else
+  bash scripts/build-ios-agent.sh
+fi
 (cd ios && pod install)
 if [[ ${KIVIO_IOS_AGENT:-auto} == required ]]; then
   config='ios/Pods/Target Support Files/KivioSystem/KivioSystem.release.xcconfig'
