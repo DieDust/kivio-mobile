@@ -1,6 +1,11 @@
 name: iOS Sideload IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: false
+        default: 'macos-15-intel'
 permissions:
   contents: read
 env:
@@ -9,7 +14,7 @@ env:
   KIVIO_IOS_AGENT: 'required'
 jobs:
   unsigned-ipa:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
