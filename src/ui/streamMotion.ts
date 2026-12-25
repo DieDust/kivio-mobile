@@ -886,7 +886,14 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
     return head.endsWith('\n') ? head.slice(0, -1) : head
   }
 
-  // 1. Unfinished markdown link at tail: `[label](https://...`, `[label](file:///...`, `[label](artifact:...` -> `label`
+  // 1. Unfinished markdown image at tail: `![alt](https://...` -> hide incomplete image markdown cleanly
+  tail = tail.replace(
+    /!\[([^\]\n]{0,240})\]\(<?(?:https?:\/\/|file:\/\/|sandbox:|artifact:|data:|\/|[A-Za-z]:[\\/])[^\s()]*$/i,
+    '',
+  )
+  tail = tail.replace(/!\[([^\]\n]{0,240})\]\($/i, '')
+
+  // 1b. Unfinished markdown link at tail: `[label](https://...`, `[label](file:///...`, `[label](artifact:...` -> `label`
   tail = tail.replace(
     /\[([^\]\n]{1,240})\]\(<?(?:https?:\/\/|file:\/\/|sandbox:|artifact:|\/|[A-Za-z]:[\\/])[^\s()]*$/i,
     '$1',
@@ -908,6 +915,14 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
     else tail = tail + '~~'
   }
 
+  // 2c. Unclosed `__` bold on tail line
+  const underBold = (tail.match(/__/g) ?? []).length
+  if (underBold % 2 === 1) {
+    if (tail.endsWith('__')) tail = tail.slice(0, -2)
+    else if (tail.endsWith('_')) tail = tail.slice(0, -1) + '__'
+    else tail = tail + '__'
+  }
+
   // 3. Unclosed bold `**` on tail line
   const boldMarkers = (tail.match(/\*\*/g) ?? []).length
   if (boldMarkers % 2 === 1) {
@@ -920,6 +935,20 @@ export function sanitizeStreamingInlineMarkdown(text: string): string {
     if (!before.trim() || /\s$/.test(before)) {
       tail = before
     }
+  } else {
+    // Unclosed single `*italic` preceded by start-of-line or whitespace (not a bare bullet `* `)
+    const unclosedItalic = tail.match(/(?:^|[\s(（【「“])\*([^\s*][^*\n]*)$/)
+    if (unclosedItalic && !tail.includes('**')) {
+      tail = tail + '*'
+    }
+  }
+
+  // 4. Unclosed inline LaTeX `\(...` at tail -> close temporarily so raw `\(` never flashes
+  const lastOpenParenMath = tail.lastIndexOf('\\(')
+  if (lastOpenParenMath >= 0 && tail.indexOf('\\)', lastOpenParenMath + 2) < 0) {
+    const inner = tail.slice(lastOpenParenMath + 2)
+    if (inner.trim().length > 0) tail = tail + '\\)'
+    else tail = tail.slice(0, lastOpenParenMath)
   }
 
   return head + tail

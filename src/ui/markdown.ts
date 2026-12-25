@@ -2,12 +2,13 @@
 // Offsets are UTF-16 string offsets, so an in-progress grapheme can be reparsed.
 export type Block = {
   start: number
-  kind: 'code' | 'text' | 'heading' | 'quote' | 'table' | 'hr'
+  kind: 'code' | 'text' | 'heading' | 'quote' | 'table' | 'hr' | 'math'
   body: string
   language?: string
   level?: number
 }
 
+const MAX_TABLE_ROWS = 120
 const FENCE_OPEN_RE = /^[ \t]{0,3}(\x60{3,}|~{3,})[ \t]*([\w+#.\-]{0,32})/
 const FENCE_CLOSE_RE = /^(?:\x60+|~+)$/
 const HR_RE = /^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/
@@ -90,7 +91,7 @@ function paragraph(body: string, start: number, blocks: Block[], streaming = fal
       STREAMING_TABLE_SEP_RE.test(sepLine.trim())
     if (!strictSep && !streamingTailSep) continue
     let end = i + 2
-    while (end < lines.length && end - i <= 60) {
+    while (end < lines.length && end - i <= MAX_TABLE_ROWS) {
       const rowLine = lines[end]!
       const isActiveLast = streaming && end === lines.length - 1
       if (rowLine.includes('|') || (isActiveLast && rowLine.trim().length > 0)) {
@@ -99,7 +100,7 @@ function paragraph(body: string, start: number, blocks: Block[], streaming = fal
         break
       }
     }
-    if (end - i > 60) continue
+    if (end - i > MAX_TABLE_ROWS) continue
     const candidate = lines.slice(i, end).join('\n')
     const isTail = streaming && end === lines.length
     const valid = isTail ? Boolean(streamingTableRows(candidate) ?? tableRows(candidate)) : Boolean(tableRows(candidate))
@@ -116,11 +117,14 @@ function paragraph(body: string, start: number, blocks: Block[], streaming = fal
 function read(source: string, offset = 0, streaming = false) {
   const blocks: Block[] = []
   let start = -1,
+    inQuote = false,
     at = offset
   let fence: { marker: string; start: number; body: number; language: string } | undefined
+  let mathFence: { close: '$$' | '\\]'; start: number; body: number } | undefined
   function flush(end: number, isFinal = false) {
     if (start < 0) return
     const body = source.slice(start, end).trimEnd()
+    inQuote = false
     if (!body) {
       start = -1
       return
@@ -135,8 +139,8 @@ function read(source: string, offset = 0, streaming = false) {
         level: header[1]!.length,
         body: body.slice(header[0].length),
       })
-    } else if (body.startsWith('> ') || body === '>') {
-      blocks.push({ start, kind: 'quote', body: body.replace(/^> ?/gm, '') })
+    } else if (body.startsWith('> ') || body === '>' || /^>[ \t]?/m.test(body.slice(lead))) {
+      blocks.push({ start, kind: 'quote', body: body.replace(/^[ \t]{0,3}> ?/gm, '') })
     } else {
       paragraph(body, start, blocks, streaming && isFinal)
     }
@@ -152,6 +156,16 @@ function read(source: string, offset = 0, streaming = false) {
     })
     fence = undefined
   }
+  function flushMath(end: number) {
+    if (!mathFence) return
+    const body = source.slice(mathFence.body, end).trim()
+    blocks.push({
+      start: mathFence.start,
+      kind: 'math',
+      body,
+    })
+    mathFence = undefined
+  }
   while (at < source.length) {
     const nl = source.indexOf('\n', at)
     const end = nl === -1 ? source.length : nl
@@ -165,17 +179,46 @@ function read(source: string, offset = 0, streaming = false) {
           if (closing.startsWith(fence.marker) && FENCE_CLOSE_RE.test(closing)) code(at)
         }
       }
+    } else if (mathFence) {
+      const trimmed = line.trim()
+      if (trimmed === mathFence.close) {
+        flushMath(at)
+      } else if (trimmed.endsWith(mathFence.close) && trimmed.length > mathFence.close.length) {
+        const closePos = line.lastIndexOf(mathFence.close)
+        flushMath(at + closePos)
+      }
     } else {
       const lead = firstNonSpaceIndex(line)
       if (lead === line.length) {
         flush(at)
       } else {
         const c0 = line.charCodeAt(lead)
+        const trimmed = line.trim()
         if (lead <= 3 && (c0 === 96 || c0 === 126)) {
           const open = line.match(FENCE_OPEN_RE)
           if (open) {
             flush(at)
             fence = { marker: open[1]!, start: at, body: end + 1, language: open[2]! }
+          } else if (start < 0) {
+            start = at
+          }
+        } else if (lead <= 3 && c0 === 36 && trimmed.startsWith('$$')) {
+          if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+            flush(at)
+            blocks.push({ start: at, kind: 'math', body: trimmed.slice(2, -2).trim() })
+          } else if (trimmed === '$$') {
+            flush(at)
+            mathFence = { close: '$$', start: at, body: end + 1 }
+          } else if (start < 0) {
+            start = at
+          }
+        } else if (lead <= 3 && c0 === 92 && trimmed.startsWith('\\[')) {
+          if (trimmed.length > 4 && trimmed.endsWith('\\]')) {
+            flush(at)
+            blocks.push({ start: at, kind: 'math', body: trimmed.slice(2, -2).trim() })
+          } else if (trimmed === '\\[') {
+            flush(at)
+            mathFence = { close: '\\]', start: at, body: end + 1 }
           } else if (start < 0) {
             start = at
           }
@@ -186,14 +229,22 @@ function read(source: string, offset = 0, streaming = false) {
           flush(at)
           start = at
           flush(end)
-        } else if (start < 0) {
-          start = at
+        } else if (lead <= 3 && c0 === 62 && (lead + 1 === line.length || line.charCodeAt(lead + 1) === 32 || line.charCodeAt(lead + 1) === 9 || line.charCodeAt(lead + 1) === 13 || line.charCodeAt(lead + 1) === 62)) {
+          if (start >= 0 && !inQuote) flush(at)
+          if (start < 0) {
+            start = at
+            inQuote = true
+          }
+        } else {
+          if (start >= 0 && inQuote) flush(at)
+          if (start < 0) start = at
         }
       }
     }
     at = end + 1
   }
   if (fence) code(source.length)
+  else if (mathFence) flushMath(source.length)
   else flush(source.length, true)
   return blocks
 }
@@ -221,12 +272,44 @@ export function createReader() {
 
 export type TableAlignment = 'left' | 'center' | 'right'
 
+/**
+ * Split a Markdown table line into trimmed cells while preserving escaped pipes (`\|` -> `|`)
+ * and pipes inside inline backtick spans (`` `a | b` ``).
+ */
 function parseTableCells(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\||\|$/g, '')
-    .split('|')
-    .map((cell) => cell.trim())
+  const trimmed = line.trim()
+  if (!trimmed) return ['']
+  const start = trimmed.startsWith('|') ? 1 : 0
+  let end = trimmed.length
+  if (end > start && trimmed[end - 1] === '|') {
+    let slashes = 0
+    for (let k = end - 2; k >= start && trimmed[k] === '\\'; k--) slashes++
+    if (slashes % 2 === 0) end--
+  }
+  const cells: string[] = []
+  let cur = ''
+  let inCode = false
+  for (let i = start; i < end; i++) {
+    const ch = trimmed[i]!
+    if (ch === '\\' && i + 1 < end && trimmed[i + 1] === '|' && !inCode) {
+      cur += '|'
+      i++
+      continue
+    }
+    if (ch === '`') {
+      inCode = !inCode
+      cur += ch
+      continue
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  cells.push(cur.trim())
+  return cells
 }
 
 export function tableAlignments(body: string): TableAlignment[] | undefined {
@@ -249,8 +332,7 @@ export function tableRows(body: string) {
   if (
     rows[0].length < 2 ||
     rows[0].length > 12 ||
-    rows.length > 60 ||
-    body.includes('\\|') ||
+    rows.length > MAX_TABLE_ROWS ||
     !rows.every((row) => row.length === rows[0].length)
   )
     return
@@ -265,9 +347,9 @@ export function tableRows(body: string) {
  * `<Table>` and raw pipe text on every newly started row.
  */
 export function streamingTableRows(body: string): string[][] | undefined {
-  if (!body || body.includes('\\|')) return undefined
+  if (!body) return undefined
   const rawLines = body.split(/\r?\n/)
-  if (rawLines.length < 2 || rawLines.length > 60) return undefined
+  if (rawLines.length < 2 || rawLines.length > MAX_TABLE_ROWS) return undefined
   const header = parseTableCells(rawLines[0]!)
   const colCount = header.length
   if (colCount < 2 || colCount > 12) return undefined
@@ -298,6 +380,22 @@ export function streamingTableRows(body: string): string[][] | undefined {
   return out
 }
 
+export type QuoteAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+
+export function parseQuoteAlert(body: string): { kind: QuoteAlertKind; body: string } | undefined {
+  const m = body.match(/^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n([\s\S]*)|$)/i)
+  if (!m) return undefined
+  return {
+    kind: m[1]!.toLowerCase() as QuoteAlertKind,
+    body: (m[2] ?? '').trim(),
+  }
+}
+
+export function unescapeMarkdownText(text: string): string {
+  if (!text.includes('\\')) return text
+  return text.replace(/\\([\\`*_{}[\]()#+\-.!~$|])/g, '$1')
+}
+
 export type ArtifactLink = {
   label: string
   artifactId: string
@@ -319,14 +417,48 @@ export function artifactLink(span: string): ArtifactLink | undefined {
 }
 
 export function webLink(span: string) {
-  const match = span.match(/^\[([^\]\n]+)\]\((https:\/\/[^\s()]+)\)$/i)
+  const match = span.match(/^\[([^\]\n]+)\]\(<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]{1,120}\)){1,2048})>?\)$/i)
   if (!match) return
   try {
-    const url = new URL(match[2])
-    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return
-    return { label: match[1], url: url.href }
+    const url = new URL(match[2]!)
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname || url.username || url.password) return
+    return { label: match[1]!, url: url.href }
   } catch {
     return
+  }
+}
+
+/**
+ * Extract a bare HTTPS URL (stripping trailing prose punctuation while preserving balanced parentheses).
+ */
+export function bareWebUrl(span: string): { url: string; trailing: string } | undefined {
+  if (!/^https:\/\//i.test(span)) return undefined
+  let candidate = span
+  let trailing = ''
+  while (candidate.length > 8) {
+    const last = candidate[candidate.length - 1]!
+    if (/[.,;:!?'"，。、！？；：）】」”’]/.test(last)) {
+      trailing = last + trailing
+      candidate = candidate.slice(0, -1)
+      continue
+    }
+    if (last === ')') {
+      const opens = (candidate.match(/\(/g) ?? []).length
+      const closes = (candidate.match(/\)/g) ?? []).length
+      if (closes > opens) {
+        trailing = ')' + trailing
+        candidate = candidate.slice(0, -1)
+        continue
+      }
+    }
+    break
+  }
+  try {
+    const url = new URL(candidate)
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return undefined
+    return { url: url.href, trailing }
+  } catch {
+    return undefined
   }
 }
 

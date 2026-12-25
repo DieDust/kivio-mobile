@@ -2,17 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   artifactLink,
+  bareWebUrl,
   createReader,
   fileLink,
   imageLink,
   isErrorDetailsFence,
   parseBoldInlineSegments,
+  parseQuoteAlert,
   relativePathInRoot,
   streamingTableRows,
   tableAlignments,
   tableRows,
+  unescapeMarkdownText,
   webLink,
 } from './markdown'
+import { formatLatexMath, looksLikeInlineDollarMath } from './mathFormat'
 import { cleanPreviewText } from './catalog'
 import { formatCodeLanguage, highlightCode } from './codeHighlight'
 import {
@@ -88,17 +92,37 @@ test('a table between sentences matches the voice panel and survives incremental
   }
 })
 
-test('tables fall back to raw text for complex layouts, links require a plain HTTPS origin', () => {
+test('tables handle escaped pipes and fall back cleanly for malformed rows; links accept safe HTTP/HTTPS with parens', () => {
   assert.deepEqual(tableRows('| a | b |\n| --- | :---: |\n| 10 | 20 |'), [
     ['a', 'b'],
     ['10', '20'],
   ])
   assert.equal(tableRows('a|b\n---|---\nbroken'), undefined)
-  assert.equal(tableRows('a|b\n---|---\n1\\|2|3'), undefined)
+  assert.deepEqual(tableRows('a|b\n---|---\n1\\|2|3'), [
+    ['a', 'b'],
+    ['1|2', '3'],
+  ])
+  assert.deepEqual(tableRows('| Type | Desc |\n| --- | --- |\n| `string | number` | union |'), [
+    ['Type', 'Desc'],
+    ['`string | number`', 'union'],
+  ])
   assert.equal(webLink('[x](javascript:alert(1))'), undefined)
   assert.equal(webLink('[x](https://user:secret@example.org/path)'), undefined)
   assert.equal(webLink('[x](file:///example.txt)'), undefined)
   assert.equal(webLink('[Docs](https://example.org/docs)')?.url, 'https://example.org/docs')
+  assert.equal(webLink('[Local](http://localhost:3000/api)')?.url, 'http://localhost:3000/api')
+  assert.equal(
+    webLink('[Wiki](https://en.wikipedia.org/wiki/Rust_(programming_language))')?.url,
+    'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+  )
+  assert.deepEqual(bareWebUrl('https://en.wikipedia.org/wiki/Foo_(bar)。'), {
+    url: 'https://en.wikipedia.org/wiki/Foo_(bar)',
+    trailing: '。',
+  })
+  assert.deepEqual(bareWebUrl('https://example.com/path),'), {
+    url: 'https://example.com/path',
+    trailing: '),',
+  })
 })
 
 test('fileLink parses file://, sandbox:/, POSIX and Windows links with line ranges and URL encoding', () => {
@@ -420,4 +444,48 @@ test('streaming reader keeps tables rendered across partial separators and rows 
     ['A', 'B'],
     ['1', '2'],
   ])
+})
+
+test('block math, GitHub alerts, quote boundaries, backslash unescaping, and LaTeX formatting work across streaming prefixes', () => {
+  const doc = [
+    '先看结论：',
+    '> [!WARNING]',
+    '> 注意 `\\$100` 的转义与边界。',
+    '紧接正文',
+    '$$',
+    'E = mc^2 + \\frac{\\alpha}{\\beta}',
+    '$$',
+    '\\[ x_i \\leq \\infty \\]',
+    '结束。',
+  ].join('\n')
+
+  const reader = createReader()
+  for (let i = 0; i <= doc.length; i++) {
+    const prefix = doc.slice(0, i)
+    assert.deepEqual(reader(prefix), createReader()(prefix))
+  }
+  const parsed = reader(doc)
+  assert.deepEqual(
+    parsed.map((b) => b.kind),
+    ['text', 'quote', 'text', 'math', 'math', 'text'],
+  )
+  assert.deepEqual(parseQuoteAlert(parsed[1]!.body), {
+    kind: 'warning',
+    body: '注意 `\\$100` 的转义与边界。',
+  })
+  assert.equal(unescapeMarkdownText('价格 \\$100，支持 \\*转义\\*'), '价格 $100，支持 *转义*')
+
+  assert.equal(formatLatexMath('E = mc^2', true), 'E = mc²')
+  assert.equal(formatLatexMath('\\frac{\\alpha + 1}{\\beta}', true), '(α + 1)/β')
+  assert.equal(formatLatexMath('\\sum_{i=1}^{n} x_i \\leq \\infty', true), '∑ᵢ₌₁ⁿ xᵢ ≤ ∞')
+  assert.equal(formatLatexMath('\\frac{1}{2} \\times \\sqrt{x}'), '½ × √x')
+
+  assert.equal(looksLikeInlineDollarMath('x^2 + y^2'), true)
+  assert.equal(looksLikeInlineDollarMath('\\alpha + \\beta'), true)
+  assert.equal(looksLikeInlineDollarMath('100'), false)
+  assert.equal(looksLikeInlineDollarMath('5 and '), false)
+
+  // Streaming uncached highlightCode still produces identical tokens without polluting LRU
+  const uncached = highlightCode('const a = 1', 'ts', { cache: false })
+  assert.equal(uncached.map((t) => t.text).join(''), 'const a = 1')
 })

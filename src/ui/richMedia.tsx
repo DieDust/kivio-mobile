@@ -25,12 +25,31 @@ export { buildThemedHtml, decodeDataUrlText, isImageName } from './richMediaUtil
 const mediaCache = new MediaLruCache(32, 16 * 1024 * 1024, 4 * 1024 * 1024)
 const ASPECT_RATIO_CACHE_LIMIT = 64
 const aspectRatioCache = new Map<string, number>()
+const HTML_HEIGHT_CACHE_LIMIT = 64
+const htmlHeightCache = new Map<string, number>()
 
 function readMediaCache(key: string): string | undefined {
   return mediaCache.get(key)
 }
 function writeMediaCache(key: string, value: string) {
   mediaCache.set(key, value)
+}
+function readHtmlHeight(key?: string): number | undefined {
+  if (!key) return undefined
+  const hit = htmlHeightCache.get(key)
+  if (hit === undefined) return undefined
+  htmlHeightCache.delete(key)
+  htmlHeightCache.set(key, hit)
+  return hit
+}
+function writeHtmlHeight(key: string | undefined, height: number) {
+  if (!key || !Number.isFinite(height) || height <= 0) return
+  if (htmlHeightCache.has(key)) htmlHeightCache.delete(key)
+  else if (htmlHeightCache.size >= HTML_HEIGHT_CACHE_LIMIT) {
+    const oldest = htmlHeightCache.keys().next().value
+    if (oldest !== undefined) htmlHeightCache.delete(oldest)
+  }
+  htmlHeightCache.set(key, height)
 }
 function readAspectRatio(key: string): number | undefined {
   if (!key) return undefined
@@ -53,10 +72,14 @@ export function purgeMediaCache(hostId?: string) {
   mediaCache.purge(hostId ? `${hostId}:` : undefined)
   if (!hostId) {
     aspectRatioCache.clear()
+    htmlHeightCache.clear()
   } else {
     const prefix = `${hostId}:`
     for (const key of aspectRatioCache.keys()) {
       if (key.startsWith(prefix)) aspectRatioCache.delete(key)
+    }
+    for (const key of htmlHeightCache.keys()) {
+      if (key.startsWith(prefix)) htmlHeightCache.delete(key)
     }
   }
 }
@@ -85,18 +108,24 @@ export function HtmlCardWebView({
   title,
   initialHeight = 320,
   inline = true,
+  heightCacheKey,
   onSendPrompt,
 }: {
   html: string
   title: string
   initialHeight?: number
   inline?: boolean
+  heightCacheKey?: string
   onSendPrompt?: (prompt: string) => void
 }) {
   const { c, dark, t, notice } = useKit()
   const ask = usePrompt()
   const webRef = useRef<WebView<object>>(null)
-  const [measured, setMeasured] = useState(Math.min(inline ? 640 : 1200, Math.max(110, initialHeight)))
+  const [measured, setMeasured] = useState(
+    () =>
+      (inline ? readHtmlHeight(heightCacheKey) : undefined) ??
+      Math.min(inline ? 640 : 1200, Math.max(110, initialHeight)),
+  )
   const doc = useMemo(() => buildThemedHtml(html, c, dark, inline), [html, c, dark, inline])
 
   const handleMessage = useCallback(
@@ -105,6 +134,7 @@ export function HtmlCardWebView({
         const msg = JSON.parse(event.nativeEvent.data) as Record<string, unknown>
         if (msg.type === 'kivio_height' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
           const clamped = Math.min(inline ? 680 : 1600, Math.max(88, Math.ceil(msg.height)))
+          if (inline) writeHtmlHeight(heightCacheKey, clamped)
           setMeasured(clamped)
         } else if (msg.type === 'kivio_send_prompt' && typeof msg.text === 'string' && msg.text.trim()) {
           if (onSendPrompt) {
@@ -125,7 +155,7 @@ export function HtmlCardWebView({
         // Ignore non-JSON postMessage payloads from page scripts.
       }
     },
-    [inline, onSendPrompt, notice, t],
+    [inline, heightCacheKey, onSendPrompt, notice, t, ask],
   )
 
   return (
@@ -271,6 +301,7 @@ export const InlineHtmlRenderCard = memo(function InlineHtmlRenderCard({
             title={reference.title}
             initialHeight={reference.height}
             inline
+            heightCacheKey={cacheKey}
             onSendPrompt={onSendPrompt}
           />
         ) : loading ? (

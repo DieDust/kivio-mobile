@@ -145,7 +145,7 @@ const LITERALS = new Set(['true', 'false', 'null', 'undefined', 'nil', 'None', '
 const HASH_COMMENT_LANGS = new Set(['py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'rb'])
 
 const MAX_HIGHLIGHT_CHARS = 16000
-const HIGHLIGHT_CACHE_LIMIT = 64
+const HIGHLIGHT_CACHE_LIMIT = 128
 
 const TOKEN_RE_SLASH =
   /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g
@@ -174,16 +174,23 @@ function writeHighlightCache(key: string, tokens: CodeToken[]) {
 }
 
 /** Single-pass lightweight code tokenizer (zero external deps, O(N), LRU-cached for 120fps lists). */
-export function highlightCode(code: string, language?: string): CodeToken[] {
+export function highlightCode(
+  code: string,
+  language?: string,
+  options?: { cache?: boolean },
+): CodeToken[] {
   if (!code || code.length > MAX_HIGHLIGHT_CHARS) return [{ kind: 'plain', text: code }]
   const lang = (language || '').trim().toLowerCase()
   if (lang === 'text' || lang === 'txt' || lang === 'plain') {
     return [{ kind: 'plain', text: code }]
   }
+  const useCache = options?.cache !== false
   const useHash = HASH_COMMENT_LANGS.has(lang)
   const cacheKey = `${useHash ? 'h' : 's'}\u0000${code}`
-  const cached = readHighlightCache(cacheKey)
-  if (cached) return cached
+  if (useCache) {
+    const cached = readHighlightCache(cacheKey)
+    if (cached) return cached
+  }
 
   const re = useHash ? TOKEN_RE_HASH : TOKEN_RE_SLASH
   re.lastIndex = 0
@@ -228,7 +235,9 @@ export function highlightCode(code: string, language?: string): CodeToken[] {
     if (prev && prev.kind === 'plain') prev.text += rest
     else tokens.push({ kind: 'plain', text: rest })
   }
-  writeHighlightCache(cacheKey, tokens)
+  if (useCache) {
+    writeHighlightCache(cacheKey, tokens)
+  }
   return tokens
 }
 

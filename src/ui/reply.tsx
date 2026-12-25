@@ -7,26 +7,31 @@ import * as Clipboard from 'expo-clipboard'
 import { metricWidths, proseWidths, tableLayout, tableMetrics } from './tableMetrics'
 import { chartFocus } from './phoneVisual'
 import { VisualCard } from './phoneCards'
-import { AlertCircle, ChevronRight, ChartNoAxesColumn, ChartNoAxesCombined, Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Square, Table2, WrapText } from 'lucide-react-native'
+import { AlertCircle, AlertTriangle, ChevronRight, ChartNoAxesColumn, ChartNoAxesCombined, Check, CheckSquare, Code, Copy, Eye, FileText, Folder, Image as ImageIcon, Info, Lightbulb, OctagonAlert, Sigma, Sparkles, Square, Table2, WrapText } from 'lucide-react-native'
 import { IconButton, Txt, styles, useKit, useLayoutMetrics } from './kit'
 import { FocusablePressable as Pressable } from './gestures'
 import {
   artifactLink,
+  bareWebUrl,
   createReader,
   fileLink,
   imageLink,
   isErrorDetailsFence,
   parseBoldInlineSegments,
+  parseQuoteAlert,
   streamingTableRows,
   tableAlignments,
   tableRows,
+  unescapeMarkdownText,
   webLink,
   type ArtifactLink,
   type Block,
   type FileLink,
   type ImageLink,
+  type QuoteAlertKind,
   type TableAlignment,
 } from './markdown'
+import { formatLatexMath, looksLikeInlineDollarMath } from './mathFormat'
 import { formatCodeLanguage, highlightCode, syntaxTokenStyles } from './codeHighlight'
 import { AttachmentImageTile, CodePreviewSheet, ImageLightBox, isImageName } from './richMedia'
 import { StreamingCursor, ThinkingOrb } from './chatLoading'
@@ -46,6 +51,7 @@ const HEADING_STYLES = {
   1: { fontSize: 19, lineHeight: 26, fontWeight: '600' as const, letterSpacing: -0.25 },
   2: { fontSize: 17, lineHeight: 24, fontWeight: '600' as const, letterSpacing: -0.15 },
   3: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' as const },
+  4: { fontSize: 14.5, lineHeight: 21, fontWeight: '600' as const },
 }
 
 const WEIGHT_STYLES = {
@@ -62,7 +68,7 @@ const TABLE_STRIPE_DARK = 'rgba(255, 255, 255, 0.028)'
 const TABLE_CELL_DIVIDER_LIGHT = 'rgba(28, 28, 30, 0.06)'
 const TABLE_CELL_DIVIDER_DARK = 'rgba(255, 255, 255, 0.07)'
 const EMPTY_METRICS = new Map<number, never>()
-const MAX_LIVE_HIGHLIGHT_CHARS = 12000
+const MAX_LIVE_HIGHLIGHT_CHARS = 4500
 
 const replyStyles = StyleSheet.create({
   root: { gap: 11 },
@@ -110,6 +116,26 @@ const replyStyles = StyleSheet.create({
   tableCell: { paddingHorizontal: 11, paddingVertical: 8 },
   hr: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   quote: { borderLeftWidth: 3, paddingLeft: 12, paddingVertical: 2 },
+  alertCard: {
+    borderRadius: corners.field,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderLeftWidth: 3,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  alertHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  alertTitle: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  mathCard: {
+    borderRadius: corners.field,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  mathBodyPad: { paddingHorizontal: 16, paddingVertical: 14, flexGrow: 1, justifyContent: 'center' },
+  mathDisplayText: { fontSize: 16, lineHeight: 25, textAlign: 'center', letterSpacing: 0.15 },
+  inlineMath: { fontStyle: 'italic' },
   codeCard: {
     borderRadius: corners.field,
     borderCurve: 'continuous',
@@ -131,10 +157,19 @@ const replyStyles = StyleSheet.create({
 })
 
 const INLINE_MD_RE =
-  /(!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:https:\/\/[^\s()]{1,2048}|<?artifact:[a-z0-9_./:-]{1,200}>?|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\*\*\*[^*\n]+\*\*\*|\*\*(?:\x60[^\x60\n]+\x60|[^*\n])+\*\*|__(?:\x60[^\x60\n]+\x60|[^_\n])+__|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\x60[^\x60\n]+\x60)/gi
+  /(\x60\x60(?:[^\x60\n]|\x60(?!\x60))+\x60\x60|\x60[^\x60\n]+\x60|!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)|\[[^\]\n]{1,240}\]\((?:<?https?:\/\/(?:[^\s()<>]|\([^\s()<>]{1,120}\)){1,2048}>?|<?artifact:[a-z0-9_./:-]{1,200}>?|(?:<?(?:file:\/\/|sandbox:|\/[^\s/]|~[\\/]|[A-Za-z]:[\\/]))(?:[^()\n]|\([^()\n]{1,80}\)){0,2048})\)|\\\([^\n]{1,240}?\\\)|(?<!\\)\$(?!\s|\d[\d,.]*(?:\s|$))(?:\\.|[^$\n]){1,240}?(?<!\s)\$|\*\*\*[^*\n]+\*\*\*|\*\*(?:\x60[^\x60\n]+\x60|[^*\n])+\*\*|__(?:\x60[^\x60\n]+\x60|[^_\n])+__|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<![A-Za-z0-9_])_(?!\s)[^_\n]+?(?<!\s)_(?![A-Za-z0-9_])|https:\/\/[^\s<>"\x60]{1,2048})/gi
 
 function hasInlineMarkdownSyntax(text: string): boolean {
-  return text.includes('*') || text.includes('\x60') || text.includes('[') || text.includes('~') || text.includes('__')
+  return (
+    text.includes('*') ||
+    text.includes('\x60') ||
+    text.includes('[') ||
+    text.includes('~') ||
+    text.includes('_') ||
+    text.includes('$') ||
+    text.includes('\\') ||
+    text.includes('https://')
+  )
 }
 
 type RichSpanProps = {
@@ -161,7 +196,7 @@ const PlainSpan = memo(function PlainSpan({
   const { c } = useKit()
   const actions = useContext(ProseActions)
   const headingStyle = headingLevel
-    ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
+    ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : headingLevel === 3 ? 3 : 4]
     : undefined
   const headingMargin =
     headingLevel && headingTop
@@ -257,7 +292,8 @@ const FormattedSpan = memo(function FormattedSpan({
   const artifactsById = useContext(ReplyArtifactsContext)
   const [inlineLightBox, setInlineLightBox] = useState<{ uri: string; title?: string } | null>(null)
   const open = useOpenReplyLink()
-  const prose = (value: string) => referenceText(value, references, (source, index) => (
+  const prose = (value: string) =>
+    referenceText(unescapeMarkdownText(value), references, (source, index) => (
     <Text
       key={index}
       accessibilityRole="link"
@@ -324,7 +360,7 @@ const FormattedSpan = memo(function FormattedSpan({
   )
   const parts = useMemo(() => text.split(INLINE_MD_RE), [text])
   const headingStyle = headingLevel
-    ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : 3]
+    ? HEADING_STYLES[headingLevel === 1 ? 1 : headingLevel === 2 ? 2 : headingLevel === 3 ? 3 : 4]
     : undefined
   const headingMargin =
     headingLevel && headingTop
@@ -350,6 +386,59 @@ const FormattedSpan = memo(function FormattedSpan({
       >
         {parts.map((part, i) => {
           if (i % 2 === 0) return prose(part)
+          if (part.startsWith('\x60\x60') && part.endsWith('\x60\x60') && part.length > 4) {
+            return (
+              <Text
+                key={i}
+                style={[
+                  styles.mono,
+                  compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
+                  { backgroundColor: inlineCodeBg, color: c.text },
+                ]}
+              >
+                {'\u2009' + part.slice(2, -2).trim() + '\u2009'}
+              </Text>
+            )
+          }
+          if (part.startsWith('\x60'))
+            return (
+              <Text
+                key={i}
+                style={[
+                  styles.mono,
+                  compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
+                  { backgroundColor: inlineCodeBg, color: c.text },
+                ]}
+              >
+                {'\u2009' + part.slice(1, -1) + '\u2009'}
+              </Text>
+            )
+          if (part.startsWith('\\(') && part.endsWith('\\)') && part.length > 4) {
+            const formatted = formatLatexMath(part.slice(2, -2), false)
+            return (
+              <Text
+                key={i}
+                style={[replyStyles.inlineMath, { color: c.text }]}
+              >
+                {formatted || part.slice(2, -2)}
+              </Text>
+            )
+          }
+          if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+            const inner = part.slice(1, -1)
+            if (looksLikeInlineDollarMath(inner)) {
+              const formatted = formatLatexMath(inner, false)
+              return (
+                <Text
+                  key={i}
+                  style={[replyStyles.inlineMath, { color: c.text }]}
+                >
+                  {formatted || inner}
+                </Text>
+              )
+            }
+            return prose(part)
+          }
           if (part.startsWith('![')) {
             const img = imageLink(part)
             if (img) {
@@ -362,7 +451,7 @@ const FormattedSpan = memo(function FormattedSpan({
                 />
               )
             }
-            return part
+            return prose(part)
           }
           if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
             return (
@@ -404,36 +493,62 @@ const FormattedSpan = memo(function FormattedSpan({
                 {prose(part.slice(2, -2))}
               </Text>
             )
-          if (part.startsWith('*') && part.endsWith('*') && part.length > 2)
+          if (
+            (part.startsWith('*') && part.endsWith('*') && part.length > 2) ||
+            (part.startsWith('_') && part.endsWith('_') && part.length > 2)
+          )
             return (
               <Text key={i} style={replyStyles.italic}>
                 {prose(part.slice(1, -1))}
               </Text>
             )
-          if (part.startsWith('\x60'))
-            return (
-              <Text
-                key={i}
-                style={[
-                  styles.mono,
-                  compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
-                  { backgroundColor: inlineCodeBg, color: c.text },
-                ]}
-              >
-                {'\u2009' + part.slice(1, -1) + '\u2009'}
-              </Text>
-            )
           const link = webLink(part)
           if (link) {
+            const strippedBold =
+              link.label.startsWith('**') && link.label.endsWith('**') && link.label.length > 4
+                ? link.label.slice(2, -2)
+                : null
+            const labelParts = parseBoldInlineSegments(strippedBold ?? link.label)
             return (
               <Text
                 key={i}
                 accessibilityRole="link"
                 onLongPress={actions?.onLongPress}
                 onPress={() => open(link.url)}
-                style={[replyStyles.link, { color: c.accent }]}
+                style={[replyStyles.link, strippedBold ? replyStyles.bold : undefined, { color: c.accent }]}
               >
-                {link.label}
+                {labelParts.map((seg, j) =>
+                  seg.kind === 'code' ? (
+                    <Text
+                      key={j}
+                      style={[
+                        styles.mono,
+                        compact ? replyStyles.tableInlineCode : replyStyles.inlineCode,
+                        { backgroundColor: inlineCodeBg, color: c.accent },
+                      ]}
+                    >
+                      {'\u2009' + seg.value + '\u2009'}
+                    </Text>
+                  ) : (
+                    unescapeMarkdownText(seg.value)
+                  ),
+                )}
+              </Text>
+            )
+          }
+          const bare = bareWebUrl(part)
+          if (bare) {
+            return (
+              <Text key={i}>
+                <Text
+                  accessibilityRole="link"
+                  onLongPress={actions?.onLongPress}
+                  onPress={() => open(bare.url)}
+                  style={[replyStyles.link, { color: c.accent }]}
+                >
+                  {bare.url}
+                </Text>
+                {bare.trailing}
               </Text>
             )
           }
@@ -514,7 +629,7 @@ type TextSegment =
   | { kind: 'list'; marker: string; indent: number; text: string; checked?: boolean }
   | { kind: 'image'; image: ImageLink }
 
-const LIST_LINE_RE = /^([ \t]*)([-*]|\d+\.)\s+(.*)$/
+const LIST_LINE_RE = /^([ \t]*)([-*+]|\d+\.)\s+(.*)$/
 const STANDALONE_IMG_RE = /^[ \t]*!\[[^\]\n]{0,240}\]\((?:[^()\n]|\([^()\n]{1,80}\)){1,4096}\)[ \t]*$/
 const TASK_ITEM_RE = /^\[( |x|X)\]\s+(.*)$/
 const LIST_CONT_RE = /^[ \t]{2,}\S/
@@ -529,8 +644,8 @@ function lineStartsListOrImg(line: string): boolean {
   }
   if (i >= len) return false
   const ch = line.charCodeAt(i)
-  if (ch === 45 || ch === 42) {
-    // '-' or '*' followed by whitespace
+  if (ch === 45 || ch === 42 || ch === 43) {
+    // '-', '*', or '+' followed by whitespace
     return i + 1 < len && (line.charCodeAt(i + 1) === 32 || line.charCodeAt(i + 1) === 9)
   }
   if (ch === 33 && i + 1 < len && line.charCodeAt(i + 1) === 91) {
@@ -585,7 +700,7 @@ function splitListSegments(raw: string): TextSegment[] {
     if (match) {
       flushParagraph()
       const spaces = match[1]!.replace(/\t/g, '  ').length
-      const marker = match[2] === '-' || match[2] === '*' ? '•' : match[2]!
+      const marker = match[2] === '-' || match[2] === '*' || match[2] === '+' ? '•' : match[2]!
       let body = match[3]!
       let checked: boolean | undefined
       const task = marker === '•' ? body.match(TASK_ITEM_RE) : null
@@ -936,6 +1051,7 @@ const Table = memo(function Table({
 } & Projection) {
   const { c, dark, feedback, notice, t } = useKit()
   const { fontScale } = useWindowDimensions()
+  const { detailWidth } = useLayoutMetrics()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -985,7 +1101,8 @@ const Table = memo(function Table({
     return next
   }, [columns, active])
   const fallbackColWidth = Math.ceil(116 * Math.max(1, fontScale))
-  const [area, measure] = useState(0)
+  const estimatedArea = Math.max(240, Math.floor(Math.min(detailWidth, 780) - 40))
+  const [area, measure] = useState(estimatedArea)
   const fit = metrics.size ? metricWidths : proseWidths
   const fitted = area > 0 ? fit(stabilizedWidths, area - 2, fontScale) : undefined
   const fill = metrics.size > 0
@@ -1029,7 +1146,10 @@ const Table = memo(function Table({
     : t(`表格 · ${bodyRowCount} 行`, `Table · ${bodyRowCount} ${bodyRowCount === 1 ? 'row' : 'rows'}`)
   return (
     <View
-      onLayout={(e) => measure(Math.floor(e.nativeEvent.layout.width))}
+      onLayout={(e) => {
+        const next = Math.floor(e.nativeEvent.layout.width)
+        if (next > 0) measure((prev) => (Math.abs(prev - next) > 2 ? next : prev))
+      }}
       style={[
         replyStyles.tableCard,
         {
@@ -1163,10 +1283,122 @@ const HrPart = memo(function HrPart() {
 })
 
 const QuotePart = memo(function QuotePart({ body, showCursor }: { body: string; showCursor?: boolean }) {
-  const { c } = useKit()
+  const { c, t } = useKit()
+  const alert = useMemo(() => parseQuoteAlert(body), [body])
+  if (alert) {
+    const meta: Record<QuoteAlertKind, { Icon: typeof Info; color: string; label: string }> = {
+      note: { Icon: Info, color: c.accent, label: t('提示', 'Note') },
+      tip: { Icon: Lightbulb, color: c.success, label: t('技巧', 'Tip') },
+      important: { Icon: Sparkles, color: c.indigo, label: t('重要', 'Important') },
+      warning: { Icon: AlertTriangle, color: c.warning, label: t('注意', 'Warning') },
+      caution: { Icon: OctagonAlert, color: c.danger, label: t('警告', 'Caution') },
+    }
+    const { Icon, color, label } = meta[alert.kind]
+    return (
+      <View
+        style={[
+          replyStyles.alertCard,
+          {
+            backgroundColor: c.surface,
+            borderColor: c.border,
+            borderLeftColor: color,
+          },
+        ]}
+      >
+        <View style={replyStyles.alertHeader}>
+          <Icon size={14} strokeWidth={2} color={color} />
+          <Txt kind="meta" style={[replyStyles.alertTitle, { color }]}>
+            {label}
+          </Txt>
+        </View>
+        {!!alert.body && <RichBlock text={alert.body} showCursor={showCursor} />}
+      </View>
+    )
+  }
   return (
     <View style={[replyStyles.quote, { borderLeftColor: c.border }]}>
       <RichBlock text={body} quote showCursor={showCursor} />
+    </View>
+  )
+})
+
+const MathPart = memo(function MathPart({
+  body,
+  active = false,
+  showCursor = false,
+}: {
+  body: string
+  active?: boolean
+  showCursor?: boolean
+}) {
+  const { c, dark, t, feedback, notice } = useKit()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const rendered = useMemo(() => formatLatexMath(body, true), [body])
+  const copyLatex = useCallback(() => {
+    const raw = body.trim()
+    if (!raw) return
+    Clipboard.setStringAsync(raw)
+      .then(() => {
+        setCopied(true)
+        feedback('confirm')
+        notice(t('已复制公式源码', 'LaTeX copied'))
+      })
+      .catch(() => notice(t('复制失败', 'Could not copy')))
+  }, [body, feedback, notice, t])
+  const headerBg = dark ? CODE_HEADER_BG_DARK : CODE_HEADER_BG_LIGHT
+  return (
+    <View
+      style={[
+        replyStyles.mathCard,
+        {
+          backgroundColor: c.surface,
+          borderColor: active ? c.softLine : c.border,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.row,
+          replyStyles.codeHeader,
+          { backgroundColor: headerBg, borderColor: c.border },
+        ]}
+      >
+        {active ? (
+          <ThinkingOrb size={13} color={c.accent} />
+        ) : (
+          <Sigma size={14} strokeWidth={1.75} color={c.muted} />
+        )}
+        <Txt kind="meta" numberOfLines={1} style={[replyStyles.codeLang, { color: c.muted }]}>
+          {t('公式', 'Math')}
+        </Txt>
+        {!active && !!body.trim() && (
+          <IconButton
+            icon={copied ? Check : Copy}
+            size={14.5}
+            compact
+            color={copied ? c.success : c.muted}
+            label={t('复制公式源码', 'Copy LaTeX')}
+            onPress={copyLatex}
+          />
+        )}
+      </View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        directionalLockEnabled
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={replyStyles.mathBodyPad}
+      >
+        <Txt kind="body" selectable style={[replyStyles.mathDisplayText, { color: c.text }]}>
+          {rendered || body}
+          {showCursor && <StreamingCursor inline />}
+        </Txt>
+      </ScrollView>
     </View>
   )
 })
@@ -1275,7 +1507,7 @@ const CodePart = memo(function CodePart({ block, active = false }: { block: Bloc
   const tokens = useMemo(
     () =>
       block.kind === 'code' && (!active || displayBody.length <= MAX_LIVE_HIGHLIGHT_CHARS)
-        ? highlightCode(displayBody, block.language)
+        ? highlightCode(displayBody, block.language, { cache: !active })
         : null,
     [block.kind, displayBody, block.language, active],
   )
@@ -1448,6 +1680,7 @@ const Part = memo(function Part({
     )
   }
   if (block.kind === 'table') return <TablePart block={block} tableId={tableId} tables={tables} active={active} showCursor={showCursor} />
+  if (block.kind === 'math') return <MathPart body={block.body} active={active} showCursor={showCursor} />
   if (block.kind === 'code') {
     if (isErrorDetailsFence(block.language)) return <ErrorDetailsDisclosure body={block.body} />
     return <CodePart block={block} active={active} />

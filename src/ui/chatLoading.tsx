@@ -925,12 +925,8 @@ export const ActiveToolCard = memo(function ActiveToolCard({
   )
 })
 
-const inlineCursorWrapStyle = {
-  width: 6,
-  height: 15,
-  paddingLeft: 3,
-  justifyContent: 'center',
-  transform: [{ translateY: 2 }],
+const inlineCursorTextStyle = {
+  fontWeight: '700' as const,
 } as const
 
 /**
@@ -972,25 +968,17 @@ export const StreamingCursor = memo(function StreamingCursor({ inline = false }:
   }, [active, opacity])
 
   if (inline) {
+    // Pure Animated.Text inside <Text> inherits exact font metrics & baseline across iOS and Android Fabric,
+    // avoiding inline-<View> line-height jitter while keeping native-driver opacity pulse.
     return (
-      <View
+      <Animated.Text
         pointerEvents="none"
-        collapsable={false}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={inlineCursorWrapStyle}
+        style={[inlineCursorTextStyle, { color: c.accent, opacity }]}
       >
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            width: 2.5,
-            height: 14.5,
-            borderRadius: corners.pill,
-            backgroundColor: c.accent,
-            opacity,
-          }}
-        />
-      </View>
+        {'\u2009▎'}
+      </Animated.Text>
     )
   }
 

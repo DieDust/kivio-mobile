@@ -1145,11 +1145,18 @@ test('buildInterleavedTurnBlocks keeps layout stable when reasoning precedes [te
   assert.equal(simple, null)
 })
 
-test('sanitizeStreamingInlineMarkdown and trimStreamingCodeBody suppress unfinished artifact links, bare hashes, and partial closing fences', () => {
+test('sanitizeStreamingInlineMarkdown and trimStreamingCodeBody suppress unfinished artifact links, images, italic/math, bare hashes, and partial closing fences', () => {
   assert.equal(
     sanitizeStreamingInlineMarkdown('已静默记录到 [inspections.md](artifact:art_b275c8ee'),
     '已静默记录到 inspections.md',
   )
+  assert.equal(
+    sanitizeStreamingInlineMarkdown('附图：![架构图](https://cdn.example.com/arch'),
+    '附图：',
+  )
+  assert.equal(sanitizeStreamingInlineMarkdown('双下划线 __未闭合'), '双下划线 __未闭合__')
+  assert.equal(sanitizeStreamingInlineMarkdown('斜体 *强调中'), '斜体 *强调中*')
+  assert.equal(sanitizeStreamingInlineMarkdown('公式 \\(E = mc^2'), '公式 \\(E = mc^2\\)')
   assert.equal(sanitizeStreamingInlineMarkdown('第一段\n###'), '第一段')
   assert.equal(sanitizeStreamingInlineMarkdown('### 标题'), '### 标题')
   assert.equal(trimStreamingCodeBody('const a = 1;\n``'), 'const a = 1;')

@@ -1671,11 +1671,20 @@ const MessageRow = memo(function MessageRow({
       {interleavedBlocks ? (
         interleavedBlocks.map((block, idx) =>
           block.kind === 'text' ? (
-            <PacedReply
-              key={block.id}
-              content={block.text}
-              streaming={!!m.streaming && idx === interleavedBlocks.length - 1}
-            />
+            idx === 0 ? (
+              <FirstTokenHandoff key={block.id} animate={hadWaitingPhaseRef.current}>
+                <PacedReply
+                  content={block.text}
+                  streaming={!!m.streaming && idx === interleavedBlocks.length - 1}
+                />
+              </FirstTokenHandoff>
+            ) : (
+              <PacedReply
+                key={block.id}
+                content={block.text}
+                streaming={!!m.streaming && idx === interleavedBlocks.length - 1}
+              />
+            )
           ) : (
             <TurnWorkLog
               key={block.id}
@@ -3833,6 +3842,53 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     return next
   }, [messages, hasMore])
 
+  // Stabilize host/hosts references for MessageRow cells on identity & bot-roster fields only,
+  // so 25fps streaming token deltas never invalidate React.memo on settled historical rows.
+  const stableHostsRef = useRef<readonly Host[]>(hosts)
+  const stableHosts = useMemo(() => {
+    const prev = stableHostsRef.current
+    if (
+      prev.length === hosts.length &&
+      prev.every((a, idx) => {
+        const b = hosts[idx]!
+        return (
+          a.key === b.key &&
+          a.label === b.label &&
+          a.environmentId === b.environmentId &&
+          a.status === b.status &&
+          a.bots === b.bots
+        )
+      })
+    ) {
+      return prev
+    }
+    stableHostsRef.current = hosts
+    return hosts
+  }, [hosts])
+
+  const stableCurrentHostRef = useRef<Host>(h)
+  const stableCurrentHost = useMemo(() => {
+    const prev = stableCurrentHostRef.current
+    if (
+      prev.key === h.key &&
+      prev.label === h.label &&
+      prev.environmentId === h.environmentId &&
+      prev.status === h.status &&
+      prev.bots === h.bots
+    ) {
+      return prev
+    }
+    stableCurrentHostRef.current = h
+    return h
+  }, [h.key, h.label, h.environmentId, h.status, h.bots])
+
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const firstAssistantBlankStreaming =
+    messages[0]?.role === 'assistant' &&
+    Boolean(messages[0]?.streaming) &&
+    !messages[0]?.content.trim()
+
   const canSwitchRuntime =
     !botId && !chat?.archived && isOnline && h.writable && Boolean(mobile.setRuntime)
 
@@ -3841,14 +3897,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       const enteredAt = knownIdsRef.current.live.get(m.id)
       const animateEntry = enteredAt != null && Date.now() - enteredAt < 1200
       const rowLayout = rowLayouts.get(m.id)
-      const prevChronologicalMessage = messages[index + 1]
+      const prevChronologicalMessage = messagesRef.current[index + 1]
       const isTrailingUser =
-        m.role === 'user' &&
-        (index === 0 ||
-          (index === 1 &&
-            messages[0]?.role === 'assistant' &&
-            Boolean(messages[0]?.streaming) &&
-            !messages[0]?.content.trim()))
+        m.role === 'user' && (index === 0 || (index === 1 && firstAssistantBlankStreaming))
       return (
         <MessageRow
           m={m}
@@ -3862,13 +3913,13 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           online={isOnline}
           writable={h.writable}
           bot={bot}
-          bots={h.bots}
+          bots={stableCurrentHost.bots}
           botInk={tint?.ink}
           wideBubble={wideBubble}
-          hostId={h.key}
-          hostLabel={h.label}
-          currentHost={h}
-          hosts={hosts}
+          hostId={stableCurrentHost.key}
+          hostLabel={stableCurrentHost.label}
+          currentHost={stableCurrentHost}
+          hosts={stableHosts}
           highlight={highlight && anchor === m.id}
           deliveryIssue={m.role === 'user' ? deliveryIssuesByMessageId.get(m.id) : undefined}
           delegations={subagentPlacement.byMessageId.get(m.id)}
@@ -3891,10 +3942,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       )
     },
     [
-      messages,
+      firstAssistantBlankStreaming,
       id,
-      h,
-      hosts,
+      h.writable,
+      stableCurrentHost,
+      stableHosts,
       isOnline,
       anchor,
       highlight,
