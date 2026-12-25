@@ -23,9 +23,9 @@ internal class PlanFailure(val kind:String):Exception(kind) {
       "model"->"未找到模型或接口，请核对服务地址和模型名。" to "Check the endpoint and model name."
       "service"->"模型服务暂时不可用，请稍后再试或切换模型。" to "The model service is unavailable. Try later or switch models."
       "context"->"输入超过模型上下文，请缩短指令。" to "The input exceeds the model context. Shorten your request."
-      "empty"->"模型没有返回可读的计划，请切换模型或重试。" to "The model returned no plan. Retry or switch models."
+      "empty"->"没有收到操作步骤。" to "I received no plan."
       "sources"->"未能规划所需来源的独立查证，请重试。" to "I couldn’t plan independent checks for the requested sources. Please retry."
-      "format"->"模型返回的步骤无法校验，请换一个支持结构化输出的模型或重试。" to "The proposed steps could not be verified. Retry or choose a model with structured output."
+      "format"->"这次没能生成有效的操作步骤。" to "I couldn’t verify the proposed steps."
       "request"->"模型服务未接受规划请求，请检查接口与模型是否兼容。" to "The planning request failed. Check endpoint compatibility."
       else->"规划中断，请重新尝试。" to "Planning stopped. Try again."
     }

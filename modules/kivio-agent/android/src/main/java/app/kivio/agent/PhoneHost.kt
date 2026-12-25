@@ -660,6 +660,7 @@ internal class PhoneHost private constructor(private val context: Context) {
   private var question:TurnQuestion?=null
   private var recentMessage:MessageFollowUp?=null
   private var recentResearch:ResearchFollowUp?=null
+  private var readingAnchor:ImageHandoff.Anchor?=null
   private var recentMethod:SkillTrail.Anchor?=null
   private var envelope:Pair<String,MessageRequest>?=null
 
@@ -894,7 +895,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       try{
         val request=JSONObject().put("prompt",reply).put("endpoint",settings.read().getString("endpoint"))
         val picked=help.pick(owner,words)
-        runModel(request,false,null,null,picked)
+        runModel(request,false,null,null,picked,retry)
       }catch(e:RuntimeException){
         if(!active)question=saved
         return false
@@ -1481,6 +1482,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     question=null
     recentMethod=null
     recentResearch=null
+    readingAnchor=null
     selected=null
     problem=null
   }
@@ -1717,6 +1719,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       invalidatePreferences()
       recentMessage=null
       recentResearch=null
+      readingAnchor=null
       ReviewHub.refresh()
     }
   }
@@ -2317,7 +2320,8 @@ internal class PhoneHost private constructor(private val context: Context) {
   @Synchronized fun start(json: String,fromWake:Boolean=false,queued:String?=null) {
     runModel(JSONObject(json),fromWake,queued,null)
   }
-  private fun runModel(request:JSONObject,fromWake:Boolean,queued:String?,revision:Revision?,picked:TaskHelp.Pick?=null) {
+  private fun runModel(request:JSONObject,fromWake:Boolean,queued:String?,revision:Revision?,picked:TaskHelp.Pick?=null,
+                       planningRetry:Boolean=false) {
     check(!active)
     require(!request.has("bot") || request.opt("bot")==identity)
     starterCall?.cancel()
@@ -2429,6 +2433,10 @@ internal class PhoneHost private constructor(private val context: Context) {
     if(local || selector.getString("id")==OFFLINE)check(decisionOwner==null)
     if(local)LocalModel.prepare() else NativeAgent.prepare()
     startTime = android.os.SystemClock.elapsedRealtime()
+    val readingSource=if(artProfile!=null && artInput==null && !detached && clarification==null &&
+       picked==null && explicit.isBlank() && chat.bot==identity && !fromWake && queued==null)
+      readingAnchor?.read(chat.turns,book.getString("scope"),routing.getString("id"),artProfile.getString("id"),
+        android.os.SystemClock.elapsedRealtime(),planningRetry) else null
     val history = JSONArray(chat.turns.toString())
     ArtPlan.expire(chat.last(),englishUi)
     chat.turns.put(turn)
@@ -2470,6 +2478,10 @@ internal class PhoneHost private constructor(private val context: Context) {
     val standalone=agent!=null && clarification==null && picked==null && !fromWake && queued==null &&
       explicit.isBlank() && revision==null && ticket.isBlank() && !request.has("originalPrompt") &&
       file.isBlank() && document.isBlank()
+    if(standalone && !detached && artInput==null && artProfile!=null){
+      agent?.lastReading=readingSource
+      agent?.canResearchImage=true
+    }
     if(standalone && artInput==null && !local && selector.getString("id")!=OFFLINE)agent?.research=recentResearch?.next(predecessor,researchScope,researchSelector,
       android.os.SystemClock.elapsedRealtime(),planningPrompt)
     recentResearch=null
@@ -2527,7 +2539,12 @@ internal class PhoneHost private constructor(private val context: Context) {
         fun answer(text:String)=JSONObject().put("text",text).put("calls",JSONArray()).put("direct",true)
         fun imageProposal(worker:GoalWorker,step:GoalStep,continues:Boolean=false):JSONObject{
           worker.discard()
-          val art=artProfile?.let{worker.artReferences?.review(step,it,
+          val proposal=if(ImageHandoff.isSelection(step.target)){
+            worker.lastReading?.bind(step)?:return answer(context.uiText(
+              "上轮读数已不可用，需要重新查哪些时段？","Which times should I check again? The previous readings are unavailable."))
+              .put("question",worker.selected).put("privateResult",true)
+          }else step
+          val art=artProfile?.let{worker.artReferences?.review(proposal,it,
             bindSelection=artInput!=null || continues || picked!=null)}
             ?:return failure(context.uiText("请在输入框重新添加参考图。","Add the reference image to the message again."))
           if(standalone && artInput==null && step.target.isBlank() && worker.artReferences?.selected==null)
@@ -2546,6 +2563,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           codes=listOf("document")
         }
         var searched=false
+        var imageAfterSearch=false
         var hostedSearch:HostedSearchReply?=null
         // Use the immutable pre-turn copy, scoped to this chat and profile.
         // A pending message, a queue or a wake grant has a separate owner.
@@ -2555,7 +2573,7 @@ internal class PhoneHost private constructor(private val context: Context) {
              clarification.plannerFor(id,selector.getString("id"))==id)){
           if(agent?.artReferences!=null)RecentDialogue.recoverTopic(history,id,::publicApp)
           RecentDialogue.restoreAnswer(input,history,skipQuestion=clarification!=null)
-          agent?.recent=RecentDialogue.capture(history,id,skipQuestion=clarification!=null)
+          agent?.recent=readingSource?.context(id)?:RecentDialogue.capture(history,id,skipQuestion=clarification!=null)
         }
         if(agent!=null){
           if(artInput!=null){
@@ -2618,6 +2636,13 @@ internal class PhoneHost private constructor(private val context: Context) {
             events.planning(android.os.SystemClock.elapsedRealtime()-planningStarted,agent.planRole,agent.planFallback)
           proposedPlan.steps.singleOrNull()?.takeIf{it.tool==ArtPlan.TOOL}?.let{step->
             return@runCatching imageProposal(agent,step,proposedPlan.continues)
+          }
+          if(proposedPlan.imageAfterSearch){
+            if(!agent.canResearchImage || !standalone || artProfile==null || artInput!=null ||
+               proposedPlan.steps.singleOrNull()?.tool!="search" || proposedPlan.tail!=null)
+              return@runCatching failure(context.uiText("这次无法先查资料再制图。","I can't look up data for this image here."))
+            imageAfterSearch=true
+            canLearn=false
           }
           if(artInput!=null && proposedPlan.steps.singleOrNull()?.tool!="ask")
             return@runCatching failure(context.uiText("参考图仅用于生成或修改图片。请说明希望怎样改图。","Describe how you want to edit the reference image."))
@@ -2908,7 +2933,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                   if(standalone && plan.steps.all{it.tool=="search" && it.target=="网页"} && plan.tail==null)
                     publicQuery=PublicSearch.planned(step,devicePrompt)
                   if(!agent.searchRecorded)events.page(page,listOf(page.term),agent.searchRoute)
-                  if(standalone && !local && plan.steps.size==1 && plan.tail==null &&
+                  if(!imageAfterSearch && standalone && !local && plan.steps.size==1 && plan.tail==null &&
                       !plan.continues && publicQuery!=null && page.sourceGap(englishUi)!=null){
                     alternative=agent.reviewSource(planningPrompt,page)
                     alternative?.let{inspection->
@@ -2993,12 +3018,24 @@ internal class PhoneHost private constructor(private val context: Context) {
             }
             return@runCatching collected.attach(
               JSONObject().put("devicePlan",devicePlan.encode()).put("selector",agent.selected)
+                .put("readingProfile",artProfile?.getString("id")?.takeIf{
+                  agent.canResearchImage && tail==null && !parallel && ImageHandoff.eligible(devicePlan)})
                 .put("publicTopicOwner",id.takeIf{standalone && tail==null && !local &&
                   RecentDialogue.publicRequest(prompt,devicePlan,agent.research?.subject,::publicApp)})
                 .put("learnChoice",canLearn && verified && agent.allowRecall && devicePlan.learnChoice))
           }
         }
         check(!stopping)
+        if(imageAfterSearch && agent!=null){
+          publicQuery=null
+          check(searched)
+          val next=if(verified)agent.researchedImage(prompt,evidence) else null
+          if(next?.tool==ArtPlan.TOOL)return@runCatching imageProposal(agent,next)
+          verified=false
+          val missing=next?.value?:context.uiText("没能核实制图所需的数据。要换个来源再查吗？",
+            "I couldn't verify the data for the image. Try another source?")
+          return@runCatching answer(missing).put("question",agent.selected).put("privateResult",true)
+        }
         if(searched && hostedSearch==null && !evidence.hasFacts && !evidence.hasExcerpts){
           verified=false
           return@runCatching answer(context.uiText("这次没查到能确认答案的公开资料。","I couldn't find a public source that confirms the answer.")).put("completed",false)
@@ -3288,6 +3325,10 @@ internal class PhoneHost private constructor(private val context: Context) {
           else {
             turn.put("task",report.id).put("device",true)
             if(result.opt("publicTopicOwner")==chat.providerId)turn.put("publicTopicOwner",chat.providerId)
+            readingAnchor=(result.opt("readingProfile") as? String)?.takeIf{ImageHandoff.eligible(plan)}?.let{image->
+              ImageHandoff.Anchor(turn,scope(chat.providerId,chat.bot,filing.group(chat.id)),configured,image,
+                android.os.SystemClock.elapsedRealtime())
+            }
             materials.publish(turn,englishUi)
             choiceWindow=choiceFor(result.optBoolean("learnChoice") && learned?.generation==recall.stamp)?.let{report to it}
           }

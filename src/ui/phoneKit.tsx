@@ -538,7 +538,7 @@ export function Message({
 }) {
   const c = useColors()
   const { t } = useKit()
-  const { text: replyText, reviewing, streaming, hideActions } = phoneReplyContent(turn, inReview, running, live)
+  const { text: replyText, reviewing, streaming, inlineError, hideActions } = phoneReplyContent(turn, inReview, running, live)
   // The image card supplies its own progress and status. Preserve the more
   // detailed native explanations for cancellation and failure.
   const text = turn.art && children && ['review', 'running', 'done'].includes(turn.art.status) ? '' : replyText
@@ -689,9 +689,9 @@ export function Message({
             <Text style={{ color: c.sub }}>{live?.stage || t('正在思考…', 'Thinking…')}</Text>
           </View>
         )}
-        {turn.error && (
+        {inlineError && (
           <Pressable onPress={() => click('repeat', prompt)}>
-            <Text style={{ color: c.sub, lineHeight: 22 }}>{turn.error}</Text>
+            <Text style={{ color: c.sub, lineHeight: 22 }}>{inlineError}</Text>
             <Text style={{ color: c.blue, paddingTop: 8 }}>{t('重新编辑', 'Edit')}</Text>
           </Pressable>
         )}

@@ -20,8 +20,22 @@ imageStudio 可用时，用户明确要求生成或修改图片才单独提议 {
   private val fields=setOf("tool","objective","secondPrompt","value","count","target","skill","format","continues")
   // The planner may repeat the matching delivery kind on a single
   // step. It supplies neither image authority nor any request fields.
-  fun onlyProposal(obj:JSONObject)=obj.keys().asSequence().all{
-    it in fields || it=="deliverable" && obj.opt(it)=="image"
+  // Accept the conventional image API names only inside this one typed
+  // proposal. Never choose between different arguments for the same field.
+  fun normalize(obj:JSONObject,envelope:JSONObject?) {
+    if(envelope!=null && envelope!==obj)PlanRepair.IMAGE.ensure(envelope.keys().asSequence().all{
+      it in setOf("steps","plan","skill","format","continues") || it=="deliverable" && envelope.opt(it)=="image"
+    })
+    for((key,alias) in listOf("objective" to "prompt","value" to "size","count" to "n")){
+      if(!obj.has(alias))continue
+      val other=obj.remove(alias)
+      PlanRepair.IMAGE.ensure(!obj.has(key) || obj.opt(key)==other)
+      obj.put(key,other)
+    }
+    PlanRepair.IMAGE.ensure(obj.keys().asSequence().all{
+      it in fields || it=="deliverable" && obj.opt(it)=="image"
+    } && obj.opt("objective") is String &&
+      listOf("value","target").all{!obj.has(it) || obj.opt(it) is String})
   }
   fun count(obj:JSONObject):Int=when(val n=obj.opt("count")){
     null->1
@@ -33,7 +47,8 @@ imageStudio 可用时，用户明确要求生成或修改图片才单独提议 {
   private fun prompts(first:String,count:Int,second:String?)=description(first) && count in 1..2 &&
     (second==null || count==2 && description(second) && second.trim()!=first.trim())
   fun valid(s:GoalStep)=s.tool==TOOL && prompts(s.objective,s.imageCount,s.secondPrompt) && (s.value=="" || s.value in sizes) &&
-    (s.target=="" || s.target.matches(Regex("p[1-8]"))) &&
+    (s.target=="" || s.target.matches(Regex("p[1-8]")) ||
+      s.imageCount==1 && ImageHandoff.isSelection(s.target)) &&
     s==GoalStep(TOOL,s.target,s.value,s.objective,imageCount=s.imageCount,secondPrompt=s.secondPrompt)
 
   private fun request(art:JSONObject):Boolean {

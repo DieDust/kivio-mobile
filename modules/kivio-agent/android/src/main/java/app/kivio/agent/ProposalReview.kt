@@ -39,10 +39,10 @@ internal object ProposalReview {
       plan.skill==ArtPlan.SKILL || turn.getJSONArray("imageStudio").optJSONObject(0)?.opt("selected")==true
   }
 
-  fun resolveImage(raw:String,review:String,correcting:Boolean):String {
+  fun resolveImage(raw:String,review:String,correcting:Boolean,allowResearch:Boolean=false):String {
     if(correcting && GoalPlan.decode(raw).steps.single().tool!="chat")return correctedImage(raw,review)
     if(correcting && (PlanWire.envelope(review) as? JSONObject)?.let{it.length()==1 && it.opt("newTask")==true}==true)return raw
-    val result=imageResult(review)
+    val result=imageResult(review,allowResearch && !correcting)
     // A negative check cannot add, remove or replace a memory operation or
     // select a different skill. Keep the original chat plan for validation.
     return if(GoalPlan.decode(result).steps.single().tool=="chat")raw else result
@@ -90,13 +90,20 @@ internal object ProposalReview {
   fun imageInput(turn:JSONObject):String {
     require(turn.optJSONArray("imageStudio")!=null)
     return JSONObject().apply{
-      for(key in listOf("goal","imageStudio","recentDialogue","previous","researchReference"))
+      for(key in listOf("goal","imageStudio","recentDialogue","previous","researchReference","localReadings"))
         if(turn.has(key))put(key,turn.get(key))
+      if(turn.has("localReadings") || turn.optBoolean("canResearchImage"))put("clock",turn.optJSONObject("clock"))
     }.toString()
   }
 
-  fun imageResult(raw:String):String {
+  fun imageResult(raw:String,allowResearch:Boolean=false):String {
     val plan=GoalPlan.decode(raw)
+    if(allowResearch && plan.imageAfterSearch){
+      val search=plan.steps.single()
+      return JSONObject().put("tool","search").put("target",search.target).put("value",search.value)
+        .put("objective",search.objective).put("requireBody",search.requireBody)
+        .put("ifEmpty",search.ifEmpty).put("requiredSite",search.requiredSite).put("deliverable","image").toString()
+    }
     val step=plan.steps.single()
     require(plan.tail==null && step.tool in setOf("chat","ask",ArtPlan.TOOL))
     // Re-encode a single step only, so the response cannot add a memory

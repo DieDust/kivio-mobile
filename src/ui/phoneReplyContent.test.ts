@@ -7,6 +7,12 @@ import { citedReply, referenceText } from './phoneCitedReply'
 import { citationTurn, phoneReplyContent, phoneTaskTurn } from './phoneTaskTurn'
 import { present } from './phoneVisual'
 
+test('a native retry card owns the error until dismissed', () => {
+  const row = { prompt: 'Draw the readings', error: 'I could not verify the plan.' }
+  assert.equal(phoneReplyContent(row, true, false).inlineError, undefined)
+  assert.equal(phoneReplyContent(row, false, false).inlineError, row.error)
+})
+
 const url = 'https://docs.aside.com/changelog/native'
 const status = '网页 · 未核实 · 只取到搜索摘要，尚未核实正文'
 const webResult = status + '\n' + url

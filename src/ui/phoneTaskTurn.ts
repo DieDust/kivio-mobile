@@ -74,7 +74,9 @@ export function phoneReplyContent(turn: Turn, inReview: boolean, running: boolea
     : streaming ? (current ? live?.text : undefined) : turn.text
   const actionOnly = !!turn.action && turn.action.label.trim() === candidate?.trim()
   const text = actionOnly || !candidate?.trim() ? evidence : candidate
-  return { text: text ?? '', reviewing, streaming, hideActions: reviewing || actionOnly }
+  // The native retry card already shows the error and owns the controls.
+  const inlineError = inReview ? undefined : turn.error
+  return { text: text ?? '', reviewing, streaming, inlineError, hideActions: reviewing || actionOnly }
 }
 
 // Older hosts publish the search event before committing its parent turn.

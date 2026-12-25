@@ -57,7 +57,8 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
                              val timeLocale:String="",val repeatReading:Boolean=false,
                              // A local restriction on a live transfer. Never read from model JSON.
                              val contactCheck:MessageCheck?=null,val localChannel:MessageChannel?=null,
-                             val fromMemory:Boolean=false,val messagePicker:Boolean=false,val composed:Boolean=false){
+                             val fromMemory:Boolean=false,val messagePicker:Boolean=false,val composed:Boolean=false,
+                             val imageAfterSearch:Boolean=false){
   val device get()=steps.filter{it.tool in phoneTools}
   fun encode()=JSONArray(steps.map{it.json()}).toString()
   companion object {
@@ -118,6 +119,10 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           return v.toString().trim().also{require(it.length<=limit && !it.contains('\u0000'))}
         }
         val tool=field("tool",32).lowercase()
+        if(tool==ArtPlan.TOOL){
+          PlanRepair.IMAGE.ensure(list.length()==1)
+          ArtPlan.normalize(item,envelope)
+        }
         if(item.has("composed"))PlanRepair.MESSAGE.ensure(tool=="message" && item.opt("composed") is Boolean)
         // A few providers return named recipient/content fields. Reject
         // conflicting duplicates rather than silently choosing a destination.
@@ -143,10 +148,6 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           require(number.isNotEmpty())
           ClockValue.proposedTimer(supplied,number)
         }else supplied
-        if(tool==ArtPlan.TOOL){
-          PlanRepair.SEQUENCE.ensure(list.length()==1)
-          PlanRepair.IMAGE.ensure(ArtPlan.onlyProposal(item) && item.opt("objective") is String)
-        }
         val second=if(item.has("secondPrompt")){
           PlanRepair.VALUE.ensure(tool==ArtPlan.TOOL && item.opt("secondPrompt") is String)
           field("secondPrompt",4000)
@@ -208,6 +209,12 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
       val tail=if(interactive)PlanRepair.SEQUENCE.checked{PlanSequence.tail(steps)} else null
       val primary=if(tail==null)steps else steps.dropLast(1)
       PlanRepair.SEQUENCE.ensure(primary.size==1 || primary.none{it.tool in single})
+      // A single public lookup can carry a requested output format.
+      // It cannot pre-authorize the follow-up or carry image arguments.
+      val imageAfterSearch=steps.any{it.tool=="search"} && (envelope?.opt("deliverable")=="image" ||
+        (0 until list.length()).any{list.getJSONObject(it).opt("deliverable")=="image"})
+      if(imageAfterSearch)PlanRepair.IMAGE.ensure(steps.singleOrNull()?.target=="网页" &&
+        ImageHandoff.searchOnly(envelope,list.getJSONObject(0)))
       // Suggestions are data for a local picker, never executable targets.
       val ask=list.getJSONObject(0).takeIf{primary.singleOrNull()?.tool=="ask"}
       val options=ask?.let{AskChoices.read(it,envelope)}
@@ -230,7 +237,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
         memory("remember"),(envelope?.opt("learnChoice")?:envelope?.opt("learnFriend"))==true,
         memory("note"),memory("recall"),continues=envelope?.opt("continues")==true,
         tail=tail,appOptions=options?.apps.orEmpty(),askOptions=options?.answers.orEmpty(),
-        preferences=options?.preferences.orEmpty(),composed=composing,messageParts=parts,messagePicker=options?.messagePicker==true,
+        imageAfterSearch=imageAfterSearch,preferences=options?.preferences.orEmpty(),composed=composing,messageParts=parts,messagePicker=options?.messagePicker==true,
         timeLocale=(envelope?.opt("timeLocale") as? String)?.takeIf{it.length in 2..24}.orEmpty(),
         repeatReading=envelope?.opt("repeatReading")==true && DeviceReadings.direct(primary)!=null && tail==null)
     }
@@ -342,7 +349,11 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           feedback=PlanRepair.SOURCES
         }catch(e:Exception){
           if(partial!=null)return partial
-          feedback=(e as? PlanRepair.Invalid)?.issue?:if(raw.isBlank())PlanRepair.EMPTY else PlanRepair.FORMAT
+          feedback=when{
+            raw.isBlank()->PlanRepair.EMPTY
+            ImageHandoff.imageIntent(raw)->PlanRepair.IMAGE
+            else->(e as? PlanRepair.Invalid)?.issue?:PlanRepair.FORMAT
+          }
           when(feedback){
             PlanRepair.SOURCE,PlanRepair.SOURCES->AgentTiming.PLAN_SOURCE
             PlanRepair.LOOKUP->AgentTiming.PLAN_LOOKUP

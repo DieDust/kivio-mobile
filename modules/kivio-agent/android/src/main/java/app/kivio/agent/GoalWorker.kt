@@ -37,7 +37,12 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   var recent:RecentDialogue?=null
   // A public app receipt deliberately omits the app's reply. Resolve the
   // requested output from the user's own words before asking for prose.
-  private val resolveSubject get()=artReferences!=null && recent?.publicTopic==true
+  var lastReading:ImageHandoff.Reading?=null
+  var canResearchImage=false
+  private val resolveSubject get()=artReferences!=null && (recent?.publicTopic==true || lastReading!=null)
+  private fun imageRules(turn:JSONObject)=
+    (if(turn.has("localReadings"))ImageHandoff.GUIDE else "")+
+      (if(turn.optBoolean("canResearchImage"))ImageHandoff.RESEARCH else "")
   var previousMethod=false
   var artReferences:ArtPlan.References?=null
   var needsMemory=false
@@ -121,28 +126,40 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         "\n上一轮有已核实的步骤。仅当本句明确要在同一任务上接着做或修正时，顶层标记 continues=true，供本机汇总技能。独立请求、另做一次或换题不要标记。仅规划本轮要求，不重做旧步骤或继承授权。" else "")+
       (if(turn.optBoolean("canFindApps"))AgentContext.DISCOVERY else "")+
       (if(turn.has("readableSkills"))AgentContext.SKILL_DISCOVERY else "")+
-      (if(turn.has("imageStudio"))ArtPlan.RULE+ProposalReview.DELIVERY_RULE else "")+
+      (if(turn.has("imageStudio"))ArtPlan.RULE+ProposalReview.DELIVERY_RULE+imageRules(turn) else "")+
       (if(turn.optBoolean("wakeContext"))WakeReading.RULE else "")+
       (if(turn.has("speech"))GoalPlan.speechRule else "")+memory+GoalPlan.contextRule(afterCompletion,historyAvailable,
         turn.has("recentDialogue"),recent!=null && selected!=chat.getString("id"))+
       (if(offerReading)ReadingShortcut.RULE else "")+
       (if(turn.has("previous"))"\n"+GoalPlan.clarificationRule else "")+repair?.instruction.orEmpty()
     val correcting=recent?.requiresResolution==true && turn.has("recentDialogue")
-    fun imageCheck(input:String):String{
+    fun imageCheck(input:String,fix:Boolean=false):String{
       checkLive()
       imageReviewed=true
       stage=words("正在核对图片要求","Checking image requirements")
       return textStep(JSONObject().put("provider",PlanWire.provider(provider))
-        .put("system",ProposalReview.IMAGE_RULE+if(correcting)ProposalReview.CORRECTION_RULE else "").put("input",input))
+        .put("system",ProposalReview.IMAGE_RULE+imageRules(turn)+
+          (if(correcting)ProposalReview.CORRECTION_RULE else "")+
+          (if(fix)PlanRepair.IMAGE.instruction else "")).put("input",input)).also{checkLive()}
     }
     fun inspect(raw:String,proposed:Boolean=false):String {
       if(artReferences==null || imageReviewed)return raw
       val fallback=proposed || resolveSubject || needsMemory || dialogue?.withoutTools==true || dialogue?.requestedTools==true
       textChosen=ProposalReview.textChosen(raw)
+      if(turn.has("localReadings") && ImageHandoff.imageIntent(raw)){
+        val proposal=runCatching{GoalPlan.decode(raw).steps.singleOrNull()}.getOrNull()
+        if(proposal?.tool==ArtPlan.TOOL && proposal.target.isEmpty() && proposal.imageCount==1){
+          // An unbound prompt cannot know the previous values. Ask the
+          // owner to choose the source, including a genuinely new picture.
+          val review=imageCheck(ProposalReview.imageInput(turn))
+          return try{ProposalReview.imageResult(review,turn.optBoolean("canResearchImage"))}
+            catch(_:Exception){throw PlanFailure("format")}
+        }
+      }
       if(ProposalReview.checkImage(turn,raw,correcting,fallback)){
         try{
           val review=imageCheck(ProposalReview.imageInput(turn))
-          return ProposalReview.resolveImage(raw,review,correcting)
+          return ProposalReview.resolveImage(raw,review,correcting,turn.optBoolean("canResearchImage"))
         }
         catch(e:PlanFailure){if(!e.canFallback)throw e}
         catch(_:IllegalArgumentException){}
@@ -150,8 +167,13 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       }
       return raw
     }
-    if(dialogue?.requestedImage==true && repair!=null)
-      return checkNotNull(dialogue?.reviewImage(turn,::imageCheck))
+    // Reuse the existing pre-dispatch repair. No failed arguments,
+    // permission, app inventory or old screen enters this narrower call.
+    if(artReferences!=null && (repair==PlanRepair.IMAGE || dialogue?.requestedImage==true && repair!=null)){
+      val raw=imageCheck(ProposalReview.imageInput(turn),fix=true)
+      return try{ProposalReview.imageResult(raw,turn.optBoolean("canResearchImage"))}
+        catch(_:Exception){throw PlanFailure("format")}
+    }
     if(repair==null && dialogue?.requestedTools!=true && recent?.requiresResolution!=true && !resolveSubject &&
         !turn.has("appChecks") && !turn.has("skillGuides") && research==null && scheduledGuard==null && !steering && !afterCompletion && !turn.has("previous") &&
         classifier==null && selected==chat.getString("id")){
@@ -161,7 +183,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
           PhoneInference.run(it)
         }
         checkLive()
-        first.reviewImage(turn,::imageCheck)?.let{return it}
+        first.reviewImage(turn){imageCheck(it)}?.let{return it}
         if(attempt!=null)return if(first.reply!=null)attempt else inspect(attempt,proposed=true)
         if(first.withoutTools)usage.isolated()
         stage=if(english)"Checking the task" else "正在核对任务"
@@ -191,12 +213,13 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val images=artReferences?:return null
     val turn=JSONObject().put("goal",prompt).put("imageStudio",images.menu)
       .put("recentDialogue",recent?.read(chat.getString("id"))).put("researchReference",research?.reference())
+      .put("localReadings",lastReading?.menu()).put("clock",AgentContext.clock())
     return ProposalReview.reviewFile(turn,result){packet->
       checkLive()
       imageReviewed=true
       stage=words("正在核对图片要求","Checking image requirements")
       textStep(JSONObject().put("provider",PlanWire.provider(chat))
-        .put("system",ProposalReview.IMAGE_RULE).put("input",packet)).also{checkLive()}
+        .put("system",ProposalReview.IMAGE_RULE+imageRules(turn)).put("input",packet)).also{checkLive()}
     }
   }
 
@@ -211,7 +234,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       .put("capabilities",AgentContext.availableApps{AssistantTasks.capabilities(context)})
       .put("appControl",AssistantTasks.controlConnected()).put("canFindApps",AssistantTasks.canCheckApps())
       .put("clock",AgentContext.clock()).put("recentDialogue",recent?.read(owner))
-      .put("researchReference",research?.reference())
+      .put("researchReference",research?.reference()).put("localReadings",lastReading?.menu())
+      .put("canResearchImage",canResearchImage.takeIf{it})
     val source=JSONObject(input.toString()).put("instructions",input.optString("instructions")+
       "\n当前为回答阶段。能直接回答就作答。需要工具时按本轮可用工具交给手机核验。")
     val answer=DialogueTurn(source,preferences)
@@ -222,14 +246,22 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       imageReviewed=true
       stage=words("正在核对图片要求","Checking image requirements")
       return textStep(JSONObject().put("provider",PlanWire.provider(chat))
-        .put("system",ProposalReview.IMAGE_RULE).put("input",packet))
+        .put("system",ProposalReview.IMAGE_RULE+imageRules(turn)).put("input",packet)).also{checkLive()}
     }
-    val result=answer.answerOrTask(turn,meter,{request->checkLive();PhoneInference.run(request)},{
+    val result=try{answer.answerOrTask(turn,meter,{request->checkLive();PhoneInference.run(request)},{
       checkLive()
       classifier=null
       stage=words("正在核对任务","Checking the task")
       plan(prompt,skills,historyAvailable=input.has("imported") || input.has("snapshot"))
-    },::verify)?:if(answer.withoutTools && artReferences!=null && !imageReviewed && !textChosen)
+    },::verify)}catch(e:PlanFailure){
+      if(!answer.requestedImage || !e.canRepair)throw e
+      val retry=answer.reviewImage(turn){packet->
+        checkLive()
+        textStep(JSONObject().put("provider",PlanWire.provider(chat))
+          .put("system",ProposalReview.IMAGE_RULE+imageRules(turn)+PlanRepair.IMAGE.instruction).put("input",packet))
+      }?:throw e
+      GoalPlan.decode(retry).takeUnless(ProposalReview::plain)
+    }?:if(answer.withoutTools && artReferences!=null && !imageReviewed && !textChosen)
       ProposalReview.isolatedImage(turn,::verify)?.let{GoalPlan(listOf(it))} else null
     checkLive()
     if(result!=null && !ProposalReview.plain(result))selected=owner
@@ -261,7 +293,29 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     }finally{decisionId=0L}
   }
   fun plan(prompt:String,skills:JSONArray=JSONArray(),explicitSkill:String="",afterCompletion:Boolean=false,historyAvailable:Boolean=false,question:TurnQuestion?=null):GoalPlan{
-    val plan=selectPlan(prompt,skills,explicitSkill,afterCompletion,historyAvailable,question)
+    val plan=try{selectPlan(prompt,skills,explicitSkill,afterCompletion,historyAvailable,question)}
+    catch(e:PlanFailure){
+      // Both general passes may fail without naming a tool. Only when
+      // there is live material to illustrate, offer the owner one narrow
+      // check. A negative result cannot silently turn failure into success.
+      val data=lastReading
+      if(!e.canRepair || data==null || imageReviewed || !canResearchImage || remainingChecks<=0 ||
+         question!=null || afterCompletion || explicitSkill.isNotBlank() || artReferences==null ||
+         selected!=chat.optString("id") || offline)throw e
+      remainingChecks--
+      val packet=JSONObject().put("goal",prompt).put("imageStudio",artReferences?.menu)
+        .put("localReadings",data.menu()).put("recentDialogue",recent?.read(selected))
+        .put("clock",AgentContext.clock())
+      val step=ProposalReview.isolatedImage(packet){input->
+        checkLive()
+        imageReviewed=true
+        stage=words("正在核对图片要求","Checking image requirements")
+        textStep(JSONObject().put("provider",PlanWire.provider(chat))
+          .put("system",ProposalReview.IMAGE_RULE+ImageHandoff.GUIDE+PlanRepair.IMAGE.instruction)
+          .put("input",input)).also{checkLive()}
+      }?:throw e
+      GoalPlan(listOf(step))
+    }
     return publicScope(plan,research?.request(plan)?:prompt)
   }
 
@@ -319,6 +373,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       .put("canFindApps",allowApps)
       .put("requestedSteps",MobileSkills.requestedSteps(skills,explicitSkill))
       .put("imageStudio",artReferences?.menu)
+      .put("canResearchImage",canResearchImage.takeIf{it})
       .put("routeHint",classifier?.hint)
       .put("previousReadingFields",repeatedReading?.steps?.let(DeviceReadings::direct)?.let{JSONArray(it)})
       .put("capabilities",capabilities),discover=scheduledGuard==null && !steering).toString()
@@ -347,7 +402,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       val reference=research?.takeIf{!it.ownerOnly || id==normal}?.reference()
       val input=if(previous==null && sections==null && evidence==null && reference==null && dialogueRows==null)base else
         JSONObject(base).put("researchReference",reference).put("previous",previous).put("memory",sections).put("speech",evidence)
-          .put("recentDialogue",dialogueRows).toString()
+          .put("recentDialogue",dialogueRows)
+          .put("localReadings",if(dialogueRows!=null && id==normal)lastReading?.menu() else null).toString()
       discovery=null
       val readSkills=id!=OFFLINE && JSONObject(input).has("readableSkills")
       val appCheck=allowApps
@@ -413,7 +469,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       if((step?.tool=="alarm" || step?.tool=="timer") && selected!=OFFLINE)
         ClockValue.bind(plan,prompt,step.objective,defaultEnglish=english) else plan
     }
-    if(resolved.steps.any{it.tool==ArtPlan.TOOL} && (artReferences==null || scheduledGuard!=null || steering ||
+    if(resolved.imageAfterSearch && !canResearchImage)throw PlanFailure("format")
+    if((resolved.imageAfterSearch || resolved.steps.any{it.tool==ArtPlan.TOOL}) && (artReferences==null || scheduledGuard!=null || steering ||
          ticket.isNotBlank() || afterCompletion))throw PlanFailure("invalid")
     if(!resolved.continues && !ProposalReview.plain(resolved))research=null
     val link=messageReference?.takeIf{dialogue?.requestedTools==true && dialogue?.requestedImage!=true && it.matches(resolved) &&
@@ -579,6 +636,20 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   }
   // At most one tool change after the web reader exhausts its alternatives.
   // Normal device checks still decide whether sharing and execution can start.
+  fun researchedImage(prompt:String,evidence:GoalEvidence):GoalStep?{
+    if(!canResearchImage || artReferences==null || chat.optString("id")==OFFLINE ||
+       scheduledGuard!=null || steering || ticket.isNotBlank())return null
+    checkLive()
+    return try{
+      ImageHandoff.grounded(prompt,evidence){packet->
+        checkLive()
+        stage=words("正在核对制图数据","Checking data for the image")
+        textStep(JSONObject().put("provider",PlanWire.provider(chat))
+          .put("system",ProposalReview.IMAGE_RULE+ImageHandoff.GROUNDED).put("input",packet))
+      }
+    }catch(e:PlanFailure){if(!e.canFallback)throw e else null}.also{checkLive()}
+  }
+
   fun reviewSource(prompt:String,page:PublicPage):GoalPlan?{
     checkLive()
     if(offline || remainingChecks<=0 || scheduledGuard!=null || ticket.isNotBlank() ||

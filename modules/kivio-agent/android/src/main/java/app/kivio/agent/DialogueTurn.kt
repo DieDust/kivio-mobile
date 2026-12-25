@@ -49,7 +49,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   // or language of a normal reply can never be an instruction.
   fun reviewImage(turn:JSONObject,decide:(String)->String):String? {
     if(turn.optJSONArray("imageStudio")==null || !requestedImage)return null
-    return try{ProposalReview.imageResult(decide(ProposalReview.imageInput(turn)))}
+    return try{ProposalReview.imageResult(decide(ProposalReview.imageInput(turn)),turn.optBoolean("canResearchImage"))}
       catch(e:PlanFailure){throw e}
       catch(_:Exception){throw PlanFailure("format")}
   }
