@@ -38,7 +38,9 @@ internal class PhoneUpdates {
   private val network by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
       .connectTimeout(12,TimeUnit.SECONDS).readTimeout(25,TimeUnit.SECONDS)
-      .callTimeout(4,TimeUnit.MINUTES).build()
+      // A full offline build can take over an hour on a steady mobile
+      // connection. Keep the short idle-read limit and the metadata limit.
+      .callTimeout(2,TimeUnit.HOURS).build()
   }
 
   private fun result(status:String, s:Session?=null):String=JSONObject().apply{
@@ -61,12 +63,15 @@ internal class PhoneUpdates {
   // Entry, picker results and completions are serialized on the main queue.
   fun start(activity:Activity, op:String, ticket:String, requestCode:Int, resolve:(String)->Unit){
     fun focused()=!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
-    if(busy || !focused() || activity.packageName!=PhoneUpdatePolicy.APP_ID){
-      resolve(result("busy"))
-      return
-    }
     val previous=session
     val active=previous?.takeIf{it.id==ticket}
+    // The bridge intentionally discards tickets on "busy". "cancelled"
+    // keeps the user's previous offer/installer button without firing it.
+    fun interrupted()=result(if(active!=null)"cancelled" else "busy")
+    if(busy || !focused() || activity.packageName!=PhoneUpdatePolicy.APP_ID){
+      resolve(interrupted())
+      return
+    }
     busy=true
     fun finish(value:String){busy=false;resolve(value)}
     fun work(uri:Uri?=null){
@@ -111,7 +116,7 @@ internal class PhoneUpdates {
         activity.runOnUiThread {
           try{
             if(op=="install" || op=="settings"){
-              if(!focused())throw Failure("busy")
+              if(!focused()){finish(interrupted());return@runOnUiThread}
               finish(result(handoff(activity,checkNotNull(next.staged).file,op=="settings"),next))
             }else{
               if(previous?.staged?.file!=next.staged?.file)previous?.staged?.file?.delete()
@@ -185,7 +190,11 @@ internal class PhoneUpdates {
   }
   private fun installed(ctx:Context)=identity(ctx.packageManager.getPackageInfo(ctx.packageName,flags))
   private fun verify(ctx:Context,file:File,asset:PhoneUpdatePolicy.Asset?):PhoneUpdatePolicy.Identity {
-    val info=ctx.packageManager.getPackageArchiveInfo(file.absolutePath,flags)?:throw Failure("invalid")
+    // Also request certificate collection through the legacy flag on
+    // older archive parsers. From API 28 signatures may report a *past*
+    // certificate, so only signingInfo can prove the current signer set.
+    val info=ctx.packageManager.getPackageArchiveInfo(file.absolutePath,flags or PackageManager.GET_SIGNATURES)
+      ?:throw Failure("invalid")
     val actual=identity(info)
     PhoneUpdatePolicy.reject(installed(ctx),actual,asset)?.let{throw Failure(it)}
     if((info.applicationInfo?.minSdkVersion?:Int.MAX_VALUE)>Build.VERSION.SDK_INT)throw Failure("incompatible")

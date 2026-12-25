@@ -389,7 +389,8 @@ export function useSegmentTrack(
   const center = useCallback((r:LayoutRectangle) => vertical ? r.y + r.height/2 : r.x+r.width/2,[vertical])
   const previous = useRef({index,vertical})
   const rail = useRef<React.ComponentRef<typeof View>>(null)
-  const armed = useRef<{id:number; x:number; y:number; hit:number} | undefined>(undefined)
+  const origin = useRef<{ id: number; x: number; y: number } | undefined>(undefined)
+  const armed = useRef<{id:number; hit:number} | undefined>(undefined)
   const consumed = useRef(false)
   const [hover, setHover] = useState<number>()
   const current = bounds[index]
@@ -430,6 +431,7 @@ export function useSegmentTrack(
     else Animated.spring(track, { ...spring, toValue }).start()
   }, [center, track])
   const abort = useCallback(() => {
+    origin.current = undefined
     if (!armed.current) return
     armed.current = undefined
     preview(-1)
@@ -438,37 +440,34 @@ export function useSegmentTrack(
   const hold = (i:number) => !holdToSelect || count < 2 ? {} : {
     delayLongPress: menuHold,
     onLongPress: ({ nativeEvent: e }:GestureResponderEvent) => {
-      if (consumed.current || e.touches.length !== 1 || !bounds[i] || !rail.current) return
+      if (consumed.current || e.touches.length !== 1 || !bounds[i] || origin.current?.id !== e.identifier) return
       consumed.current = true
-      const finger = {id:e.identifier, x:NaN, y:NaN, hit:i}
-      armed.current = finger
-      rail.current.measure((_x,_y,w,h,x,y) => {
-        if (armed.current !== finger || !w || !h) return
-        finger.x = x
-        finger.y = y
-      })
+      armed.current = { id: e.identifier, hit: i }
       preview(i)
       live.current.onDetent?.()
     },
   }
-  function follow({nativeEvent:e}: GestureResponderEvent, end:boolean) {
+  const follow = useCallback(({nativeEvent:e}: GestureResponderEvent, end:boolean) => {
     const finger = armed.current
-    if (!finger) return
+    const start = origin.current
+    if (!finger || !start) return
     if (e.identifier !== finger.id || e.touches.length !== (end ? 0 : 1)) return abort()
-    const hit = heldSegment(bounds, count, e.pageX-finger.x, e.pageY-finger.y)
+    const { bounds, count, index } = live.current
+    const hit = heldSegment(bounds, count, e.pageX-start.x, e.pageY-start.y, finger.hit)
     if (finger.hit !== hit) {
       finger.hit = hit
       preview(hit)
       if (hit >= 0) live.current.onDetent?.()
     }
     if (!end) return
+    origin.current = undefined
     armed.current = undefined
     setHover(undefined)
     if (hit >= 0 && hit !== index) {
       landing.current = center(bounds[hit])
       live.current.choose(hit)
     }
-  }
+  }, [abort, center, preview])
   const responder = useMemo(() => {
     let centers: number[] = []
     let minCenter = 0
@@ -497,7 +496,8 @@ export function useSegmentTrack(
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: axis.onStartShouldSetPanResponderCapture,
       onMoveShouldSetPanResponderCapture: (_, g) => {
-        if (armed.current || (holdToSelect && consumed.current)) return false
+        if (armed.current) return true
+        if (holdToSelect && consumed.current) return false
         const { bounds, count } = live.current
         if (vertical || axis.claim(g.dx, g.dy) !== 'x' || g.numberActiveTouches !== 1 || count < 2) return false
         const line = Array.from({ length: count }, (_, i) => bounds[i])
@@ -511,7 +511,9 @@ export function useSegmentTrack(
         }
         return true
       },
-      onPanResponderGrant: () => {
+      onPanResponderTerminationRequest: () => !armed.current,
+      onPanResponderGrant: event => {
+        if (armed.current) return follow(event, false)
         cancelled = false
         active = live.current.index
         const currentX = liveTrack.current
@@ -525,7 +527,8 @@ export function useSegmentTrack(
           active = detent(centers, active, origin)
         })
       },
-      onPanResponderMove: (_, g) => {
+      onPanResponderMove: (event, g) => {
+        if (holdToSelect && consumed.current) return follow(event, false)
         if (g.numberActiveTouches !== 1) cancelled = true
         if (cancelled) return
         const x = origin + g.dx
@@ -543,14 +546,15 @@ export function useSegmentTrack(
           track.setValue(x - 0.7 * attraction * offset)
         }
       },
-      onPanResponderRelease: (_, g) => {
+      onPanResponderRelease: (event, g) => {
+        if (holdToSelect && consumed.current) return follow(event, true)
         if (cancelled || !live.current.bounds[active]) return settle(live.current.index, 0)
         const next = releaseTab(centers, active, origin + g.dx, g.vx, live.current.index)
         settle(next, Math.max(-1, Math.min(1, g.vx)))
       },
-      onPanResponderTerminate: () => settle(live.current.index, 0),
+      onPanResponderTerminate: () => holdToSelect && consumed.current ? abort() : settle(live.current.index, 0),
     })
-  }, [track, axis, vertical, center, holdToSelect])
+  }, [track, axis, vertical, center, holdToSelect, abort, follow])
   const measure = useCallback((i: number, rect: LayoutRectangle) => {
     set((old) => {
       const last = old[i]
@@ -576,6 +580,16 @@ export function useSegmentTrack(
         // A cancelled long press must not restart as a momentum swipe.
         consumed.current = e.nativeEvent.touches.length !== 1
         abort()
+        if (consumed.current || count < 2 || !rail.current) return
+        // Begin measuring before Pressability's delay. Ignore late replies
+        // even if a new touch happens to reuse the same native identifier.
+        const start = { id: e.nativeEvent.identifier, x: NaN, y: NaN }
+        origin.current = start
+        rail.current.measure((_x, _y, w, h, x, y) => {
+          if (origin.current !== start || !w || !h) return
+          start.x = x
+          start.y = y
+        })
       },
       onTouchMove: (e:GestureResponderEvent) => follow(e,false),
       onTouchEnd: (e:GestureResponderEvent) => follow(e,true),

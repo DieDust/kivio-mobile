@@ -11,13 +11,13 @@ import { Group, Item } from './phoneKit'
 import { ImageLightBox } from './photoViewer'
 import { MotionPress } from './pressMotion'
 import {
-  artDecisionGate, artPlanKind, artReview, imageProfile, localImage, readArtResponse, type ArtOperation, type ArtResponse,
+  artDecisionGate, artPlanKind, artReview, artTokens, callArt, imageProfile, localImage, readArtResponse,
+  type ArtCardState, type ArtOperation, type ArtResponse,
 } from './phoneArtState'
 
 async function request(op: ArtOperation, args: object): Promise<ArtResponse> {
-  if (!phone?.art) return { status: 'unavailable' }
   try {
-    return readArtResponse(await phone.art(op, JSON.stringify(args)))
+    return readArtResponse(await callArt(phone, op, args))
   } catch {
     return { status: 'failed' }
   }
@@ -144,7 +144,7 @@ function ImageTools({ chat, image, edit, read, dark = false }: {
 
 type CardProps = {
   edit?: (id: string) => void
-  state: PhoneView
+  state: ArtCardState
   read?: (id: string) => void
   art: PhoneArt
   latest: boolean
@@ -236,7 +236,7 @@ function Review({ state, art, latest, locked, busy, refresh, referenceReady }: C
       ) : <>
         {!review.canConfirm && !state.active && (
           <Text style={[s.note, { color: c.secondary }]}>
-            {state.skills?.disabled.includes('image-studio')
+            {state.disabled
               ? t('图片生成技能已停用，请先启用或取消此请求。', 'Enable image generation in Skills or cancel this request.')
               : t('参数或模型已变化，请取消后在对话里重新描述。', 'Settings or model changed. Cancel and ask again in chat.')}
           </Text>
@@ -268,8 +268,7 @@ export function ArtCard(props: CardProps) {
   const reference = art.reference
   const ready = (partial || art.status === 'done') && !locked && !busy && !state.active && !state.readonly
   const canRead = !!props.read && ready
-  const canEdit = !!props.edit && ready && !!imageProfile(state) &&
-    state.turns[state.turns.length - 1]?.art?.status !== 'review'
+  const canEdit = !!props.edit && ready && !!state.profileId && !state.disabled && !state.latestReviewing
   const images = (partial ? art.images?.slice(0, 1) : art.images)?.filter(localImage) ?? []
   const nextImage = running && plan === 'separate' && images.length === 1
   const status = {
@@ -284,8 +283,7 @@ export function ArtCard(props: CardProps) {
   const meta = [art.provider, art.model, art.size.replace('x', ' × '),
     partial || nextImage ? t(images.length + '/2 张', images.length + '/2 images')
       : t(art.count + ' 张', art.count + (art.count === 1 ? ' image' : ' images'))].filter(Boolean)
-  const usage = art.usage
-  const tokens = usage?.total_tokens ?? ((usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0))
+  const tokens = artTokens(art.usage)
   if (tokens > 0) meta.push(tokens + ' tokens')
   return (
     <View style={[s.card, { backgroundColor: c.surface, borderColor: c.border }]}>

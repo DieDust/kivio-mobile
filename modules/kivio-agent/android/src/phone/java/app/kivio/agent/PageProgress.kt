@@ -57,6 +57,17 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   private var returnSuggested=false
   private var searchCorrection=false
   private var readRoute=false
+  private var explore=false
+  private var suggested=false
+  // Retain no executable IDs across observations. Failed routes have already
+  // been removed by options/liveOptions in the caller.
+  @Synchronized fun readOptions(state:JSONObject,nodes:List<Control>){
+    explore=nodes.isNotEmpty()
+    if(explore && suggested)state.put("readOptions",JSONArray(nodes.take(12).map{it.id}))
+  }
+  @Synchronized fun missingRoute(reason:Any?,text:String)=explore && (reason==null || reason=="user") &&
+    missingEntry.containsMatchIn(text) && !userInput.containsMatchIn(text) &&
+    !PublicWeb.looksRestricted(text) && !ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
   private var imageAvailable=false
   private var readOnly=false
   private var reconsideredThisTurn=false
@@ -137,6 +148,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   private data class Miss(val app:String,val window:Int,val page:Int,val control:Control)
   private val ineffective=mutableSetOf<Miss>()
   private val exhaustedScrolls=mutableSetOf<Int>()
+  private val missedScrolls=mutableSetOf<Int>()
+  private var horizontalWindow:PageDispatch.HorizontalWindow?=null
+  private var horizontalMisses=0
+  @Synchronized fun acceptsRetry(page:ObservedPage):Boolean{
+    val window=horizontalWindow?:return true
+    if(!window.accepts(page))return false
+    horizontalWindow=null
+    return true
+  }
   private val results=ResultProgress()
   private data class Strip(val app:String,val window:Int,val viewport:List<Int>,val tabs:Set<String>,
                            val headings:Set<String>,val bounds:String,val role:String,val key:String)
@@ -252,6 +272,9 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     clarification=null
     ineffective.clear()
     exhaustedScrolls.clear()
+    missedScrolls.clear()
+    horizontalWindow=null
+    horizontalMisses=0
     clearColumns()
     results.clear()
     retries=Retries()
@@ -281,6 +304,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     returnSuggested=false
     searchCorrection=false
     readRoute=false
+    explore=false
+    suggested=false
     readOnly=false
     imageAvailable=false
     lastImage=null
@@ -316,6 +341,31 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     if(history.lastOrNull()?.optString("step")=="planned "+step.type)history.removeLast()
     failed("page changed before "+step.type+", not executed")
   }
+  // A transient refusal gets a fresh observation. A repeated refusal
+  // retires that direction on that content only, without crediting a move.
+  @Synchronized fun retryDispatch(step:Decision,page:ObservedPage?):Boolean{
+    val horizontal=step.type=="scroll" && page?.nodes?.singleOrNull{it.id==step.id}?.horizontalScroll==true
+    val window=if(horizontal && page!=null){
+      val owner=PageDispatch.HorizontalWindow(page)
+      if(horizontalMisses>=3 || !owner.accepts(page))return false
+      owner
+    }else null
+    val route=page?.let{VisibleNavigation.readScroll(it,step)}
+    if(route!=null && route in exhaustedScrolls || !retry())return false
+    horizontalWindow=window
+    if(window!=null)horizontalMisses++
+    discarded(step)
+    if(route!=null){
+      val direction=page.nodes.single{it.id==step.id}.kind
+      val repeated=!missedScrolls.add(route)
+      if(repeated)exhaustedScrolls.add(route)
+      pending?.put("step","scroll $direction not executed. "+if(repeated)
+        "This direction is unavailable here. Choose another route or read the available evidence."
+        else if(step.smallScroll)"The short swipe was unavailable. Check the new controls and consider a native page scroll or a different route."
+        else "Check the new controls, axis and distance before choosing a route.")
+    }
+    return true
+  }
   @Synchronized fun progressed(before:ObservedPage,step:Decision,after:ObservedPage,confirmedRead:Boolean=false){
     val next=confirmedRead && navigation.observed(before,step,after)
     progress(step,next)
@@ -329,6 +379,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   }
   @Synchronized fun progressed(step:Decision)=progress(step,false)
   private fun progress(step:Decision,keepNavigation:Boolean){
+    if(step.type=="scroll" || step.type=="tap" || step.type=="open")horizontalMisses=0
     if(step.type!="scroll")points.clear()
     if(step.type!="scroll")reversal.clear()
     if(step.type!="tap")results.clear()
@@ -419,6 +470,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   @Synchronized fun reconsider(ask:Decision):Boolean{
     if(ask.type!="ask" || ask.reason !in setOf(NOT_FOUND,REVISIT,PostNavigation.GAP,PostNavigation.UNCLEAR) ||
        replansLeft==0)return false
+    val suggest=ask.reason==NOT_FOUND && explore
+    if(suggest && suggested)return false
     val current=if(ask.reason==PostNavigation.GAP)Review(routes,feedback,lastImage!=null,versionHint?.version,leadState) else null
     // An image can answer a question about layout without finding the post.
     // Replan on that new observation or new search feedback. Repeating the
@@ -444,6 +497,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     reconsidered=true
     reconsideredThisTurn=true
     if(correctSearch)searchCorrection=true
+    if(suggest)suggested=true
     if(offerReturn || onlyReturn)returnSuggested=true
     val hint=when(ask.reason){
       REVISIT->"Check the user's reply against the original goal and cited observations. Do not repeat an answered question or assume extra requirements. If still blocked ask only for the missing detail."
@@ -454,7 +508,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       }else if(offerReturn)backHint
         else if(feedback==SearchFeedback.LOADING)"Search results are loading. Observe the settled page before deciding."
         else hint(routes)?:"Post evidence missing. Reconsider current controls, recovery and allowed image before reporting not_found."
-      else->"evidence missing, try another available route before asking"
+      else->if(suggest)"No detail here. Check current readOptions against the goal for a different route before asking."
+        else "evidence missing, try another available route before asking"
     }
     replaceProposal("ask",hint)
     return true
@@ -684,6 +739,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     state.put("searchProgress",progress)
   }
   companion object {
+    private val missingEntry=Regex("""(?i)(?:没有|无可用|未找到|看不到|找不到|未发现|无法|\b(?:no|missing|cannot)\b).{0,36}(?:入口|详情页|控件|\b(?:entry|details?|control|button)\b)""")
+    private val userInput=Regex("""(?i)登录|注册|权限|授权|隐私|密码|验证|接管|解锁|账号|账户|选择|同意|确认|哪|是否|提供|补充|[?？]|\b(?:login|log in|sign in|access|permission|grant|private|restricted|password|verify|choose|confirm|which|unlock|provide|take over)\b""")
     fun limit(english:Boolean)=if(english)"The automatic retry limit was reached. The result is still unverified."
       else "已用完本次任务的自动重试次数，结果仍未核实。"
     const val NOT_FOUND="not_found"

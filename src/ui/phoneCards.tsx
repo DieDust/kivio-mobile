@@ -50,6 +50,7 @@ import { snippetAnswer, traceGroups, type TraceGroup, type TraceStep } from './p
 import { builtinSkills } from './phoneSkills'
 import { usePrompt } from './prompts'
 import {
+  imageAfterInspection,
   incompleteTask,
   messageOutcome,
   phoneActivity,
@@ -240,9 +241,12 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   const goals = turn.reported ? turn.checklist : undefined
   const busy = !turn.reported && (running || !!activity)
   const outcome = busy ? undefined : messageOutcome(turn)
+  const inspected = imageAfterInspection(turn)
+  const showCompletion = !inspected && turn.completed
   const bad = !busy && incompleteTask(turn, receipts)
   const basis = !busy && !bad && snippetAnswer(turn, receipts, t)
-  const canSave = !busy && !bad && !!turn.completed && !!turn.procedure?.length && !!save
+  const canSave = !busy && !bad && !!turn.completed && (!inspected || turn.art?.status === 'done') &&
+    !!turn.procedure?.length && !!save
   if (!outcome && !groups.length && !turn.skill && !canSave && !goals?.length) return null
 
   // Keep the active timeline open between tool calls. Explicit input wins,
@@ -253,10 +257,11 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
     : outcome === 'failed' ? t('应用提示发送失败', 'App reported a send failure')
     : paused ? t('已暂停', 'Paused')
     : busy ? t('正在处理', 'Working') : bad ? t('有步骤未完成', 'Incomplete')
-    : basis || (turn.completed ? t('任务完成', 'Completed') : t('操作记录', 'Activity'))
+    : inspected ? t('查阅记录', 'Reading activity')
+    : basis || (showCompletion ? t('任务完成', 'Completed') : t('操作记录', 'Activity'))
   const title = [
     status,
-    goals && goals.length > 1 && t('目标 ', 'Goals ') + goals.filter(g => g.state === 'done').length + '/' + goals.length,
+    !inspected && goals && goals.length > 1 && t('目标 ', 'Goals ') + goals.filter(g => g.state === 'done').length + '/' + goals.length,
     total > 0 && t(total + ' 步', total + (total === 1 ? ' step' : ' steps')),
     retries > 0 && t('重试 ' + retries + ' 次', retries + (retries === 1 ? ' retry' : ' retries')),
   ].filter(Boolean).join(' · ')
@@ -277,7 +282,7 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   }
   return (
     <View style={{ gap: 3 }}>
-      {(summary || turn.skill || bad || canSave || (turn.completed && !basis)) && (
+      {(summary || turn.skill || bad || canSave || (showCompletion && !basis)) && (
         <View style={[row, { flexWrap: 'wrap', gap: 7 }]}>
           {summary ? (
             <Pressable
@@ -293,12 +298,12 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
             >
               <View style={{ width: 20, alignItems: 'center' }}>
                 {bad ? <CircleAlert size={16} color={c.warning} />
-                  : <ListChecks size={17} color={busy ? c.accent : turn.completed && !basis ? c.success : c.muted} />}
+                  : <ListChecks size={17} color={busy ? c.accent : showCompletion && !basis ? c.success : c.muted} />}
               </View>
               <Text style={{ fontWeight: '600', fontSize: 14.5, lineHeight: 20, color: c.secondary, flexShrink: 1 }}>{title}</Text>
               <Arrow open={open} />
             </Pressable>
-          ) : bad || (turn.completed && !basis) ? (
+          ) : bad || (showCompletion && !basis) ? (
             <View style={[row, { gap: 7, minHeight: 34, flexShrink: 1 }]}>
               {bad ? <CircleAlert size={15} color={c.warning} /> : <ListChecks size={15} color={c.success} />}
               <Text style={{ color: c.secondary, fontSize: 13, flexShrink: 1 }}>{status}</Text>

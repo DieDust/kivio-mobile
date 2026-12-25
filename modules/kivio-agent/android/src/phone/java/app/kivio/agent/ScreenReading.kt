@@ -10,7 +10,11 @@ import java.util.IdentityHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-internal data class ScreenLine(val text:String,val left:Int,val top:Int,val right:Int,val bottom:Int){
+internal data class ScreenLine @JvmOverloads constructor(
+  val text:String,val left:Int,val top:Int,val right:Int,val bottom:Int,
+  // Both labels came from one native node. Never inferred from OCR or coordinates.
+  val paired:Boolean=false
+){
   fun data()=JSONArray().put(ScreenPrivacy.scrub(text)).put(left).put(top).put(right).put(bottom)
 }
 

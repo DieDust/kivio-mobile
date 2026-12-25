@@ -25,7 +25,7 @@ test('percentage points and absolute differences avoid misleading growth rates',
     assert.equal(change.points, true)
     assert.equal(change.percent, undefined)
   }
-  for (const unit of ['°C', '℃', '℉', '°F', 'dB', '‰'])
+  for (const unit of ['°C', '℃', '℉', '°F', '度', 'dB', '‰'])
     assert.equal(compareValues(series(unit, 5, 10), 1, 0)?.percent, undefined)
   for (const [from, to] of [[0, 9], [-1, 1], [1, -1]])
     assert.equal(compareValues(series('', from, to), 1, 0)?.percent, undefined)

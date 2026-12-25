@@ -7,6 +7,13 @@ const statuses = [
 ] as const
 export type ChatGPTStatus = typeof statuses[number]
 export type ChatGPTModel = { slug: string; name: string }
+// An operation can hit a limit on a different account from the active one.
+// Deduplicate only the expanded row that already owns the notice.
+export function chatGPTUsageNotice(active: string | undefined, showActiveLimit: boolean, feedbackId?: string) {
+  const id = feedbackId ?? (showActiveLimit ? active : undefined)
+  if (id === undefined) return
+  return { id, active: !!id && id === active }
+}
 type Result = { status: ChatGPTStatus; id?: string; models?: ChatGPTModel[]; welcome?: boolean }
 
 function validId(id: unknown): id is string {

@@ -19,6 +19,7 @@ import app.kivio.agent.ChatGptAccounts.Failure
 /** One cancellable browser operation. A new authorization always gets fresh
  * proof, even on the single recovery attempt after an expired code. */
 internal class ChatGptLogin(val id:String){
+  val deadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(5)
   private var stopped=false
   private var abort:(()->Unit)?=null
   @Synchronized fun check(){
@@ -39,7 +40,10 @@ internal class ChatGptLogin(val id:String){
   }
 }
 
-internal class ChatGptCallback(private val login:ChatGptLogin,private val registration:JSONObject?){
+internal class ChatGptCallback(private val login:ChatGptLogin,private val registration:JSONObject?,
+    private val now:Long=System.currentTimeMillis()/1000,private val allowHint:Boolean=true){
+  var usedHint=false
+    private set
   private val client=registration?.getString("client")?:DYNAMIC
   private val state=random()
   val nonce=random()
@@ -57,7 +61,7 @@ internal class ChatGptCallback(private val login:ChatGptLogin,private val regist
         redirect="http://$authority/auth/callback"
         val url=authorization(host)
         try{open(url)}catch(e:Failure){throw e}catch(_:Exception){throw Failure("browser")}
-        val deadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(5)
+        val deadline=login.deadline
         while(true){
           login.check()
           val left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime())
@@ -98,9 +102,10 @@ internal class ChatGptCallback(private val login:ChatGptLogin,private val regist
     else {
       val session=registration?.optJSONObject("session")
       val hint=session?.optString("idToken").orEmpty()
-      if(hint.isNotEmpty()){
+      if(hint.isNotEmpty() && !ChatGptOAuth.permitted(session))url.addQueryParameter("prompt","consent")
+      if(allowHint && hint.isNotEmpty() && session!=null && session.optLong("hintExpires")>now){
+        usedHint=true
         url.addQueryParameter("id_token_hint",hint)
-        if(!ChatGptOAuth.permitted(session))url.addQueryParameter("prompt","consent")
       }
     }
     return url.build().toString()
@@ -134,7 +139,10 @@ internal class ChatGptCallback(private val login:ChatGptLogin,private val regist
     try{
       for(pair in query.split('&')){
         val key=URLDecoder.decode(pair.substringBefore('='),"UTF-8")
-        val value=URLDecoder.decode(pair.substringAfter('=',""),"UTF-8")
+        // Preserve a literal plus in a URI authorization code. State,
+        // client and errors keep their strict original decoding rules.
+        val raw=pair.substringAfter('=',"")
+        val value=URLDecoder.decode(if(key=="code")raw.replace("+","%2B") else raw,"UTF-8")
         if(values.put(key,value)!=null)return null
       }
     }catch(_:IllegalArgumentException){return null}

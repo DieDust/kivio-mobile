@@ -99,7 +99,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     val images=turn.optJSONArray("imageStudio")!=null
     val prompt=if(fresh)buildString {
       append(GUIDE)
-      if(images)append("\n用户要实际出图或改图时单独调用 generate_image，参数直接填 objective 等字段，省略 tool 和 steps。空的 imageStudio 也能从文字创作。文字文件才走其他工具。")
+      if(images)append("\n用户要实际出图或改图且资料齐全时单独调用 generate_image，参数直接填 objective 等字段，省略 tool 和 steps。若需先查资料则调用 propose_tasks，只提议查阅，标记 deliverable=image。空的 imageStudio 也能从文字创作。文字文件才走其他工具。")
       append("\n需要其他工具时调用 propose_tasks 一次，将互相独立及有依赖的目标都放在同一个 steps 数组。")
       append("下面是工具的参数规范，goal 是最后一条用户消息。chat 指直接用自然语言作答，")
       append("只有选用技能、请求创建文件、存取长期记忆等需要本机支持的 chat 才放入 steps。")
@@ -109,7 +109,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       append(GUIDE)
       if(turn.has("recentDialogue"))append("\n先用当前对话已有问答辨认本句指代和对象。能确定时不重复询问。本机将结合近期问答规划需要工具的任务。\n")
       if(images)append("\n").append(ArtPlan.DELIVERY)
-        .append("基于上文出图也单独调用 generate_image，参数为 {}，由本机规划并核对参考图和费用。不要交给创建文字文件的工具。\n")
+        .append("还需查证资料再制图时只调用 request_current_task，不传参数。已有足够资料时单独调用 generate_image，参数为 {}，由本机规划并核对参考图和费用。不要交给创建文字文件的工具。\n")
       append("\n需要其他工具、读取或保存记忆、现场数据、操作或创建文件时只调用 request_current_task，不传参数。可以请求手机操作应用、联系好友、查资料和设备状态，权限与应用可用性由手机实际核验。\n")
       // A role or history changes the SDK tool contract, not the origin of
       // this turn. Only the isolated planner can request a screen modality.

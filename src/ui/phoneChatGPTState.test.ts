@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { PhoneView } from '../../modules/kivio-agent'
-import { chatGPTAccountName, chatGPTBlock, chatGPTMessage, chatGPTResult } from './phoneChatGPTState'
+import { chatGPTAccountName, chatGPTBlock, chatGPTMessage, chatGPTResult, chatGPTUsageNotice } from './phoneChatGPTState'
+
+test('a limit notice owns only its own account, independent of other accounts and filters', () => {
+  assert.deepEqual(chatGPTUsageNotice('A', true), { id: 'A', active: true })
+  assert.deepEqual(chatGPTUsageNotice('A', true, 'B'), { id: 'B', active: false })
+  assert.deepEqual(chatGPTUsageNotice(undefined, false, 'B'), { id: 'B', active: false })
+  assert.equal(chatGPTUsageNotice('A', false), undefined)
+})
 
 const model = { name: 'Chat model', slug: 'model-1' }
 const data = { status: 'ok', id: 'a', welcome: true, models: [model] }

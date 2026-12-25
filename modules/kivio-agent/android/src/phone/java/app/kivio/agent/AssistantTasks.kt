@@ -92,6 +92,19 @@ internal object AssistantTasks {
   fun appMatches(c:Context,names:List<String>):Map<String,List<String>> =
     LauncherNames.matches(c,names).mapValues{(_,apps)->apps.map{it.title}}
   fun confirmedApp(c:Context,name:String):String?=LauncherNames.confirmed(c,name)
+  fun readApps(c:Context):List<Pair<String,String>>{
+    val apps=c.launchers().filter{ClickService.permitted(it.packageId)}
+    val counts=apps.groupingBy{it.title.lowercase()}.eachCount()
+    return apps.filter{app->
+      val name=app.title
+      counts[name.lowercase()]==1 && name.length<=48 && MessageChannel.validLabel(name) &&
+        MessageChannel.from(name)==null && MessageChannel.aliases.none{it.packageId==app.packageId} &&
+        !TaskRouter.knownHandler("mail",app) && NavigationGoal.safe(name) && ScreenPrivacy.scrub(name)==name &&
+        !ScreenPrivacy.sensitiveCaption.containsMatchIn(name) && TaskRouter.bind(name,apps,name)==app
+    }.map{it.packageId to it.title}
+  }
+  fun readApp(c:Context,target:String,prompt:String)=TaskRouter.bind(target,
+    c.launchers().filter{ClickService.permitted(it.packageId)},prompt)?.packageId
   fun appLabels(c:Context)=c.launchers().filter{ClickService.permitted(it.packageId)}.map{it.title}
   fun controlConnected()=ClickService.live.get()!=null
   fun canReadPosts(c:Context,target:String,prompt:String):Boolean =

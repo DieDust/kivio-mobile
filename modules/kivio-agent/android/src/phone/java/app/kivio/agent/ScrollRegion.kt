@@ -249,12 +249,37 @@ internal object ScrollRegion {
     val others=if(completeOnly)page.nodes.filter{it.horizontalScroll && (it.bounds!=node.bounds || it.key!=node.key)}
       .mapNotNull(::box) else emptyList()
     val allowed=page.text.toHashSet()
-    val cells=lines(page,node).filter{it.text in allowed && it.text.length<=36 &&
-      ScreenPrivacy.scrub(it.text)==it.text && it.text.none(Char::isISOControl)}
+    fun offered(line:ScreenLine)=line.text in allowed && line.text.length<=36 &&
+      ScreenPrivacy.scrub(line.text)==line.text && line.text.none(Char::isISOControl)
+    val local=lines(page,node)
+    val cells=local.filterTo(mutableListOf()){!it.paired && offered(it)}
+    // A view can expose the short display form and a spoken unit. Keep
+    // the originals for evidence and movement. Do not infer aliases from
+    // unrelated views sharing a rectangle, or from a partial pair.
+    for(group in local.filter{it.paired}.groupBy{Box(it.left,it.top,it.right,it.bottom)}.values){
+      if(group.size!=2 || !group.all(::offered))continue
+      val label=StripReadings.coalesce(group.map{it.text})
+      if(label==null)cells.addAll(group) else cells.add(group.first().copy(text=label,paired=false))
+    }
     return aligned(cells).filterNot{ordered->
-      completeOnly && ordered.any{line->!area.encloses(line) || line.left<=area.left || line.right>=area.right ||
-        others.any{it.overlaps(line)}}
+      completeOnly && ordered.any{line->
+        !area.encloses(line) || others.any{it.overlaps(line)} ||
+          (line.left==area.left || line.right==area.right) && !edgeTick(area,ordered,line)
+      }
     }.map{column->column.map{it.text}}.takeIf{it.size>=2}.orEmpty()
+  }
+
+  // Android may clip a wide tick label to the exact viewport edge even
+  // though the number above it is entirely visible. Allow only a complete
+  // native time string centred over a narrower, inset cell. Never rescue
+  // an edge value, a relative label or a neighbouring column this way.
+  private fun edgeTick(area:Box,column:List<ScreenLine>,tick:ScreenLine):Boolean{
+    if(!StripReadings.isClockLabel(tick.text))return false
+    return column.any{cell->
+      cell.left>area.left && cell.right<area.right &&
+        tick.left<=cell.left && tick.right>=cell.right &&
+        abs(center(cell,true)-center(tick,true))<=maxOf(2,(cell.right-cell.left)/8)
+    }
   }
 
   private fun aligned(lines:List<ScreenLine>):List<List<ScreenLine>>{

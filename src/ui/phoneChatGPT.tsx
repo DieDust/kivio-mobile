@@ -8,7 +8,7 @@ import { ModelBrandIcon } from './brandIcons'
 import { MotionPress } from './phoneMotion'
 import { usePrompt } from './prompts'
 import {
-  chatGPTAccountName, chatGPTBlock, chatGPTMessage, chatGPTResult,
+  chatGPTAccountName, chatGPTBlock, chatGPTMessage, chatGPTResult, chatGPTUsageNotice,
   type ChatGPTModel, type ChatGPTStatus,
 } from './phoneChatGPTState'
 
@@ -95,6 +95,8 @@ export function useChatGPTAccounts({ state, busy, attached, act, refresh, forget
   const selected = accounts.find(a => a.id === catalog?.id && a.connected)
   const current = state.profiles.find(p => p.id === state.profile && p.chatgptAccount === active)
   const limit = feedback?.status === 'limit'
+  const usage = chatGPTUsageNotice(active, !!plan.limited && visible.some(a => a.id === active),
+    limit ? feedback.id : undefined)
 
   async function cancel() {
     if (login.current !== 'waiting') return
@@ -195,9 +197,7 @@ export function useChatGPTAccounts({ state, busy, attached, act, refresh, forget
             <ExternalLink size={14} color={c.accent} />
           </MotionPress>}
       </View>}
-      {(limit || (!!plan.limited && visible.some(a => a.id === active))) &&
-        <ChatGPTUsage id={limit ? feedback.id : active || ''} active={!!active}
-        limited={limit || plan.limited} />}
+      {usage && <ChatGPTUsage {...usage} limited />}
       {visible.map(account => {
         const { id, connected } = account
         const name = chatGPTAccountName(account, accounts, t('ChatGPT 账号', 'ChatGPT account'))
@@ -212,7 +212,7 @@ export function useChatGPTAccounts({ state, busy, attached, act, refresh, forget
               right={expanded ? <ChevronDown size={16} color={c.secondary} /> : undefined}
               onPress={() => !connected ? run('login', id) : expanded ? show(undefined) : run('models', id)} />
             {expanded && <>
-              {!limit && !plan.limited && <ChatGPTUsage id={id} active={using} />}
+              {usage?.id !== id && <ChatGPTUsage id={id} active={using} limited={using && plan.limited} />}
               <View style={s.actions}>
                 <Button variant="plain" label={t('刷新模型', 'Refresh models')} disabled={disabled} onPress={() => run('models', id)} />
                 <Button variant="plain" label={t('重新登录', 'Sign in again')} disabled={disabled} onPress={() => run('login', id)} />

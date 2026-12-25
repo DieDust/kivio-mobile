@@ -29,6 +29,8 @@ internal object ProposalReview {
     if(plan.tail!=null)return false
     val step=plan.steps.singleOrNull()?:return false
     if(unfinished && turn.has("recentDialogue") && step.tool in setOf("open","phone","ask","chat"))return true
+    if(step.tool=="ask" && turn.has("localReadings") && plan.askOptions.isEmpty() &&
+       plan.appOptions.isEmpty() && plan.preferences.isEmpty())return true
     if(step.tool!="chat")return false
     val output=delivery(raw)
     if(output=="image")return true

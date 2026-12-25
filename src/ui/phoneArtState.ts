@@ -2,9 +2,22 @@ import type { ArtImage, PhoneArt, PhoneView } from '../../modules/kivio-agent'
 
 const artSizes = ['1024x1024', '1024x1536', '1536x1024'] as const
 const artPromptLimit = 4000
-export type ArtOperation = 'pick' | 'discard' | 'save' | 'share' | 'confirm' | 'decline'
+export type ArtOperation = 'pick' | 'discard' | 'save' | 'share' | 'confirm' | 'decline' | 'read'
 export type ArtResponse = { status: 'ok' | 'cancelled' | 'failed' | 'stale' | 'busy' | 'unavailable'; image?: ArtImage }
 type ArtState = Pick<PhoneView, 'id' | 'artModels' | 'prefs' | 'readonly' | 'active' | 'skills'>
+
+// Keep a missing legacy method and synchronous bridge errors inside the
+// same async boundary as a native rejection, including best-effort cleanup.
+export async function callArt(bridge: { art?(op: string, raw: string): Promise<string> } | null,
+  op: ArtOperation, args: object) {
+  if (typeof bridge?.art !== 'function') return '{"status":"unavailable"}'
+  return bridge.art(op, JSON.stringify(args))
+}
+
+export function artTokens(usage: PhoneArt['usage']) {
+  return usage?.total_tokens ??
+    (usage?.input_tokens ?? usage?.prompt_tokens ?? 0) + (usage?.output_tokens ?? usage?.completion_tokens ?? 0)
+}
 
 // Never make the image view load a remote URL from a model response.
 export function localImage(image?: ArtImage): image is ArtImage {
@@ -29,6 +42,19 @@ export function imageProfile(state: ArtState) {
   const id = state.prefs.imageProfile
   return id ? state.artModels?.find(item => item.id === id) : undefined
 }
+
+// These primitives are the complete set of chat-wide inputs to an image
+// card. Neither the conversation nor unrelated settings invalidate it.
+export function artCardState(state: ArtState & Partial<Pick<PhoneView, 'turns'>>) {
+  const selected = imageProfile(state)
+  return {
+    id: state.id, active: state.active, readonly: state.readonly,
+    profileId: selected?.id, model: selected?.model, provider: selected?.name,
+    disabled: !!state.skills?.disabled.includes('image-studio'),
+    latestReviewing: state.turns?.at(-1)?.art?.status === 'review',
+  }
+}
+export type ArtCardState = ReturnType<typeof artCardState>
 
 // OCR stays inert until the user reviews and attaches it.
 export function artTextPreview(raw: string, name: string) {
@@ -60,14 +86,14 @@ export function artResultImage(art: PhoneArt | undefined, id: string) {
   return localImage(image) && image.id === id ? image : undefined
 }
 
-export function artReview(state: ArtState, art: PhoneArt, latest: boolean) {
+export function artReview(view: ArtState | ArtCardState, art: PhoneArt, latest: boolean) {
+  const state = 'prefs' in view ? artCardState(view) : view
   if (!state.id || state.readonly || !latest || art.status !== 'review' || !art.ticket?.trim()) return undefined
-  const selected = imageProfile(state)
-  const valid = !!selected && selected.id === art.profile && selected.model === art.model && selected.name === art.provider && !!art.model && !!art.provider &&
+  const valid = !!state.profileId && state.profileId === art.profile && state.model === art.model && state.provider === art.provider && !!art.model && !!art.provider &&
     !!artPlanKind(art) && art.images === undefined && artSizes.some(size => size === art.size) &&
     (!art.reference || localImage(art.reference))
   return { request: { chat: state.id, ticket: art.ticket },
-    canConfirm: valid && !state.active && !state.skills?.disabled.includes('image-studio') }
+    canConfirm: valid && !state.active && !state.disabled }
 }
 
 /** A single rendered ticket cannot be pressed twice, including during a failed refresh. */

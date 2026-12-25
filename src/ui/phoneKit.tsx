@@ -538,7 +538,7 @@ export function Message({
 }) {
   const c = useColors()
   const { t } = useKit()
-  const { text: replyText, reviewing, streaming, inlineError, hideActions } = phoneReplyContent(turn, inReview, running, live)
+  const { text: replyText, reviewing, streaming, inlineError, hideActions, stage } = phoneReplyContent(turn, inReview, running, live)
   // The image card supplies its own progress and status. Preserve the more
   // detailed native explanations for cancellation and failure.
   const text = turn.art && children && ['review', 'running', 'done'].includes(turn.art.status) ? '' : replyText
@@ -683,10 +683,12 @@ export function Message({
             save={book && (!actions || actions.includes('skill')) ? () => click('skill', '') : undefined}
           />
         )}
-        {!inReview && !turn.art && running && !text && !activity?.length && !live?.activity?.length && (
+        {stage !== undefined && !paused && !activity?.length && (
           <View style={[row, { gap: 10 }]}>
             <LivingBot size={26} working mascot={mascot} portrait={portrait} />
-            <Text style={{ color: c.sub }}>{live?.stage || t('正在思考…', 'Thinking…')}</Text>
+            <Text accessibilityLiveRegion="polite" style={{ color: c.sub, flexShrink: 1 }}>
+              {stage || t('正在思考…', 'Thinking…')}
+            </Text>
           </View>
         )}
         {inlineError && (

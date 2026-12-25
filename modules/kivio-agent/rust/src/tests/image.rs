@@ -225,6 +225,47 @@ async fn history_only_requests_replanning_and_never_supplies_image_arguments() {
 }
 
 #[tokio::test]
+async fn single_image_in_a_general_plan_accepts_matching_aliases_only() {
+    let step =
+        json!({"tool":IMAGE,"prompt":"poster","size":"1024x1536","n":1,"deliverable":"image"});
+    let plan = json!({"steps":[step],"deliverable":"image"});
+    let mut cases = vec![plan.clone()];
+    for (field, value) in [
+        ("objective", json!("different")),
+        ("value", json!("1024x1024")),
+        ("count", json!(2)),
+        ("deliverable", json!("text")),
+        ("approved", json!(true)),
+    ] {
+        let mut bad = plan.clone();
+        bad["steps"][0][field] = value;
+        cases.push(bad);
+    }
+    cases.push(json!({"steps":[step],"deliverable":"markdown"}));
+    let total = cases.len();
+    let (url, worker) = dialogue_fixture(
+        cases
+            .into_iter()
+            .map(|args| reply(vec![proposal_call(0, "propose_tasks", args)]))
+            .collect(),
+    );
+    for i in 0..total {
+        let out = run(request(&url, None), &Turn::default()).await.unwrap();
+        assert_inert(&out);
+        if i == 0 {
+            assert_eq!(
+                serde_json::from_str::<Value>(out["proposal"].as_str().unwrap()).unwrap(),
+                plan
+            );
+        } else {
+            assert_eq!(out["needsPlan"], true);
+            assert!(out.get("proposal").is_none());
+        }
+    }
+    assert_eq!(worker.join().unwrap().len(), total);
+}
+
+#[tokio::test]
 async fn image_requests_reject_unapproved_fields_invalid_shapes_and_mixed_effects() {
     let mut cases: Vec<_> = [
         json!({"prompt":"not the typed objective"}),

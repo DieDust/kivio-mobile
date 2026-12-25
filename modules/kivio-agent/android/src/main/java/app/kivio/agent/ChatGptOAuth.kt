@@ -39,8 +39,9 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
     override fun isOneShot()=true
   }
 
+  data class Reply(val status:Int,val value:JSONObject,val issuerTime:Long?=null)
   private fun request(url:HttpUrl,login:ChatGptLogin?=null,form:FormBody?=null,
-                      empty:Boolean=false):Pair<Int,JSONObject>{
+                      empty:Boolean=false):Reply{
     val request=Request.Builder().url(url).header("Accept","application/json")
       .apply{if(form!=null)post(SingleUse(form))}.build()
     val call=http.newCall(request)
@@ -49,10 +50,13 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
       return call.execute().use{reply->
         val status=reply.code
         if(!empty && regionDenied(reply))throw Failure("region")
-        if(empty || status !in listOf(200,400,401))return@use status to JSONObject()
+        if(empty || status !in listOf(200,400,401))return@use Reply(status,JSONObject())
         val source=reply.body?.source()?:throw Failure("network")
         if(source.request(512L*1024+1))throw Failure("network")
-        status to JSONObject(source.readUtf8())
+        // Only the direct HTTPS token response can calibrate identity
+        // receipt time. Never trust a timestamp in the JSON body.
+        val server=if(url==TOKEN && status==200)reply.headers.getDate("Date")?.time?.div(1000L) else null
+        Reply(status,JSONObject(source.readUtf8()),server)
       }
     }catch(e:Failure){
       login?.check()
@@ -74,22 +78,24 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
   }
 
   private fun error(reply:JSONObject)=reply.optJSONObject("error")?.optString("code")?:reply.optString("error")
-  fun exchange(login:ChatGptLogin,attempt:ChatGptCallback,code:ChatGptCallback.Code):JSONObject?{
+  fun exchange(login:ChatGptLogin,attempt:ChatGptCallback,code:ChatGptCallback.Code):Reply?{
     val form=FormBody.Builder().add("grant_type","authorization_code")
       .add("code",code.value).add("code_verifier",attempt.verifier)
       .add("client_id",code.client).add("redirect_uri",attempt.redirect).add("resource",RESOURCE).build()
-    val (status,value)=request(TOKEN,login,form)
+    val reply=request(TOKEN,login,form)
+    val (status,value)=reply
     if(status==400 && error(value)=="invalid_grant")return null
     if(status!=200)throw Failure("network")
-    return value
+    return reply
   }
-  fun refresh(client:String,token:String):JSONObject?{
+  fun refresh(client:String,token:String):Reply?{
     val form=FormBody.Builder().add("grant_type","refresh_token").add("client_id",client)
       .add("refresh_token",token).add("resource",RESOURCE).build()
-    val (status,value)=request(TOKEN,form=form)
+    val reply=request(TOKEN,form=form)
+    val (status,value)=reply
     if(status in 400..401 && error(value) in unusable)return null
     if(status!=200)throw Failure("network")
-    return value
+    return reply
   }
   fun revoke(client:String,token:String):Boolean{
     if(token.isEmpty())return true
@@ -101,14 +107,14 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
         return false
       }
       try{
-        val status=request(endpoint("revocation_endpoint"),form=form,empty=true).first
+        val status=request(endpoint("revocation_endpoint"),form=form,empty=true).status
         if(status<500)return status==200
       }catch(_:Failure){/* Retry only the idempotent revocation. */}
     }
     return false
   }
 
-  class Identity(val subject:String,val email:String?)
+  class Identity(val subject:String,val email:String?,val expires:Long)
   fun identity(token:String,client:String,nonce:String?,received:Long,login:ChatGptLogin?=null):Identity{
     val keys=endpoint("jwks_uri",login)
     val (status,jwks)=request(keys,login)
@@ -151,6 +157,13 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
     }
 
     fun permitted(session:JSONObject?)=session?.optString("scope")?.split(' ')?.contains(DIRECT)==true
+    fun grant(reply:Reply,previous:JSONObject?,now:Long):JSONObject{
+      val session=grant(reply.value,previous,now)
+      // Keep the access-token lifetime on the device clock. Only the
+      // instant used for signed claims is corrected, within two minutes.
+      reply.issuerTime?.takeIf{it in now-120..now+120}?.let{session.put("received",it)}
+      return session
+    }
     fun grant(reply:JSONObject,previous:JSONObject?,now:Long):JSONObject {
       val scope=if(reply.isNull("scope"))previous?.optString("scope") else reply.opt("scope") as? String
       if(scope==null || scope.length>4096)throw Failure("permission")
@@ -165,6 +178,8 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
       if(renewable || !reply.isNull("refresh_token"))value.put("refresh",reply.required("refresh_token"))
       val id=if(previous!=null && reply.isNull("id_token"))previous.required("idToken") else reply.required("id_token")
       value.put("idToken",id)
+      if(previous!=null && reply.isNull("id_token") && previous.has("hintExpires"))
+        value.put("hintExpires",previous.getLong("hintExpires"))
       if(!reply.isNull("earliest_refresh_at")){
         val text=reply.optString("earliest_refresh_at")
         val earliest=text.toLongOrNull()?:runCatching{Instant.parse(text).epochSecond}.getOrNull()
@@ -215,7 +230,7 @@ internal class ChatGptOAuth(transport:OkHttpClient=OkHttpClient()){
         val email=(claims.opt("email") as? String)?.takeIf{
           it.length in 3..254 && '@' in it && it.all{ch->ch in '!'..'~'}
         }
-        return Identity(sub,email)
+        return Identity(sub,email,claims.integer("exp"))
       }catch(e:Failure){throw e}
       catch(_:Exception){throw Failure("identity")}
     }

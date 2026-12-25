@@ -290,7 +290,7 @@ export function compareValues(chart: Values, selected: number, baseline: number)
   const delta = difference(point.value, origin.value)
   const unit = chart.unit.trim()
   const points = /^(%|％|percent|百分比)$/i.test(unit)
-  const relative = !points && !/[‰℃℉°]|温度|摄氏|华氏|celsius|fahrenheit|degrees?|^([CF]|pH|dB|pp)$/i.test(unit) &&
+  const relative = !points && !/[‰℃℉°]|温度|摄氏|华氏|celsius|fahrenheit|degrees?|^([CF]|度|pH|dB|pp)$/i.test(unit) &&
     origin.value > 0 && point.value >= 0 && selected !== baseline
   const rate = relative ? Number(delta) / origin.value * 100 : NaN
   const percent = !Number.isFinite(rate) || rate === 0 ? undefined :
@@ -346,20 +346,36 @@ export function messageOutcome(turn: Turn): Turn['messageOutcome'] {
 /** Retry starts the original task again. Even a stale button from a
  * previous setup attempt must not replay a possible message submission. */
 export function canRetryTask(turn: Turn): boolean {
-  return !!turn.retryTask && !!turn.reported && !turn.completed && !turn.messageOutcome &&
+  return !!turn.retryTask && !!turn.reported && !turn.completed && !turn.messageOutcome && !turn.art &&
     !turn.activity?.some(e => e.kind === 'compose_text' || e.kind === 'submit_text' || e.kind === 'message_verified')
+}
+
+// The device report ends only the inspection. The attached image card
+// owns consent, progress, cancellation and delivery for the same turn.
+export function imageAfterInspection(turn: Turn): boolean {
+  return !!turn.art && !!turn.task && turn.reported === true && turn.privateResult === true
 }
 
 /** A failed attempt stays visible in the timeline after recovery. Only a
  * final native result with all requested steps verified supersedes it. */
 export function incompleteTask(turn: Turn, events: ToolEvent[]): boolean {
   if (turn.error) return true
+  if (turn.reported && turn.checklist?.some(goal => goal.state !== 'done')) return true
+  if (imageAfterInspection(turn) && turn.art) {
+    if (messageOutcome(turn) || turn.messageOutcome) return true
+    switch (turn.art.status) {
+      case 'review': return !turn.art.ticket?.trim()
+      case 'running':
+      case 'cancelled': return false
+      case 'done': return turn.completed !== true
+      default: return true
+    }
+  }
   // Image requests stay uncompleted until the ticket is approved and all
   // images are stored. Pending consent and generation are not failures.
   const imagePending = !turn.reported && !turn.task && !turn.messageOutcome && !turn.checklist?.length &&
     (turn.art?.status === 'running' || (turn.art?.status === 'review' && !!turn.art.ticket?.trim()))
   if (turn.completed === false && !imagePending) return true
-  if (turn.reported && turn.checklist?.some(goal => goal.state !== 'done')) return true
   if (turn.reported && turn.completed === true) return false
   return events.some(event =>
     event.state === 'failed' ||

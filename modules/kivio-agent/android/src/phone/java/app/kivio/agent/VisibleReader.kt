@@ -20,6 +20,7 @@ internal class VisibleReader(
   private val research:DeviceResearch,
   private val events:RunTrace,
   retries:PageProgress.Retries,
+  private val report:PhoneHost.TaskTurn,
   private val ready:()->Unit,
   private val livePage:()->ObservedPage?
 ) {
@@ -95,9 +96,9 @@ internal class VisibleReader(
     if(post(now))VisiblePostSettle.stableRoute(before,now,d,request,query)
     else named==null && proof.stableReadRoute(app,before,now,d,request)
   fun stableDispatch(before:ObservedPage,now:ObservedPage,d:Decision)=treeAction && stableRoute(before,now,d)
-  fun discarded(d:Decision):Boolean{
-    if(named!=null || !permit() || ++staleBeforeDispatch>3 || !pageProgress.retry())return false
-    pageProgress.discarded(d)
+  fun discarded(d:Decision,page:ObservedPage):Boolean{
+    if(named!=null || !permit() || ++staleBeforeDispatch>3 ||
+       !pageProgress.retryDispatch(d,page.takeIf{d.type=="scroll" && proof.stableReadScope(app,it,it)}))return false
     settle.reset(seek=true)
     treeAction=false
     arrival.clear()
@@ -186,6 +187,10 @@ internal class VisibleReader(
       ?.readable(observed,request)?:observed
     fun retryLimit()=Outcome.Stop(PageProgress.limit(service.englishUi()),missingPost=post(page))
     if(page.blocked || page.app!=app.packageId)return Outcome.Stop("页面含有敏感内容或已切换，已停止。")
+    if(!pageProgress.acceptsRetry(page)){
+      AgentTiming.HORIZONTAL_STOP.mark()
+      return Outcome.Stop("目标窗口或输入状态已变化，查阅已停止。")
+    }
     if(goal.lookup!=null && named?.valid(page)!=true)return Outcome.Stop("当前查阅目标已变化。")
     if(planning?.window?.let{it!=page.window}==true)return Outcome.Stop("目标窗口已切换，已停止。")
     if(waitFor==null && (page.hasDraft || page.hasEditor || query?.confirmed(page,enteredId)==false))query=null
@@ -272,6 +277,14 @@ internal class VisibleReader(
       val publicTerm=if(edit!=null && changed && named==null && proof.awaitingPost(app))
         pageProgress.searches.sent(waiting.page,waiting.step,request) else null
       events.observed(waiting.step.type,app.title,changed || newContent,publicTerm)
+      if((changed || newContent) && !waiting.uncertain && named==null && !proof.awaitingPost(app)){
+        val move=when(waiting.step.type){
+          "tap"->"tap"
+          "scroll"->waiting.page.nodes.singleOrNull{it.id==waiting.step.id}?.kind
+          else->null
+        }
+        if(move!=null)host.readMove(report,app.packageId,move)
+      }
       if(!changed && !newContent)events.retry(if(pressed)"no_results" else "no_change")
       if(changed || newContent)pageProgress.progressed(waiting.page,waiting.step,page,
         confirmedRead=changed && !waiting.uncertain && waiting.step.type=="tap" && named==null && goal.inspect &&
@@ -314,7 +327,8 @@ internal class VisibleReader(
           last=null
           return Outcome.Wait
         }
-        val wait=observationDelay(reply.failure,failures)
+        val wait=observationDelay(reply.failure,failures,readOnly=named==null && !recheck && !reply.pixelsUsed &&
+          !page.hasDraft && !page.hasEditor && proof.stableReadScope(app,reply.page,page))
         if(wait!=null || (reply.failure==null && failures==0)){
           // Read a fresh tree after backoff. Never replay an input or reuse a captured image.
           if(!pageProgress.retry())return retryLimit()
@@ -370,7 +384,10 @@ internal class VisibleReader(
       when(d.type) {
         "done"->{
           val review=proof.review(d.value)
-          if(review.missing.isEmpty())return Outcome.Done(d.value)
+          if(review.missing.isEmpty()){
+            events.verifiedRead(d.requestsImage,d.imageBrief)
+            return Outcome.Done(d.value)
+          }
           if(d.reason=="vision"){
             val english=service.englishUi()
             val note=proof.provisionalImage(d,reply.sameFrameWithoutReader,english)
@@ -535,7 +552,8 @@ internal class VisibleReader(
           main.post{if(planner===client)receipt=TaskRead(events,app.title,image!=null)}
           val d=client.decide(profile,request,scope,app,exposed,trace,canLook && !frameView.nativeOnly,
             image,prior,
-            mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail)
+            mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail,
+            readHint=host.readHint(report,app.packageId))
           var missing=false
           val needPoint=trail.points.needsFrame(d)
           val needQuote=d.checks.any{!it.retained && it.page==null && page.text.none{line->line.contains(it.quote,true)}}

@@ -80,7 +80,7 @@ export type PhoneArt = {
   count: number
   reference?: ArtImage
   images?: ArtImage[]
-  usage?: { total_tokens?: number; input_tokens?: number; output_tokens?: number }
+  usage?: { total_tokens?: number; input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number }
 }
 export type Turn = Partial<Progress> & {
   art?: PhoneArt
@@ -276,7 +276,7 @@ type Bridge = {
   taskStatus(): Promise<string>
   resourceProgress(): Promise<string>
   phoneUpdate?(operation: 'check' | 'pick' | 'download' | 'install' | 'settings', ticket: string): Promise<string>
-  art(op: string, raw: string): Promise<string>
+  art?(op: string, raw: string): Promise<string>
   chatgpt?(op: ChatGPTOperation, raw: string): Promise<string>
   cancelChatgpt?(): Promise<void>
   document(name: string): Promise<string | null>

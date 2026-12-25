@@ -28,6 +28,10 @@ test('held segments select the actual item, even in RTL, and ignore gutters or r
   assert.equal(heldSegment(boxes,2,101,48),-1)
   assert.equal(heldSegment(boxes,2,3,10),-1)
   assert.equal(heldSegment(boxes,2,202,31),-1)
+  assert.equal(heldSegment(boxes,2,NaN,31,1),1)
+  assert.equal(heldSegment(boxes,2,94,Infinity,1),1)
+  assert.equal(heldSegment(boxes,2,202,31,1),-1)
+  assert.equal(heldSegment(boxes,2,94,26,1),0)
   assert.equal(heldSegment([{...boxes[0],y:48},boxes[0]],2,108,90),0)
 })
 

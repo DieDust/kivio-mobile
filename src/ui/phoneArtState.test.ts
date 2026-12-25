@@ -5,7 +5,7 @@ import { phoneStartRequest } from './phoneChatMode'
 import { emptyBook } from './phoneSkills'
 import {
   artDecisionGate, artPlanKind, artReference, artResultImage, artReview, artScope, artTextPreview, createArtSelection,
-  imageProfile, localImage, readArtResponse, referenceIssue,
+  artCardState, artTokens, callArt, imageProfile, localImage, readArtResponse, referenceIssue,
 } from './phoneArtState'
 
 const image: ArtImage = { id: 'one', uri: 'file:///images/one.png', width: 1536, height: 1024 }
@@ -30,6 +30,30 @@ const chat = { ...state, bot: 'assistant', profile: 'chat-model', endpoint: 'onl
   queueAnchor: 'turn', skills: emptyBook('scope'), turns }
 const prior = { image: second, staged: false, scope: artScope(chat) }
 const staged = { image, staged: true, scope: artScope(chat) }
+
+test('image cards depend on the active provider, chat and review state, not streaming content', () => {
+  const view = artCardState(chat)
+  assert.deepEqual(artCardState({ ...chat, turns: [{ prompt: 'next', text: 'partial' }] }), view)
+  assert.deepEqual(artReview(view, art, true), artReview(chat, art, true))
+  for (const field of ['model', 'name', 'id']) {
+    const updated = artCardState({ ...chat, artModels: [{ ...profile, [field]: 'changed' }] })
+    assert.equal(artReview(updated, art, true)?.canConfirm, false)
+  }
+  assert.equal(artCardState({ ...chat, turns: [{ prompt: 'review', art }] }).latestReviewing, true)
+})
+
+test('legacy bridges report unavailable and synchronous native throws reject the promise', async () => {
+  for (const op of ['discard', 'read', 'pick', 'confirm'] as const)
+    assert.equal(readArtResponse(await callArt({}, op, {})).status, 'unavailable')
+  await assert.rejects(callArt({ art() { throw Error('offline') } }, 'discard', {}), /offline/)
+})
+
+test('image token aliases are counted once and a returned total takes precedence', () => {
+  assert.equal(artTokens(undefined), 0)
+  assert.equal(artTokens({ prompt_tokens: 3, completion_tokens: 4 }), 7)
+  assert.equal(artTokens({ input_tokens: 8, prompt_tokens: 5, completion_tokens: 1 }), 9)
+  assert.equal(artTokens({ total_tokens: 21, input_tokens: 7, output_tokens: 8 }), 21)
+})
 
 test('one approval covers either one request for variants or two distinct single-image requests', () => {
   assert.equal(artPlanKind({ ...art, count: 1 }), 'single')

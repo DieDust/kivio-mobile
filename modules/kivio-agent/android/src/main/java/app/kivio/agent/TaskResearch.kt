@@ -38,6 +38,9 @@ internal class TaskResearch(
    * short-lived SDK session and a cancellation handle, even on a retry. */
   class Online @JvmOverloads constructor(val route:SearchRoute=SearchRoute.global(),
       private val progress:(Int,Int)->Unit={_,_->},private val provider:()->JSONObject?):EarlySearch,RelatedReads{
+    // A host may replan an unfinished public objective. Reuse the same
+    // action/URL claims even though the prior HTTP client was closed.
+    var actionBudget:ModelResearch.Budget?=null
     private val handles=mutableSetOf<Long>()
     @Volatile private var cancelled=false
     private fun active(){if(cancelled || provider()==null)throw CancellationException()}
@@ -81,7 +84,7 @@ internal class TaskResearch(
   }
 
   init {require(queries.isNotEmpty() && queries.all{PublicLookup.valid(it.source,it.text)})}
-  private val budget=ModelResearch.Budget(queries)
+  private val budget=(engine as? Online)?.actionBudget?:ModelResearch.Budget(queries)
   private val refined=mutableSetOf<Int>()
   private var selectedNewBody=false
   val searchRecovered get()=!pending && !stopped && current.verified && selectedNewBody
@@ -388,12 +391,20 @@ internal class TaskResearch(
       fun plan(input:String,phase:ModelResearch.ReviewPhase):String{
         fun left()=budgetMs-(System.nanoTime()-startedNanos)/1_000_000L
         val prior=outstanding
-        if(prior!=null && !prior.isCompleted){
-          if(phase!=ModelResearch.ReviewPhase.SELECT_ONLY)throw PlanFailure("timeout")
-          // The previous answer refers to earlier evidence. Wait briefly
-          // for its session to finish, never reuse its choice of IDs.
-          runBlocking{withTimeoutOrNull(minOf(4_000L,left()/3)){prior.join()}}
-          if(!prior.isCompleted)throw PlanFailure("timeout")
+        if(prior!=null){
+          if(!prior.isCompleted && phase!=ModelResearch.ReviewPhase.SELECT_ONLY &&
+              phase!=ModelResearch.ReviewPhase.RECOVER_SELECTION)throw PlanFailure("timeout")
+          // A late answer is bound to an old packet. Discard its IDs but
+          // propagate cancellation and permanent errors before a fresh call.
+          // The native 18 s session may outlive the 12 s wait for a body.
+          val finished=try{
+            runBlocking{withTimeoutOrNull(minOf(6_500L,left()/2)){prior.await();true}}==true
+          }catch(e:Exception){
+            if(ModelResearch.failureKind(e) !in ModelResearch.retryable)throw e
+            true
+          }
+          if(!finished)throw PlanFailure("timeout")
+          outstanding=null
         }
         if(!webPending || stopped)throw CancellationException()
         val remaining=left()
@@ -401,15 +412,23 @@ internal class TaskResearch(
         val wait=when(phase){
           ModelResearch.ReviewPhase.OPEN->return engine.planResearch(input)
           ModelResearch.ReviewPhase.BEFORE_READ->minOf(8_000L,remaining/2)
+          ModelResearch.ReviewPhase.RECOVER_SELECTION->minOf(8_000L,remaining-20L)
           // Never discard a decision still bound to this exact packet
           // just to wait for the same job before sending another packet.
           ModelResearch.ReviewPhase.WITH_BODY,
           ModelResearch.ReviewPhase.SELECT_ONLY->minOf(12_000L,remaining-20L)
         }
         if(wait<=0L)throw PlanFailure("timeout")
-        val answer=work.async{engine.planResearch(input)}
-        outstanding=answer
-        return runBlocking{withTimeoutOrNull(wait){answer.await()}}?:throw PlanFailure("timeout")
+        val answer=work.async{
+          if(!webPending || stopped)throw CancellationException()
+          if(left()<=0L)throw PlanFailure("timeout")
+          if(phase==ModelResearch.ReviewPhase.RECOVER_SELECTION)AgentTiming.RETRY.mark()
+          engine.planResearch(input)
+        }
+        return runBlocking{withTimeoutOrNull(wait){answer.await()}}?:run{
+          outstanding=answer
+          throw PlanFailure("timeout")
+        }
       }
       return ModelResearch(query,engine,budget,{webPending && !stopped},plan=::plan){term,partial->
         if(term.isNotBlank())attempted(index,term)

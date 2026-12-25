@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { menuGesture, menuHit, menuInset, revealMenuRow, type MenuRect } from './slideMenuGesture'
+import { menuGesture, menuHit, menuInset, menuViewport, revealMenuRow, type MenuRect } from './slideMenuGesture'
 
 const viewport = { x: 32, y: 98, width: 302, height: 130 }
 const first = { x: menuInset, y: menuInset, width: 294, height: 60 }
@@ -29,6 +29,20 @@ test('hit testing uses window position, scroll offset and measured variable heig
   assert.equal(hit(100, 140, 62), undefined)
   assert.equal(menuHit({ identifier: 0, pageX: 100, pageY: 126 }, undefined, 0, rows, frames), undefined)
   assert.equal(menuHit({ identifier: 0, pageX: 100, pageY: 126 }, viewport, 0, rows.slice(1), frames), undefined)
+})
+
+test('a popup flip invalidates the old origin before the next frame, including delayed measurements', () => {
+  const view = menuViewport()
+  const point = { identifier: 0, pageX: 100, pageY: 125 }
+  const target = () => menuHit(point, view.read(), 0, rows, frames)
+  view.measure()(32, 98, 302, 130)
+  assert.equal(target(), 'all')
+  const late = view.measure()
+  const flipped = view.measure(true)
+  assert.equal(target(), undefined)
+  flipped(32, 36, 302, 130)
+  late(32, 98, 302, 130)
+  assert.equal(target(), 'pc')
 })
 
 test('long menus reveal the chosen row once without displacing an already visible selection', () => {

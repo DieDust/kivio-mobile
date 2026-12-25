@@ -211,7 +211,7 @@ internal enum class ScrollAmount { PAGE, SMALL, FINE }
 internal data class Decision(val type:String,val id:Int=-1,val value:String="",val reason:String="",
                              val checks:List<TaskEvidence.Claim> = emptyList(),
                              val surveys:Map<Int,PostSurvey.Review> = emptyMap(),
-                             val amount:ScrollAmount=ScrollAmount.PAGE){
+                             val amount:ScrollAmount=ScrollAmount.PAGE,val requestsImage:Boolean=false,val imageBrief:String=""){
   val smallScroll get()=amount!=ScrollAmount.PAGE
 }
 

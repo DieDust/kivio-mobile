@@ -94,7 +94,7 @@ import { PhoneAbout } from './phoneAbout'
 import { ChatGPTUsage, hasChatGPT } from './phoneChatGPT'
 import { ArtAttachment, ArtModelChoices } from './phoneArt'
 import {
-  artReference, artResultImage, artScope, artTextPreview, createArtSelection, imageProfile, readArtResponse, referenceIssue,
+  artReference, artResultImage, artScope, artTextPreview, callArt, createArtSelection, imageProfile, readArtResponse, referenceIssue,
   type ArtSelection,
 } from './phoneArtState'
 import { Tabletop } from './tabletop'
@@ -222,7 +222,7 @@ type Entry = {
 }
 const bridge = phone!
 function discardReference(id: string) {
-  void bridge.art('discard', JSON.stringify({ id })).catch(() => {})
+  void callArt(bridge, 'discard', { id }).catch(() => {})
 }
 const pageTitles = (t: import('./kit').Translate): Record<Page, string> => ({
   skills: t('技能与习惯', 'Skills and habits'),
@@ -746,11 +746,11 @@ function PhoneScreen({
       clearPhoneReading(next)
       followSubmission((count) => count + 1)
     }
+    if (!next.active || next.queueAnchor !== latestView.current?.queueAnchor) setLive(undefined)
     latestView.current = next
     phoneChatMode.refresh(next)
     setDrafts((old) => pruneDrafts(old, next))
     setState(next)
-    if (!next.active) setLive(undefined)
     fail('')
   }, [])
 
@@ -782,6 +782,7 @@ function PhoneScreen({
     }
   }, [refresh])
 
+  const progressRecord = state?.queueAnchor
   useEffect(() => {
     if (!active) return
     let disposed = false
@@ -789,12 +790,13 @@ function PhoneScreen({
     async function tick() {
       try {
         const data = await bridge.progress()
-        if (disposed) return
-        if (!data) return await refresh()
-        const progress = JSON.parse(data)
-        if(progress.record && progress.record!==latestView.current?.queueAnchor) {
-          setLive(undefined)
+        if (disposed || !latestView.current?.active || latestView.current.queueAnchor !== progressRecord) return
+        const progress: Progress | undefined = data ? JSON.parse(data) : undefined
+        if (!progress || (progress.record && progress.record !== progressRecord)) {
+          // A transient empty frame can also happen while native ownership
+          // changes. If the refreshed turn is still active, keep polling it.
           await refresh()
+          if (!disposed && latestView.current?.queueAnchor === progressRecord) setLive(undefined)
         } else setLive(progress)
       } catch {
         if (!disposed) fail(t("正在重新获取进度…","Refreshing progress…"))
@@ -806,7 +808,7 @@ function PhoneScreen({
       disposed = true
       clearTimeout(timer)
     }
-  }, [active, refresh])
+  }, [active, refresh, progressRecord])
 
   const approvalNames = approvalLabels(t)
   const level = (state?.prefs.approval || 'sensitive') as keyof typeof approvalNames
@@ -1205,6 +1207,7 @@ function PhoneScreen({
     )
   }
   function imageHint(current: PhoneView) {
+    if (!bridge.art) return t('请更新应用以使用图片功能。', 'Update the app to use image features.')
     switch (referenceIssue(current)) {
       case 'model': return t('请先在设置中选择图片生成模型。', 'Choose an image generation model in Settings first.')
       case 'skill': return t('图片生成技能已停用，请在技能中启用。', 'Enable image generation in Skills first.')
@@ -1244,7 +1247,7 @@ function PhoneScreen({
     if (previous) return take(previous, false)
     open(null)
     void act(async () => {
-      const result = readArtResponse(await bridge.art('pick', '{}'))
+      const result = readArtResponse(await callArt(bridge, 'pick', {}))
       if (result.status === 'cancelled') return
       if (result.image) take(result.image, true)
       else notice(result.status === 'busy' ? switchHint :
@@ -1837,10 +1840,10 @@ function PhoneScreen({
       [{text:t('取消','Cancel'),style:'cancel'},{text:t('重新生成','Regenerate'),onPress:run}])
     run()
   }
-  function editBlock() {
+  function editBlock(source: 'chat' | 'tasks' = 'chat') {
     const current = latestView.current
     return messageDraftBlock(
-      !state || !current || !sameComposer(state, current) || !!current.readonly || page !== 'chat',
+      !state || !current || !sameComposer(state, current) || state.readonly || current.readonly || page !== source,
       !!(disabled || locked.current || recording || runningTask || current?.device.background || current?.active || current?.revising || cardShown),
       readDraft(phoneSession.snapshot(), state),
       !!(ticket.current || skill || references.snapshot()),
@@ -1859,7 +1862,8 @@ function PhoneScreen({
       const epoch = handoffEpoch.current
       const chat = state.id
       void act(async () => {
-        const raw = await bridge.art('read', JSON.stringify({ chat, id: text }))
+        if (!bridge.art) return notice(t('请更新应用以使用图片功能。', 'Update the app to use image features.'))
+        const raw = await callArt(bridge, 'read', { chat, id: text })
         if (epoch !== handoffEpoch.current || !sameChatMode() || AppState.currentState !== 'active' ||
             !latestView.current?.turns.some(row => row.recordId === turn.recordId &&
               artResultImage(row.art, text))) return
@@ -2054,7 +2058,7 @@ function PhoneScreen({
     select()
   }
   const imageModel = imageProfile(state)
-  const referenceTool = !chatOnly && imageModel ? {
+  const referenceTool = !chatOnly && bridge.art && imageModel ? {
     icon: ImagePlus,
     label: reference ? t('替换参考图', 'Replace reference image') : t('添加参考图', 'Add reference image'),
     run: () => attachReference(),
@@ -2593,7 +2597,8 @@ function PhoneScreen({
               state={state}
               notifications={()=>requestAccess('notifications')}
               review={text=>{
-                if(input.trim() || attachment || ticket.current || skill)return notice(t('先处理对话中的草稿','Finish the current draft first'))
+                const reason = editBlock('tasks')
+                if (reason) return notice(draftReason(t, reason))
                 go('chat')
                 setInput(text)
                 requestAnimationFrame(()=>composer.current?.focus())

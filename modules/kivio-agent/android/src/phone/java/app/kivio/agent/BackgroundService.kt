@@ -13,6 +13,17 @@ import kotlin.concurrent.thread
 import app.kivio.agent.ContactResultRecovery.Step as ContactRead
 import rikka.shizuku.Shizuku
 
+/** A static secondary display may never redraw after a protected buffer is
+ * dropped. A single window-only sample can release the hold, never serve as
+ * a preview, a source of model input or an action target. */
+internal class WindowRecheck(private val display:Int,private val serial:Long,private val page:ObservedPage,
+                             private val goal:String?){
+  fun matches(screen:Int,frame:Long,fresh:ObservedPage?):Boolean =
+    display>0 && display==screen && serial==frame && page.window>=0 && page.viewport.size==4 &&
+      fresh!=null && fresh.sameReadSurface(page) && !ScreenPrivacy.shouldHideImage(fresh) &&
+      (goal==null || PublicPostFrame.native(fresh,goal))
+}
+
 /** A user-owned, short lived foreground operation. Neither an activity nor a
  * VoiceInteractionSession owns the run. Only the user's explicit handoff can return a task to display 0. */
 class BackgroundService : Service() {
@@ -221,7 +232,7 @@ class BackgroundService : Service() {
     runCatching{PhoneHost.get(this).finishTask(key,outcome,done,events.snapshot(),
       checklist,retryable,SystemClock.elapsedRealtime()-serviceStart,timings.values("actions"),
       if(abort)null else blockedStep,if(messaging)"" else if(proof.size<=1 || !::app.isInitialized)task else proof.readGoal(app,objectives[app].orEmpty()),profile,notifyResult=!handoff,
-      mainOffer=mainOffer,research=child,messageOutcome=ContactDelivery.status(transfer))}
+      mainOffer=mainOffer,research=child,messageOutcome=ContactDelivery.status(transfer),readProof=events.reading)}
     mainOffer=null
   }
   private var retryable=false
@@ -713,14 +724,14 @@ class BackgroundService : Service() {
     }
   }
 
-  private fun retryObservation(error:Throwable?,retry:()->Unit):Boolean{
+  private fun retryObservation(error:Throwable?,retry:()->Unit,readOnly:Boolean=false):Boolean{
     if(error==null){networkRetries=0;return false}
-    val delay=observationDelay(error,networkRetries)?:return false
+    val delay=observationDelay(error,networkRetries,readOnly)?:return false
     if(!pageProgress.retry())return false
     networkRetries++
     events.retry(checkReason(error))
     val stamp=epoch
-    progress("连接中断，正在重新观察")
+    progress(if(english)"Checking the screen again" else "正在重新观察当前页面")
     main.postDelayed({if(epoch==stamp && !paused && !ended && valid())retry()},delay)
     return true
   }
@@ -856,6 +867,7 @@ class BackgroundService : Service() {
   }
 
   private fun onDispatched(next:TargetApp) {
+      controls.get()?.clearStrip(screen)
       startingFrame=SystemClock.elapsedRealtime()
       blockedTree=false
       recheckFrame=false
@@ -1080,6 +1092,7 @@ class BackgroundService : Service() {
     if(!readQuestion)proof.clearQuestion()
     pausedByUser=user
     paused=true
+    retrySurface=null
     if(recheckFrame)discardFrame()
     invalidate(keepSearch=started && !messaging && lookup==null && !blockedTree &&
       !revoked() && access.text(profile) && proof.awaitingPost(app))
@@ -1094,6 +1107,7 @@ class BackgroundService : Service() {
     pause(reason)
   }
   private fun invalidate(keepSearch:Boolean=false){
+    controls.get()?.clearStrip(screen)
     readSample=null
     earlyLaunch=null
     searchEdit.clear()
@@ -1233,8 +1247,10 @@ class BackgroundService : Service() {
     result=if(research.parallel)device else sources.finish(device,english)
     reportToChat(result)
     if(research.parallel)return stop(if(english)"Device read finished" else "手机查阅结束")
-    PhoneActions.lastTask=result
-    val outcome=if(sources.verified)"已完成" else if(english)"Partially completed" else "仍有来源未核实"
+    val pending=PhoneHost.get(this).awaitingReadDelivery(key)
+    PhoneActions.lastTask=if(pending)uiText("查阅已结束，请在对话中核对图片请求。","Review the image request in chat.") else result
+    val outcome=if(pending)uiText("查阅结束","Read finished")
+      else if(sources.verified)"已完成" else if(english)"Partially completed" else "仍有来源未核实"
     progress(outcome)
     stop(outcome)
   }
@@ -1342,6 +1358,10 @@ class BackgroundService : Service() {
       if(!messaging)return protectPage()
       discardFrame()
       return stop("此页包含受保护内容")
+    }
+    if(!pageProgress.acceptsRetry(top)){
+      AgentTiming.HORIZONTAL_STOP.mark()
+      return pause("目标窗口或输入状态已变化，未继续滚动。")
     }
     val keypadReady=startingAt>0L && top.app==packageId && calculator?.readyAtLaunch(top)==true
     if(startingAt>0L && !keypadReady){
@@ -1533,6 +1553,14 @@ class BackgroundService : Service() {
       val publicTerm=if(proof.awaitingPost(app) && lastChoice.type=="type")
         pageProgress.searches.sent(before,lastChoice,task) else null
       events.observed(lastChoice.type,app.title,true,publicTerm)
+      if(!proof.awaitingPost(app)){
+        val move=when(lastChoice.type){
+          "tap"->"tap"
+          "scroll"->before.nodes.singleOrNull{it.id==lastChoice.id}?.kind
+          else->null
+        }
+        if(move!=null)PhoneHost.get(this).readMove(report,app.packageId,move)
+      }
       pageProgress.progressed(before,lastChoice,state,
         confirmedRead=changed && passive && lastChoice.type=="tap" && proof.stableReadScope(app,state,state))
       val title=if(content)"已点击控件，正在核对新内容" else when(lastChoice.type){
@@ -2207,32 +2235,51 @@ class BackgroundService : Service() {
       PhoneHost.get(this).executionConfiguration(profile)?.optString("id")==profile
     if(!permitted())return pause(FrameProtection.UNAVAILABLE.message(english))
     val current=if(frameTime>=startingFrame && frameTime>actionFrame)frame() else null
-    if(current==null){
-      if(++retries<=3)return schedule(180)
-      return pause(FrameProtection.UNAVAILABLE.message(english))
-    }
+    // Give the normal producer a chance first. If no buffer arrives, ask
+    // Android for this window once. No display-wide fallback or reuse.
+    if(current==null && ++retries<=1)return schedule(180)
+    val display=screen
+    val service=controls.get()?:return lostDisplay()
+    val window=if(current==null)WindowRecheck(display,frameSerial,top,postGoal) else null
+    if(window!=null && (Build.VERSION.SDK_INT<34 || messaging || lookup!=null ||
+        !window.matches(screen,frameSerial,top)))return pause(FrameProtection.UNAVAILABLE.message(english))
     val owner=++epoch
+    fun active()=epoch==owner && !ended && !paused && !finished && recheckFrame
+    fun unchanged(page:ObservedPage)=if(current!=null)frame()?.let{it===current || it.sameAs(current)}==true
+      else window?.matches(screen,frameSerial,page)==true && ClickService.live.get()===service
     thread(name="kivio-check-screen"){
       if(epoch!=owner)return@thread
-      val view=PublicPostFrame.inspect(top,postGoal,ScreenReading.read(current,spec),image=false,recheck=true)
+      val reading=if(current!=null)ScreenReading.read(current,spec) else runCatching{
+        if(Build.VERSION.SDK_INT<34 || !service.uncoveredWindow(display,top) ||
+            !active() || !permitted())return@runCatching null
+        val shot=visibleFrame(service,top.window,3200)?:return@runCatching null
+        try{
+          if(!active() || !permitted() || !service.uncoveredWindow(display,top))null
+          else ScreenReading.read(shot,top.viewport)
+        }finally{shot.recycle()}
+      }.getOrNull()
+      val view=PublicPostFrame.inspect(top,postGoal,reading,image=false,recheck=true)
       main.post{
-        if(ended || paused || finished || epoch!=owner || !recheckFrame)return@post
+        if(!active())return@post
         if(view.blocked!=null)return@post pause(view.blocked.message(english))
-        if(!permitted() || frame()?.let{it===current || it.sameAs(current)}!=true)
+        if(!permitted() || !unchanged(top))
           return@post pause(FrameProtection.UNAVAILABLE.message(english))
-        if(view.nativeOnly){
+        if(view.nativeOnly || window!=null){
           // Reacquire this display's tree after OCR. No image, recognition
           // result or old control travels with the newly authorized request.
-          return@post readWindow(false,false){_,fresh,_,_->
-            if(!permitted() || fresh==null || postGoal==null || postGoal!=task ||
+          var uncovered=window==null
+          return@post readWindow(false,false,inspect={reader,page->
+            if(window!=null)uncovered=runCatching{reader===service && reader.uncoveredWindow(display,page)}.getOrDefault(false)
+          }){_,fresh,_,_->
+            if(!uncovered || !permitted() || fresh==null || !unchanged(fresh) ||
                fresh.window!=top.window || fresh.app!=top.app || fresh.viewport!=top.viewport ||
-               !PublicPostFrame.native(fresh,postGoal) || frame()?.let{it===current || it.sameAs(current)}!=true)
+               view.nativeOnly && (postGoal==null || postGoal!=task || !PublicPostFrame.native(fresh,postGoal)))
               return@readWindow pause(FrameProtection.UNAVAILABLE.message(english))
             discardFrame()
             retrySurface=null
             recheckFrame=false
             retries=0
-            askModel(fresh,look=false,withholdFrame=true)
+            if(view.nativeOnly)askModel(fresh,look=false,withholdFrame=true) else schedule(90)
           }
         }
         recheckFrame=false
@@ -2335,7 +2382,8 @@ class BackgroundService : Service() {
         if(offerLink && reading?.privateImage!=true)trail.appSearch.prepare(state,purpose,pendingSearch){route->
           runCatching{route.resolve(packageManager,"search")!=null}.getOrDefault(false)
         }
-        client.decide(provider,purpose,approved,target,view,trace,allowImage,pixels,prior,plan,requirements,references,reading=reading,trail=trail)
+        client.decide(provider,purpose,approved,target,view,trace,allowImage,pixels,prior,plan,requirements,references,reading=reading,trail=trail,
+          readHint=PhoneHost.get(this).readHint(report,target.packageId))
       }
       // No new capture and no second provider. Only check a quote locally if the
       // model already had an authorized image and the accessible text cannot ground it.
@@ -2396,7 +2444,9 @@ class BackgroundService : Service() {
           progress(if(english)"Page changed. Checking again" else "页面有变化，正在重新核对")
           return schedule(210)
         }
-        if(retryObservation(reply.exceptionOrNull()){schedule(80)})return
+        if(retryObservation(reply.exceptionOrNull(),{schedule(80)},readOnly=ordinary && d==null &&
+            pixels==null && !uncertainAction && !now.hasDraft && !now.hasEditor &&
+            proof.stableReadScope(target,state,now)))return
         if(trail.repair(reply.exceptionOrNull())){
           events.retry("unverified")
           progress(if(english)"Checking the available actions again" else "刚才的建议未执行，正在重查可用操作")
@@ -2456,6 +2506,7 @@ class BackgroundService : Service() {
             when {
               review.missing.isEmpty() && visited.containsAll(scope) -> {
                 events.add("verify",target=target.title)
+                events.verifiedRead(d.requestsImage,d.imageBrief)
                 complete(d.value)
               }
               !trail.inconclusive(review) -> needDetails("还没核实第 "+review.missing.joinToString("、")+" 项。请补充查找位置，或接管后打开结果页。",now)
@@ -2683,15 +2734,20 @@ class BackgroundService : Service() {
     }
     val dispatch=operation.measure{service.applyDecision(screen,seen,d,tipId,search,task)}
     events.dispatched(d,app.title,dispatch)
+    val horizontal=node.horizontalScroll && d.type=="scroll"
     if(dispatch==PageDispatch.STALE && eligible && calculator==null && destinationStage==null &&
-       valid() && access.text(profile) && ++retries<=3){
-      if(!pageProgress.retry())return retryLimit()
+       valid() && access.text(profile) && (if(horizontal)!revoked() else ++retries<=3)){
+      if(!pageProgress.retryDispatch(d,seen.takeIf{horizontal || scroll!=null && proof.stableReadScope(app,it,it)})){
+        if(horizontal)AgentTiming.HORIZONTAL_LIMIT.mark()
+        return retryLimit()
+      }
+      if(horizontal)AgentTiming.HORIZONTAL_REPLAN.mark()
       events.retry("stale_content")
-      pageProgress.discarded(d)
       progress(if(english)"Page changed. Checking again" else "页面已更新，正在重新核对")
       return schedule(170)
     }
     if(!dispatch.attempted){
+      if(horizontal)AgentTiming.HORIZONTAL_STOP.mark()
       searchEdit.clear()
       if(calculator!=null)return pause("计算器已变化，已停止输入。")
       if(dispatch==PageDispatch.STALE && !eligible && ++retries<=2){
@@ -2852,6 +2908,7 @@ class BackgroundService : Service() {
   private fun cancelTask(message:String)=endDisplay(message,cancel=true)
   private fun endDisplay(message:String,cancel:Boolean){
     if(ended)return
+    controls.get()?.clearStrip(screen)
     searchEdit.clear()
     ended=true
     if(research.parallel && !finished)invalidate()

@@ -68,6 +68,9 @@
     <activity android:name="app.kivio.agent.AutomationActivity" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="false" />
     <activity android:name="app.kivio.agent.TryAssistantActivity" android:theme="@style/KivioTask" android:exported="false" android:windowSoftInputMode="adjustResize" />
     <activity android:name="app.kivio.agent.DeviceActivity" android:theme="@style/KivioTask" android:exported="false" />
+    <service android:name="app.kivio.agent.ChatGptSignInService" android:exported="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated ChatGPT sign-in with a cancellable local browser callback while the system browser is in the foreground"/>
+    </service>
     <service android:name="app.kivio.agent.TalkService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User started on-device Agent turn with a visible stop action, independent from assistant visibility"/>
     </service>

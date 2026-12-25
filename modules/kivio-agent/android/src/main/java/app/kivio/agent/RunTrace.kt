@@ -10,6 +10,14 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
   private val scope=if(scoped)java.util.UUID.randomUUID().toString() else null
   private var sequence=0
   private var retries=0
+  // A verified reader can remind the owner of the requested delivery.
+  // Do not persist the hint or treat it as an image-service authorization.
+  class VerifiedRead(val image:Boolean,val brief:String)
+  @Volatile var reading:VerifiedRead?=null
+    private set
+  fun verifiedRead(image:Boolean,brief:String=""){
+    reading=VerifiedRead(image,if(image)brief else "")
+  }
   @Synchronized fun screen(read:WakeRead,success:Boolean){
     read.sources.forEach{add(it.key)}
     if(!success)add("screen_read","failed")

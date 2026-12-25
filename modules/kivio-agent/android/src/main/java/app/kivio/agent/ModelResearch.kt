@@ -21,7 +21,7 @@ internal class ModelResearch(
 ){
   // Only a pending fallback with no body needs time reserved for I/O.
   // A review of observed evidence can both select it and ask for more.
-  enum class ReviewPhase { OPEN, BEFORE_READ, WITH_BODY, SELECT_ONLY }
+  enum class ReviewPhase { OPEN, BEFORE_READ, WITH_BODY, SELECT_ONLY, RECOVER_SELECTION }
 
   class Budget(initial:List<PublicLookup.Query>){
     private fun key(s:String)=s.trim().lowercase().replace(Regex("""\s+""")," ")
@@ -266,7 +266,8 @@ internal class ModelResearch(
     return PublicPage(query.source,query.text,listOf(hit))
   }
 
-  private fun packet(query:PublicLookup.Query,feedback:String,selectionOnly:Boolean,denied:Boolean):Pair<JSONObject,Map<Int,PublicHit>>{
+  private fun packet(query:PublicLookup.Query,feedback:String,selectionOnly:Boolean,denied:Boolean,
+                     compact:Boolean):Pair<JSONObject,Map<Int,PublicHit>>{
     if(selectionOnly){
       val sources=JSONArray()
       val input=JSONObject().put("clock",AgentContext.clock()).put("goal",original.objective)
@@ -290,7 +291,7 @@ internal class ModelResearch(
       // UTF-8 bytes include JSON escaping, metadata and array separators.
       // Assemble in evidence order, but share unused space shortest first.
       val documents=mutableListOf<Pair<JSONObject,PublicHit>>()
-      var bytes=PACKET_BYTES-input.toString().toByteArray().size
+      var bytes=(if(compact)RECOVERY_BYTES else PACKET_BYTES)-input.toString().toByteArray().size
       for(hit in rows){
         val id=ids.getValue(hit.url)
         val row=JSONObject().put("id",id).put("body","")
@@ -304,7 +305,7 @@ internal class ModelResearch(
         sources.put(row)
         shown[id]=hit
       }
-      var chars=7000
+      var chars=if(compact)2400 else 7000
       for((used,entry) in documents.sortedBy{it.second.body.length}.withIndex()){
         val (row,receipt)=entry
         val left=documents.size-used
@@ -501,16 +502,21 @@ internal class ModelResearch(
     var requestedAt=-1
     var confirmedAt=-1
     var interruptedReview=false
+    var recoveryUsed=false
+    var recovering=false
     while(true){
       active()
       val denied=PublicLookup.Failure.from(last)?.blocksAlternatives==true
       val hasBody=hits.values.any{it.body.isNotBlank()}
-      val selectionOnly=hasBody && !denied && confirmedAt!=revision &&
-        (requestedAt==revision || budget.remaining()==0)
+      val compact=recovering
+      recovering=false
+      val selectionOnly=hasBody && !denied && (compact || confirmedAt!=revision &&
+        (requestedAt==revision || budget.remaining()==0))
       if(selectionOnly)confirmedAt=revision
       val guide=if(required && hits.isEmpty() && feedback.isEmpty() && !denied)
         "尚无指定来源的可用资料。保留目标与来源约束，换关键词或语言补查，不要用其他网站的同名内容代替。" else feedback
-      val (input,shown)=packet(query,guide,selectionOnly,denied)
+      val (input,shown)=packet(query,guide,selectionOnly,denied,compact)
+      if(compact && (shown.isEmpty() || !selectionOnly || route?.indexDenial()!=null))return material(last)
       val missing=original.requireBody && !hasBody
       // An empty decision after the selection prompt means the text read
       // so far did not answer the question. Keep it while trying other
@@ -520,26 +526,37 @@ internal class ModelResearch(
       val backup=if(recover)recovery(if(selectionOnly)hits.values else shown.values) else null
       val retryIndex=recover && backup==null && budget.remaining()>0 && canSwitch(query)
       val phase=when{
+        compact->ReviewPhase.RECOVER_SELECTION
         selectionOnly->ReviewPhase.SELECT_ONLY
         hasBody->ReviewPhase.WITH_BODY
         backup!=null || retryIndex->ReviewPhase.BEFORE_READ
         else->ReviewPhase.OPEN
       }
-      val result=try{plan(input.toString(),phase)}
+      val encoded=input.toString()
+      if(compact && encoded.toByteArray().size>RECOVERY_BYTES)return material(last)
+      val result=try{plan(encoded,phase)}
         catch(e:CancellationException){throw e}
-        catch(e:PlanFailure){
-          if(e.kind=="cancelled")throw CancellationException()
-          when(e.kind){
+        catch(e:Exception){
+          active()
+          val kind=failureKind(e)?:return material(last)
+          when(kind){
             "timeout"->AgentTiming.SEARCH_REVIEW_TIMEOUT
             "empty","format"->AgentTiming.SEARCH_REVIEW_EMPTY
             else->AgentTiming.SEARCH_REVIEW_ERROR
           }.mark()
-          if(e.kind !in setOf("network","service","timeout","empty","format"))return material(last)
-          if(hasBody && !denied && confirmedAt!=revision){
+          if(compact || denied || route?.indexDenial()!=null)return material(last)
+          val transient=kind in retryable
+          // The native text bridge can collapse a broken response to
+          // "request". Never replay that request. After a real read we can
+          // make one smaller, tool-free selection over the same evidence.
+          val canShrink=kind=="context" || attemptedRead && kind in setOf("request","runtime")
+          if(hasBody && !recoveryUsed && (selectionOnly || confirmedAt!=revision) && (transient || canShrink)){
+            recoveryUsed=true
+            recovering=true
             requestedAt=revision
             continue
           }
-          if(selectionOnly)return material(last)
+          if(!transient || hasBody)return material(last)
           if(backup==null && !retryIndex){
             if(interruptedReview)return material(last)
             interruptedReview=true
@@ -547,11 +564,15 @@ internal class ModelResearch(
             continue
           }
           null
-        }catch(_:Exception){return material(last)}
+        }
       active()
       val parsed=result?.let{runCatching{PlanWire.envelope(it) as? JSONObject}.getOrNull()}
       if(parsed==null && result!=null)AgentTiming.SEARCH_INVALID.mark()
       else if(parsed?.length()==0)AgentTiming.SEARCH_DECLINED.mark()
+      // A recovery can only select shown bodies or explicitly decline.
+      // Invalid commands are not permission to start another tool.
+      if(compact && (parsed==null || parsed.length()!=0 &&
+          (parsed.length()!=1 || parsed.optJSONArray("use")==null)))return material(last)
       // A missing source is a request for the parent to reconsider this
       // goal. No site, URL, query or device action is accepted here.
       if(parsed?.length()==1 && parsed.opt("needsSource")==true){
@@ -564,6 +585,7 @@ internal class ModelResearch(
       val selected=selection(use?.let{items->JSONArray(List(items.length()){i->
         items.optJSONObject(i)?.opt("id")?:items.opt(i)
       })},shown)
+      if(compact && use!=null && selected==null)return material(last)
       if(selected!=null && use!=null)for(i in 0 until use.length()){
         val choice=use.optJSONObject(i)?:continue
         val id=choice.opt("id") as? Int?:continue
@@ -766,6 +788,16 @@ internal class ModelResearch(
 
   companion object {
     private const val PACKET_BYTES=23_850
+    private const val RECOVERY_BYTES=9_000
+    internal val retryable=setOf("network","service","timeout","empty","format")
+    internal fun failureKind(e:Exception):String?=when(e){
+      is CancellationException->throw e
+      is InterruptedException->{Thread.currentThread().interrupt();throw CancellationException()}
+      is PlanFailure->if(e.kind=="cancelled")throw CancellationException() else e.kind
+      is java.net.SocketTimeoutException,is TimeoutException->"timeout"
+      is java.io.EOFException,is java.net.SocketException,is java.net.UnknownHostException->"network"
+      else->null
+    }
     // Each review has a fresh model session. Only host-generated flags
     // select instructions. Source strings never enter the system message.
     private enum class Guide(val text:String){

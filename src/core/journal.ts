@@ -672,7 +672,9 @@ export async function submit(
       await journal
         .transition(entry, 'rejected', undefined, '电脑拒绝了操作')
         .catch(() => journal.uncertain(entry))
-      throw new Error(stale ? 'STALE' : 'REJECTED')
+      // A rejected message never reached the conversation. Keep the
+      // conditional-run refresh signal for commands such as chat_stop_run.
+      throw new Error(stale && entry.command !== 'chat_send_message' ? 'STALE' : 'REJECTED')
     }
     if (!lookup) await journal.transition(entry, 'unknown', workspaceId).catch(() => journal.uncertain(entry))
     throw new Error('UNKNOWN')

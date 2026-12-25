@@ -3422,7 +3422,7 @@ test('a phone handoff rechecks the source after intent persistence and before an
 test('phone handoffs require the matching user message and distinguish execution failure from rejection', async () => {
   const { decideComputer, dispatchComputer, dispatchOutcome } = await import('../ui/phoneRemote')
   for (const sensitive of [false, true]) {
-    for (const result of ['ok', 'wrong-id', 'wrong-chat', 'assistant', 'missing', 'failed', 'rejected', 'lost']) {
+    for (const result of ['ok', 'wrong-id', 'wrong-chat', 'assistant', 'missing', 'failed', 'rejected', 'lost', 'STALE_RUN', 'STALE']) {
       const { mobile, start, host, native, store } = environment(4)
       const rpc = native.rpc!
       let writes = 0
@@ -3430,6 +3430,7 @@ test('phone handoffs require the matching user message and distinguish execution
         if (args[2] !== 'chat_send_message') return rpc(...args)
         writes++
         if (result === 'lost') throw Error('network')
+        if (result === 'STALE_RUN' || result === 'STALE') throw Object.assign(Error(), { code: result })
         if (result === 'rejected') return { success: false }
         const message = {
           id: result === 'wrong-id' ? 'earlier' : args[3].userMessageId,
@@ -3450,8 +3451,10 @@ test('phone handoffs require the matching user message and distinguish execution
         const dispatch = dispatchComputer(mobile, request.matches[0], text)
         if (result === 'ok') assert.equal((await dispatch).conversationId, 'conv')
         else {
-          const expected = result === 'failed' ? 'failed' : result === 'rejected' ? 'changed' : 'unknown'
+          const expected = result === 'failed' ? 'failed' :
+            result === 'rejected' || result === 'STALE_RUN' ? 'changed' : 'unknown'
           await assert.rejects(dispatch, error => dispatchOutcome(error) === expected, result)
+          if (!sensitive && result === 'STALE_RUN') assert.equal(host('A').deliveries[0].state, 'rejected')
         }
         assert.equal(writes, 1)
         if (sensitive) {

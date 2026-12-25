@@ -33,6 +33,18 @@ class PhoneImagesTest {
   private fun images(decode:(ByteArray)->Unit=::readFixture)=
     PhoneImageFiles(File(temp.root,"private folder"),File(temp.root,"cache"),decode)
 
+  @Test fun singleChannelOutputKeepsItsOriginalPixels(){
+    val gray=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGOQOAMAAP8A5crRV4IAAAAASUVORK5CYII=")
+    val store=images{bytes->
+      assertEquals(0,bytes[25].toInt())
+      val pixels=InflaterInputStream(bytes.inputStream(41,ByteBuffer.wrap(bytes).getInt(33))).use{it.readBytes()}
+      assertArrayEquals(byteArrayOf(0,24,204.toByte()),pixels)
+    }
+    val row=store.store("gray",listOf(gray)).getJSONObject(0)
+    assertEquals(2,row.getInt("width"))
+    assertArrayEquals(gray,store.file("gray",row.getString("id"))!!.readBytes())
+  }
+
   @Test fun batchSurvivesReloadAndKeepsOriginalAndEditSeparate(){
     val first=images().store("chat-1",listOf(png(),png(3,7)))
     assertEquals(2,first.length())

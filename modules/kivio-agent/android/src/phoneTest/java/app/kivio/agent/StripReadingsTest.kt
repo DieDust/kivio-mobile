@@ -42,6 +42,36 @@ class StripReadingsTest {
     return points
   }
 
+  @Test fun pendingMotionKeepsOnlyTheDispatchedStripAndIgnoresLateEvents(){
+    val node=Any()
+    val strip=a.nativeStrips.single().copy(drawing=null)
+    val start=a.copy(nativeStrips=listOf(strip))
+    for(display in listOf(0,5))for(control in listOf(right,left)){
+      val pending=PendingStrip(display,app.packageId,a.window,node,strip.token,control.kind,100L)
+      val delta=if(control.kind=="right")10 else -10
+      fun observe(screen:Int=display,owner:String=app.packageId,id:Int=a.window,at:Long=110L,
+                  dx:Int=delta,dy:Int=0,source:Any?=node,x:Int=120){
+        pending.observe(screen,owner,id,at,x,dx,dy){source}
+      }
+      observe(screen=display+1)
+      observe(owner="other")
+      observe(id=a.window+1)
+      observe(dx=-delta)
+      observe(dy=6)
+      observe(source=Any())
+      observe(at=100L)
+      observe(at=2301L)
+      assertNull(pending.motion)
+      observe(at=2300L)
+      observe(at=7600L,x=199)
+      val end=a.copy(nativeStrips=listOf(strip.copy(motion=pending.motion)))
+      assertEquals(120,ScrollRegion.offset(end,control))
+      assertTrue(ScrollRegion.detectMove(start,end,control))
+      val another=a.copy(nativeStrips=listOf(strip.copy()))
+      assertFalse(ScrollRegion.detectMove(another,end,control))
+    }
+  }
+
   @Test fun bothPlannersReceiveOnlyTheMissingPointAndCanFinishOnTheNextObservation(){
     for(main in listOf(true,false))for(reverse in listOf(false,true)){
       val trail=PageProgress()
@@ -206,5 +236,57 @@ class StripReadingsTest {
     points.confirm(true)
     assertFalse(checkNotNull(points.review(a,b,done(first,second))).verified)
     assertFalse(points.active())
+  }
+
+  @Test fun twoConfirmedMovesCanFinishOnAnUnrelatedTickOrWithNoCallout(){
+    val end=page(480)
+    for(tip in listOf(sample("20点 6°"),null)){
+      val points=moved()
+      prepare(points,b,sample(second))
+      points.confirm(true)
+      assertFalse(checkNotNull(points.review(b,b,turn)).verified)
+      points.moved(b,turn,end)
+      val data=checkNotNull(prepare(points,end,tip))
+      assertEquals(0,data.getJSONArray("missing").length())
+      assertEquals(2,data.getJSONArray("previous").length())
+      assertFalse(points.needsFrame(done(first,second)))
+      assertFalse(checkNotNull(points.review(end,end,done(first))).verified)
+      assertFalse(checkNotNull(points.review(end,end,done(first,second).copy(value="11点 -2°，17点 7°"))).verified)
+      assertTrue(checkNotNull(points.review(end,end,done(first,second))).verified)
+      // A currently visible requested tick must be checked again.
+      prepare(points,b,sample(second))
+      assertFalse(checkNotNull(points.review(b,b,done(first,second))).verified)
+    }
+  }
+
+  @Test fun rejectedDoneCannotSaveACalloutForASubsequentEmptyView(){
+    val points=moved()
+    prepare(points,b,sample(second))
+    points.confirm(true)
+    assertFalse(checkNotNull(points.review(b,b,done(first))).verified)
+    val data=checkNotNull(prepare(points,b,null))
+    assertEquals(1,data.getJSONArray("previous").length())
+    assertEquals("17点",data.getJSONArray("missing").getString(0))
+    assertFalse(checkNotNull(points.review(b,b,done(first,second))).verified)
+  }
+
+  @Test fun twelveHourCalloutsMatchByMinuteAndNeverTreatThePeriodAsAUnit(){
+    val request="Read 12 AM and 3:30 pm"
+    val midnight="12 a.m. 42°F"
+    val afternoon="3:30PM 55 °F"
+    val points=StripReadings()
+    assertNotNull(prepare(points,a,sample(midnight),request))
+    points.confirm(true)
+    points.review(a,a,turn)
+    points.moved(a,turn,b)
+    for(answer in listOf("00:00 42°F, 15:30 55°F","12am 42°F; 3:30 p.m. 55°F","12pm 42°F; 3:30pm 55°F")){
+      assertEquals(0,checkNotNull(prepare(points,b,sample(afternoon),request)).getJSONArray("missing").length())
+      points.confirm(true)
+      assertEquals(answer,!answer.startsWith("12pm"),checkNotNull(points.review(b,b,
+        done(midnight,afternoon).copy(value=answer))).verified)
+    }
+    for(row in listOf("12am 23pm","12am 33 AM","12am 42 p.m.")){
+      assertNull(row,prepare(StripReadings(),a,sample(row),request))
+    }
   }
 }

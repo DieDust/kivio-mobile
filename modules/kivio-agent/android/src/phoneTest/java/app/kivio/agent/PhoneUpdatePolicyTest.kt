@@ -42,6 +42,14 @@ class PhoneUpdatePolicyTest {
   @Test fun onlyAllowTheOfficialReleaseStoreForThisRepository(){
     val cdn="https://release-assets.githubusercontent.com/github-production-release-asset/1495392696/abc-123?sig=a"
     assertEquals(cdn,PhoneUpdatePolicy.redirect(cdn))
+    val bucket=cdn.replace("release-assets.","objects.").replace("asset/","asset-2e65be/")
+    assertEquals(bucket,PhoneUpdatePolicy.redirect(bucket))
+    assertEquals(cdn.replace("release-assets.","objects."),
+      PhoneUpdatePolicy.redirect(cdn.replace("release-assets.","objects.")))
+    for(bad in listOf(bucket.replace("2e65be","other"),bucket.replace("objects.","raw."),
+        bucket.replace("1495392696","1495392697"),bucket.replace("abc-123","a/../abc-123"),
+        bucket.replace("abc-123","a%2Fb"),bucket.replace("abc-123","a/b")))
+      assertNull(PhoneUpdatePolicy.redirect(bad))
     for(bad in listOf(cdn.replace("https:","http:"),cdn.replace(".com/",".com.evil/"),
       cdn.replace(".com/",".com:8443/"),cdn.replace("1495392696","1234"),cdn.replace("abc-123","../abc"),
       cdn.replace("https://","https://guest@"),cdn+"#invalid","/relative"))

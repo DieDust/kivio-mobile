@@ -22,6 +22,75 @@ private const val RESOURCES = 47054
 private const val UPDATE_APK = 47055
 private const val ART_INPUT = 47056
 
+/** The browser temporarily covers the activity during an explicit sign-in.
+ * Keep only the local callback alive, with a visible, cancellable lease.
+ * No URL, identity, code or grant enters a notification or service intent. */
+class ChatGptSignInService:android.app.Service(){
+  internal class Lease(val owner:PhoneHost){
+    val id=java.util.UUID.randomUUID().toString()
+    @Volatile var cancelled=false
+      private set
+    fun cancel(){
+      if(active!==this)return
+      cancelled=true
+      owner.cancelChatgpt()
+    }
+  }
+  companion object {
+    private const val CHANNEL="kivio-sign-in"
+    @Volatile private var active:Lease?=null
+    // Begin, release and notification controls are serialized on main.
+    internal fun begin(activity:Activity,owner:PhoneHost):Lease?{
+      if(active!=null)return null
+      val lease=Lease(owner)
+      active=lease
+      runCatching{activity.startForegroundService(Intent(activity,ChatGptSignInService::class.java)
+        .putExtra("signIn",lease.id))}
+      return lease
+    }
+    internal fun release(context:android.content.Context,lease:Lease){
+      if(active!==lease)return
+      active=null
+      runCatching{context.stopService(Intent(context,ChatGptSignInService::class.java))}
+    }
+  }
+  private val main=android.os.Handler(android.os.Looper.getMainLooper())
+  override fun onBind(intent:Intent?)=null
+  override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+    val lease=active
+    if(lease==null){stopSelf(startId);return START_NOT_STICKY}
+    if(intent?.getStringExtra("signIn")!=lease.id)return START_NOT_STICKY
+    if(intent.action=="cancel"){
+      lease.cancel()
+      stopSelf(startId)
+      return START_NOT_STICKY
+    }
+    try{
+      val manager=getSystemService(android.app.NotificationManager::class.java)
+      manager.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Kivio · ChatGPT",
+        android.app.NotificationManager.IMPORTANCE_LOW))
+      val options=android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+      val stop=android.app.PendingIntent.getService(this,lease.id.hashCode(),
+        Intent(this,ChatGptSignInService::class.java).setAction("cancel").putExtra("signIn",lease.id),options)
+      val zh=resources.configuration.locales[0].language=="zh"
+      val note=android.app.Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setOngoing(true).setContentTitle(if(zh)"Kivio · 正在登录 ChatGPT" else "Kivio · Signing in to ChatGPT")
+        .setContentText(if(zh)"在浏览器完成授权后，点按返回 Kivio" else "Finish in your browser, then tap to return to Kivio")
+        .addAction(android.app.Notification.Action.Builder(null,if(zh)"取消" else "Cancel",stop).build())
+      packageManager.getLaunchIntentForPackage(packageName)?.let{
+        note.setContentIntent(android.app.PendingIntent.getActivity(this,3407,it,options))
+      }
+      if(android.os.Build.VERSION.SDK_INT>=34)startForeground(3407,note.build(),
+        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+      else startForeground(3407,note.build())
+      // Five minutes for the browser plus bounded network verification.
+      main.postDelayed({if(active===lease){lease.cancel();stopSelf(startId)}},390_000L)
+    }catch(_:RuntimeException){stopSelf(startId)}
+    return START_NOT_STICKY
+  }
+  override fun onDestroy(){main.removeCallbacksAndMessages(null);super.onDestroy()}
+}
+
 class KivioAgentModule : Module() {
   private val host get() = PhoneHost.get(checkNotNull(appContext.reactContext))
   private val console = ConsoleLink()
@@ -79,7 +148,7 @@ class KivioAgentModule : Module() {
   }
   private var picker: Promise? = null
   private var artPicker: Promise? = null
-  private var loginOwner:PhoneHost?=null
+  private var loginOwner:ChatGptSignInService.Lease?=null
   private fun chatGptOperation(op:String,raw:String,promise:Promise){
     val activity=appContext.currentActivity
     fun ready()=activity!=null && appContext.currentActivity===activity && !activity.isFinishing &&
@@ -89,23 +158,48 @@ class KivioAgentModule : Module() {
       return
     }
     val owner=host
-    if(op=="login")loginOwner=owner
+    val login=if(op=="login"){
+      val lease=ChatGptSignInService.begin(activity,owner)
+      if(lease==null){promise.resolve("""{"status":"busy"}""");return}
+      loginOwner=lease
+      lease
+    }else null
     thread(name="kivio-chatgpt-account"){
+      var opened=false
       val result=try{
         owner.chatgpt(op,raw){url->
           // No caller-supplied URLs. The system browser handles sign-in,
           // never a WebView or the embedded reading surface.
           require(url==ChatGptCatalog.USAGE || url.startsWith("https://auth.openai.com/api/accounts/authorize?"))
-          val launch=java.util.concurrent.FutureTask<Unit>{
-            check(ready())
-            activity.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))
-              .addCategory(Intent.CATEGORY_BROWSABLE))
+          // After invalid_grant the first browser still owns the foreground.
+          // Wait off-main for the same activity. Never launch from background.
+          val until=android.os.SystemClock.elapsedRealtime()+60_000L
+          while(true){
+            if(login?.cancelled==true)throw ChatGptAccounts.Failure("cancelled")
+            val launch=java.util.concurrent.FutureTask<Boolean>{
+              check(!activity.isFinishing && !activity.isDestroyed)
+              if(!ready() || login?.cancelled==true)false else {
+                activity.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))
+                  .addCategory(Intent.CATEGORY_BROWSABLE))
+                true
+              }
+            }
+            activity.runOnUiThread(launch)
+            val sent=try{launch.get(5,java.util.concurrent.TimeUnit.SECONDS)}
+              finally{launch.cancel(false)}
+            if(sent){opened=true;break}
+            if(!opened || login==null)throw ChatGptAccounts.Failure("browser")
+            if(android.os.SystemClock.elapsedRealtime()>=until)throw ChatGptAccounts.Failure("timeout")
+            Thread.sleep(160)
           }
-          activity.runOnUiThread(launch)
-          try{launch.get(5,java.util.concurrent.TimeUnit.SECONDS)}
-          finally{launch.cancel(false)}
         }
       }catch(_:Exception){"""{"status":"error"}"""}
+      finally{
+        if(login!=null)activity.runOnUiThread {
+          if(loginOwner===login)loginOwner=null
+          ChatGptSignInService.release(activity.applicationContext,login)
+        }
+      }
       promise.resolve(result)
     }
   }
@@ -246,7 +340,7 @@ class KivioAgentModule : Module() {
       posture.follow(appContext.currentActivity)
       Incoming.listener = { sendEvent("onIncoming", android.os.Bundle()) } }
     OnDestroy {
-      loginOwner?.cancelChatgpt()
+      loginOwner?.cancel()
       loginOwner=null
       artPicker?.resolve(artStatus("cancelled"))
       artPicker=null
@@ -455,7 +549,7 @@ class KivioAgentModule : Module() {
     AsyncFunction("resourceProgress") {LocalAssets.progress}
     AsyncFunction("art"){op:String,raw:String,promise:Promise->artOperation(op,raw,promise)}.runOnQueue(Queues.MAIN)
     AsyncFunction("chatgpt"){op:String,raw:String,promise:Promise->chatGptOperation(op,raw,promise)}.runOnQueue(Queues.MAIN)
-    AsyncFunction("cancelChatgpt"){loginOwner?.cancelChatgpt();Unit}.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelChatgpt"){loginOwner?.cancel();Unit}.runOnQueue(Queues.MAIN)
     AsyncFunction("phoneUpdate") { op:String, ticket:String, promise:Promise ->
       phoneUpdates.start(checkNotNull(appContext.currentActivity),op,ticket,UPDATE_APK){promise.resolve(it)}
     }.runOnQueue(Queues.MAIN)

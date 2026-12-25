@@ -53,6 +53,43 @@ class ScrollRegionTest {
     return ObservedPage(app.packageId,4,listOf(outer,strip,back),all.map{it.text},
       positions=all,viewport=listOf(0,0,500,800))
   }
+  @Test fun onlyTwoMatchingOfferedLabelsOfTheSameNodeCanSupplyTheUnit(){
+    val page=sample()
+    val original=page.positions.single{it.text=="11°"}
+    fun read(value:String,description:String,paired:Boolean=true,offered:Boolean=true,shift:Int=0):List<List<String>>{
+      val visible=original.copy(text=value,paired=paired)
+      val spoken=visible.copy(text=description,left=visible.left+shift,right=visible.right+shift)
+      val labels=page.positions-original+visible+spoken
+      val observed=page.copy(positions=labels,text=labels.filter{offered || it!=spoken}.map{it.text})
+      return ScrollRegion.columns(observed,strip,completeOnly=true)
+    }
+    val spoken="11 degrees Fahrenheit"
+    assertEquals(listOf("00:00","11°F"),read("11°",spoken).first())
+    for(result in listOf(read("11°",spoken,paired=false),read("11°",spoken,offered=false),
+      read("11°",spoken,shift=1),read("11°","12 degrees Celsius"),read("11°C",spoken))){
+      assertFalse(result.flatten().contains("11°F"))
+      assertFalse(result.flatten().contains("11°C"))
+      assertFalse(result.flatten().contains("11°"))
+    }
+    assertFalse(ScrollRegion.detectMove(page,page,strip))
+  }
+
+  @Test fun onlyAnExplicitAlignedTickCanTouchTheEdgeOfAVerifiedColumn(){
+    val page=sample()
+    val mark=ScreenLine("10 PM",0,154,104,190)
+    val number=ScreenLine("40°F",20,202,80,245)
+    fun columns(tick:ScreenLine=mark,value:ScreenLine=number):List<List<String>>{
+      val rest=page.positions.filter{it.left>100}
+      val lines=rest+tick+value
+      return ScrollRegion.columns(page.copy(text=lines.map{it.text},positions=lines),strip,completeOnly=true)
+    }
+    assertEquals(listOf("10 PM","40°F"),columns().first())
+    for(data in listOf(columns(mark.copy(text="Now")),columns(mark.copy(left=-1)),columns(mark.copy(right=70)),
+      columns(value=number.copy(left=0)),columns(mark.copy(text="10…")),columns(mark.copy(right=130)))){
+      assertFalse(data.flatten().contains("40°F"))
+    }
+  }
+
   private fun canvas(x:Int,dy:Int=0,width:Int=1450):ObservedPage{
     val bar=strip.copy(role="HorizontalScrollView")
     val child=ScrollRegion.Content(x,140+dy,x+width,255+dy)

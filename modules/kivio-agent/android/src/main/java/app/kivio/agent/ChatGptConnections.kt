@@ -20,10 +20,23 @@ internal class ChatGptConnections(
   private data class Choices(val id:String,val at:Long,val models:List<ChatGptCatalog.Model>)
   private var choices:Choices?=null
   private val current=AtomicReference<Attempt?>()
-  @Volatile private var directory:JSONArray?=null
-
-  private fun rows():JSONArray=directory?:accounts.accounts().also{directory=it}
-  fun invalidate(){directory=null}
+  private val directory=Directory()
+  internal class Directory {
+    private var generation=0L
+    private var cached:JSONArray?=null
+    fun rows(load:()->JSONArray):JSONArray{
+      while(true){
+        val stamp=synchronized(this){cached?.let{return it};generation}
+        val fresh=load()
+        synchronized(this){
+          if(stamp==generation)return cached?:fresh.also{cached=it}
+        }
+      }
+    }
+    @Synchronized fun invalidate(){generation++;cached=null}
+  }
+  private fun rows()=directory.rows(accounts::accounts)
+  fun invalidate()=directory.invalidate()
   private fun account(id:String):JSONObject?{
     val items=rows()
     return (0 until items.length()).map{items.getJSONObject(it)}.find{it.opt("id")==id}

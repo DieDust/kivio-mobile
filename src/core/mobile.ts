@@ -812,7 +812,12 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           } else {
             // Sensitive or signed inputs have no local retry path.
             handoff?.beforeWrite()
-            const value = object(await rpc('chat_send_message', args, uuid()))
+            const value = object(await rpc('chat_send_message', args, uuid()).catch(error => {
+              // Same explicit rejection as a journalled message. A local
+              // STALE or a lost reply does not tell us whether it arrived.
+              if (handoff && errorCode(error) === 'STALE_RUN') throw new Error('REJECTED')
+              throw error
+            }))
             if (handoff) {
               messageReceipt(cid, userMessageId, value)
               handoff.received(value.success === true)

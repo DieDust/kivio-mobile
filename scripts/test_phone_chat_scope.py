@@ -136,6 +136,21 @@ class ChatScopeTest(unittest.TestCase):
         self.assertEqual(self.db.execute(backfill, starter_args()).fetchall(), [("plain",)])
         self.assertEqual(self.db.execute(backfill, starter_args("b")).fetchall(), [("other",)])
 
+    def test_move_out_preserves_provenance_until_explicit_adoption(self):
+        self.write("personal", 3)
+        self.write("former", 4, "a")
+        self.write("owner", 5, pending=1)
+        self.move("former", "")
+        self.move("former", "")
+        self.move("personal", "")
+        self.reopen()
+        self.assertEqual(self.location("former"), ("", 1))
+        self.assertEqual(self.location("personal"), ("", 0))
+        self.assertIsNone(self.db.execute(starter, starter_args() + ("former", "4")).fetchone())
+        self.assertEqual(self.db.execute(lookup_sql("RECENT"), lookup_args("owner")).fetchall(), [("personal", 3)])
+        self.move("former", "b")
+        self.assertEqual(self.location("former"), ("b", 0))
+
     def test_branch_and_explicit_adoption(self):
         self.write("private", 8, "a")
         self.remove()

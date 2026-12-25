@@ -77,6 +77,17 @@ test('between a table and a warning a list becomes one row of anchors with no he
   assert.ok(mixed.body.includes('数据延迟'))
 })
 
+test('a bold heading after compacted table citations starts a new paragraph exactly once', () => {
+  for (const nl of ['\n', '\r\n']) {
+    const table = ['| A | B |', '|---|---|', '| 1 | 2 |'].join(nl)
+    for (const gap of [nl, nl + nl]) {
+      const result = show([table, '', 'Sources:', '- ' + notes, '- ' + release].join(nl) + gap + '**Details**')
+      assert.equal(result.body, table + nl + '[1][2]' + nl + nl + '**Details**')
+      assert.deepEqual(result.positions.map(point => point.id), [1, 2])
+    }
+  }
+})
+
 test('only generated references are active, even with an identical original number', () => {
   const result = show('List [1] 文本 [23] [4](' + notes + ') end [1]')
   assert.equal(result.body, 'List [1] 文本 [23] [1] end [1]')

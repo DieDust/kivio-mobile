@@ -221,6 +221,10 @@ function compactSections(rows: Row[]) {
     } else {
       // A line outside a table keeps its last cell and column count intact.
       result.push({ ...row, parts: Array.from(links) })
+      // Bold labels are inline Markdown. Unlike an ATX heading they need
+      // a paragraph boundary or they run into the row of citation numbers.
+      if (next === end + 1 && following.plain.trim().startsWith('**'))
+        result.push({ ...row, plain: '', parts: [''] })
     }
     i = end
   }

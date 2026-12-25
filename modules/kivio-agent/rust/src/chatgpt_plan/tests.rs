@@ -165,6 +165,37 @@ fn completed(output: Value) -> Value {
 }
 
 #[test]
+fn partial_terminal_snapshot_retains_only_replayable_reasoning_once() {
+    let opaque = json!({"type":"reasoning","id":"r1","encrypted_content":"opaque","summary":[]});
+    for output in [
+        json!([tool()]),
+        json!([opaque, tool()]),
+        json!([{"type":"reasoning","id":"r1","summary":[]},tool()]),
+    ] {
+        let mut stream = Stream {
+            items: vec![
+                opaque.clone(),
+                opaque.clone(),
+                json!({"type":"reasoning","id":"r2"}),
+                tool(),
+            ],
+            ..Default::default()
+        };
+        let result = stream
+            .event(completed(output), "account-model", &mut |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.reasoning_items.len(), 1);
+        assert_eq!(
+            result.reasoning_items[0].item["encrypted_content"],
+            "opaque"
+        );
+        assert_eq!(result.reasoning_items[0].model, "account-model");
+    }
+}
+
+#[test]
 fn completed_local_call_is_committed_once_and_replayed_with_its_result() {
     for output in [json!([]), json!([tool()])] {
         let mut stream = Stream::default();

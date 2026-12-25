@@ -28,6 +28,17 @@ export function shortcutScope(host: Receiver, page: Pick<Project, 'projectId' | 
   return JSON.stringify([host.key, host.environmentId, host.hostKeyId, page.projectId, page.setId])
 }
 
+// A late failure must not copy draft text or uploads to a replacement host.
+export function draftAfterFailure(host: Host, target: Omit<DraftDispatch, 'kind'>) {
+  if (host.status === 'mismatch' || host.status === 'revoked' || host.key !== target.hostId ||
+      shortcutScope(host, target) !== target.scope) return 'changed'
+  const { conversationId, messageId } = target
+  const recorded = host.deliveries.some(d => d.command === 'chat_send_message' &&
+    d.conversationId === conversationId && d.messageId === messageId) ||
+    host.chats[conversationId]?.messages.some(m => m.id === messageId && m.role === 'user')
+  return recorded ? 'observe' : 'restore'
+}
+
 // The editor alone holds the exact text that was filled or explicitly merged.
 // A different message (including an existing, unmerged draft) cannot earn a receipt.
 function reviewDraft(value: Delivery, report: DraftListener, now: () => number) {
@@ -65,6 +76,46 @@ function reviewDraft(value: Delivery, report: DraftListener, now: () => number) 
   }
 }
 export type DraftReview = ReturnType<typeof reviewDraft>
+
+// A conflict banner owns an offer, not the user's existing draft. Only
+// filling the composer or explicitly appending can transfer that ownership.
+export function draftReviewSlot() {
+  let offered: DraftReview | undefined
+  let loaded: DraftReview | undefined
+  const discard = (reason: Discard = 'cancelled') => {
+    offered?.discard(reason)
+    loaded?.discard(reason)
+    offered = loaded = undefined
+  }
+  return {
+    discard,
+    current: () => loaded,
+    reconcile(ticket: number | undefined, scope: string, available: boolean) {
+      const prior = offered ?? loaded
+      if (prior && (prior.id !== ticket || prior.scope !== scope || !available)) discard('changed')
+    },
+    offer(review?: DraftReview) {
+      discard('changed')
+      offered = review
+    },
+    load(review: DraftReview | undefined, text: string) {
+      if (!review || offered !== review) return
+      offered = undefined
+      loaded = review
+      review.loaded(text)
+    },
+    // Detach before navigation unmounts this composer. A failed local
+    // preflight leaves no journal entry for a receipt watcher to observe.
+    dispatch(review: DraftReview | undefined, text: string, target: Omit<DraftDispatch, 'kind'>) {
+      if (!review || loaded !== review) return
+      loaded = undefined
+      return (outcome: 'unrecorded' | 'observe') => {
+        if (outcome === 'unrecorded') review.discard()
+        else review.sending(text, target)
+      }
+    },
+  }
+}
 
 // A public URL never enters this function. Native Shortcuts supply the text
 // in-process, and navigation receives only an expiring, single-use number.

@@ -52,7 +52,8 @@ class TurnContinuityTest {
     assertEquals(setOf("request","unresolved"),reference.keys().asSequence().toSet())
     val recent=RecentDialogue.capture(JSONArray().put(row),"main")
     assertNotNull(recent)
-    for(mistake in listOf("""{"tool":"chat"}""","""{"tool":"ask","value":"指什么应用？"}""",
+    for(mistake in listOf("""{"tool":"chat"}""","""{"tool":"chat","continues":true}""",
+                           """{"tool":"ask","value":"指什么应用？"}""",
                            """{"tool":"open","target":"x"}""")){
       var calls=0
       val plan=GoalPlan.decide("light","main",{false},{false},null,read,recent){owner,feedback,rows->

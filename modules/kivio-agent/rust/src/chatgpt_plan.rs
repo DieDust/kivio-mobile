@@ -237,10 +237,10 @@ struct Stream {
 fn call_id(item: &Value) -> Result<&str, ModelError> {
     if item["namespace"] != NAMESPACE
         || item["status"].as_str().is_some_and(|s| s != "completed")
-        || !item["name"].as_str().is_some_and(|s| !s.is_empty())
-        || !item["arguments"]
+        || item["name"].as_str().is_none_or(str::is_empty)
+        || item["arguments"]
             .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_none_or(|s| s.trim().is_empty())
     {
         return Err(invalid());
     }
@@ -271,15 +271,40 @@ impl Stream {
                 return Err(invalid());
             }
         }
-        for item in self
-            .items
-            .drain(..)
-            .filter(|i| i["type"] == "function_call")
-        {
-            if calls.insert(call_id(&item)?.to_owned()) {
-                output.push(item);
+        // A stateless tool continuation also needs its opaque reasoning
+        // items. Some terminal snapshots keep only the call (or just an
+        // item ID). Never replace a complete terminal item or replay text.
+        let mut recovered = Vec::new();
+        for item in self.items.drain(..) {
+            if item["type"] == "function_call" {
+                if calls.insert(call_id(&item)?.to_owned()) {
+                    output.push(item);
+                }
+            } else if item["type"] == "reasoning"
+                && item["encrypted_content"]
+                    .as_str()
+                    .is_some_and(|v| !v.trim().is_empty())
+            {
+                let existing = output.iter_mut().chain(recovered.iter_mut()).find(|other| {
+                    other["type"] == "reasoning"
+                        && (item["id"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty() && other["id"] == id)
+                            || other["encrypted_content"] == item["encrypted_content"])
+                });
+                if let Some(other) = existing {
+                    if other["encrypted_content"]
+                        .as_str()
+                        .is_none_or(|v| v.trim().is_empty())
+                    {
+                        other["encrypted_content"] = item["encrypted_content"].clone();
+                    }
+                } else {
+                    recovered.push(item);
+                }
             }
         }
+        output.splice(..0, recovered);
         Ok(())
     }
 

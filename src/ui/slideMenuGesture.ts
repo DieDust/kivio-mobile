@@ -3,6 +3,23 @@ export const menuHold = 320
 export type MenuRect = { x: number; y: number; width: number; height: number }
 export type MenuPoint = { identifier: number; pageX: number; pageY: number }
 
+// Native measurements may arrive out of order, including after a flip.
+export function menuViewport() {
+  let version = 0
+  let frame: MenuRect | undefined
+  return {
+    read: () => frame,
+    measure(moved = false) {
+      const request = ++version
+      if (moved) frame = undefined
+      return (x: number, y: number, width: number, height: number) => {
+        if (request === version && width > 0 && height > 0 && Number.isFinite(x) && Number.isFinite(y))
+          frame = { x, y, width, height }
+      }
+    },
+  }
+}
+
 /** All row rectangles are in scroll content coordinates. The finger may be
  * over a partially visible row, or over a different window (the trigger). */
 export function menuHit(point: MenuPoint, window: MenuRect | undefined, offset: number,

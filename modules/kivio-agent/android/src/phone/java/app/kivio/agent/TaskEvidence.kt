@@ -650,7 +650,18 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
                      prior:List<TaskMemory.Source> = emptyList(),visual:String="",points:StripReadings?=null){
     if(app !in entered || before.app!=app.packageId || now.app!=before.app ||
         before.window!=now.window || before.blocked || now.blocked)return
-    val series=points?.review(before,now,d)
+    fun priorLines(claim:Claim):List<String>{
+      val source=prior.getOrNull((claim.page?:return emptyList())-1)?:return emptyList()
+      if(source.app!=app || !present(source,claim.quote))return emptyList()
+      val receipt=seen[app]?.lastOrNull{it.source==source}?:return emptyList()
+      return receipt.records.filter{normal(it) in receipt.facts && present(source,it) && it.contains(claim.quote)}
+    }
+    val selected=if(points?.active()==true && d.type=="done" && d.checks.any{it.page!=null})
+      d.copy(checks=d.checks.filter{it.page==null || priorLines(it).isNotEmpty()}) else d
+    // Filtering a stale page reference must never turn a cited answer
+    // into an uncited native answer.
+    if(d.checks.isNotEmpty() && selected.checks.isEmpty())return
+    val series=points?.review(before,now,selected)
     if(series?.verified==true && d.type=="done" && pendingIndex(app)==series.step-1 &&
        stableReadScope(app,before,now) && series.goal==ScreenPrivacy.scrub(items[series.step-1].objective).take(320))
       checked.add(series.step-1)
@@ -665,7 +676,26 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       }
       val compare=compareDates(app,before,now,d,prior)
       for(step in compare)recheckedDates.add(step-1)
-      val claims=d.checks.filterNot{it.step==series?.step || it.step in compare || pending!=null && it.step==pending+1}
+      val strict=series?.takeIf{it.unstructured==null}
+      val uncovered=if(strict!=null || d.type!="done" && d.type!="open")null else pendingIndex(app)?.let{i->
+        val read=ordinaryRead(app)?:return@let null
+        val live by lazy{
+          val common=facts(before,visual).intersect(facts(now,visual))
+          val image=visual.lineSequence().take(96).toList()
+          val lines=records(before)+before.text+image
+          val current=(now.text+records(now)+image).toSet()
+          lines.filter{it.length<=400 && normal(it) in common && it in current}.distinct()
+        }
+        (i+1).takeIf{step->StripReadings.missingEvidence(read.objective,d,step,series?.unstructured){claim->
+          when{
+            claim.quote.isBlank() || claim.retained || claim.observation!=null->emptyList()
+            claim.page!=null->priorLines(claim)
+            else->live.filter{it.contains(claim.quote)}
+          }
+        }}
+      }
+      val claims=d.checks.filterNot{it.step==strict?.step || it.step==uncovered || it.step in compare ||
+        pending!=null && it.step==pending+1}
       if(claims.isNotEmpty())accept(app,before,now,claims,prior,visual)
     }
     if(!surveyPending || !PostSurvey.readable(before) || !PostSurvey.readable(now))return

@@ -57,8 +57,9 @@ export function releaseTab(centers: number[], current: number, x: number, veloci
  * Never project a fling onto an item when the release is outside the rail. */
 export function heldSegment(
   bounds: readonly {x:number; y:number; width:number; height:number}[],
-  count: number, x: number, y: number,
+  count: number, x: number, y: number, unmeasured = -1,
 ) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return unmeasured
   for (let i = 0; i < count; i++) {
     const r = bounds[i]
     if (r && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return i

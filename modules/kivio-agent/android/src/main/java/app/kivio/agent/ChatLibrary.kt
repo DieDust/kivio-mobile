@@ -105,7 +105,7 @@ internal class ChatLibrary(private val db:SQLiteDatabase) {
     for(chat in ids){
       db.execSQL("INSERT OR IGNORE INTO chat_filing(chat) VALUES(?)",arrayOf(chat))
       // An explicit move into a named destination adopts the new scope.
-      db.execSQL("UPDATE chat_filing SET folder=?,detached=CASE WHEN ?='' THEN detached ELSE 0 END WHERE chat=?",
+      db.execSQL("UPDATE chat_filing SET folder=?,detached=CASE WHEN ?<>'' THEN 0 WHEN folder<>'' THEN 1 ELSE detached END WHERE chat=?",
         arrayOf(id,id,chat))
     }
     if(id.isNotBlank())db.execSQL("UPDATE phone_groups SET collapsed=0 WHERE id=?",arrayOf(id))

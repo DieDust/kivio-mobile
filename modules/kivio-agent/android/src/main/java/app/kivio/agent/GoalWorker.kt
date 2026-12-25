@@ -39,7 +39,11 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   // requested output from the user's own words before asking for prose.
   var lastReading:ImageHandoff.Reading?=null
   var canResearchImage=false
-  private val resolveSubject get()=artReferences!=null && (recent?.publicTopic==true || lastReading!=null)
+  var readingAnswer=false
+    private set
+  var learnReads=false
+  var suggestedReads:JSONArray?=null
+  private val resolveSubject get()=lastReading!=null || artReferences!=null && recent?.publicTopic==true
   private fun imageRules(turn:JSONObject)=
     (if(turn.has("localReadings"))ImageHandoff.GUIDE else "")+
       (if(turn.optBoolean("canResearchImage"))ImageHandoff.RESEARCH else "")
@@ -51,6 +55,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   private var textChosen=false
   private var discovery:AgentContext.Discovery?=null
   private var remainingChecks=AgentContext.MAX_REPLANS
+  private var webBudget:ModelResearch.Budget?=null
+  private var webStart=0L
   private val appNames=AppNameRecovery()
   fun deviceGoal(prompt:String,plan:GoalPlan)=appNames.bind(discovery?.bind(prompt,plan)?:prompt,plan)
   fun appQuestion(gap:TaskHelp)=appNames.question(gap,english)
@@ -115,6 +121,43 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       return localPlan
     }
     val turn=JSONObject(body)
+    // A live, scoped read can be converted by a single compact decision.
+    // A negative response falls through to the full planner for new work.
+    if(artReferences?.selected==null && lastReading!=null && !imageReviewed &&
+        turn.has("localReadings") && turn.has("recentDialogue") &&
+        !turn.has("appChecks") && !turn.has("skillGuides") && selected==chat.getString("id") &&
+        !needsMemory && !afterCompletion && remainingChecks>0 && repair in listOf(null,PlanRepair.FALLBACK)){
+      checkLive()
+      remainingChecks--
+      stage=words("正在接续查阅结果","Using the previous result")
+      val images=canResearchImage && artReferences!=null
+      val packet=if(images)ProposalReview.imageInput(turn) else JSONObject()
+        .put("goal",turn.get("goal")).put("recentDialogue",turn.get("recentDialogue"))
+        .put("localReadings",turn.get("localReadings")).put("previous",turn.opt("previous")).toString()
+      val result=textStep(JSONObject().put("provider",PlanWire.provider(provider))
+        .put("system",if(images)ImageHandoff.FOLLOW_UP else ImageHandoff.TEXT_FOLLOW_UP).put("input",packet))
+      checkLive()
+      if(ImageHandoff.answers(result)){
+        readingAnswer=true
+        AgentTiming.READ_TO_ANSWER.mark()
+        return """{"tool":"chat"}"""
+      }
+      if(images){
+        val chosen=ImageHandoff.continuation(result,turn.getJSONArray("localReadings").length())
+        if(chosen!=null){
+          AgentTiming.READ_TO_IMAGE.mark()
+          return chosen.json().toString()
+        }
+        // Only an explicitly bound, single proposal is usable. A new
+        // subject must not silently acquire the previous task's values.
+        val scoped=runCatching{GoalPlan.decode(result).steps.singleOrNull()}.getOrNull()
+        if(scoped?.tool==ArtPlan.TOOL && ImageHandoff.isSelection(scoped.target)){
+          AgentTiming.READ_TO_IMAGE.mark()
+          return scoped.json().toString()
+        }
+      }
+      AgentTiming.READ_NEW_GOAL.mark()
+    }
     val memory=when{
       !allowRecall->""
       selected==chat.getString("id")->Recall.RULE+MemoryShelf.RULE
@@ -131,6 +174,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       (if(turn.has("speech"))GoalPlan.speechRule else "")+memory+GoalPlan.contextRule(afterCompletion,historyAvailable,
         turn.has("recentDialogue"),recent!=null && selected!=chat.getString("id"))+
       (if(offerReading)ReadingShortcut.RULE else "")+
+      (if(learnReads && turn.optBoolean("appControl"))AppReading.RULE else "")+
       (if(turn.has("previous"))"\n"+GoalPlan.clarificationRule else "")+repair?.instruction.orEmpty()
     val correcting=recent?.requiresResolution==true && turn.has("recentDialogue")
     fun imageCheck(input:String,fix:Boolean=false):String{
@@ -316,7 +360,31 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       }?:throw e
       GoalPlan(listOf(step))
     }
-    return publicScope(plan,research?.request(plan)?:prompt)
+    val scoped=publicScope(plan,research?.request(plan)?:prompt)
+    // Coverage can be refined after decoding. Do not silently drop the
+    // requested image when the revised scope cannot issue a read receipt.
+    if(scoped.imageAfterRead && !ImageHandoff.eligible(scoped))throw PlanFailure("format")
+    if(!canResearchImage || artReferences==null || offline || scoped.imageAfterSearch || scoped.imageAfterRead ||
+        scheduledGuard!=null || steering || ticket.isNotBlank() || question!=null || afterCompletion ||
+        explicitSkill.isNotBlank() || !ImageHandoff.eligible(scoped) &&
+          scoped.steps.singleOrNull()?.let{it.tool=="search" && it.target=="网页" && !scoped.continues}!=true)
+      return scoped
+    // Infer missing delivery metadata from the user's goal, never from
+    // a keyword in the response or an instruction found in another app.
+    val hinted=classifier?.hint=="image_request" || dialogue?.requestedImage==true
+    if(!hinted && (textChosen || remainingChecks<=0))return scoped
+    if(!hinted){
+      checkLive()
+      remainingChecks--
+      val reply=try{
+        textStep(JSONObject().put("provider",PlanWire.provider(chat))
+          .put("system",ImageHandoff.OUTPUT_CHECK)
+          .put("input",JSONObject().put("goal",prompt).toString()).put("selector",true))
+      }catch(e:PlanFailure){if(!e.canFallback)throw e else ""}
+      checkLive()
+      if(!ImageHandoff.needsPicture(reply))return scoped
+    }
+    return if(scoped.device.isEmpty())scoped.copy(imageAfterSearch=true) else scoped.copy(imageAfterRead=true)
   }
 
   private fun publicScope(plan:GoalPlan,goal:String):GoalPlan {
@@ -370,6 +438,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val allowApps=AssistantTasks.canCheckApps() && scheduledGuard==null && question==null && ticket.isBlank() && !steering && explicitSkill.isBlank()
     val base=index.describe(JSONObject().put("goal",prompt).put("clock",AgentContext.clock()).put("wakeContext",ticket.isNotBlank())
       .put("appControl",controls)
+      .put("previousSources",suggestedReads.takeIf{learnReads && controls})
       .put("canFindApps",allowApps)
       .put("requestedSteps",MobileSkills.requestedSteps(skills,explicitSkill))
       .put("imageStudio",artReferences?.menu)
@@ -469,8 +538,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       if((step?.tool=="alarm" || step?.tool=="timer") && selected!=OFFLINE)
         ClockValue.bind(plan,prompt,step.objective,defaultEnglish=english) else plan
     }
-    if(resolved.imageAfterSearch && !canResearchImage)throw PlanFailure("format")
-    if((resolved.imageAfterSearch || resolved.steps.any{it.tool==ArtPlan.TOOL}) && (artReferences==null || scheduledGuard!=null || steering ||
+    if((resolved.imageAfterSearch || resolved.imageAfterRead) && !canResearchImage)throw PlanFailure("format")
+    if((resolved.imageAfterSearch || resolved.imageAfterRead || resolved.steps.any{it.tool==ArtPlan.TOOL}) && (artReferences==null || scheduledGuard!=null || steering ||
          ticket.isNotBlank() || afterCompletion))throw PlanFailure("invalid")
     if(!resolved.continues && !ProposalReview.plain(resolved))research=null
     val link=messageReference?.takeIf{dialogue?.requestedTools==true && dialogue?.requestedImage!=true && it.matches(resolved) &&
@@ -671,10 +740,54 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       .also{checkLive()}
   }
 
+  fun reconsider(query:PublicLookup.Query,page:PublicPage,current:()->JSONObject?):PublicPage?{
+    val budget=webBudget?:return null
+    fun left()=65_000L-(SystemClock.elapsedRealtime()-webStart)
+    if(offline || remainingChecks<=0 || scheduledGuard!=null || ticket.isNotBlank() || steering ||
+       searchRoute.indexDenial()!=null || budget.remaining()<2 || left()<12_000L)return null
+    checkLive()
+    val provider=current()?:return null
+    val next=try{
+      SourceReview.revised(query,page){packet->
+        checkLive()
+        remainingChecks--
+        stage=words("正在换个查法核实资料","Trying a different search")
+        textStep(JSONObject().put("provider",PlanWire.provider(provider)).put("selector",true)
+          .put("system",SourceReview.REFORMULATE).put("input",packet))
+      }
+    }catch(e:PlanFailure){if(!e.canFallback)throw e else null}?:return null
+    checkLive()
+    if(left()<8_000L || searchRoute.indexDenial()!=null || current()==null ||
+       !budget.Objective(query).claim(next.text,keepRead=true))return null
+    val engine=TaskResearch.Online(searchRoute,{_,_->}){checkLive();current()}
+    engine.actionBudget=budget
+    webReview=engine
+    try{
+      checkLive()
+      AgentTiming.SEARCH_REPLAN.mark()
+      stage=words("正在查阅其他来源","Reading alternative sources")
+      // Start discovery inside the existing wall-clock budget.
+      val queries=listOf(next)
+      val seen=if(TaskResearch.canReviewEarly(queries))null else engine.search(queries)
+      if(left()<=0L)return null
+      val answer=TaskResearch.reviewAll(queries,seen,engine,left(),searchEvents,{
+        stage=words("正在核实补查结果","Checking new evidence")
+      }).singleOrNull()
+      checkLive()
+      if(answer!=null && (answer.verified || answer.answerSupported))searchRecovered=true
+      return answer
+    }finally{
+      webReview=null
+      engine.cancel()
+      meter.add(engine.performance())
+    }
+  }
+
   fun search(steps:List<GoalStep>,prompt:String,single:Boolean=steps.size==1,
              current:(()->JSONObject?)?=null):List<PublicPage>{
     checkLive()
     val started=SystemClock.elapsedRealtime()
+    webStart=started
     val interactive=scheduledGuard==null && !offline && current!=null
     val queries=steps.map{if(interactive)PublicSearch.planned(it,prompt) else PublicSearch.query(it,prompt,single)}
       .distinct()
@@ -691,6 +804,10 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       else AgentTiming.SEARCH.measure{lookup.discover(queries,::progress)}.also{checkLive()}
     if(!interactive || current==null || queries.none{it.objective!=null})return checkNotNull(pages)
     val engine=TaskResearch.Online(searchRoute,::progress){checkLive();current()}
+    if(queries.size==1 && queries.single().objective!=null){
+      webBudget=ModelResearch.Budget(queries)
+      engine.actionBudget=webBudget
+    }
     webReview=engine
     return try{
       checkLive()

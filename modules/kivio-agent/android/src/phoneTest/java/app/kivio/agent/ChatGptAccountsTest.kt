@@ -40,6 +40,9 @@ class ChatGptAccountsTest {
   private var nonce="fixture-nonce"
   private val browser=mutableListOf<HttpUrl>()
   private var codeFailure=false
+  private var callbackCode="fixture-code"
+  private var sentCode="fixture-code"
+  private var issuerTime:Long?=null
   private var deniedPath:String?=null
   private val region="unsupported_country_region_territory"
   private var refreshStatus=200
@@ -71,7 +74,7 @@ class ChatGptAccountsTest {
         if(form["grant_type"]=="authorization_code"){
           val url=browser.last()
           assertEquals(url.queryParameter("redirect_uri"),form["redirect_uri"])
-          assertEquals("fixture-code",form["code"])
+          assertEquals(sentCode,form["code"])
           val proof=MessageDigest.getInstance("SHA-256").digest(form.getValue("code_verifier").toByteArray())
           assertEquals(url.queryParameter("code_challenge"),encode(proof))
           if(codeFailure){
@@ -94,13 +97,16 @@ class ChatGptAccountsTest {
       else -> throw AssertionError("Unexpected endpoint")
     }
     Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
+      .apply{issuerTime?.let{sec->header("Date",java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        .format(java.time.Instant.ofEpochSecond(sec).atZone(java.time.ZoneOffset.UTC)))}}
       .body(result.toString().toResponseBody()).build()
   }.build()
   private fun accounts()=ChatGptAccounts(ChatGptStore(root.root){key},ChatGptOAuth(transport)){now}
   private fun jwt(change:(JSONObject)->Unit={}):String{
     val head=JSONObject().put("alg","RS256").put("kid","fixture")
     val claims=JSONObject().put("iss",ChatGptOAuth.ISSUER).put("aud",client).put("sub",subject)
-      .put("email","example@invalid.test").put("nonce",nonce).put("exp",now+3600).also(change)
+      .put("email","example@invalid.test").put("nonce",nonce).put("exp",now+3600)
+      .apply{issuerTime?.let{put("iat",it);put("nbf",it)}}.also(change)
     val body=encode(head.toString().toByteArray())+"."+encode(claims.toString().toByteArray())
     val signature=Signature.getInstance("SHA256withRSA")
     signature.initSign(pair.private)
@@ -129,7 +135,7 @@ class ChatGptAccountsTest {
       send("state=wrong&error=access_denied")
       send("state=$state&state=$state&error=access_denied")
     }
-    send("code=fixture-code&state=$state&client_id=$client&scope="+ChatGptOAuth.DIRECT)
+    send("code=$callbackCode&state=$state&client_id=$client&scope="+ChatGptOAuth.DIRECT)
   }
   private fun failure(code:String,action:()->Any?){
     assertEquals(code,assertThrows(Failure::class.java){action()}.code)
@@ -501,6 +507,66 @@ class ChatGptAccountsTest {
       assertEquals("cancelled",task.get(3,TimeUnit.SECONDS))
       assertEquals(0,a.accounts().length())
     }finally{a.cancel();pool.shutdownNow()}
+  }
+
+  @Test(timeout=10000) fun callbackAcceptsLiteralOrEncodedPlusWithoutDoubleDecoding(){
+    val sessions=accounts()
+    sentCode="part+plus%2B"
+    callbackCode="part+plus%252B"
+    val id=sessions.login("",::open)
+    callbackCode="part%2Bplus%252B"
+    assertEquals(id,sessions.login(id,::open))
+  }
+
+  @Test(timeout=10000) fun expiredIdentityIsNotOfferedToTheBrowserButConsentCanBeRequested(){
+    val sessions=accounts()
+    scope="openid"
+    failure("permission"){sessions.login("",::open)}
+    val id=sessions.accounts().getJSONObject(0).getString("id")
+    now+=3601
+    scope+=" "+ChatGptOAuth.DIRECT
+    assertEquals(id,sessions.login(id,::open))
+    assertNull(browser.last().queryParameter("id_token_hint"))
+    assertEquals("consent",browser.last().queryParameter("prompt"))
+  }
+
+  @Test(timeout=10000) fun signedDatesUseBoundedIssuerTimeWithoutExtendingAccessLifetime(){
+    issuerTime=now+60
+    duration=10
+    val sessions=accounts()
+    val id=sessions.login("",::open)
+    duration=3600
+    refreshId=true
+    assertEquals("next-1",sessions.access(id))
+    issuerTime=now+121
+    failure("identity"){sessions.login(id,::open)}
+    assertEquals("next-1",sessions.access(id))
+  }
+
+  @Test(timeout=10000) fun expiredPendingSessionRenewsOnceAfterItsIdentityIsVerified(){
+    val sessions=accounts()
+    duration=10
+    val id=sessions.login("",::open)
+    refreshId=true
+    duration=3600
+    keysStatus=503
+    failure("network"){sessions.access(id)}
+    now+=3700
+    keysStatus=200
+    assertEquals("next-2",accounts().access(id))
+    assertEquals("next-2",sessions.access(id))
+    assertEquals(listOf("refresh-oaiapp_fixture","rotated-1"),refreshed)
+  }
+
+  @Test fun invalidationBetweenReadAndPublicationDiscardsTheStaleDirectory(){
+    val cache=ChatGptConnections.Directory()
+    var loads=0
+    val rows=cache.rows{
+      if(++loads==1){cache.invalidate();JSONArray().put("previous")}else JSONArray()
+    }
+    assertEquals(2,loads)
+    assertEquals(0,rows.length())
+    assertSame(rows,cache.rows{error("expected current cache")})
   }
 
   @Test fun signatureAndClaimsAndIssuerEndpointsAreChecked(){

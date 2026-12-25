@@ -79,8 +79,11 @@ internal class PhoneImages(context:Context) {
       // ImageDecoder honors EXIF orientation and rejects incomplete images by default.
       return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))){decoder,info,_->
         decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
         if(reference){
+          // Outputs are only decoded to check integrity. A grayscale or
+          // unknown input does not promise a three-component RGB source.
+          if(info.colorSpace?.model==ColorSpace.Model.RGB)
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
           val (w,h)=PhoneImageFiles.target(info.size.width,info.size.height)
           decoder.setTargetSize(w,h)
         }

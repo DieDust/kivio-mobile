@@ -58,7 +58,8 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
                              // A local restriction on a live transfer. Never read from model JSON.
                              val contactCheck:MessageCheck?=null,val localChannel:MessageChannel?=null,
                              val fromMemory:Boolean=false,val messagePicker:Boolean=false,val composed:Boolean=false,
-                             val imageAfterSearch:Boolean=false){
+                             val imageAfterSearch:Boolean=false,val imageAfterRead:Boolean=false,val readTopic:String="",
+                             val readTopicDeclined:Boolean=false){
   val device get()=steps.filter{it.tool in phoneTools}
   fun encode()=JSONArray(steps.map{it.json()}).toString()
   companion object {
@@ -211,8 +212,12 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
       PlanRepair.SEQUENCE.ensure(primary.size==1 || primary.none{it.tool in single})
       // A single public lookup can carry a requested output format.
       // It cannot pre-authorize the follow-up or carry image arguments.
-      val imageAfterSearch=steps.any{it.tool=="search"} && (envelope?.opt("deliverable")=="image" ||
-        (0 until list.length()).any{list.getJSONObject(it).opt("deliverable")=="image"})
+      val imageOutput=envelope?.opt("deliverable")=="image" ||
+        (0 until list.length()).any{list.getJSONObject(it).opt("deliverable")=="image"}
+      val imageAfterSearch=imageOutput && steps.any{it.tool=="search"}
+      val imageAfterRead=imageOutput && steps.any{it.tool=="phone"}
+      if(imageAfterRead)PlanRepair.IMAGE.ensure(ImageHandoff.eligible(GoalPlan(steps)) &&
+        ImageHandoff.readOnly(envelope,list.getJSONObject(0)))
       if(imageAfterSearch)PlanRepair.IMAGE.ensure(steps.singleOrNull()?.target=="网页" &&
         ImageHandoff.searchOnly(envelope,list.getJSONObject(0)))
       // Suggestions are data for a local picker, never executable targets.
@@ -232,12 +237,27 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
         val nested=chat.optJSONArray(key)?:return null
         return nested.takeIf{envelope?.has(key)!=true || outer?.toString()==nested.toString()}
       }
+      // Distinguish a missing topic from an explicit refusal or conflict.
+      val read=steps.singleOrNull()?.takeIf{!imageOutput && it.tool=="phone" &&
+        it.value=="inspect" && it.lookup==null}
+      val topics=if(read==null)emptyList() else listOfNotNull(envelope,list.getJSONObject(0))
+        .filter{it.has("topic")}.map{
+          when(val field=it.opt("topic")){
+            is String->field
+            is JSONObject->if(field.length()==2 && field.opt("kind") is String && field.opt("subject") is String)
+              field.getString("kind")+"."+field.getString("subject") else null
+            else->null
+          }
+        }.distinct()
+      val topic=topics.singleOrNull()?.takeIf{it.length in 4..48 && it.isNotBlank()}
       return GoalPlan(primary,envelope?.optString("skill")?.takeIf{it.length<=62}.orEmpty(),
         envelope?.optString("format")?.takeIf(SkillRecipes::format).orEmpty(),
         memory("remember"),(envelope?.opt("learnChoice")?:envelope?.opt("learnFriend"))==true,
         memory("note"),memory("recall"),continues=envelope?.opt("continues")==true,
         tail=tail,appOptions=options?.apps.orEmpty(),askOptions=options?.answers.orEmpty(),
-        imageAfterSearch=imageAfterSearch,preferences=options?.preferences.orEmpty(),composed=composing,messageParts=parts,messagePicker=options?.messagePicker==true,
+        readTopic=topic.orEmpty(),readTopicDeclined=topics.isNotEmpty() && topic==null,
+        imageAfterSearch=imageAfterSearch,imageAfterRead=imageAfterRead,preferences=options?.preferences.orEmpty(),
+        composed=composing,messageParts=parts,messagePicker=options?.messagePicker==true,
         timeLocale=(envelope?.opt("timeLocale") as? String)?.takeIf{it.length in 2..24}.orEmpty(),
         repeatReading=envelope?.opt("repeatReading")==true && DeviceReadings.direct(primary)!=null && tail==null)
     }
@@ -317,7 +337,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           val plan=decode(raw,true)
           val tool=plan.steps.singleOrNull()?.tool
           if(i==0 && read?.unresolved==true && chat!=OFFLINE && plan.tail==null &&
-              (ProposalReview.plain(plan) || tool=="ask" && plan.askOptions.isEmpty() || tool=="open")){
+              (ProposalReview.plain(plan.copy(continues=false)) || tool=="ask" && plan.askOptions.isEmpty() || tool=="open")){
             if(tool!="open")partial=plan
             feedback=PlanRepair.RESUME
             continue

@@ -264,8 +264,11 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     // Keep the ordinary history projection closed to device receipts.
     // The subject alone is available under the same owner and action
     // restrictions as a recent public question, never as a new instruction.
-    fun measurements(owner:String,question:String)=RecentDialogue(owner,
-      bounded(listOf(PairText(question,"上轮已查阅并向用户展示了分时读数。"))).toString(),false,false)
+    fun readSubject(owner:String,question:String,followUps:List<String> = emptyList()):RecentDialogue{
+      val read=PairText(question,"查阅已完成。完整答复和全部数值在本机可用，不要让用户重填。")
+      val recent=followUps.takeLast(TURNS-1).asReversed().map{PairText(it,"已根据同一批资料回答。")}
+      return RecentDialogue(owner,bounded(recent+read).toString(),false,false)
+    }
 
     fun capture(history:JSONArray,owner:String,skipQuestion:Boolean=false):RecentDialogue? {
       if(owner.isBlank() || owner==OFFLINE)return null

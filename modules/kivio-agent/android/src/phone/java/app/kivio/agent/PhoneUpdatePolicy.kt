@@ -12,7 +12,8 @@ internal object PhoneUpdatePolicy {
   const val APP_ID = "app.kivio.mobile.local"
   const val RELEASES = "https://api.github.com/repos/kivio-app/kivio-mobile/releases?per_page=30"
   private const val DOWNLOAD = "https://github.com/kivio-app/kivio-mobile/releases/download/"
-  private const val ASSET_PATH = "/github-production-release-asset/1495392696/"
+  private val assetHosts=setOf("release-assets.githubusercontent.com","objects.githubusercontent.com")
+  private val assetPath=Regex("/github-production-release-asset(?:-[a-f0-9]{6})?/1495392696/[A-Za-z0-9_-]{1,160}")
   private const val MAX_APK = 768L * 1024 * 1024
   private val filename = Regex("""Kivio-(?:Local-)?(\d+(?:\.\d+){1,3})-phone([1-9]\d{0,8})(?:-vc([1-9]\d{0,18}))?-(arm64|universal)\.apk""")
   private val tag = Regex("""[A-Za-z0-9][A-Za-z0-9._-]{0,95}""")
@@ -50,10 +51,9 @@ internal object PhoneUpdatePolicy {
   // Only one GitHub redirect, bound to the release asset path of kivio-mobile.
   fun redirect(location:String):String? {
     val url=location.toHttpUrlOrNull()?:return null
-    if(!url.isHttps || url.host!="release-assets.githubusercontent.com" || url.port!=443 ||
+    if(!url.isHttps || url.host !in assetHosts || url.port!=443 ||
       url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment!=null ||
-      !url.encodedPath.startsWith(ASSET_PATH) ||
-      !url.encodedPath.removePrefix(ASSET_PATH).matches(Regex("[A-Za-z0-9_-]{1,160}")))return null
+      !assetPath.matches(url.encodedPath) || location.substringBefore('?')!=url.toString().substringBefore('?'))return null
     return url.toString()
   }
 

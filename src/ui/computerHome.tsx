@@ -221,6 +221,7 @@ function DevicePicker({
         <>
           <NativePressable
             pointerEvents={opened ? 'auto' : 'none'}
+            onTouchStart={opened ? reserveSwipe : undefined}
             accessibilityLabel={t('收起设备列表', 'Close device list')}
             accessibilityRole="button"
             onPress={close}

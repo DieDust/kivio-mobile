@@ -6,10 +6,11 @@ import {
 import { Check, type LucideIcon } from 'lucide-react-native'
 import { corners, innerCorner } from './corners'
 import { ReservePaneSwipe } from './paneGesture'
+import { PopupPosition } from './phoneMotion'
 import { FocusablePressable as Pressable } from './gestures'
 import { useKit, useWindowMetrics } from './kit'
 import {
-  menuGesture, menuHit, menuHold, menuInset, revealMenuRow, type MenuPoint,
+  menuGesture, menuHit, menuHold, menuInset, menuViewport, revealMenuRow, type MenuPoint,
 } from './slideMenuGesture'
 
 type Receiver = { update: (point: MenuPoint, end: boolean) => void; cancel: () => void }
@@ -104,7 +105,8 @@ export function SlideMenu({ maxHeight, label, items, close, trigger, minHeight }
   const { width, height, fontScale } = useWindowMetrics()
   const wrap = useRef<React.ElementRef<typeof View>>(null)
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null)
-  const viewport = useRef<LayoutRectangle | undefined>(undefined)
+  const position = React.useContext(PopupPosition)
+  const [viewport] = useState(menuViewport)
   const offset = useRef(0)
   const [frames, setFrames] = useState(() => new Map<string, LayoutRectangle>())
   const [viewportHeight, setViewportHeight] = useState(0)
@@ -119,11 +121,9 @@ export function SlideMenu({ maxHeight, label, items, close, trigger, minHeight }
   const frame = active == null ? undefined : frames.get(active)
   const chosenFrame = selected == null ? undefined : frames.get(selected)
   const identity = JSON.stringify(items.map(({ key, disabled }) => [key, disabled]))
-  const measure = () => {
-    const node = wrap.current
-    node?.measureInWindow((x, y, w, h) => {
-      if (node === wrap.current && w && h) viewport.current = { x, y, width: w, height: h }
-    })
+  const measure = (moved = false) => {
+    const receive = viewport.measure(moved)
+    wrap.current?.measureInWindow(receive)
   }
   function cancel() {
     gesture.cancel()
@@ -132,12 +132,13 @@ export function SlideMenu({ maxHeight, label, items, close, trigger, minHeight }
   }
   useLayoutEffect(() => {
     cancel()
-    viewport.current = undefined
-    measure()
+  }, [identity, selected, width, height, fontScale, maxHeight])
+  useLayoutEffect(() => {
+    measure(true)
     // AnchorPopup translates slightly during its entrance animation.
     const afterEnter = setTimeout(measure, 215)
     return () => clearTimeout(afterEnter)
-  }, [identity, selected, width, height, fontScale, maxHeight])
+  }, [position, identity, selected, width, height, fontScale, maxHeight])
   useLayoutEffect(() => {
     if (!chosenFrame || !viewportHeight || !contentHeight) return
     const y = revealMenuRow(chosenFrame, viewportHeight, contentHeight, offset.current)
@@ -166,7 +167,7 @@ export function SlideMenu({ maxHeight, label, items, close, trigger, minHeight }
   }
   function update(point: MenuPoint, end: boolean, fromTrigger = false) {
     if (closing.current) return
-    const key = menuHit(point, viewport.current, offset.current, items, frames)
+    const key = menuHit(point, viewport.read(), offset.current, items, frames)
     if (!gesture.active()) {
       if (fromTrigger && !end && key != null) start(point, key)
       return

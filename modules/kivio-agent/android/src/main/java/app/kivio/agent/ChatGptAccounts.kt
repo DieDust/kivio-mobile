@@ -62,8 +62,19 @@ internal class ChatGptAccounts(
       var selected=if(id.isEmpty())null else initial.account(id)
       repeat(2){attempt->
         login.check()
-        val callback=ChatGptCallback(login,selected)
-        val code=callback.waitForCode(host,open)
+        val callback=ChatGptCallback(login,selected,now(),attempt==0)
+        val code=try{callback.waitForCode(host,open)}catch(e:Failure){
+          // A rejected hint must not trap this registration on subsequent
+          // explicit sign-ins. Do not delete or revoke its working grant.
+          if(e.code=="declined" && callback.usedHint)store.edit{state->
+            val row=state.account(local)
+            if(row.opt("revision")==selected?.opt("revision")){
+              row.optJSONObject("session")?.remove("hintExpires")
+              row.changed()
+            }
+          }
+          throw e
+        }
         if(selected==null)selected=login.commit{
           store.edit{state->
             val all=state.getJSONArray("accounts")
@@ -82,7 +93,8 @@ internal class ChatGptAccounts(
         }
         val received=now()
         val session=ChatGptOAuth.grant(grant,null,received)
-        val identity=oauth.identity(session.getString("idToken"),code.client,callback.nonce,received,login)
+        val identity=oauth.identity(session.getString("idToken"),code.client,callback.nonce,session.getLong("received"),login)
+        session.put("hintExpires",identity.expires)
         val before=checkNotNull(selected)
         if(before.has("sub") && identity.subject!=before.getString("sub"))throw Failure("identity")
         store.session(local){
@@ -127,7 +139,8 @@ internal class ChatGptAccounts(
 
   /** Only native requests to the fixed ChatGPT resource may consume this.
    * Re-read under the session lock so concurrent requests share a rotation. */
-  fun access(id:String):String=store.session(id){
+  fun access(id:String):String=store.session(id){accessLocked(id,true)}
+  private fun accessLocked(id:String,recoverPending:Boolean):String{
     val row=store.read().account(id)
     val previous=row.optJSONObject("session")?:throw Failure("login")
     val client=row.getString("client")
@@ -138,7 +151,7 @@ internal class ChatGptAccounts(
       val time=now()
       val expires=previous.getLong("expires")
       if(expires>time && (expires>time+60 || previous.optLong("earliest")>time || !previous.has("refresh")))
-        return@session previous.getString("access")
+        return previous.getString("access")
       if(!previous.has("refresh")){
         clear(id)
         throw Failure("login")
@@ -157,7 +170,7 @@ internal class ChatGptAccounts(
       }
       // A JWKS outage after rotation must not cause a second exchange of
       // the spent refresh token. Persist the candidate but never use it yet.
-      needsVerification=!reply.isNull("id_token")
+      needsVerification=!reply.value.isNull("id_token")
       if(needsVerification)store.edit{state->state.account(id).put("pending",next).changed()}
       next
     }
@@ -165,6 +178,7 @@ internal class ChatGptAccounts(
       try{
         val identity=oauth.identity(replacement.getString("idToken"),client,null,replacement.getLong("received"))
         if(identity.subject!=row.getString("sub"))throw Failure("identity")
+        replacement.put("hintExpires",identity.expires)
       }catch(e:Failure){
         if(e.code=="identity")clear(id)
         throw e
@@ -177,7 +191,13 @@ internal class ChatGptAccounts(
       saved.changed()
     }
     if(!ChatGptOAuth.permitted(replacement))throw Failure("permission")
-    if(replacement.optLong("expires")<=now())throw Failure("network")
-    replacement.getString("access")
+    if(replacement.optLong("expires")<=now()){
+      // A previously rotated grant may expire while its verification
+      // keys are unavailable. Refresh once from the now committed grant,
+      // under this same session lock. Never replay the old exchange.
+      if(pending!=null && recoverPending && replacement.has("refresh"))return accessLocked(id,false)
+      throw Failure("network")
+    }
+    return replacement.getString("access")
   }
 }

@@ -6,7 +6,7 @@ import { reserveProject, settleProject, watchProjectSend } from './appleProjectR
 import { prepareAppleTurn } from './appleTurn'
 import { reviseAppleThread } from './appleRevision'
 import {
-  appendShortcutText, createIntentDrafts, draftLifetime, shortcutScope,
+  appendShortcutText, createIntentDrafts, draftAfterFailure, draftLifetime, draftReviewSlot, shortcutScope,
   type DraftDispatch, type DraftListener, type DraftReview,
 } from './intentDrafts'
 
@@ -119,6 +119,68 @@ test('replacement in the same project never lets old controls or timer settle th
   previous.sending(prompt, target)
   latest.sending(prompt, target)
   assert.deepEqual(events, ['old-changed', 'new-loaded', 'new-sending'])
+})
+
+test('a conflict cannot own the original draft and leaving the editor cancels its offer', () => {
+  const events: string[] = []
+  const review = editor(event => events.push(event.kind))
+  const slot = draftReviewSlot()
+  slot.offer(review)
+  assert.equal(slot.current(), undefined)
+  assert.equal(slot.dispatch(review, 'original', target), undefined)
+  slot.discard()
+  slot.load(review, prompt)
+  assert.deepEqual(events, ['cancelled'])
+})
+
+test('the outgoing draft survives unmount, but immediate failure never starts a receipt watcher', () => {
+  for (const outcome of ['unrecorded', 'observe'] as const) {
+    const events: string[] = []
+    const review = editor(event => events.push(event.kind))
+    const slot = draftReviewSlot()
+    const merged = appendShortcutText('original', prompt)!
+    slot.offer(review)
+    slot.load(review, merged)
+    const finish = slot.dispatch(slot.current(), merged, target)!
+    slot.discard()
+    assert.deepEqual(events, ['loaded'])
+    finish(outcome)
+    finish('observe')
+    assert.deepEqual(events, ['loaded', outcome === 'observe' ? 'sending' : 'cancelled'])
+  }
+})
+
+test('only restore an unrecorded send on the original computer', () => {
+  const pc = desktop()
+  pc.events({ ...entry, command: 'chat_create_conversation' }, { ...entry, conversationId: 'other' })
+  const messages = [{ id: target.messageId, role: 'assistant' }]
+  pc.current.chats = { [target.conversationId]: { messages } } as unknown as Host['chats']
+  assert.equal(draftAfterFailure(pc.current, target), 'restore')
+  assert.equal(draftAfterFailure({ ...pc.current, status: 'offline' }, target), 'restore')
+  for (const changed of [{ key: 'other' }, { hostKeyId: 'other' }, { environmentId: 'other' },
+    { status: 'mismatch' }, { status: 'revoked' }] as const) {
+    assert.equal(draftAfterFailure({ ...pc.current, ...changed }, target), 'changed')
+  }
+  messages[0].role = 'user'
+  assert.equal(draftAfterFailure(pc.current, target), 'observe')
+  pc.current.chats = {}
+  pc.events(entry)
+  assert.equal(draftAfterFailure(pc.current, target), 'observe')
+})
+
+test('switching a destination or leaving a loaded draft cannot settle a later review', () => {
+  const events: string[] = []
+  const slot = draftReviewSlot()
+  const a = editor(event => events.push('a:' + event.kind))
+  const b = editor(event => events.push('b:' + event.kind))
+  slot.offer(a)
+  slot.load(a, prompt)
+  slot.reconcile(a.id, 'changed', true)
+  slot.offer(b)
+  slot.load(b, prompt)
+  assert.equal(slot.dispatch(a, prompt, target), undefined)
+  slot.discard()
+  assert.deepEqual(events, ['a:loaded', 'a:changed', 'b:loaded', 'b:cancelled'])
 })
 
 test('only a real matching journal receipt applies a merged handoff, even if it was offline first', () => {

@@ -170,13 +170,29 @@ impl StaticTool for Propose {
                     || proposal.steps.len() != 1
                     || proposal
                         .options
-                        .keys()
-                        .any(|k| !matches!(k.as_str(), "skill" | "format" | "continues"))
+                        .iter()
+                        .any(|(key, value)| match key.as_str() {
+                            "skill" | "format" | "continues" => false,
+                            "deliverable" => value != "image",
+                            _ => true,
+                        })
                 {
                     return Err("Invalid image proposal");
                 }
-                let request: image::Request = serde_json::from_value(json!(&step.args))
-                    .map_err(|_| "Invalid image arguments")?;
+                let mut args = step.args.clone();
+                if args.remove("deliverable").is_some_and(|v| v != "image") {
+                    return Err("Invalid image delivery");
+                }
+                for (key, alias) in [("objective", "prompt"), ("value", "size"), ("count", "n")] {
+                    if let Some(value) = args.remove(alias) {
+                        if args.get(key).is_some_and(|other| other != &value) {
+                            return Err("Conflicting image arguments");
+                        }
+                        args.insert(key.to_owned(), value);
+                    }
+                }
+                let request: image::Request =
+                    serde_json::from_value(json!(args)).map_err(|_| "Invalid image arguments")?;
                 request.validate()?;
             }
             Ok(ToolOutput::text(
