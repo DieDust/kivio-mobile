@@ -66,6 +66,7 @@ pub(super) async fn decide(obs: Observation, stop: &Notify) -> Result<Value, &'s
 // model's output, provider body, endpoint and credentials out of diagnostics.
 #[cfg(not(target_os = "ios"))]
 pub(super) async fn android_decision(obs: Observation, stop: &Notify) -> Result<Value, &'static str> {
+    let chatgpt = obs.provider.chatgpt;
     let mut diagnostic = None;
     let result = bounded(obs, stop, 4096, |err| {
         if let AgentRunError::Failed {
@@ -80,7 +81,8 @@ pub(super) async fn android_decision(obs: Observation, stop: &Notify) -> Result<
             };
             diagnostic = Some((kind, source.status));
         }
-        explain(err)
+        let (kind, message) = failure_info(err);
+        if chatgpt { chatgpt_plan::message(kind, message) } else { message }
     }).await;
     match (result, diagnostic) {
         (Err(error), Some((kind, status))) => Ok(json!({

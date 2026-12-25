@@ -67,7 +67,12 @@ internal object AssistantTasks {
       PhoneHost.get(c).executionConfiguration(profile)?.let{
         ScreenSharing(it.optString("model").take(88),TaskAccess(c).visible(profile))
       } else null
-    return DeviceRoute.direct(q,plan,apps,current.step,current.visibleStep,reader,PhoneHost.get(c).taskSurface(),c.englishUi())
+    return DeviceRoute.direct(q,plan,apps,current.step,current.visibleStep,reader,PhoneHost.get(c).taskSurface(),
+      c.englishUi(),ClickService.live.get()?.coveredApp())
+  }
+  // Capture before BackgroundActivity replaces the voice sheet. The hint never travels in the Intent.
+  fun prepareVisible(ticket:SetupTicket){
+    ClickService.live.get()?.prepareVisible(ticket)
   }
   fun visible(c:Context,id:String):android.content.Intent {
     check(!c.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)
@@ -80,15 +85,23 @@ internal object AssistantTasks {
     return android.content.Intent.makeMainActivity(entry)
   }
   fun messengers(c:Context,explicit:String="")=CommunicationApps.available(c,explicit)
+  fun canCheckApps()=true
+  fun availableCandidates(c:Context,names:List<String>):List<String> =
+    TaskRouter.availableCandidates(names,c.launchers().filter{ClickService.permitted(it.packageId)})
   fun options(c:Context,names:List<String>)=TaskRouter.options(names,c.launchers().filter{ClickService.permitted(it.packageId)})
   fun appMatches(c:Context,names:List<String>):Map<String,List<String>> =
     LauncherNames.matches(c,names).mapValues{(_,apps)->apps.map{it.title}}
   fun confirmedApp(c:Context,name:String):String?=LauncherNames.confirmed(c,name)
   fun appLabels(c:Context)=c.launchers().filter{ClickService.permitted(it.packageId)}.map{it.title}
   fun controlConnected()=ClickService.live.get()!=null
+  fun canReadPosts(c:Context,target:String,prompt:String):Boolean =
+    TaskRouter.canReadPosts(target,prompt,c.launchers().filter{ClickService.permitted(it.packageId)})
+  private val vocabulary=PlanningCapabilities()
   fun capabilities(c:Context):org.json.JSONObject{
-    val apps=c.launchers().filter{ClickService.permitted(it.packageId)}
-    return org.json.JSONObject(TaskRouter.capabilities(apps).associateWith(TaskRouter::description))
+    val codes=vocabulary.read(android.os.SystemClock.elapsedRealtime(),c.resources.configuration.locales.toLanguageTags()){
+      TaskRouter.capabilities(c.launchers().filter{ClickService.permitted(it.packageId)})
+    }
+    return org.json.JSONObject(codes.associateWith(TaskRouter::description))
   }
   fun startVisible(activity:android.app.Activity,q:String,plan:GoalPlan,ticket:SetupTicket,report:PhoneHost.TaskTurn):String {
     if(PhoneActions.background!=null || BackgroundService.live!=null)return "已有任务在运行"

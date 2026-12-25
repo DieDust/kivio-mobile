@@ -195,7 +195,7 @@ test('compact card rows stream locally and preserve accompanying paragraphs', ()
   const message = compact + '\n\n下一段'
   assert.deepEqual(present(message, true).visual, data)
   assert.equal(present(message).suffix, '下一段')
-  assert.equal(present(compact.slice(0, -4), true).loading, true)
+  assert.deepEqual(present(compact.slice(0, -4), true).visual, data)
   assert.equal(present(message + '\n' + compact).visual, undefined)
   const task = present(
     rich({ type: 'checklist', title: '清单', items: [['牛奶', '两盒'], ['苹果']] }),
@@ -273,11 +273,11 @@ test('bad model output is always readable and cannot become an action', () => {
     decodeVisual('{"type":"bar","title":"a","items":[{"label":"A","value":1e400},{"label":"B","value":2}]}'),
     undefined,
   )
-  assert.equal(present(rich(data) + '\nmore').visual, undefined)
+  assert.equal(present(rich(data) + '\nmore').suffix, 'more')
   assert.equal(present('```md\n' + rich(data)).visual, undefined)
   const raw = rich(data).slice(0, -3)
   assert.equal(present(raw, true).body, '说明')
-  assert.equal(present(raw, false).body, raw)
+  assert.deepEqual(present(raw, false).visual, data)
   assert.match(present(rich(data) + '\n\n未获取 · A').plain, /未获取/)
   const extra = present(rich(data) + '\n\n未获取 · A')
   assert.equal(extra.body, '说明')

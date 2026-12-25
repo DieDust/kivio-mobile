@@ -38,7 +38,7 @@ internal class WakeVision(private val context:Context,private val profile:String
     }
     try{
       check(allowed())
-      val result=JSONObject(NativeAgent.decide(id,args.toString()))
+      val result=JSONObject(PhoneInference.decide(id,args.toString()))
       check(allowed())
       if(result.has("error"))throw Failure(result.optString("errorKind"),result.optInt("status"))
       return result.getString("content").trim()

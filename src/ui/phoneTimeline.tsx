@@ -13,6 +13,7 @@ import {
 import { JumpToLatest } from './jumpToLatest'
 import type { PhoneView, Progress, ToolEvent, Turn } from '../../modules/kivio-agent'
 import { Message } from './phoneKit'
+import { ArtCard } from './phoneArt'
 import { phoneTaskTurn, taskActivity } from './phoneTaskTurn'
 import { chatDisplayTurn } from './phoneChatMode'
 import { useKit } from './kit'
@@ -177,6 +178,7 @@ function usePhoneReading(id: string | undefined, size: number) {
 const Bubble = memo(
   function Bubble({
     item,
+    artState, lastArt, refresh, chatOnly,
     mascot,portrait,reviewing,
     live,
     running,
@@ -190,6 +192,10 @@ const Bubble = memo(
     activity?: ToolEvent[]
     paused: boolean
     item: Entry
+    artState?: PhoneView
+    lastArt?: boolean
+    refresh?: () => Promise<void>
+    chatOnly?: boolean
     reviewing:boolean
     mascot?:string
     portrait?:string
@@ -210,11 +216,17 @@ const Bubble = memo(
         busy={busy}
         click={(key, text) => click(item.turn, key, text)}
       >
-        {stage}
+        {item.turn.art && artState ? (
+          <ArtCard art={item.turn.art} state={artState} latest={!!lastArt} refresh={refresh}
+            edit={id => click(item.turn, 'artEdit', id)}
+            read={id => click(item.turn, 'artText', id)}
+            locked={!!chatOnly || reviewing} busy={busy} />
+        ) : stage}
       </Message>
     )
   },
   (a, b) =>
+    a.artState === b.artState && a.lastArt === b.lastArt && a.refresh === b.refresh && a.chatOnly === b.chatOnly &&
     a.stage === b.stage && a.activity === b.activity && a.paused === b.paused && a.reviewing === b.reviewing &&
     a.item.turn === b.item.turn &&
     a.item.source === b.item.source &&
@@ -236,6 +248,7 @@ export function PhoneTimeline({
   busy,
   click,
   sent,
+  refresh,
   stage,
 }: {
   reviewing?:boolean
@@ -247,6 +260,7 @@ export function PhoneTimeline({
   busy: boolean
   click: Action
   sent: number
+  refresh?: () => Promise<void>
 }) {
   const { reduceMotion, t } = useKit()
   const {
@@ -291,6 +305,10 @@ export function PhoneTimeline({
       const activity = taskActivity(item.turn, device)
       return (
         <Bubble
+          artState={item.turn.art ? state : undefined}
+          lastArt={!!item.turn.art && item.index === turns.length - 1}
+          refresh={item.turn.art ? refresh : undefined}
+          chatOnly={chatOnly}
           reviewing={reviewing && item.index === turns.length-1}
           item={item} mascot={running?who?.mascot:undefined} portrait={running?who?.portrait:undefined}
           stage={taskKey && item.turn.task === taskKey && !item.turn.reported ? stage : undefined}
@@ -303,7 +321,7 @@ export function PhoneTimeline({
         />
       )
     },
-    [active, live, busy, act, turns.length, stage, device, taskKey, taskPhase, who?.mascot, who?.portrait, reviewing],
+    [active, live, busy, act, turns.length, stage, device, taskKey, taskPhase, who?.mascot, who?.portrait, reviewing, state, refresh, chatOnly],
   )
   const onJumpLatest = useCallback(() => jump(!reduceMotion), [jump, reduceMotion])
   React.useImperativeHandle(reader, () => {
@@ -334,11 +352,15 @@ export function PhoneTimeline({
   }, [reading, turns.length])
   const newer = Math.max(0, turns.length - mark.current)
   const lastSend = useRef(sent)
+  const latestRequest = turns[turns.length - 1]?.art?.ticket
+  const lastRequest = useRef(latestRequest)
   useLayoutEffect(() => {
-    if (lastSend.current === sent) return
+    const newRequest = !!latestRequest && lastRequest.current !== latestRequest
+    lastRequest.current = latestRequest
+    if (lastSend.current === sent && !newRequest) return
     lastSend.current = sent
     jump(false)
-  }, [sent, jump])
+  }, [sent, latestRequest, jump])
   return (
     <View style={layout.fill}>
       <FlatList

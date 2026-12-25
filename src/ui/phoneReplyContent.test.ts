@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Progress, ToolEvent, Turn } from '../../modules/kivio-agent'
 import { chatDisplayTurn } from './phoneChatMode'
+import { directCitation } from './phoneCitations'
 import { citedReply, referenceText } from './phoneCitedReply'
 import { citationTurn, phoneReplyContent, phoneTaskTurn } from './phoneTaskTurn'
 import { present } from './phoneVisual'
@@ -28,10 +29,30 @@ const live: Progress = { record: 'a', calls: [], text: 'checking…', activity: 
 function render(row: Turn, review: boolean, running: boolean, progress?: Progress, stage?: ToolEvent[]) {
   const view = phoneReplyContent(row, review, running, progress)
   const rich = present(view.text, view.streaming)
-  const refs = view.streaming || !view.text || row.error ? undefined
+  const refs = !view.text || row.error ? undefined
     : citedReply(rich.body, rich.suffix, citationTurn(row, progress, stage))
   return { ...view, rich, refs }
 }
+
+test('a live citation contracts only a matching trace and leaves the plain reply unmodified', () => {
+  const pending = { prompt: turn.prompt, recordId: 'a' }
+  const current = { ...live, text: 'Read ' + url + ' for more.' }
+  const shown = render(pending, false, true, current)
+  assert.equal(shown.streaming, true)
+  assert.ok(shown.refs)
+  assert.equal(shown.refs.body.includes(url), false)
+  assert.equal(shown.rich.plain, current.text)
+  assert.equal(directCitation(shown.refs.sources[0]), false)
+  assert.deepEqual(referenceText(shown.refs.body, shown.refs.references, source => source.url),
+    ['Read ', url, ' for more.'])
+  assert.equal(render(pending, false, true, { ...current, record: 'old' }).refs, undefined)
+  assert.equal(render({ ...pending, citations: [] }, false, true, current).refs, undefined)
+  const finished = render({ ...pending, text: current.text, citations: turn.citations }, false, false)
+  assert.ok(finished.refs)
+  assert.equal(directCitation(finished.refs.sources[0]), true)
+  assert.equal(finished.refs.body, shown.refs.body)
+  assert.equal(finished.rich.plain, current.text)
+})
 
 test('an unfinished app search keeps the one public snippet above the separate clarification', () => {
   for (const running of [true, false]) {

@@ -73,4 +73,24 @@ class LiveTurnTest {
     val result=LiveTurn.excerpt("abcdef💡ghijk",7)
     assertFalse(result.last().isHighSurrogate())
   }
+  @Test fun largeFailedCardsAndTablesDoNotHideOrLeakIntoSpeech(){
+    val end="结论为 12.50 元。"
+    for(marker in listOf("```","~~~~")){
+      val raw=marker+"kivio\n"+"""{"type":"bad","url":"https://example.org","data":""""+"x".repeat(8000)+"\"}\n\n"+end
+      val parsed=MobilePresentation.present(raw)
+      assertEquals(end,LiveTurn.excerpt(parsed.body))
+      assertEquals(end,LiveTurn.result(OverlayReply(parsed.body)))
+    }
+    val table="| 名称 | 版本 |\n| --- | --- |\n"+("| "+"x".repeat(90)+" | 2 |\n").repeat(40)
+    assertEquals(end,LiveTurn.excerpt(table+end))
+    assertEquals("摘要 结论为 12.50 元。",LiveTurn.result(OverlayReply("摘要",after=end)))
+  }
+  @Test fun speechUsesVisibleNumericPointOnlyWhenThereIsNoProse(){
+    val chart=MobilePresentation.Visual("line","净额",listOf(
+      MobilePresentation.Item("甲",1000),MobilePresentation.Item("乙",-2.5)),"¥")
+    val reply=OverlayReply("",visual=chart,selected=OverlayReply.stateFor(chart))
+    assertEquals("净额 乙 -¥2.5",LiveTurn.result(reply))
+    assertEquals("净额 甲 ¥1000",LiveTurn.result(reply.copy(selected=reply.selected.copy(index=0))))
+    assertEquals("正文 来源",LiveTurn.result(reply.copy(raw="正文",after="[来源](https://example.org)")))
+  }
 }

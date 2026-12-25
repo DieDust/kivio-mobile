@@ -33,6 +33,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     changed?.invoke()
   }
   @Synchronized fun retry(reason:String){
+    AgentTiming.RETRY.mark()
     add("retry",reason=reason,attempt=2+retries++)
   }
   // Opening a profile and then tapping its message action is one check.
@@ -128,7 +129,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     val issue=PublicLookup.Failure.from(page)
       if(page.answerSupported)events.last().put("answerSupported",true)
     if(issue!=null)events.last().put("issue",issue.name)
-    val links=page.hits.sortedByDescending{it.body.isNotBlank()}.asSequence()
+    val links=(if(page.sourceGap(false)==null)page.hits else emptyList()).sortedByDescending{it.body.isNotBlank()}.asSequence()
       .mapNotNull{SourceCitations.link(page.source,it)}.distinctBy{it.optString("url")}.take(4).toList()
     if(links.isNotEmpty())events.last().put("links",JSONArray(links))
     if(links.isNotEmpty() || attempted.isNotEmpty() || engines.isNotEmpty() || issue!=null)changed?.invoke()

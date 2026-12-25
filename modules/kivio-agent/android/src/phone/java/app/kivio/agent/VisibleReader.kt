@@ -20,6 +20,7 @@ internal class VisibleReader(
   private val research:DeviceResearch,
   private val events:RunTrace,
   retries:PageProgress.Retries,
+  private val ready:()->Unit,
   private val livePage:()->ObservedPage?
 ) {
   private val host=PhoneHost.get(service)
@@ -29,7 +30,7 @@ internal class VisibleReader(
   private val main=Handler(Looper.getMainLooper())
   private val proof=TaskEvidence().apply{
     val objective=if(goal.lookup==null)PostEvidence.objective(app,goal.objective,request) else goal.objective
-    start(listOf(TaskEvidence.Item(app,objective,lookup=goal.lookup)))
+    start(listOf(TaskEvidence.Item(app,objective,lookup=goal.lookup,coverage=goal.coverage)))
   }
   private var named:LookupRun?=null
   fun bindLookup(run:LookupRun,page:ObservedPage):Boolean{
@@ -42,13 +43,17 @@ internal class VisibleReader(
   private val arrival=ContentArrival()
   private val focus=VisibleReadFocus()
   private val settle=VisiblePostSettle()
-  var nextReadMs=240L
+  private val postFrameRetry=PublicPostFrame.Retry()
+  private var earlyRead:NativeRead.Recheck?=null
+  var nextReadMs=NativeRead.Recheck.VISIBLE
     private set
   private var treeAction=false
   private fun post(page:ObservedPage)=named==null && PostNavigation.supports(page) &&
     proof.awaitingPost(app) && PostExcerpt.scoped(page,request)
   fun covered(){
     focus.cover()
+    earlyRead=null
+    settlingPage=null
     settle.reset()
     treeAction=false
   }
@@ -70,6 +75,11 @@ internal class VisibleReader(
                            val sameFrameWithoutReader:Boolean=false,val missingCapture:Boolean=false,val pixelsUsed:Boolean=false,
                            val publicReading:Boolean=false)
   val busy get()=planner!=null || android.os.SystemClock.elapsedRealtime()<retryAt
+  // A retry timer, a reply waiting for validation, an explicit screenshot,
+  // and an outstanding action all still require a normal full observation.
+  val waitingForModel get()=planner!=null && planning!=null && received==null && retryAt==0L &&
+    waitFor==null && query==null && named==null && goal.lookup==null && !imageNext &&
+    ticket.profile!=OFFLINE
   val status get()=when{
     retryAt>0L ->"重新连接"
     imageNext ->"分析画面"
@@ -102,7 +112,8 @@ internal class VisibleReader(
     staleBeforeDispatch=0
     treeAction=false
     settle.reset(d.type)
-    nextReadMs=if(post(page))when(d.type){"type"->100L;"tap"->110L;"scroll"->140L;else->240L} else 240L
+    nextReadMs=if(d.smallScroll && page.nodes.any{it.id==d.id && it.shortSwipe})StripSwipe.settleFor(d.amount)
+      else if(post(page))when(d.type){"type"->100L;"tap"->110L;"scroll"->140L;else->240L} else 240L
     val scroll=readScroll(page,d)
     watch.accept(VisibleNavigation.routeState(page,d,request,query,scroll),d,scroll)
     waitFor=PageDispatch.Pending(page,d,result,android.os.SystemClock.elapsedRealtime())
@@ -116,7 +127,7 @@ internal class VisibleReader(
       !ScreenPrivacy.sensitiveCaption.containsMatchIn(it)}
       else pageProgress.searches.sent(page,d,request)?.also{events.postSubmitted(app.title,it)}
   }
-  fun postReport(english:Boolean)=pageProgress.searches.report(english)
+  fun postReport(english:Boolean)=proof.surveyReport(english)?:pageProgress.searches.report(english)
   fun suspendObservation()=endObservation(true)
   private fun endObservation(pausing:Boolean){
     pageProgress=if(pausing && named==null && proof.awaitingPost(app))pageProgress.afterPause(readOwner)
@@ -124,6 +135,7 @@ internal class VisibleReader(
     reentry.clear()
     settle.reset()
     settlingPage=null
+    earlyRead=null
     treeAction=false
     arrival.clear()
     query=null
@@ -143,7 +155,9 @@ internal class VisibleReader(
     proof.clear()
     log.clear()
   }
-  private fun permit()=ticket.profile.isNotBlank() && app.packageId in ticket.visibleApps &&
+  // The watchdog rechecks the same live grant as observe(). Provider
+  // configuration is still revalidated before image sharing and at reply.
+  fun permit()=ticket.profile.isNotBlank() && app.packageId in ticket.visibleApps &&
     access.valid(ticket)
   private fun cleanImage(page:ObservedPage)= Build.VERSION.SDK_INT>=34 && ticket.sharing=="image" &&
     !ScreenPrivacy.shouldHideImage(page)
@@ -153,10 +167,12 @@ internal class VisibleReader(
   }
 
   @JvmOverloads fun observe(observed:ObservedPage?,enteredId:Int?,bindSearch:(Int)->Boolean={false}):Outcome{
-    nextReadMs=240L
+    nextReadMs=NativeRead.Recheck.VISIBLE
     treeAction=false
     if(!permit())return Outcome.Stop("读取授权已变更，已停止。")
     if(observed==null){
+      earlyRead=null
+      settlingPage=null
       val pending=waitFor
       if(focus.initial && pending==null && last==null)return Outcome.Wait
       val owner=service.rootInActiveWindow
@@ -179,7 +195,19 @@ internal class VisibleReader(
     }
     if(busy)return Outcome.Wait
     retryAt=0
+    val early=earlyRead
+    earlyRead=null
+    if(early!=null){
+      val left=early.remaining(settlingPage,page,android.os.SystemClock.elapsedRealtime())
+      if(left>0L){
+        // Keep the original comparison pair. Only the early timer is
+        // consumed. The ordinary settle path still handles a changed view.
+        nextReadMs=left
+        return Outcome.Wait
+      }
+    }
     val waiting=waitFor
+    var changedForRead=false
     if(waiting!=null){
       val edit=if(waiting.step.type=="type")VisibleQuery(waiting.page,waiting.step,query) else null
       if(edit!=null && waiting.page.window!=page.window)return Outcome.Stop("搜索窗口已切换，已停止。")
@@ -240,11 +268,14 @@ internal class VisibleReader(
         }
       }
       arrival.clear()
+      changedForRead=changed
       val publicTerm=if(edit!=null && changed && named==null && proof.awaitingPost(app))
         pageProgress.searches.sent(waiting.page,waiting.step,request) else null
       events.observed(waiting.step.type,app.title,changed || newContent,publicTerm)
       if(!changed && !newContent)events.retry(if(pressed)"no_results" else "no_change")
-      if(changed || newContent)pageProgress.progressed(waiting.page,waiting.step,page)
+      if(changed || newContent)pageProgress.progressed(waiting.page,waiting.step,page,
+        confirmedRead=changed && !waiting.uncertain && waiting.step.type=="tap" && named==null && goal.inspect &&
+          proof.stableReadScope(app,waiting.page,waiting.page) && proof.stableReadScope(app,page,page))
       val reopened=if(named==null && proof.awaitingPost(app) && (changed || newContent))
         reentry.after(waiting.page,waiting.step,page,request,query)?.takeIf{q->
           page.nodes.singleOrNull{q.matches(page,it)}?.let{(!activated || enteredId==it.id) && bindSearch(it.id)}==true
@@ -334,8 +365,8 @@ internal class VisibleReader(
         events.postPage(before,page)
       }
       if(named!=null && d.type=="done")proof.acceptLookup(app,before,page,d,reply.visual)
-      else if(named==null && d.checks.isNotEmpty())
-        proof.accept(app,before,page,d.checks,memory.read(scope,before),if(verbatim==null)reply.visual else "")
+      else if(named==null && (d.checks.isNotEmpty() || proof.surveyPending || pageProgress.points.active()))
+        proof.acceptDecision(app,before,page,d,memory.read(scope,before),if(verbatim==null)reply.visual else "",pageProgress.points)
       when(d.type) {
         "done"->{
           val review=proof.review(d.value)
@@ -348,7 +379,8 @@ internal class VisibleReader(
           if(!pageProgress.inconclusive(review))return Outcome.Stop("没有找到可核对的结果，尚未完成。",true,
             proof.awaitingPost(app) && PostNavigation.safe(page))
           events.retry("unverified")
-          record("缺少可核实的依据，请引用当前可见的条目或实际文字。")
+          record(if(proof.surveyPending)"请根据 evidenceGap 补齐独立来源。换词、查看其他结果或更正无依据的推断。"
+            else "缺少可核实的依据，请引用当前可见的条目或实际文字。")
         }
         "ask"->{
           if(!pageProgress.reconsider(d)){
@@ -380,7 +412,9 @@ internal class VisibleReader(
           }
         }
         else->{
-          if(!VisibleNavigation.allowed(page,d,request,query))
+          if(!VisibleNavigation.allowed(page,d,request,query) ||
+             page.nodes.any{it.id==d.id && it.horizontalScroll} &&
+               (named!=null || !goal.inspect || !proof.stableReadScope(app,page,page)))
             return Outcome.Stop("没有找到可安全操作的控件。")
           val scroll=readScroll(page,d)
           if(!watch.permits(VisibleNavigation.routeState(page,d,request,query,scroll),d,scroll)){
@@ -410,6 +444,11 @@ internal class VisibleReader(
       if(nextReadMs>0)return Outcome.Wait
       nextReadMs=240L
     }else if(last!=page.actionState && !movingRead){
+      if(waiting!=null && changedForRead && named==null && goal.inspect && proof.stableReadScope(app,page,page) &&
+          proof.stableReadScope(app,waiting.page,waiting.page)){
+        earlyRead=NativeRead.Recheck.afterAction(waiting,page,changedForRead,android.os.SystemClock.elapsedRealtime())
+        nextReadMs=earlyRead?.delay?:NativeRead.Recheck.VISIBLE
+      }
       settlingPage=page
       last=page.actionState
       imageNext=false
@@ -447,12 +486,16 @@ internal class VisibleReader(
     if(capture && !canLook)return Outcome.Stop("无法安全查看当前画面。")
     val client=AgentPlanner(link={ModelLink.current(service)}).apply{if(ticket.profile==OFFLINE)onDevice(host)}
     val live=pageProgress.liveOptions(page)
-    val controls=pageProgress.options(page).filter{it in live}.mapNotNull{VisibleNavigation.offered(page,it,request,query)}
+    val horizontal=named==null && goal.inspect && page.nodes.any{it.horizontalScroll} &&
+      proof.stableReadScope(app,page,page)
+    val controls=pageProgress.options(page).filter{it in live && (horizontal || !it.horizontalScroll)}
+      .mapNotNull{VisibleNavigation.offered(page,it,request,query)}
     // A changing feed can invalidate a screenshot between capture and OCR.
     // Keep explicit image requests exact. Prefer the current accessible
     // controls for navigation when the feed is the only moving part.
-    val treeOnly=moving && !capture && (named==null && !proof.awaitingPost(app) ||
-      controls.any{VisibleNavigation.priority(page.app,it)>0})
+    val treeOnly=!capture && (moving && (named==null && !proof.awaitingPost(app) ||
+      controls.any{VisibleNavigation.priority(page.app,it)>0}) ||
+      named==null && proof.stableReadScope(app,page,page) && NativeRead.structured(page))
     val exposed=page.copy(nodes=if(named!=null)controls.filter{it.kind in setOf("up","down")}
       else VisibleNavigation.ordered(page.app,controls))
     val trace=if(named!=null)listOfNotNull(named?.context) else log.toList()
@@ -462,43 +505,63 @@ internal class VisibleReader(
     planning=page
     planner=client
     val trail=pageProgress
-    val receipt=TaskRead(events,app.title,capture)
+    val postGoal=request.takeIf{named==null && ticket.profile!=OFFLINE && proof.awaitingPost(app) && PostNavigation.supports(page)}
     trail.versionHint=if(named==null && proof.awaitingPost(app))research.postHint(page.app) else null
     trail.postQuery=if(named==null && proof.awaitingPost(app))research.postQuery(page.app) else null
     thread(name="kivio-visible-read"){
+      var receipt:TaskRead?=null
       val reply=runCatching{
         val pixels=if(!treeOnly && canLook && Build.VERSION.SDK_INT>=34 && validNow(client,page))
             visibleFrame(service,page.window) else null
         try {
           if(capture && (pixels==null || !validNow(client,page)))
             return@runCatching Reply(page,null,"",DecisionError("未取得当前应用的可靠画面。"),missingCapture=true)
-          val reading=pixels?.let{ScreenReading.read(it,page.viewport)}
-          if(reading?.sensitive==true || capture && reading?.privateImage==true)throw DecisionError("画面含有受保护内容")
+          val initial=PublicPostFrame.inspect(page,postGoal,pixels?.let{ScreenReading.read(it,page.viewport)},capture)
+          val frameView=if(initial.blocked==FrameProtection.CAPTION && pixels!=null &&
+              Build.VERSION.SDK_INT>=34 && postFrameRetry.begin(page,postGoal)){
+            // Local-only, once per task. Never substitute a display capture
+            // for the focused application's window or reuse the first image.
+            Thread.sleep(200)
+            val fresh=if(validNow(client,page))visibleFrame(service,page.window) else null
+            try{
+              if(fresh==null || fresh.sameAs(pixels))initial
+              else PublicPostFrame.inspect(page,postGoal,ScreenReading.read(fresh,page.viewport),image=false,recheck=true)
+            }finally{fresh?.recycle()}
+          }else initial
+          if(frameView.blocked!=null)throw DecisionError("画面含有受保护内容")
+          val reading=frameView.reading
           check(planner===client && (pixels==null || validNow(client,page)))
-          val d=client.decide(profile,request,scope,app,exposed,trace,canLook,pixels?.takeIf{capture},prior,
+          val image=frameView.image(pixels?.takeIf{capture})
+          main.post{if(planner===client)receipt=TaskRead(events,app.title,image!=null)}
+          val d=client.decide(profile,request,scope,app,exposed,trace,canLook && !frameView.nativeOnly,
+            image,prior,
             mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail)
           var missing=false
-          val text=if(pixels!=null && Build.VERSION.SDK_INT>=34 && planner===client &&
-              d.checks.any{it.page==null && page.text.none{line->line.contains(it.quote,true)}}){
-            val local=reading?.text?:readImageText(pixels)
+          val needPoint=trail.points.needsFrame(d)
+          val needQuote=d.checks.any{!it.retained && it.page==null && page.text.none{line->line.contains(it.quote,true)}}
+          val text=if(!frameView.nativeOnly && pixels!=null && Build.VERSION.SDK_INT>=34 && planner===client &&
+              (needPoint || needQuote)){
+            val local=if(needQuote)reading?.text?:readImageText(pixels) else null
             if(validNow(client,page)){
               val check=visibleFrame(service,page.window)
               try{
                 if(check!=null && pixels.sameAs(check)){
-                  missing=local==null
+                  if(needPoint)trail.points.confirm(true)
+                  missing=needQuote && local==null
                   local.orEmpty()
                 }else ""
               }finally{check?.recycle()}
             }else ""
           }else ""
-          Reply(page,d,text,null,missing,pixelsUsed=pixels!=null,publicReading=reading?.privateImage==false)
+          Reply(page,d,text,null,missing,pixelsUsed=pixels!=null && !frameView.nativeOnly,publicReading=reading?.privateImage==false)
         } finally{pixels?.recycle()}
       }.getOrElse{e->Reply(page,null,"",e.takeIf{it is DecisionError || it is PageProgress.Rejected})}
       main.post{
         if(planner===client){
-          receipt.finish(reply.decision!=null,reply.failure)
+          receipt?.finish(reply.decision!=null,reply.failure)
           received=reply
           planner=null
+          ready()
         }
       }
     }

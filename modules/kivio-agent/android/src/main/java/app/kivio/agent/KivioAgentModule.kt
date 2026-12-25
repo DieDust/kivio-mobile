@@ -5,6 +5,8 @@ import android.speech.tts.TextToSpeech
 import com.google.mlkit.vision.common.InputImage
 import android.content.Intent
 import android.provider.OpenableColumns
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -17,6 +19,8 @@ private const val PICK = 47051
 private const val EXPORT = 47052
 private const val IMAGE = 47053
 private const val RESOURCES = 47054
+private const val UPDATE_APK = 47055
+private const val ART_INPUT = 47056
 
 class KivioAgentModule : Module() {
   private val host get() = PhoneHost.get(checkNotNull(appContext.reactContext))
@@ -74,6 +78,102 @@ class KivioAgentModule : Module() {
     transcript=null
   }
   private var picker: Promise? = null
+  private var artPicker: Promise? = null
+  private var loginOwner:PhoneHost?=null
+  private fun chatGptOperation(op:String,raw:String,promise:Promise){
+    val activity=appContext.currentActivity
+    fun ready()=activity!=null && appContext.currentActivity===activity && !activity.isFinishing &&
+      !activity.isDestroyed && (activity as? LifecycleOwner)?.lifecycle?.currentState==Lifecycle.State.RESUMED
+    if(activity==null || !ready()){
+      promise.resolve("""{"status":"busy"}""")
+      return
+    }
+    val owner=host
+    if(op=="login")loginOwner=owner
+    thread(name="kivio-chatgpt-account"){
+      val result=try{
+        owner.chatgpt(op,raw){url->
+          // No caller-supplied URLs. The system browser handles sign-in,
+          // never a WebView or the embedded reading surface.
+          require(url==ChatGptCatalog.USAGE || url.startsWith("https://auth.openai.com/api/accounts/authorize?"))
+          val launch=java.util.concurrent.FutureTask<Unit>{
+            check(ready())
+            activity.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))
+              .addCategory(Intent.CATEGORY_BROWSABLE))
+          }
+          activity.runOnUiThread(launch)
+          try{launch.get(5,java.util.concurrent.TimeUnit.SECONDS)}
+          finally{launch.cancel(false)}
+        }
+      }catch(_:Exception){"""{"status":"error"}"""}
+      promise.resolve(result)
+    }
+  }
+  private fun artStatus(status:String)=JSONObject().put("status",status).toString()
+  private fun artOperation(op:String,raw:String,promise:Promise){
+    val activity=appContext.currentActivity
+    // The editor and lightbox are RN Modal windows. They own focus while
+    // the activity is resumed. Billing still requires the focused chat.
+    val resumed=(activity as? LifecycleOwner)?.lifecycle?.currentState==Lifecycle.State.RESUMED
+    if(activity==null || activity.isDestroyed || activity.isFinishing ||
+      op!="discard" && (!resumed || op=="confirm" && !activity.hasWindowFocus())){
+      promise.resolve(artStatus("busy"))
+      return
+    }
+    val data=runCatching{JSONObject(raw)}.getOrNull()
+    if(data==null){promise.resolve(artStatus("failed"));return}
+    val owner=host
+    if(op=="pick"){
+      if(artPicker!=null || picker!=null){promise.resolve(artStatus("busy"));return}
+      artPicker=promise
+      try{
+        val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+          .setType("image/*").putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+        activity.startActivityForResult(intent,ART_INPUT)
+      }catch(_:Exception){artPicker=null;promise.resolve(artStatus("unavailable"))}
+      return
+    }
+    if(op=="share"){
+      val ok=runCatching{owner.artAsset(data)?.let{(chat,id)->owner.images.share(activity,chat,id)}}.getOrNull()
+      promise.resolve(artStatus(if(ok==true)"ok" else "failed"))
+      return
+    }
+    if(op=="read"){
+      // Resolve the opaque ID in the active chat. No path or URI from JS.
+      val source=owner.artAsset(data)
+      if(source==null){promise.resolve(artStatus("stale"));return}
+      thread(name="kivio-image-ocr"){
+        val bitmap=runCatching{
+          val file=checkNotNull(owner.images.file(source.first,source.second))
+          checkNotNull(android.graphics.BitmapFactory.decodeFile(file.path))
+        }.getOrNull()
+        if(bitmap==null){promise.resolve(artStatus("failed"));return@thread}
+        try{
+          recognize(InputImage.fromBitmap(bitmap,0)){text->
+            bitmap.recycle()
+            val status=when{
+              text.isNullOrBlank()->artStatus("failed")
+              owner.artAsset(data)!=source->artStatus("stale")
+              else->JSONObject().put("status","ok").put("text",text.dropLastWhile{it.isHighSurrogate()}).toString()
+            }
+            promise.resolve(status)
+          }
+        }catch(_:Exception){bitmap.recycle();promise.resolve(artStatus("failed"))}
+      }
+      return
+    }
+    thread(name="kivio-image-action"){
+      val status=try{
+        when(op){
+          "discard"->{owner.images.discard("staging",data.getString("id"));"ok"}
+          "save"->if(owner.artAsset(data)?.let{(chat,id)->owner.images.save(chat,id)}==true)"ok" else "failed"
+          else->owner.art(op,data)
+        }
+      }catch(_:Exception){"failed"}
+      promise.resolve(artStatus(status))
+    }
+  }
+  private val phoneUpdates = PhoneUpdates()
   private var exportText: String? = null
 
   override fun definition() = ModuleDefinition {
@@ -146,6 +246,10 @@ class KivioAgentModule : Module() {
       posture.follow(appContext.currentActivity)
       Incoming.listener = { sendEvent("onIncoming", android.os.Bundle()) } }
     OnDestroy {
+      loginOwner?.cancelChatgpt()
+      loginOwner=null
+      artPicker?.resolve(artStatus("cancelled"))
+      artPicker=null
       Incoming.listener = null
       posture.close()
       console.close()
@@ -327,6 +431,7 @@ class KivioAgentModule : Module() {
     AsyncFunction("stop") { host.stop() }
     AsyncFunction("stopCurrent") { record:String -> host.stopIfCurrent(record) }
     AsyncFunction("select") { id: String -> host.select(id) }
+    AsyncFunction("chatExcerpt") { id:String, updated:Double -> host.chatExcerpt(id,updated) }
     AsyncFunction("schedule"){op:String,body:String->
       val caller = if (op == "exact") checkNotNull(appContext.currentActivity)
         else checkNotNull(appContext.reactContext).applicationContext
@@ -348,6 +453,12 @@ class KivioAgentModule : Module() {
       PhoneActions.taskStatus().put("researching",host.researching()).toString()
     }
     AsyncFunction("resourceProgress") {LocalAssets.progress}
+    AsyncFunction("art"){op:String,raw:String,promise:Promise->artOperation(op,raw,promise)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("chatgpt"){op:String,raw:String,promise:Promise->chatGptOperation(op,raw,promise)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelChatgpt"){loginOwner?.cancelChatgpt();Unit}.runOnQueue(Queues.MAIN)
+    AsyncFunction("phoneUpdate") { op:String, ticket:String, promise:Promise ->
+      phoneUpdates.start(checkNotNull(appContext.currentActivity),op,ticket,UPDATE_APK){promise.resolve(it)}
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("document") { saved: String, promise: Promise ->
       val activity = checkNotNull(appContext.currentActivity)
       val image = saved == ":image"
@@ -378,6 +489,27 @@ class KivioAgentModule : Module() {
       }
     }
     OnActivityResult { _, (code, result, intent) ->
+      if(code==ART_INPUT){
+        val pending=artPicker?:return@OnActivityResult
+        artPicker=null
+        val uri=intent?.data
+        if(result!=Activity.RESULT_OK || uri==null)pending.resolve(artStatus("cancelled"))
+        else{
+          val owner=host
+          thread(name="kivio-image-import"){
+            val response=try{
+              require(uri.scheme=="content")
+              JSONObject().put("status","ok").put("image",owner.images.importImage(uri)).toString()
+            }catch(_:Exception){artStatus("failed")}
+            pending.resolve(response)
+          }
+        }
+        return@OnActivityResult
+      }
+      if(code==UPDATE_APK){
+        phoneUpdates.selected(if(result==Activity.RESULT_OK)intent?.data else null)
+        return@OnActivityResult
+      }
       if (code != PICK && code != EXPORT && code != IMAGE && code!=RESOURCES) return@OnActivityResult
       val promise = picker ?: return@OnActivityResult
       val text = exportText

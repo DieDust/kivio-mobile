@@ -39,11 +39,19 @@ internal object LocalPageRead {
       "任务：$goal。按钮：$buttons。","选择")
   }
 
-  private fun label(node:Control):String? {
+  private fun label(page:ObservedPage,node:Control):String? {
     if(node.selected || !NavigationGoal.safe(node.label+" "+node.key))return null
     return when(node.kind){
       "down"->"向下查看更多"
       "up"->"向上查看"
+      "left","right"->{
+        if(!VisibleNavigation.horizontalRead(page))return null
+        val direction=if(node.kind=="right")"查看右侧" else "查看左侧"
+        val range=ScrollRegion.columns(page,node).map{it.first()}
+        val detail=node.label.ifBlank{if(range.isEmpty())"" else range.first()+"…"+range.last()}
+        if(detail.any{it.isISOControl() || it=='=' || it=='；'})return null
+        direction+detail.take(36)
+      }
       "search"->if(node.context.isBlank())"填写搜索词" else null
       "tap"->node.label.takeIf{it.isNotBlank() && it.length<=80 && ScreenPrivacy.scrub(it)==it &&
         it.none(Char::isISOControl) && it.none{c->c=='=' || c=='；'}}
@@ -89,7 +97,7 @@ internal object LocalPageRead {
     val quotes=contents(app,step,refs,prior)
     if(quotes.isNotEmpty()){
       val question=LocalQuestion(
-        "根据问题判断现有资料是否包含了答案。标题、栏目、登录说明、无关内容都不能回答。只能回答是或否。",
+        "根据问题判断现有资料是否包含了答案。要求的对象或范围只覆盖一部分时选否。标题、栏目、登录说明、无关内容都不能回答。只能回答是或否。",
         proofExamples,"root ::= \"是\" | \"否\"",
         "问题：$request。资料："+quotes.joinToString("；"){it.quote}+"。这段资料能回答吗？")
       when(choose(question)){
@@ -98,14 +106,14 @@ internal object LocalPageRead {
         else->return handoff()
       }
     }
-    val candidates=page.nodes.mapNotNull{node->label(node)?.let{it to node}}
+    val candidates=page.nodes.mapNotNull{node->label(page,node)?.let{it to node}}
       .groupBy{it.first}.values.mapNotNull{it.singleOrNull()}.take(18)
     if(candidates.isEmpty())return handoff()
     val rank=choose(choice(request,candidates.map{it.first})).toIntOrNull()?:return handoff()
     val node=candidates.getOrNull(rank-1)?.second?:return handoff()
     return when(node.kind){
       "tap"->Decision("tap",node.id)
-      "up","down"->Decision("scroll",node.id)
+      "up","down","left","right"->Decision("scroll",node.id)
       "search"->{
         val query=choose(LocalQuestion("从用户请求中提取一个连续的搜索原词，无明确搜索词只写无。",listOf(
           "查询音乐节安排" to "音乐节", "打开最近页面" to "无"),

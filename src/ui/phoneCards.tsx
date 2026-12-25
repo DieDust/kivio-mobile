@@ -55,6 +55,7 @@ import {
   phoneActivity,
   chartFocus,
   chartValue,
+  compareValues,
   scaleFor,
   tableValues,
   amountFor,
@@ -332,8 +333,8 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   )
 }
 
-type InitialPlot = { focus?: number; table?: boolean; onPlot?: (index: number, table: boolean) => void }
-function Meter({ chart, focus, table, onPlot }: { chart: Values } & InitialPlot) {
+type InitialPlot = { focus?: number; table?: boolean; baseline?: number; onPlot?: (index: number, table: boolean, baseline: number) => void }
+function Meter({ chart, focus, table, baseline, onPlot }: { chart: Values } & InitialPlot) {
   const { c, feedback, reduceMotion, t } = useKit()
   const { fontScale, width: windowWidth } = useWindowDimensions()
   const shape = scaleFor(chart.items)
@@ -346,11 +347,21 @@ function Meter({ chart, focus, table, onPlot }: { chart: Values } & InitialPlot)
   const [width, setWidth] = useState(() => Math.max(1, windowWidth - 72))
   const idx = Math.min(current, chart.items.length - 1)
   const active = rows[idx]
+  const [base, pin] = useState(baseline ?? -1)
+  useEffect(() => pin(baseline ?? -1), [baseline, chart.title, chart.items.length])
+  const comparison = compareValues(chart, idx, base)
+  const anchor = comparison ? base : -1
+  function setBaseline(index: number) {
+    feedback('select')
+    animateLayout(reduceMotion)
+    pin(index)
+    onPlot?.(idx, grid, index)
+  }
   const select = (i: number) => {
     if (idx !== i) {
       feedback('select')
       choose(i)
-      onPlot?.(i, grid)
+      onPlot?.(i, grid, anchor)
     }
   }
   const read = (x: number) => chartValue(x, chart.unit)
@@ -389,7 +400,7 @@ function Meter({ chart, focus, table, onPlot }: { chart: Values } & InitialPlot)
             feedback('select')
             animateLayout(reduceMotion)
             showGrid(!grid)
-            onPlot?.(idx, !grid)
+            onPlot?.(idx, !grid, anchor)
           }}
           accessibilityRole="button"
           accessibilityLabel={t("切换为","Switch to ") + toggle}
@@ -414,11 +425,36 @@ function Meter({ chart, focus, table, onPlot }: { chart: Values } & InitialPlot)
         </Pressable>
       </View>
       {fit.wrapHeader && amount}
-      {!grid && ordered && (
-        <Text style={{ color: c.secondary, fontSize: 13, fontVariant: ['tabular-nums'] }}>
-          {idx > 0 ? changeLabel + ' ' + chartValue(active.change, changeUnit) : t('首个数据点', 'First point')}
-        </Text>
-      )}
+      {rows.length > 1 && <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12 }}>
+        <View accessibilityLiveRegion="polite" style={{ flexGrow: 1, flexBasis: comparison ? '100%' : 100, gap: 3 }}>
+          {comparison ? <>
+            <Text style={{ color: c.muted, fontSize: 13 }}>
+              {t('基准 · ', 'Baseline · ') + comparison.label + '  ' + read(comparison.value)}
+            </Text>
+            <Text style={{ color: c.text, fontSize: 14, fontWeight: '500', fontVariant: ['tabular-nums'] }}>
+              {idx === anchor ? t('再选一项，查看差值', 'Select another item to compare') :
+                t('与基准相差 ', 'Difference ') +
+                chartValue(comparison.delta, comparison.points ? t('个百分点', 'pp') : chart.unit) +
+                (comparison.percent ? '  (' + comparison.percent + ')' : '')}
+            </Text>
+          </> : <Text style={{ color: c.secondary, fontSize: 13, fontVariant: ['tabular-nums'] }}>
+            {ordered ? (idx > 0 ? changeLabel + ' ' + chartValue(active.change, changeUnit) : t('首个数据点', 'First point'))
+              : t('点选项目进行比较', 'Select an item to compare')}
+          </Text>}
+        </View>
+        {idx !== anchor && <Pressable accessibilityRole="button"
+          accessibilityLabel={t('将“' + active.label + '”设为基准', 'Use ' + active.label + ' as baseline')}
+          onPress={() => setBaseline(idx)}
+          style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}>
+          <Text style={{ color: c.accent, fontSize: 14, fontWeight: '500' }}>
+            {comparison ? t('改用当前项', 'Use current item') : t('设为基准', 'Set baseline')}
+          </Text>
+        </Pressable>}
+        {comparison && <Pressable accessibilityRole="button" onPress={() => setBaseline(-1)}
+          style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}>
+          <Text style={{ color: c.secondary, fontSize: 14 }}>{t('取消比较', 'Clear comparison')}</Text>
+        </Pressable>}
+      </View>}
       {grid && (
         <View>
           {fit.stack ? (
@@ -597,6 +633,11 @@ function Steps({ list, initial, onMark }: { list: Sequence } & Marking) {
     [markKey, list.items.length],
   )
   const check = list.type === 'checklist'
+  const [remaining, filter] = useState(false)
+  const hideDone = check && remaining && marked.length > 0 && marked.length < list.items.length
+  useEffect(() => {
+    if (marked.length === 0 || marked.length === list.items.length) filter(false)
+  }, [marked.length, list.items.length])
   return (
     <View>
       {check && (
@@ -614,10 +655,21 @@ function Steps({ list, initial, onMark }: { list: Sequence } & Marking) {
           <Text style={{ fontSize: 12, color: c.muted }}>
             {t("已勾选","Checked")} {marked.length}/{list.items.length}
           </Text>
+          {marked.length > 0 && marked.length < list.items.length &&
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: hideDone }}
+              onPress={() => {
+                feedback('select')
+                animateLayout(reduceMotion)
+                filter(!hideDone)
+              }}
+              style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', flexShrink: 1, opacity: pressed ? 0.55 : 1 })}>
+              <Text style={{ color: c.accent, fontSize: 13 }}>{hideDone ? t('显示全部', 'Show all') : t('只看未完成', 'Remaining only')}</Text>
+            </Pressable>}
         </View>
       )}
       {list.items.map((item, i) => {
         const done = marked.includes(i)
+        if (done && hideDone) return null
         const content = (
           <View style={{ flex: 1, gap: 4, paddingVertical: 10 }}>
             <Text
@@ -825,6 +877,7 @@ export const VisualCard = memo(function VisualCard({
   initial,
   focus,
   table,
+  baseline,
   onPlot,
   onMark,
   servings,
@@ -855,7 +908,7 @@ export const VisualCard = memo(function VisualCard({
         {visual.type === 'recipe' ? (
           <RecipeCard recipe={visual} servings={servings} onServe={onServe} />
         ) : 'unit' in visual ? (
-          <Meter chart={visual} focus={focus} table={table} onPlot={onPlot} />
+          <Meter chart={visual} focus={focus} table={table} baseline={baseline} onPlot={onPlot} />
         ) : (
           <Steps list={visual} initial={initial} onMark={onMark} />
         )}

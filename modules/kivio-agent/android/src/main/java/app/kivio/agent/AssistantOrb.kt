@@ -312,6 +312,9 @@ internal class AssistantOrb(
     return dragging
   }
 
+  fun shown()=!removed && pill.isAttachedToWindow && pill.isShown && pill.windowVisibility==View.VISIBLE &&
+    pill.alpha>.1f && pill.width>0 && pill.height>0 && pill.getGlobalVisibleRect(android.graphics.Rect())
+
   fun region(region:Region){
     region.setEmpty()
     if(removed || !pill.isShown || pill.width==0)return

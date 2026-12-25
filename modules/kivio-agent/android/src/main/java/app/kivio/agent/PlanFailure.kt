@@ -6,7 +6,7 @@ import org.json.JSONTokener
 /** Planning has no side effects. A model availability error and a broken
  * contract need different recovery. Never display arbitrary server text. */
 internal class PlanFailure(val kind:String):Exception(kind) {
-  val canFallback get()=kind !in setOf("cancelled","locked")
+  val canFallback get()=kind !in setOf("cancelled","locked","plan_auth","plan_limit","plan_region")
   val canRepair get()=kind=="empty" || kind=="format"
   fun describe(english:Boolean, link:()->ModelLink={ModelLink.UNKNOWN}):String {
     ModelLink.describe(kind,0,english,link)?.let {
@@ -15,6 +15,9 @@ internal class PlanFailure(val kind:String):Exception(kind) {
     val (zh,en)=when(kind){
       "cancelled"->return if(english)"Stopped before execution." else "任务已停止，尚未执行。"
       "locked"->"请解锁手机后重试。" to "Unlock your phone and try again."
+      "plan_auth"->"请在模型管理中重新登录 ChatGPT。" to "Sign in to ChatGPT again under Manage models."
+      "plan_region"->"OpenAI 暂不支持在当前地区使用此服务。" to "OpenAI does not support this request in the current region."
+      "plan_limit"->"ChatGPT 额度受限，请在 ChatGPT 设置里查看用量。" to "Check your plan usage in ChatGPT settings."
       "auth"->"模型鉴权失败，请检查密钥和模型访问权限。" to "Check the API key and model access."
       "limit"->"模型额度不足或请求过快，请检查额度或稍后重试。" to "Check your model quota or retry after the rate limit resets."
       "model"->"未找到模型或接口，请核对服务地址和模型名。" to "Check the endpoint and model name."
@@ -57,6 +60,7 @@ internal object PlanWire {
       val code=response.optString("error")
       val kind=response.optString("errorKind").ifBlank{code}
       val status=response.optInt("status")
+      if(response.optBoolean("planAccount") && kind in setOf("auth","limit","region"))return "plan_"+kind
       if(kind in setOf("cancelled","stopped","revoked") ||
         code in setOf("cancelled","后台任务已变更","已停止后台任务","已停止，本轮未加入模型上下文。"))return "cancelled"
       if(kind=="locked" || code=="locked")return "locked"

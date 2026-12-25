@@ -52,7 +52,12 @@ class ClickService:AccessibilityService(){
   // A singleTask launcher can move the user's active task. A system
   // assistant may hide its window and querying all displays while one is
   // being added can block for seconds. Only compare the observed owner.
-  internal fun onPrimaryDisplay(app:String)=KivioVoiceService.coveringPrimary && primaryOwner==app
+  internal fun onPrimaryDisplay(app:String)=KivioVoiceService.coveringPrimary && primaryOwner?.app==app
+  internal fun coveredApp()=primaryOwner?.takeIf{KivioVoiceService.coveringPrimary && it.id>=0}?.app
+  @Volatile private var offeredRead:MainReadWindow?=null
+  internal fun prepareVisible(ticket:SetupTicket){
+    offeredRead=MainReadWindow.bind(ticket,primaryOwner?.takeIf{KivioVoiceService.coveringPrimary})
+  }
   /** Resolve ownership off the main looper, immediately before returning
    * a read-only app-search decision to the display owner. Never move an
    * active main-screen or split-screen instance into a secondary display. */
@@ -76,14 +81,26 @@ class ClickService:AccessibilityService(){
   // The assistant can cover the entire accessibility region even when the
   // app underneath is still visible. Keep one owner, never event text or a
   // history. Only consult this fallback while a system voice sheet is up.
-  @Volatile private var primaryOwner:String?=null
+  @Volatile private var primaryOwner:PrimaryWindow?=null
   override fun onAccessibilityEvent(e:AccessibilityEvent?){
+    if(Build.VERSION.SDK_INT>=34 && e?.displayId==Display.DEFAULT_DISPLAY)visibleRun?.readWatch?.invalidate()
+    if(Build.VERSION.SDK_INT>=34 && e?.eventType==AccessibilityEvent.TYPE_VIEW_SCROLLED){
+      pendingStrip?.let{pending->runCatching{
+        if(e.displayId!=pending.display || e.windowId!=pending.window ||
+            e.eventTime<=pending.started || e.eventTime-pending.started>2200 ||
+            e.scrollX<0 || e.scrollDeltaY !in -1..0 || e.packageName?.toString()!=pending.app ||
+            (if(pending.direction=="right")e.scrollDeltaX<6 else e.scrollDeltaX> -6) ||
+            e.source!=pending.node)return
+        pending.motion=ScrollRegion.Motion(pending.token,pending.direction,e.scrollX)
+      }}
+      return
+    }
     if(Build.VERSION.SDK_INT<34 || e==null || e.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
         e.displayId!=Display.DEFAULT_DISPLAY)return
     val owner=e.packageName?.toString()?:return
     if(owner=="android" || owner=="com.android.systemui")return
     if(owner==packageName && KivioVoiceService.coveringPrimary)return
-    primaryOwner=owner.takeUnless{it==packageName}
+    primaryOwner=if(owner==packageName)null else PrimaryWindow(owner,e.windowId)
   }
   override fun onInterrupt(){finishVisible("系统已中止",cancel=!PhoneActions.controlsEnabled(this))}
   override fun onDestroy(){
@@ -144,7 +161,8 @@ class ClickService:AccessibilityService(){
   // A background decision is valid only for the matching, currently visible
   // secondary window. No active-window or default-display fallback.
   private class Inspection(val page:ObservedPage,val targets:Map<Int,AccessibilityNodeInfo>,
-                           val newEntry:AccessibilityNodeInfo?=null)
+                           val newEntry:AccessibilityNodeInfo?=null,
+                           val scrolls:Map<AccessibilityNodeInfo,ScrollTarget> = emptyMap())
   private val finishedMath=PreviousCalculation()
   internal fun rememberMath(display:Int,page:ObservedPage,goal:CalculatorGoal) {
     finishedMath.remember(display,page,goal,SystemClock.elapsedRealtime())
@@ -250,25 +268,31 @@ class ClickService:AccessibilityService(){
 
   // A foreground action requires the active, focused application on the
   // default display. A virtual task can never request this observer.
-  private fun focusedWindow(app:String):AccessibilityWindowInfo?{
+  private fun focusedWindow(app:String,
+      observe:((AccessibilityWindowInfo,AccessibilityNodeInfo,List<AccessibilityWindowInfo>)->Unit)?=null):AccessibilityWindowInfo?{
     if(locked() || !permitted(app) || BackgroundService.live!=null || visibleRun==null ||
        notice?.previewing==true)return null
     if(Build.VERSION.SDK_INT>=33)clearCache()
-    val window=windows.singleOrNull{it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.isFocused}?:return null
+    val layers=windows
+    val window=layers.singleOrNull{it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.isFocused}?:return null
     if(Build.VERSION.SDK_INT>=30 && window.displayId!=Display.DEFAULT_DISPLAY)return null
     val active=rootInActiveWindow?:return null
     if(active.windowId!=window.id || active.packageName?.toString()!=app)return null
+    observe?.invoke(window,active,layers)
     return window
   }
   private fun visibleTree(app:String):Inspection? {
     val window=focusedWindow(app)?:return null
+    return visibleTree(app,window)
+  }
+  private fun visibleTree(app:String,window:AccessibilityWindowInfo):Inspection? {
     val bounds=android.graphics.Rect()
     window.getBoundsInScreen(bounds)
     if(bounds.isEmpty)return null
-    return inspectTree(window,app,bounds)
+    return AgentTiming.FOREGROUND_TREE.measure{inspectTree(window,app,bounds)}
   }
 
-  private val verticalActions=buildMap {
+  private val scrollActions=buildMap {
     put(VisibleScroll.UP,AccessibilityAction.ACTION_SCROLL_UP.id)
     put(VisibleScroll.DOWN,AccessibilityAction.ACTION_SCROLL_DOWN.id)
     put(VisibleScroll.LEFT,AccessibilityAction.ACTION_SCROLL_LEFT.id)
@@ -283,29 +307,193 @@ class ClickService:AccessibilityService(){
     }
   }
 
-  private val scrollIds=verticalActions.values.toSet()
-  private fun visibleScroll(node:AccessibilityNodeInfo,role:String,key:String,direction:String,label:String):Int? {
-    if(node.isCheckable || node.isEditable || node.rangeInfo!=null ||
-      node.actionList.any{it.id==AccessibilityAction.ACTION_SET_PROGRESS.id})return null
-    val available=verticalActions.filterValues{id->node.actionList.any{it.id==id}}.keys
-    val collection=node.collectionInfo
-    val vertical=collection!=null && collection.rowCount>1 && collection.columnCount<=1
-    val horizontal=collection!=null && collection.rowCount==1 && collection.columnCount>1
-    val action=VisibleScroll.choose(direction,role,key,available,node.packageName?.toString().orEmpty(),label,
-      vertical,horizontal)
-      ?:return null
-    return verticalActions[action]
+  private val scrollById=scrollActions.entries.associate{it.value to it.key}
+  private val scrollDirections=listOf("down","up","right","left")
+  private val axisContainers=setOf("RecyclerView","ViewPager2","ViewPager","HorizontalScrollView")
+  private class ScrollTarget(val label:String,val rows:Int?,val columns:Int?,val children:Int,
+                             val available:Set<VisibleScroll>,val axes:ScrollGeometry.Axes){
+    fun choose(direction:String,role:String,key:String,app:String)=
+      VisibleScroll.choose(direction,role,key,available,app,label,axes.vertical,axes.horizontal,axes.rtl)
+  }
+
+  private fun scrollOptions(node:AccessibilityNodeInfo):Set<VisibleScroll>{
+    if(node.isCheckable || node.isEditable || node.rangeInfo!=null || node.isPassword ||
+       Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive ||
+       node.actionList.any{it.id==AccessibilityAction.ACTION_SET_PROGRESS.id})return emptySet()
+    return node.actionList.mapNotNullTo(mutableSetOf()){scrollById[it.id]}
   }
 
   private fun caption(labels:List<String>)=labels.distinctBy{it.lowercase()}.take(4).joinToString(" · ").take(140)
-  private fun scrollEvent(node:AccessibilityNodeInfo,expected:Control):Int?{
+  // Only the just-collected tree has a native target. A refreshed node
+  // must still describe that container and support the same single action.
+  private fun scrollEvent(fresh:Inspection,node:AccessibilityNodeInfo,expected:Control):Int?{
+    val target=fresh.scrolls[node]?:return null
+    val area=fresh.page.viewport
+    if(area.size!=4 || expected.kind !in scrollDirections)return null
+    val bounds=android.graphics.Rect()
+    node.getBoundsInScreen(bounds)
+    if(!bounds.intersect(area[0],area[1],area[2],area[3]) || bounds.flattenToString()!=expected.bounds)return null
     val role=node.className?.toString()?.substringAfterLast('.').orEmpty()
     val key=node.viewIdResourceName.orEmpty().substringAfterLast('/').take(70)
     val labels=listOfNotNull(node.text,node.contentDescription).map{
       it.toString().trim().replace(whitespace," ").take(130)
     }.filter{it.isNotBlank()}.distinct()
-    if(role!=expected.role || key!=expected.key || caption(labels)!=expected.label)return null
-    return visibleScroll(node,role,key,expected.kind,labels.joinToString(" · "))
+    if(role!=expected.role || key!=expected.key || caption(labels)!=expected.label ||
+       labels.joinToString(" · ")!=target.label)return null
+    val info=node.collectionInfo
+    if(info?.rowCount!=target.rows || info?.columnCount!=target.columns || node.childCount!=target.children ||
+       scrollOptions(node)!=target.available)return null
+    val action=target.choose(expected.kind,role,key,fresh.page.app)?:return null
+    return scrollActions[action]
+  }
+
+  private fun horizontalRead(seen:ObservedPage,now:ObservedPage)=
+    now.sameReadSurface(seen) && VisibleNavigation.horizontalRead(seen) && VisibleNavigation.horizontalRead(now)
+
+  // In AOSP View.onInitializeAccessibilityNodeInfoInternal the deprecated
+  // parent rect contains getDrawingRect(), whereas both screen and window
+  // rectangles are clipped. Never use it for hit testing or coordinates.
+  @Suppress("DEPRECATION")
+  private fun horizontalDrawing(node:AccessibilityNodeInfo,actions:Set<VisibleScroll>):ScrollRegion.Drawing?{
+    if(node.className?.toString()!="android.widget.HorizontalScrollView" ||
+        VisibleScroll.LEFT !in actions && VisibleScroll.RIGHT !in actions)return null
+    val rect=android.graphics.Rect()
+    node.getBoundsInParent(rect)
+    if(rect.isEmpty)return null
+    return ScrollRegion.Drawing(rect.left,rect.top,rect.width(),rect.height(),
+      VisibleScroll.LEFT in actions,VisibleScroll.RIGHT in actions)
+  }
+
+  // Some apps clip every child to its parent. In this case only an event
+  // from the exact dispatched node can supplement the next observation.
+  private class PendingStrip(val display:Int,val app:String,val window:Int,val node:AccessibilityNodeInfo,
+                           val token:Any,val direction:String,val started:Long){
+    @Volatile var motion:ScrollRegion.Motion?=null
+  }
+  @Volatile private var pendingStrip:PendingStrip?=null
+
+  // A named, single-axis native scroll is the only source of a short swipe.
+  // Never drag on an adjustable value, item action, nested scroller or editor.
+  private fun passiveStripPart(node:AccessibilityNodeInfo):Boolean =
+    Build.VERSION.SDK_INT>=34 && node.isVisibleToUser && node.isEnabled &&
+    !node.isClickable && !node.isLongClickable && !node.isContextClickable &&
+    !node.isPassword && !node.isAccessibilityDataSensitive && !node.isEditable &&
+    !node.isCheckable && node.rangeInfo==null && node.actionList.none{
+      it.id==AccessibilityNodeInfo.ACTION_CLICK || it.id==AccessibilityNodeInfo.ACTION_LONG_CLICK ||
+        it.id==AccessibilityAction.ACTION_SET_PROGRESS.id || it.id==AccessibilityAction.ACTION_CONTEXT_CLICK.id
+    }
+
+  private fun passiveStrip(node:AccessibilityNodeInfo):Boolean {
+    if(Build.VERSION.SDK_INT<34 || node.className?.toString()!="android.widget.HorizontalScrollView" ||
+       !passiveStripPart(node) || node.childCount>1)return false
+    if(node.childCount==0)return true
+    val child=node.getChild(0)?:return false
+    return child.windowId==node.windowId && child.packageName?.toString()==node.packageName?.toString() &&
+      child.childCount==0 && passiveStripPart(child) && !child.isScrollable && scrollOptions(child).isEmpty()
+  }
+
+  private fun shortGesture(display:Int,seen:ObservedPage,target:AccessibilityNodeInfo,
+                           stroke:StripSwipe.Stroke):GestureDescription?{
+    if(Build.VERSION.SDK_INT<34 || display<0 || locked() || !permitted(seen.app) ||
+       !passiveStrip(target))return null
+    val slop=android.view.ViewConfiguration.get(this).scaledTouchSlop
+    if(kotlin.math.abs(stroke.end-stroke.start)<=slop+8)return null
+    val group=windowsOnAllDisplays.get(display)?:return null
+    val owner=group.firstOrNull{it.type==AccessibilityWindowInfo.TYPE_APPLICATION}?:return null
+    if(owner.id!=seen.window || owner.displayId!=display || owner.isInPictureInPictureMode)return null
+    val root=owner.root?:return null
+    if(root.windowId!=seen.window || root.packageName?.toString()!=seen.app)return null
+    val corridor=android.graphics.Rect(minOf(stroke.start,stroke.end)-8,stroke.y-8,
+      maxOf(stroke.start,stroke.end)+9,stroke.y+9)
+    val open=android.graphics.Region()
+    owner.getRegionInScreen(open)
+    for(layer in group){
+      if(layer.id==owner.id || layer.layer<owner.layer)continue
+      val blocked=android.graphics.Region()
+      layer.getRegionInScreen(blocked)
+      open.op(blocked,android.graphics.Region.Op.DIFFERENCE)
+    }
+    val covered=android.graphics.Region(corridor)
+    covered.op(open,android.graphics.Region.Op.DIFFERENCE)
+    if(!covered.isEmpty)return null
+    // Check same-window floating controls along the whole path, including
+    // nodes that were deliberately omitted from the model's action list.
+    var found=false
+    var count=0
+    fun clear(n:AccessibilityNodeInfo,depth:Int):Boolean{
+      if(++count>500 || depth>40 || n.windowId!=seen.window || n.packageName?.toString()!=seen.app)return false
+      if(!n.isVisibleToUser)return true
+      val b=android.graphics.Rect().also(n::getBoundsInScreen)
+      if(!android.graphics.Rect.intersects(b,corridor))return true
+      if(!passiveStripPart(n))return false
+      if(n==target){
+        if(found || !b.contains(corridor) || !passiveStrip(n))return false
+        found=true
+        return true
+      }
+      if(n.isScrollable && (!b.contains(corridor) || scrollOptions(n).any{
+          it==VisibleScroll.LEFT || it==VisibleScroll.RIGHT || it==VisibleScroll.PAGE_LEFT || it==VisibleScroll.PAGE_RIGHT
+        }))return false
+      for(i in 0 until n.childCount)if(!clear(n.getChild(i)?:return false,depth+1))return false
+      return true
+    }
+    if(!clear(root,0) || !found || locked())return null
+    if(display==Display.DEFAULT_DISPLAY){
+      val run=visibleRun?:return null
+      if(run.status.paused || !run.authorizedRead() || !owner.isActive || !owner.isFocused ||
+         BackgroundService.live!=null || notice?.previewing==true || rootInActiveWindow?.windowId!=seen.window)return null
+    }else if(visibleRun!=null || BackgroundService.live?.let{it.displayId==display && !it.isPaused}!=true)return null
+    val path=android.graphics.Path().apply{
+      moveTo(stroke.start.toFloat(),stroke.y.toFloat())
+      lineTo(stroke.end.toFloat(),stroke.y.toFloat())
+    }
+    return GestureDescription.Builder().setDisplayId(display)
+      .addStroke(GestureDescription.StrokeDescription(path,0,stroke.millis)).build()
+  }
+
+  private fun dispatchScroll(display:Int,seen:ObservedPage,expected:Control,node:AccessibilityNodeInfo,
+                             event:Int,amount:ScrollAmount):PageDispatch{
+    pendingStrip=null
+    val small=amount!=ScrollAmount.PAGE
+    val fine=amount==ScrollAmount.FINE
+    if(fine && !StripSwipe.fine(seen,expected))return PageDispatch.BLOCKED
+    val gesture=if(small && !expected.granular){
+      val stroke=StripSwipe.resolve(seen,expected,fine)?:return PageDispatch.BLOCKED
+      shortGesture(display,seen,node,stroke)?:return PageDispatch.BLOCKED
+    }else null
+    val args=if(small && gesture==null){
+      if(!expected.granular || Build.VERSION.SDK_INT<35 || !node.isGranularScrollingSupported)
+        return PageDispatch.BLOCKED
+      Bundle().apply{putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_SCROLL_AMOUNT_FLOAT,if(fine)0.08f else 0.25f)}
+    }else null
+    if(expected.horizontalScroll){
+      val strip=seen.nativeStrips.singleOrNull{it.key==expected.key && it.bounds==expected.bounds}
+      // Content may already have moved during inference, even if Android
+      // advertises exactly the same two directions as in the earlier tree.
+      val planned=strip?.drawing
+      if(planned?.reliable==true && horizontalDrawing(node,scrollOptions(node))!=planned)return PageDispatch.STALE
+      if(display==Display.DEFAULT_DISPLAY){
+        if(expected.kind=="right")AgentTiming.HORIZONTAL_RIGHT.mark() else AgentTiming.HORIZONTAL_LEFT.mark()
+      }
+      if(Build.VERSION.SDK_INT>=34 && expected.role=="HorizontalScrollView" && strip!=null){
+        val pending=PendingStrip(display,seen.app,seen.window,node,strip.token,expected.kind,SystemClock.uptimeMillis())
+        pendingStrip=pending
+        main.postDelayed({if(pendingStrip===pending)pendingStrip=null},2300)
+      }
+    }
+    return PageDispatch.request{when{
+      gesture!=null->{
+        if(fine)AgentTiming.HORIZONTAL_FINE.mark() else AgentTiming.HORIZONTAL_SMALL.mark()
+        dispatchGesture(gesture,null,main)
+      }
+      args!=null->{
+        if(expected.horizontalScroll){
+          if(fine)AgentTiming.HORIZONTAL_FINE.mark() else AgentTiming.HORIZONTAL_SMALL.mark()
+        }
+        node.performAction(event,args)
+      }
+      else->node.performAction(event)
+    }}
   }
 
   private fun clockFacts(app:String)=PageFacts.Clock(app){
@@ -356,6 +544,13 @@ class ClickService:AccessibilityService(){
     val controls=ControlTargets<AccessibilityNodeInfo>(app)
     val nodes=controls.nodes
     val targets=controls.targets
+    val scrolls=java.util.IdentityHashMap<AccessibilityNodeInfo,ScrollTarget>()
+    val strips=mutableListOf<ScrollRegion.Strip>()
+    // Window locales include Android's per-app language. Indexed visible
+    // columns can refine this fallback for a reversed layout.
+    val locale=if(Build.VERSION.SDK_INT>=34)window.locales.takeUnless{it.isEmpty}?.get(0) else null
+    val rtl=(if(locale!=null)android.text.TextUtils.getLayoutDirectionFromLocale(locale)
+      else resources.configuration.layoutDirection)==View.LAYOUT_DIRECTION_RTL
     var entryKey:AccessibilityNodeInfo?=null
     var mathInput=""
     var mathResult=""
@@ -383,7 +578,7 @@ class ClickService:AccessibilityService(){
     fun walk(node:AccessibilityNodeInfo,depth:Int,selection:Boolean,interactive:Boolean,
              inList:Boolean=false,inRow:Boolean=false,entry:PageFacts.Rows.Item?=null,inRoots:Boolean=false,parent:Int=0,
              parentControl:AccessibilityNodeInfo?=null,inClockTabs:Boolean=false,lastItem:Boolean=false,
-             searchContainer:String?=null):List<String>{
+             searchContainer:String?=null,parentGeometry:ScrollGeometry?=null):List<String>{
       if(blocked||depth>40||++count>1500){blocked=true;return emptyList()}
       if(!node.isVisibleToUser || node.packageName?.toString()!=app || node.windowId!=window.id)return emptyList()
       val nodeId=count
@@ -444,8 +639,13 @@ class ClickService:AccessibilityService(){
         if(group.isNotEmpty())section=group
       }
       val nativeList=role=="RecyclerView" || role=="ListView" || role=="GridView"
-      val scrollable=node.isScrollable || node.actionList.any{it.id in scrollIds}
-      val collection=(scrollable || nativeList) && node.collectionInfo!=null
+      val scrollable=node.isScrollable || node.actionList.any{it.id in scrollById}
+      val available=if(scrollable && node.isEnabled)scrollOptions(node) else emptySet()
+      val info=node.collectionInfo
+      val collection=(scrollable || nativeList) && info!=null
+      val geometry=if(available.isNotEmpty() && available.all{it==VisibleScroll.FORWARD || it==VisibleScroll.BACKWARD} &&
+          (role in axisContainers || collection && (role=="View" || role=="ViewGroup")))
+        ScrollGeometry(bounds.left,bounds.top,bounds.right,bounds.bottom) else null
       val list=collection || inList || nativeList
       val row=inRow || rows.item(key,role,inList,node.collectionItemInfo!=null)
       if(conversations!=null && android.graphics.Rect.intersects(bounds,viewport)){
@@ -456,14 +656,25 @@ class ClickService:AccessibilityService(){
       val roots=inRoots || documents && key=="roots_list"
       val clockTabs=inClockTabs || clock.tabBar(key,role)
       val descendants=mutableListOf<String>()
+      // Some custom providers expose an unclipped child, whereas framework
+      // views clip it. The native parent's own drawing rect is read below.
+      val strip=role=="HorizontalScrollView" && available.isNotEmpty()
+      val original=if(strip)android.graphics.Rect(bounds) else null
+      var content:ScrollRegion.Content?=null
       if(node.childCount>180){blocked=true;return emptyList()}
       val owner=contactTree?.visit(node,parentControl)
       if(!node.isEditable)for(i in 0 until node.childCount){
         val child=node.getChild(i)?:continue
+        if(strip && node.childCount==1 && child.isVisibleToUser && child.windowId==window.id &&
+            child.packageName?.toString()==app && !child.isEditable && !child.isPassword &&
+            (Build.VERSION.SDK_INT<34 || !child.isAccessibilityDataSensitive)){
+          val raw=android.graphics.Rect().also(child::getBoundsInScreen)
+          if(!raw.isEmpty)content=ScrollRegion.Content(raw.left,raw.top,raw.right,raw.bottom)
+        }
         val part=if(collection)PageFacts.Rows.Item() else entry
         val footer=if(collection)!inList && i>0 && i==node.childCount-1 else lastItem
         val container=if(role=="SearchView" || role=="SearchBar")role else key
-        val words=walk(child,depth+1,selected,action,list,row,part,roots,nodeId,owner,clockTabs,footer,container)
+        val words=walk(child,depth+1,selected,action,list,row,part,roots,nodeId,owner,clockTabs,footer,container,geometry)
         if(collection && part!=null)rows.finish(part)
         if(descendants.size<6)descendants.addAll(words.take(6-descendants.size))
         if(blocked)break
@@ -474,6 +685,10 @@ class ClickService:AccessibilityService(){
         paging.observe(role,labels,lastItem,ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom),area,
           standalone=!action && !row && !list && node.childCount==0 && !node.isLongClickable && viewport.contains(bounds))
       val visible=!blocked && bounds.intersect(viewport)
+      if(visible && !node.isEditable && parentGeometry!=null){
+        val cell=node.collectionItemInfo
+        parentGeometry.add(bounds.left,bounds.top,bounds.right,bounds.bottom,cell?.rowIndex,cell?.columnIndex)
+      }
       if(visible && !node.isEditable)for(label in labels)if(positions.size<256)
         positions.add(ScreenLine(label,bounds.left,bounds.top,bounds.right,bounds.bottom))
       // A visible readout may be disabled for touch. It still belongs to
@@ -489,6 +704,8 @@ class ClickService:AccessibilityService(){
           reading.add(parent,labels.first(),bounds.left,bounds.top,bounds.right,bounds.bottom)
         rows.see(key,role,labels,row,control)
         entry?.add(role,labels,control)
+        val nativeSmall=available.isNotEmpty() && Build.VERSION.SDK_INT>=35 && node.isGranularScrollingSupported
+        val canSwipe=strip && !action && !nativeSmall && bounds==original && passiveStrip(node)
         fun add(kind:String,visible:List<String>){
           val label=caption(visible)
           val fileZone=when {
@@ -505,7 +722,8 @@ class ClickService:AccessibilityService(){
             if(kind=="search"&&!node.isShowingHintText)node.text?.toString()?.take(121).orEmpty() else "",
             fileZone,inCollection=list||row,imeSearch=if(kind=="search")searchAction(node) else "",
             title=entryName.first,detail=entryName.second,section=section,clockTab=clockTitle!=null,
-            clockTitle=clockTitle.orEmpty()),node)
+            clockTitle=clockTitle.orEmpty(),granular=kind in scrollDirections && nativeSmall,
+            shortSwipe=canSwipe && (kind=="right" || kind=="left")),node)
         }
         val clearEntry=app=="org.fossify.math" && key=="btn_clear"
         if(clearEntry)entryKey=node
@@ -518,10 +736,23 @@ class ClickService:AccessibilityService(){
           add("tap",words)
         // Some native and Compose lists advertise a direction without
         // setting isScrollable. Never infer a direction from that flag alone.
-        if(!node.isEditable && scrollable){
+        if(available.isNotEmpty()){
           val names=labels.joinToString(" · ")
-          if(visibleScroll(node,role,key,"down",names)!=null)add("down",labels)
-          if(visibleScroll(node,role,key,"up",names)!=null)add("up",labels)
+          val axes=if(geometry==null)ScrollGeometry.collection(info?.rowCount,info?.columnCount,rtl)
+            else geometry.resolve(info?.rowCount,info?.columnCount,rtl)
+          if(axes!=null){
+            val offer=ScrollTarget(names,info?.rowCount,info?.columnCount,node.childCount,available,axes)
+            if(original!=null && (offer.choose("right",role,key,app)!=null || offer.choose("left",role,key,app)!=null)){
+              val motion=pendingStrip?.takeIf{it.window==window.id && it.app==app && it.node==node &&
+                Build.VERSION.SDK_INT>=34 && it.display==window.displayId}?.motion
+              strips.add(ScrollRegion.Strip(key,bounds.flattenToString(),original.top,original.bottom,content,motion,
+                horizontalDrawing(node,available)))
+            }
+            for(direction in scrollDirections)if(offer.choose(direction,role,key,app)!=null){
+              scrolls[node]=offer
+              add(direction,labels)
+            }
+          }
         }
       }
       return if(node.isClickable)emptyList() else words
@@ -556,11 +787,11 @@ class ClickService:AccessibilityService(){
     return if(blocked)Inspection(ObservedPage(app,window.id,emptyList(),emptyList(),true),emptyMap())
       else Inspection(ObservedPage(app,window.id,nodes,texts.toList(),headings=headings,fileMessage=fileMessage,mathInput=mathInput,mathResult=mathResult,indicators=paging?.indicators()?:clock.observed(),entries=rows.visible(texts),rows=rows.grouped(texts),
         hasEditor=otherEditor,hasDraft=hasDraft,readingRows=reading.visible(texts),positions=positions,selectedTabs=clock.selectedTabs,
-        viewport=area,observation=frame.snapshot(),idleReply=editableCount==1 && idleReply,
+        viewport=area,observation=frame.snapshot(),idleReply=editableCount==1 && idleReply,nativeStrips=strips,
         searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN).let{page->
           val feedback=paging?.feedback(page)?:page.searchFeedback
           if(feedback==page.searchFeedback)page else page.copy(searchFeedback=feedback)
-        },targets,entryKey)
+        },targets,entryKey,scrolls)
   }
   internal fun conversation(display:Int,request:MessageRequest):ContactWindow?{
     if(Build.VERSION.SDK_INT<34 || display<=0 || display!=BackgroundService.live?.displayId || locked())return null
@@ -760,9 +991,12 @@ class ClickService:AccessibilityService(){
       d.type=="tap" && expected.kind=="tap" && node.isClickable && !node.isEditable && (!node.isCheckable ||
         seen.app in setOf("com.android.documentsui","com.google.android.documentsui") && !expected.selected) ->
         PageDispatch.request{node.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
-      d.type=="scroll" && expected.kind in listOf("up","down") ->{
-        val event=scrollEvent(node,expected)?:return PageDispatch.BLOCKED
-        PageDispatch.request{node.performAction(event)}
+      d.type=="scroll" && expected.kind in scrollDirections ->{
+        if((expected.kind=="left" || expected.kind=="right") &&
+            (visibleRun!=null || BackgroundService.live?.isPaused!=false ||
+             !horizontalRead(seen,now.page)))return PageDispatch.BLOCKED
+        val event=scrollEvent(now,node,expected)?:return PageDispatch.BLOCKED
+        dispatchScroll(display,seen,expected,node,event,d.amount)
       }
       else->PageDispatch.BLOCKED
     }
@@ -831,6 +1065,8 @@ class ClickService:AccessibilityService(){
     var blockedStep:TaskHelp?=null
     fun remainingGoal()=if(goals.size==1)request else phase.goal.objective
     private var reader:VisibleReader?=null
+    val readWatch=VisibleReadWatch()
+    private var resumeRead:MainReadWindow?=null
     var entered:AccessibilityNodeInfo?=null
     private var lookup:LookupLease?=null
     private val contact=draft?.let{ContactDelivery.start(this@ClickService,report,it)}
@@ -852,6 +1088,8 @@ class ClickService:AccessibilityService(){
     fun outcome(reason:String)=ContactDelivery.outcome(contact,reason,english)
     val messageStatus get()=ContactDelivery.status(contact)
     fun cancel(){
+      main.removeCallbacks(observation)
+      readWatch.invalidate()
       entered=null
       reader?.cancel()
       cancelContact()
@@ -868,12 +1106,14 @@ class ClickService:AccessibilityService(){
     // unbind the current search. No read or input may target the overlay.
     fun covered(){
       progressAt=SystemClock.elapsedRealtime()
+      readWatch.invalidate()
       reader?.covered()
       // A pending contact check borrows the only observation continuation.
       if(cancelContact())again(320)
     }
     fun hold(){
       PhoneHost.get(this@ClickService).discardChoice(report)
+      readWatch.invalidate()
       progressAt=SystemClock.elapsedRealtime()
       entered=null
       // An in-flight read owns the only outstanding observation. Its
@@ -896,34 +1136,49 @@ class ClickService:AccessibilityService(){
         foregroundClock=true)
       cancel()
       if(goal.inspect){
-        if(!TaskAccess(this@ClickService).valid(ticket))return stop("模型读取授权已更改。")
+        if(!authorizedRead())return stop("模型读取授权已更改。")
         lookup=goal.lookup?.let{LookupLease(LookupRun(goal.app,it,NameSounds::romanize))}
-        reader=VisibleReader(this@ClickService,goal,request,ticket,results.research,events,retries){
+        reader=VisibleReader(this@ClickService,goal,request,ticket,results.research,events,retries,
+          ready={if(current())again(0)}){
           if(current())visibleTree(goal.app.packageId)?.page else null
         }
       }
       progressAt=SystemClock.elapsedRealtime()
       caption=if(goal.inspect)"读取控件" else "核对页面"
-      status.update("打开应用",results.progress)
       permissionAt=0L
-      val launcher=AssistantTasks.visible(context,goal.app.packageId)
-      val show=if(phase.preferTab || goal.objective.isNotBlank() || goal.lookup!=null)null
-        else ClockPage.show(context,goal.app.packageId,goal.destination)
-      val intent=show?:launcher
-      // The first launch originates in a visible Activity. Later apps are
-      // launched only while the preceding chosen window is still foreground.
-      context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-      if(show!=null)phase.dispatchedShow()
+      val offered=offeredRead
+      offeredRead=null
+      resumeRead=if(goal.inspect && goal.lookup==null && goals.size==1){
+        offered?.takeIf{it.matches(ticket,goals)} ?: focusedWindow(goal.app.packageId)?.let{
+          MainReadWindow.bind(ticket,PrimaryWindow(goal.app.packageId,it.id))
+        }
+      }else null
+      if(resumeRead!=null){
+        status.update(if(english)"Checking the current window" else "核对当前窗口",results.progress)
+      }else{
+        status.update("打开应用",results.progress)
+        val launcher=AssistantTasks.visible(context,goal.app.packageId)
+        val show=if(phase.preferTab || goal.objective.isNotBlank() || goal.lookup!=null)null
+          else ClockPage.show(context,goal.app.packageId,goal.destination)
+        val intent=show?:launcher
+        // The first launch originates in a visible Activity. Later apps are
+        // launched only while the preceding chosen window is still foreground.
+        context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        if(show!=null)phase.dispatchedShow()
+      }
       if(results.size==0)results.research.observe{
         if(current())status.update(reader?.status?:caption,results.progress)
       }
-      again(380)
+      again(if(resumeRead==null)380 else 80)
+    }
+    // A model response wakes the pending observation immediately. Keep
+    // one timer for the watchdog so it can never repeat a dispatched step.
+    private val observation=Runnable{
+      if(current())runCatching{observeNext()}.onFailure{finishRead("应用页面不可用，操作已停止。")}
     }
     private fun again(delay:Long=180){
-      main.postDelayed({
-        if(current())
-          runCatching{observeNext()}.onFailure{finishRead("应用页面不可用，操作已停止。")}
-      },delay)
+      main.removeCallbacks(observation)
+      if(current())main.postDelayed(observation,delay)
     }
     private fun advance(text:String,verified:Boolean=true){
       results.add(text,verified)
@@ -1421,7 +1676,48 @@ class ClickService:AccessibilityService(){
       }
       contact?.let{return deliver(it,now)}
       if(lookup?.run?.reviewing==true){progressAt=now;return again(320)}
-      val inspected=visibleTree(phase.goal.app.packageId)
+      val target=phase.goal.app.packageId
+      val resume=resumeRead
+      val reading=reader
+      fun passive()=Build.VERSION.SDK_INT>=34 && resume==null && lookup==null && entered==null &&
+        permissionAt==0L && reading?.waitingForModel==true
+      // Only idle watchdog ticks can avoid descending into the tree. Check
+      // the fresh focused root, task and display even then. The ready()
+      // callback cancels this timer and starts a full check immediately.
+      val inspected=if(Build.VERSION.SDK_INT>=34 && readWatch.pending(now,passive())){
+        if(reading?.permit()!=true)return finishRead("模型读取授权已更改。")
+        var wait=false
+        val focused=focusedWindow(target){win,root,layers->
+          val box=android.graphics.Rect().also(win::getBoundsInScreen)
+          val clear=active!=null && active.windowId==win.id && active.packageName?.toString()==target && !box.isEmpty &&
+            root.isVisibleToUser && !root.isPassword && !root.isEditable && !root.isAccessibilityDataSensitive &&
+            !win.isInPictureInPictureMode && layers.none{other->
+              other.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD || other.id!=win.id && other.layer>=win.layer &&
+                (other.type==AccessibilityWindowInfo.TYPE_APPLICATION ||
+                  other.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)
+            }
+          wait=readWatch.defer(SystemClock.elapsedRealtime(),passive(),win.id,
+            listOf(box.left,box.top,box.right,box.bottom),clear)
+        }
+        if(wait){
+          AgentTiming.FOREGROUND_IDLE.mark()
+          progressAt=now
+          return again(240)
+        }
+        focused?.let{visibleTree(target,it)}
+      }else if(resume==null)visibleTree(target) else {
+        val allowed=authorizedRead()
+        val focused=if(allowed)focusedWindow(target) else null
+        when(resume.state(allowed,packageName,active?.packageName?.toString(),active?.windowId,focused?.id,now-started)){
+          MainReadWindow.State.WAIT->return again(80)
+          MainReadWindow.State.STOP->return finishRead(if(english)"The window or access changed. No app was launched."
+            else "窗口或授权已变化，未重新打开应用。")
+          MainReadWindow.State.READ->{
+            visibleTree(target,checkNotNull(focused)).also{if(it!=null)resumeRead=null}
+          }
+        }
+      }
+      readWatch.invalidate()
       val page=inspected?.page
       // The OS owns these dialogs. Never inspect the controls, choose a
       // permission, or replay the previous action in response to a dialog.
@@ -1442,7 +1738,6 @@ class ClickService:AccessibilityService(){
         progressAt=now
         status.update(caption)
       }
-      val reading=reader
       val named=lookup
       if(reading!=null && named!=null && page!=null && locate(named,page,reading,now))return
       if(reading?.busy==true)progressAt=now
@@ -1453,6 +1748,7 @@ class ClickService:AccessibilityService(){
         inspected?.targets?.get(id)?.let{entered=it;true}==true
       }?:phase.observe(page)){
         OnScreenStage.Outcome.Wait->{
+          if(passive())readWatch.observed(page,now)
           if(page!=null)status.update(reading?.status ?: caption)
           again(reading?.nextReadMs?:180L)
         }
@@ -1618,13 +1914,18 @@ class ClickService:AccessibilityService(){
       }.also{run.entered=node}
     }
     val event=when{
-      d.type=="scroll"->scrollEvent(node,expected)?:return PageDispatch.BLOCKED
+      d.type=="scroll"->{
+        if((expected.kind=="left" || expected.kind=="right") &&
+            (reading==null || !horizontalRead(seen,fresh.page)))return PageDispatch.BLOCKED
+        scrollEvent(fresh,node,expected)?:return PageDispatch.BLOCKED
+      }
       d.type=="tap" && expected.kind=="tap" && node.isClickable && !node.isContextClickable &&
         (!node.isCheckable || seen.app in setOf("com.android.documentsui","com.google.android.documentsui") &&
           !expected.selected) ->AccessibilityNodeInfo.ACTION_CLICK
       else->return PageDispatch.BLOCKED
     }
     if(node.actionList.none{it.id==event})return PageDispatch.BLOCKED
+    if(d.type=="scroll")return dispatchScroll(Display.DEFAULT_DISPLAY,seen,expected,node,event,d.amount)
     return PageDispatch.request{node.performAction(event)}
   }
 
