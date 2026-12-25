@@ -31,7 +31,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
                           val searchRoute:SearchRoute=SearchRoute.resolve("auto",java.util.Locale.getDefault()),
                           private val scheduledGuard:(()->Unit)?=null){
   var classifier:DecisionRoute?=null
-  var dialogue:DialogueTurn?=null
+  @Volatile var dialogue:DialogueTurn?=null
   var messageReference:MessageFollowUp?=null
   var research:ResearchFollowUp.Read?=null
   var recent:RecentDialogue?=null
@@ -183,10 +183,12 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
 
   // draft_file only staged a Markdown preview. A single independent check
   // can replace it with a fresh review card, never submit a paid request.
+  fun canReviewFile()=artReferences!=null && !imageReviewed && artReferences?.selected==null &&
+    chat.optString("id")!=OFFLINE && scheduledGuard==null && !steering && ticket.isBlank()
+
   fun reviewFile(prompt:String,result:JSONObject):GoalStep?{
+    if(!canReviewFile())return null
     val images=artReferences?:return null
-    if(imageReviewed || images.selected!=null || chat.optString("id")==OFFLINE ||
-       scheduledGuard!=null || steering || ticket.isNotBlank())return null
     val turn=JSONObject().put("goal",prompt).put("imageStudio",images.menu)
       .put("recentDialogue",recent?.read(chat.getString("id"))).put("researchReference",research?.reference())
     return ProposalReview.reviewFile(turn,result){packet->

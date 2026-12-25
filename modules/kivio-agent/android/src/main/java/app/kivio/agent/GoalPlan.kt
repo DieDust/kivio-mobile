@@ -144,8 +144,8 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           ClockValue.proposedTimer(supplied,number)
         }else supplied
         if(tool==ArtPlan.TOOL){
-          PlanRepair.SEQUENCE.ensure(list.length()==1 && ArtPlan.onlyProposal(item))
-          PlanRepair.VALUE.ensure(item.opt("objective") is String)
+          PlanRepair.SEQUENCE.ensure(list.length()==1)
+          PlanRepair.IMAGE.ensure(ArtPlan.onlyProposal(item) && item.opt("objective") is String)
         }
         val second=if(item.has("secondPrompt")){
           PlanRepair.VALUE.ensure(tool==ArtPlan.TOOL && item.opt("secondPrompt") is String)
@@ -180,7 +180,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           return GoalPlan(listOf(GoalStep("ask",value="用哪个应用查找「${bound.name}」？")),
             continues=envelope?.opt("continues")==true)
         when(s.tool){
-          ArtPlan.TOOL->PlanRepair.VALUE.ensure(ArtPlan.valid(s))
+          ArtPlan.TOOL->PlanRepair.IMAGE.ensure(ArtPlan.valid(s))
           "computer"->{
             PlanRepair.COMPUTER.ensure(s.entity in setOf("","project","bot","thread"))
             PlanRepair.COMPUTER.ensure(s.delivery in setOf("","open","terminal","files","diff","inspect","request"))

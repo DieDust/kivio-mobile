@@ -18,7 +18,11 @@ imageStudio 是参考图目录，空数组表示可文生图。用户要图片�
 imageStudio 可用时，用户明确要求生成或修改图片才单独提议 {"tool":"generate_image","objective":"完整绘图或修改要求","value":"1024x1024","count":1}。先结合当前对话确认指代，写全主体和要求，不用“这两个”等代词代替已知名称。始终只提议一个步骤，统一确认。单张或多个主体同框用 count=1。同一描述的两个版本用 count=2，仅写 objective。两个主体各自成图或两张要求不同的图用 {"tool":"generate_image","count":2,"objective":"第一张完整描述","secondPrompt":"第二张完整描述"}。两段按用户顺序分别写全各自的主体、风格和共同要求，每段可独立提交，最多4000字，不引用另一张。尺寸可用横版1536x1024、竖版1024x1536、方形1024x1024，缺省一张。修改已有图片时 target 取 imageStudio 的临时编号，group=1 是最近一组，index 是组内序号。selected=true 表示用户在本条消息选了唯一参考图，改图只用它，保留其他细节。没有合适原图时提示在输入框旁添加参考图。新画无需原图。只写提示词、描述已有图片、找原图或讨论方法不能启动生图。只提议，不代为确认费用、不声明已完成。"""
   val sizes=setOf("1024x1024","1536x1024","1024x1536")
   private val fields=setOf("tool","objective","secondPrompt","value","count","target","skill","format","continues")
-  fun onlyProposal(obj:JSONObject)=obj.keys().asSequence().all{it in fields}
+  // The planner may repeat the matching delivery kind on a single
+  // step. It supplies neither image authority nor any request fields.
+  fun onlyProposal(obj:JSONObject)=obj.keys().asSequence().all{
+    it in fields || it=="deliverable" && obj.opt(it)=="image"
+  }
   fun count(obj:JSONObject):Int=when(val n=obj.opt("count")){
     null->1
     is Number->n.toString().toIntOrNull()?:0

@@ -319,6 +319,26 @@ test('a verified recovery preserves failed attempts without treating them as the
   assert.equal(incompleteTask({ prompt: 'lookup' }, attempts), true)
   assert.equal(attempts[0].state, 'empty')
 })
+test('image review and generation have their own pending status without pretending the task is done', () => {
+  const art = { status: 'review' as const, ticket: 'ticket', profile: 'images', model: 'image-test',
+    provider: 'Example', prompt: 'a square', size: '1024x1024', count: 1 }
+  const turn = { prompt: 'draw', privateResult: true, receipt: true, completed: false, art,
+    activity: [{ kind: 'plan', state: 'done' as const }] }
+  const trace = receipts(turn)
+  assert.equal(incompleteTask(turn, trace), false)
+  assert.deepEqual(trace.map(e => e.kind), ['plan'])
+  assert.equal(turn.completed, false)
+  assert.equal(turn.art.ticket, 'ticket')
+  assert.equal(incompleteTask({ ...turn, art: { ...art, status: 'running', ticket: undefined } }, trace), false)
+  assert.equal(incompleteTask({ ...turn, art: { ...art, ticket: '' } }, trace), true)
+  for (const status of ['failed', 'cancelled', 'partial'] as const)
+    assert.equal(incompleteTask({ ...turn, art: { ...art, status, ticket: undefined } }, trace), true)
+  assert.equal(incompleteTask({ ...turn, error: 'stopped' }, trace), true)
+  assert.equal(incompleteTask(turn, [{ kind: 'search', state: 'failed' }]), true)
+  assert.equal(incompleteTask({ ...turn, reported: true }, trace), true)
+  assert.equal(incompleteTask({ ...turn, task: 'other' }, trace), true)
+  assert.equal(incompleteTask({ ...turn, checklist: [{ app: 'Web', goal: 'lookup', state: 'pending' }] }, trace), true)
+})
 test('unconfirmed sends and failures have distinct outcomes and never replay a stale retry', () => {
   const base = { prompt: 'send', retryTask: true, reported: true, completed: false }
   assert.equal(canRetryTask(base), true) // Display setup failed before the app could be opened.

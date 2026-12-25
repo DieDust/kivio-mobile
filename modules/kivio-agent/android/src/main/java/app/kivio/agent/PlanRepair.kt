@@ -16,6 +16,7 @@ internal enum class PlanRepair(private val reason:String) {
   MESSAGE("objective 只摘用户给的收件人，value 用原文或按用户表达目的拟一条可核对的短消息并标 composed=true，不得代确认或改变渠道"),
   COMPUTER("核对电脑的 entity、delivery 和 machine，其他工具不能带这些字段"),
   TIME("timer 用 duration_seconds 正整数秒，alarm 用 HH:mm，objective 摘原时间，只追问缺项"),
+  IMAGE("仅在可生图且用户要求时单独提议 {\"tool\":\"generate_image\",\"objective\":\"完整绘图要求\"}，勿加模型或授权"),
   VALUE("核对本步 value 是否缺失或类型不符，缺必要信息用 ask"),
   SOURCE("search 只用支持的公开来源和简短检索词，不传账号、网址或私密信息。指定应用内查找用 phone 和 inspect，保留平台名"),
   SOURCES("查证来源不全。steps 并列所需来源，网页用独立 search，应用用 phone inspect 写明目标。打开应用或站内链接不能替代查证"),

@@ -32,8 +32,12 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   private val profile=input.optJSONObject("provider")?.optString("id").orEmpty()
   var withoutTools=false
     private set
-  @Volatile var streaming=false
-    private set
+  // An image-capable SDK response may send prose before its tool call.
+  // The handoff is known only at the end of the response. Never expose
+  // those tentative deltas to the chat, assistant overlay or notification.
+  private enum class Preview { IDLE, TEXT, PROPOSAL }
+  @Volatile private var preview=Preview.IDLE
+  val streaming get()=preview==Preview.TEXT
   var requestedTools=false
     private set
   var requestedImage=false
@@ -85,7 +89,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
 
   fun first(packet:String,taskRules:String,meter:ReplyMeter,
             invoke:(String)->String):String? {
-    check(reply==null && !streaming && !withoutTools && !requestedTools)
+    check(reply==null && preview==Preview.IDLE && !withoutTools && !requestedTools)
     if(pause.active(profile)){
       withoutTools=true
       return null
@@ -126,8 +130,8 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       mode.put("context",context.toString())
     }
     request.put("dialogue",mode)
-    streaming=true
-    val result=try{JSONObject(invoke(request.toString()))}finally{streaming=false}
+    preview=if(images)Preview.PROPOSAL else Preview.TEXT
+    val result=try{JSONObject(invoke(request.toString()))}finally{preview=Preview.IDLE}
     if(result.has("error") || result.has("errorKind") || result.opt("toolsUnsupported")==true){
       val kind=PlanWire.failure(result)
       if(kind=="tools_unsupported")return isolated(result,remember=true)
@@ -169,6 +173,11 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   }
 
   companion object {
+    // null authorizes the host to read the live SDK text. Until a
+    // proposal resolves, only the host's own stage may be displayed.
+    fun pending(stage:String,dialogue:DialogueTurn?):JSONObject?=if(dialogue?.streaming==true)null
+      else JSONObject().put("stage",stage).put("calls",JSONArray()).put("text","")
+
     private val sharedPause=ToolPause()
     private val handoffKeys=setOf("needsPlan","performance","requestedTools","requestedImage","withoutTools")
     private const val GUIDE=ChatMode.STYLE+AgentContext.ACCESS+

@@ -48,6 +48,15 @@ internal object ProposalReview {
     return if(GoalPlan.decode(result).steps.single().tool=="chat")raw else result
   }
 
+  // Check the effective SDK request, including tool-free compatibility
+  // replies. A text-only answer can stream even with an image profile.
+  fun mayDraft(request:JSONObject):Boolean {
+    val context=request.optJSONObject("context")?:return false
+    return context.optBoolean("native_planned") && !context.optBoolean("observations") &&
+      context.isNull("document") && !request.has("recalled") && !request.optBoolean("text_only") &&
+      !request.optBoolean("chat_only")
+  }
+
   fun reviewFile(turn:JSONObject,result:JSONObject,decide:(String)->String):GoalStep? {
     if(turn.optJSONArray("imageStudio")==null || turn.optString("goal").isBlank() ||
        result.optJSONObject("draft")==null || !result.isNull("action") || result.has("error") ||

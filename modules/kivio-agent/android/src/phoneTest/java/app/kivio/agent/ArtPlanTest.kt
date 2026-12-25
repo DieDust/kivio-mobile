@@ -43,6 +43,26 @@ class ArtPlanTest {
     }finally{file.delete();dir.delete()}
   }
 
+  @Test fun imageProposalCanRepeatOnlyTheMatchingDeliveryAndKeepsTheSamePreflightLimit(){
+    val original="""{"tool":"generate_image","objective":"draw"}"""
+    val marked=JSONObject(original).put("deliverable","image").toString()
+    assertEquals(GoalPlan.decode(original),GoalPlan.decode(marked))
+    for((key,value) in listOf("deliverable" to "text","value" to "invalid","approved" to true,
+        "prompt" to "user detail","provider" to "unknown")){
+      val bad=JSONObject(marked).put(key,value).toString()
+      var calls=0
+      val plan=GoalPlan.decide("a","a",{false}){_,repair->
+        if(calls++==0)bad else{
+          assertEquals(PlanRepair.IMAGE,repair)
+          assertFalse("user detail" in repair!!.instruction)
+          original
+        }
+      }
+      assertEquals(2,calls)
+      assertEquals(GoalPlan.decode(original),plan)
+    }
+  }
+
   @Test fun onlyOneWellFormedRequestIsAccepted(){
     val wire=JSONObject().put("tool",ArtPlan.TOOL).put("objective","draw")
     assertEquals(1,GoalPlan.decode(wire.toString()).steps.single().imageCount)

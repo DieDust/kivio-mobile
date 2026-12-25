@@ -353,7 +353,12 @@ export function canRetryTask(turn: Turn): boolean {
 /** A failed attempt stays visible in the timeline after recovery. Only a
  * final native result with all requested steps verified supersedes it. */
 export function incompleteTask(turn: Turn, events: ToolEvent[]): boolean {
-  if (turn.error || turn.completed === false) return true
+  if (turn.error) return true
+  // Image requests stay uncompleted until the ticket is approved and all
+  // images are stored. Pending consent and generation are not failures.
+  const imagePending = !turn.reported && !turn.task && !turn.messageOutcome && !turn.checklist?.length &&
+    (turn.art?.status === 'running' || (turn.art?.status === 'review' && !!turn.art.ticket?.trim()))
+  if (turn.completed === false && !imagePending) return true
   if (turn.reported && turn.checklist?.some(goal => goal.state !== 'done')) return true
   if (turn.reported && turn.completed === true) return false
   return events.some(event =>
