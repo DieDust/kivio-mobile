@@ -574,9 +574,14 @@ class ModelResearchTest {
       assertEquals(step.objective,packet.getString("goal"))
       """{"needsSource":true}"""
     }
-    val gap=TaskResearch.reviewAll(listOf(target),listOf(overview),reader,5000,null).single()
+    val log=RunTrace()
+    val gap=TaskResearch.reviewAll(listOf(target),listOf(overview),reader,5000,log).single()
     assertTrue(gap.needsSource && gap.sourceGap(false)!=null && reader.requests.isEmpty())
-    assertFalse(gap.verified || gap.answerSupported || gap.hits.isNotEmpty())
+    assertFalse(gap.verified || gap.answerSupported || gap.selectedByModel)
+    assertEquals(overview.hits,gap.hits)
+    assertTrue(gap.forAnswer().hits.isEmpty())
+    assertFalse(log.snapshot().getJSONObject(0).has("links"))
+    assertFalse("Project overview" in GoalEvidence().apply{add(gap)}.render(2000))
     val answer=HostedSearchReply(gap,false).resolvePublic(JSONObject(),{true}){error("No summary")}
     assertFalse(answer.getBoolean("completed") || "Project overview" in answer.toString())
   }

@@ -599,6 +599,29 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     if(ticket.isNotBlank())WakeScreen.discard(ticket)
   }
   val wakeRead=WakeRead()
+  private var screenBlocked=false
+  val canReplanScreen get()=!screenBlocked && !consent.dismissed && awake()
+  private var reviewedScreen=false
+
+  // A failed observation has no authority. Bypass the SDK chat shortcut,
+  // classifier, and selector until the owner explicitly chooses a new task.
+  fun reviewScreen(goal:WakeGoal,input:JSONObject):GoalStep? {
+    checkLive()
+    if(reviewedScreen || remainingChecks<=0 || scheduledGuard!=null || steering ||
+        chat.getString("id")==OFFLINE || selector.getString("id")==OFFLINE)return null
+    reviewedScreen=true
+    return try{
+      goal.review(input){request->
+        checkLive()
+        remainingChecks--
+        selected=chat.getString("id")
+        usage.model(selected,selected,false)
+        stage=words("正在核对原问题","Checking the original question")
+        textStep(request)
+      }
+    }catch(e:PlanFailure){if(!e.canFallback)throw e else null}.also{checkLive()}
+  }
+
   var clarifyScreen=false
     private set
   private fun words(zh:String,en:String)=if(english)en else zh
@@ -617,6 +640,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val textOnly=step.value=="text_only"
     try{return readScreen(prompt,step.tool=="screen_image" && !textOnly,textOnly)}
     catch(e:WakeVision.Failure){
+      screenBlocked=!e.recoverable
       screenError=ModelLink.describe(e.kind,e.status,english){ModelLink.current(context)}
         ?:words("模型未能读取这次画面。可以贴出要看的内容吗？",
           "The model couldn't read this screen. Could you paste the relevant content?")
@@ -695,7 +719,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       },see={
         stage=words("正在用模型查看唤醒画面","Checking the original screen with the model")
         try{client.see(prompt)}catch(e:WakeVision.Failure){
-          if(e.status !in listOf(400,413,415,422))throw e
+          if(e.account || e.status !in listOf(400,413,415,422))throw e
+          screenBlocked=true
           null
         }
       })?:return null

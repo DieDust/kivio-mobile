@@ -701,6 +701,7 @@ internal class PhoneHost private constructor(private val context: Context) {
   private var question:TurnQuestion?=null
   private var recentMessage:MessageFollowUp?=null
   private var recentResearch:ResearchFollowUp?=null
+  private var wakeGoal:WakeGoal?=null
   private var readingAnchor:ImageHandoff.Anchor?=null
   private var pendingRead:ImageHandoff.Pending?=null
   private var recentMethod:SkillTrail.Anchor?=null
@@ -1609,6 +1610,7 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized fun configure(config: ServiceConfig?, editing: String?):String {
     check(!active)
+    wakeGoal=null
     cancelResearch()
     val old = settings.read().getString("id")
     pendingPhone=null
@@ -1819,8 +1821,9 @@ internal class PhoneHost private constructor(private val context: Context) {
     if(key=="wakeLive" && saved=="1")edit.putString("wakeVoice","1")
     if(key=="wakeVoice" && (saved=="0" || preferences.getString(key,"1")=="0"))edit.putString("wakeLive","0")
     check(edit.commit())
-    if(key=="screenMode" && saved!="auto")WakeScreen.clear()
+    if(key=="screenMode" && saved!="auto"){WakeScreen.clear();wakeGoal=null}
     if(invalidate){
+      wakeGoal=null
       cancelResearch()
       pendingPhone=null
       question=null
@@ -2067,7 +2070,7 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized fun select(id: String) {
     check(!active)
-    if(id!=selected?.id)choiceWindow=null
+    if(id!=selected?.id){choiceWindow=null;wakeGoal=null}
     filing.reset()
     cancelResearch()
     pendingPhone=null
@@ -2086,6 +2089,7 @@ internal class PhoneHost private constructor(private val context: Context) {
   private var revisionLocation:ChatLibrary.Location?=null
   private val revising get()=revisionLocation!=null
   private fun invalidateReplyHandles() {
+    wakeGoal=null
     selected?.id?.let{invalidatePreferences(listOf(it))}
     continuation.clear()
     cancelResearch()
@@ -2175,6 +2179,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     val ids=List(items.length()){items.getString(it)}.distinct()
     if(op=="new"){
       filing.start(body.getString("id"))
+      wakeGoal=null
       choiceWindow=null
       cancelResearch()
       selected=null;problem=null
@@ -2189,6 +2194,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       if(op=="delete")ids.forEach{following.delete(it)}
       db.setTransactionSuccessful()
     }finally{db.endTransaction()}
+    if(selected?.id in ids || op in setOf("edit","remove"))wakeGoal=null
     if(op in setOf("delete","move") && selected?.id in ids)choiceWindow=null
     if(op in setOf("delete","move","archive","create","edit","remove"))invalidatePreferences(ids+affected)
     if(op=="delete"){
@@ -2590,6 +2596,14 @@ internal class PhoneHost private constructor(private val context: Context) {
       agent?.artReferences=ArtPlan.References(history,editReply)
     val researchScope=book.getString("scope")
     val researchSelector=routing.getString("id")
+    val wakeOwner=WakeGoal.Owner(chat.id,id,researchScope,researchSelector)
+    val wakeEligible=agent!=null && !local && !detached && chat.bot==identity && chat.providerId==id &&
+      clarification==null && picked==null && queued==null && revision==null && artInput==null &&
+      explicit.isBlank() && !request.has("originalPrompt") && file.isBlank() && document.isBlank() &&
+      (fromWake || ticket.isBlank()) && unlocked()
+    val wakeSource=if(wakeEligible)wakeGoal?.next(predecessor,wakeOwner,
+      android.os.SystemClock.elapsedRealtime(),planningPrompt) else null
+    wakeGoal=null
     val standalone=agent!=null && clarification==null && picked==null && !fromWake && queued==null &&
       explicit.isBlank() && revision==null && ticket.isBlank() && !request.has("originalPrompt") &&
       file.isBlank() && document.isBlank()
@@ -2649,6 +2663,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       var wakeApp:WakeAppLaunch?=null
       var publicQuery:PublicLookup.Query?=null
       var sourceGap:String?=null
+      var pendingGoal:WakeGoal?=null
       val result=runCatching {
         fun failure(why:String)=JSONObject().put("error",why)
         fun answer(text:String)=JSONObject().put("text",text).put("calls",JSONArray()).put("direct",true)
@@ -2683,7 +2698,7 @@ internal class PhoneHost private constructor(private val context: Context) {
         var hostedSearch:HostedSearchReply?=null
         // Use the immutable pre-turn copy, scoped to this chat and profile.
         // A pending message, a queue or a wake grant has a separate owner.
-        if(!local && !fromWake && queued==null && revision==null && picked==null && ticket.isBlank() &&
+        if(wakeSource==null && !local && !fromWake && queued==null && revision==null && picked==null && ticket.isBlank() &&
            file.isBlank() && document.isBlank() && !request.has("originalPrompt") && chat.bot==identity &&
            (clarification==null || clarification.message==null && clarification.limit==null &&
              clarification.plannerFor(id,selector.getString("id"))==id)){
@@ -2692,6 +2707,24 @@ internal class PhoneHost private constructor(private val context: Context) {
           agent?.recent=readingSource?.context(id)?:RecentDialogue.capture(history,id,skipQuestion=clarification!=null)
         }
         if(agent!=null){
+          fun incomplete(text:String)=answer(text).put("completed",false).put("privateResult",true)
+          fun recover(goal:WakeGoal):GoalStep? {
+            val next=agent.reviewScreen(goal,input)
+            if(next?.tool !in setOf("new","cancel")){
+              pendingGoal=goal
+              canLearn=false
+            }
+            return next
+          }
+          val resumed=wakeSource?.let{goal->
+            val next=recover(goal)
+            when(next?.tool){
+              "new"->null // No prior message, prompt or grant enters general planning.
+              "cancel"->return@runCatching answer(context.uiText("已取消。","Cancelled.")).put("privateResult",true)
+              "search"->next
+              else->return@runCatching incomplete(next?.value?:agent.screenError)
+            }
+          }
           if(artInput!=null){
             // The worker now owns staging. Only an ordinal and dimensions
             // can reach the planner. The image stays local until approval.
@@ -2738,14 +2771,14 @@ internal class PhoneHost private constructor(private val context: Context) {
             return MemoryShelf.clip(style,MemoryShelf.BUDGET-MemoryShelf.bytes(memory.text))+
               MemoryReceipt.capability(agent.allowRecall,recall.enabled)
           }
-          if(artInput==null && DialogueTurn.eligible(local,id==selector.optString("id"),chooser!=null,
+          if(resumed==null && artInput==null && DialogueTurn.eligible(local,id==selector.optString("id"),chooser!=null,
               queued!=null || request.has("originalPrompt"),explicit.isNotBlank(),clarification!=null || picked!=null,
               revision!=null,needsMemory)){
             agent.messageReference=availableReference
             agent.dialogue=DialogueTurn(input,replyPreferences())
           }
           val planningStarted=android.os.SystemClock.elapsedRealtime()
-          val proposedPlan=runCatching{
+          val proposedPlan=if(resumed!=null)GoalPlan(listOf(resumed)) else runCatching{
             val plan=AgentTiming.PLAN.measure{agent.plan(planningPrompt,choices,explicit,afterCompletion,
               if(local)LocalConversation.available(history) else input.has("imported") || input.has("snapshot"),clarification)}
             if(agent.readingAnswer && ProposalReview.plain(plan) && agent.selected==id){
@@ -2784,7 +2817,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           if(proposedPlan.continues || picked!=null || messageOrigin?.message!=null)
             canLearn=canLearn && MemoryPolicy.mayLearn(messageOrigin?.words.orEmpty())
           if(proposedPlan.continues && messageOrigin?.context(agent.selected)!=null)ancestor=messageOrigin
-          devicePrompt=agent.research?.request(proposedPlan)?:clarification?.continuation(agent.selected,proposedPlan,planningPrompt)?:planningPrompt
+          devicePrompt=resumed?.objective?:agent.research?.request(proposedPlan)?:clarification?.continuation(agent.selected,proposedPlan,planningPrompt)?:planningPrompt
           devicePrompt=agent.deviceGoal(devicePrompt,proposedPlan)
           val sources=if(local)PublicSearch.candidates(proposedPlan,devicePrompt) else emptyList()
           val proposal=if(sources.isEmpty())proposedPlan else {
@@ -2811,7 +2844,7 @@ internal class PhoneHost private constructor(private val context: Context) {
               matches("app_search",it.options.size,it.selected?.label.orEmpty())
             }
           }
-          val plan=if(stepToBind!=null && destinations!=null){
+          val routed=if(stepToBind!=null && destinations!=null){
             val channel=destinations.selected
             val directory=destinations.survey && stepToBind.lookup?.locate==true
             if(channel==null || directory && !AssistantTasks.canSearchInBackground(context,stepToBind.surface,taskSurface())){
@@ -2828,9 +2861,22 @@ internal class PhoneHost private constructor(private val context: Context) {
                 fromMemory=destinations.remembered)
             }
           }else proposal
-          sourceGap=if(local)PublicSearch.missing(plan,devicePrompt,englishUi) else null
+          sourceGap=if(local)PublicSearch.missing(routed,devicePrompt,englishUi) else null
           if(!sourceGap.isNullOrBlank())verified=false
-          if(draft?.release(plan)==false || stopping)return@runCatching failure("已收到引导")
+          if(draft?.release(routed)==false || stopping)return@runCatching failure("已收到引导")
+          // A single read has no preceding action to replay. Release its
+          // capture before any independent, owner-only decision is made.
+          val screen=if(wakeEligible && fromWake && resumed==null)WakeGoal.failed(wakeOwner,planningPrompt,routed) else null
+          val plan=if(screen==null)routed else {
+            val body=agent.screen(planningPrompt,routed.steps.single())
+            events.screen(agent.wakeRead,body!=null)
+            if(body!=null && !agent.clarifyScreen)return@runCatching answer(body).put("privateResult",true)
+            if(!agent.canReplanScreen)return@runCatching incomplete(body?:agent.screenError)
+            val next=recover(screen)
+            if(next?.tool!="search")return@runCatching incomplete(body?:next?.value?:agent.screenError)
+            devicePrompt=next.objective
+            GoalPlan(listOf(next))
+          }
           // Contact routing needed only an app ID. Do not retain pixels
           // while answering an unrelated question or starting a task.
           if(plan.steps.none{it.tool.startsWith("screen_")})agent.discard()
@@ -2911,7 +2957,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           }
           chosen=MobileSkills.find(book,explicit.ifBlank{plan.skill})
           codes=MobileSkills.recipe(plan)
-          val routine=if(automatic && recall.canLearn(learningEpoch) && explicit.isBlank() && chosen==null && tail==null &&
+          val routine=if(pendingGoal==null && automatic && recall.canLearn(learningEpoch) && explicit.isBlank() && chosen==null && tail==null &&
             plan.steps.all{it.tool in setOf("status","phone","search","calculate","open","screen_text","screen_image")})
             MobileSkills.reusable(book,codes) else null
           if(routine!=null)chosen=routine
@@ -3040,12 +3086,12 @@ internal class PhoneHost private constructor(private val context: Context) {
                 val body=agent.screen(planningPrompt,step)?:run{
                   events.screen(agent.wakeRead,false)
                   verified=false
-                  return@runCatching answer(agent.screenError).put("completed",false).put("privateResult",true)
+                  return@runCatching incomplete(agent.screenError)
                 }
                 events.screen(agent.wakeRead,true)
                 if(agent.clarifyScreen){
                   verified=false
-                  return@runCatching answer(body).put("question",agent.selected).put("privateResult",true)
+                  return@runCatching incomplete(body)
                 }
                 if(!local && plan.steps.size==1)return@runCatching answer(body).put("privateResult",true)
                 evidence.add("唤醒画面\n"+body)
@@ -3059,7 +3105,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                 }
                 val searches=plan.steps.filter{it.tool=="search"}
                 val pages=agent.search(searches,devicePrompt,plan.steps.size==1,::currentSearch)
-                if(standalone && !local && plan.steps.all{it.tool=="search" && it.target=="网页"} && plan.tail==null){
+                if(pendingGoal==null && standalone && !local && plan.steps.all{it.tool=="search" && it.target=="网页"} && plan.tail==null){
                   val queries=searches.map{PublicSearch.planned(it,devicePrompt)}.distinct()
                   // Do not bind a multi-target follow-up to the first term.
                   // The full visible question remains available to the owner.
@@ -3078,7 +3124,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                   }
                   // A failed read and an incomplete delivery both deserve
                   // a revised query. Never refresh the action/time budget.
-                  if(standalone && !local && plan.steps.size==1 && plan.tail==null && step.target=="网页" &&
+                  if(pendingGoal==null && standalone && !local && plan.steps.size==1 && plan.tail==null && step.target=="网页" &&
                      (!supported || imageAfterSearch && checkedImage?.tool!=ArtPlan.TOOL)){
                     val query=publicQuery?:PublicSearch.planned(step,devicePrompt)
                     val other=agent.reconsider(query,initial,::currentSearch)
@@ -3342,6 +3388,11 @@ internal class PhoneHost private constructor(private val context: Context) {
           else "处理意外中断，请先核对已完成的步骤再重试。")
       }
       if(draft==null)agent?.discard()
+      if(pendingGoal!=null && !result.has("error")){
+        // Never commit an SDK snapshot containing the temporary goal.
+        result.remove("snapshot")
+        result.put("direct",true).put("privateResult",true).put("contextRestricted",true)
+      }
       if(agent!=null && clientTurn!=null && result.optBoolean("direct")) {
         if(result.has("desktop"))result.put("computerOrigin",clientTurn)
         result.optJSONObject("action")?.let { action ->
@@ -3378,7 +3429,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       try {
         finish(chat,turn,result,evidence.shortcuts(),obs,revision,learned,hints,notes,boundMessage,picked?.limit(prompt),
           help,ancestor,devicePrompt,questionOwner,agent?.selected,tail,
-          agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp)
+          agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp,pendingGoal)
         if(readingSource!=null && agent?.readingAnswer==true && agent.selected==id &&
            result.has("snapshot") && !result.has("error") && evidence.isEmpty()){
           synchronized(this@PhoneHost){
@@ -3436,7 +3487,7 @@ internal class PhoneHost private constructor(private val context: Context) {
   @Synchronized private fun finish(chat: Chat, turn: JSONObject, result: JSONObject, links: Map<String,String>,observation:Observation?,revision:Revision?,
     learned:PhoneRecall.Window?,hints:List<Recall.Hint>,notes:List<MemoryShelf.Edit>,boundMessage:MessageRequest?,limit:TaskHelp.Limit?,
     assistance:TaskHelp?,parent:TurnQuestion?,devicePrompt:String,configured:String,source:String?,tail:PlanSequence.Pending?,spoken:String,
-    memoryRequest:MemoryReceipt.Request,wakeApp:WakeAppLaunch?) {
+    memoryRequest:MemoryReceipt.Request,wakeApp:WakeAppLaunch?,pendingGoal:WakeGoal?) {
     var help:TaskHelp?=null
     try {
       turn.put("duration",android.os.SystemClock.elapsedRealtime()-startTime)
@@ -3583,6 +3634,10 @@ internal class PhoneHost private constructor(private val context: Context) {
       }
       if(tail!=null && !stopping && (turn.has("task") || pendingPhone?.turn===turn))pendingTail=tail
       persist(chat,false)
+      if(pendingGoal!=null && !stopping && chat.canSend() && chat.last()===turn && unlocked()){
+        val owner=WakeGoal.Owner(chat.id,chat.providerId,currentScope(),routeProfile().getString("id"))
+        wakeGoal=pendingGoal.saved(turn,owner,android.os.SystemClock.elapsedRealtime())
+      }
       if(done && (memoryRequest!=MemoryReceipt.Request.NONE || hints.isNotEmpty() || notes.isNotEmpty())){
         val receipt=runCatching{
           when{
@@ -3629,6 +3684,7 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized fun stopIfCurrent(record:String){if((active || research!=null) && record.isNotBlank() && selected?.record()==record)stop()}
   @Synchronized fun stop() {
+    wakeGoal=null
     choiceWindow=null
     continuation.clear()
     cancelResearch()

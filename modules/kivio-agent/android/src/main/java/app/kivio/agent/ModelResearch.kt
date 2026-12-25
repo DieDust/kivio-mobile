@@ -274,7 +274,7 @@ internal class ModelResearch(
         .put("originalQuery",original.text)
         .put("site",scope).put("requireBody",original.requireBody)
         .put("remaining",0).put("selectionOnly",true).put("attempts",JSONArray())
-        .put("feedback","仅按 sources 提供的已读片段逐项核对目标。failed 只记录未取得正文的来源，不能作答。证据足够时用 use 选择有依据的编号，必要时保留关键原句，否则返回空对象。")
+        .put("feedback","仅按 sources 提供的已读片段逐项核对目标。failed 只记录未取得正文的来源，不能作答。证据足够时用 use 选择有依据的编号，必要时保留关键原句。缺少指定渠道或证据不足时返回空对象。")
         .put("sources",sources)
         .put("output","只返回 JSON。选有依据的正文编号用 use，不足则返回 {}。不要回答用户。")
       if(readIssues.isNotEmpty()){
@@ -441,6 +441,9 @@ internal class ModelResearch(
     // A required read can still recover if the planner later stalls.
     return page
   }
+  private fun receipt(hit:PublicHit)=passages[hit.url]?.receipt()?:
+    if(hit.remainingText.isEmpty())hit else hit.copy(remainingText="")
+
   private fun material(last:PublicPage,chosen:List<PublicHit>?=null):PublicPage{
     if(required && chosen==null)return PublicPage(original.source,original.text,
       unavailable=last.unavailable.ifBlank{PublicLookup.Failure.DOCUMENT_UNVERIFIED.description},requiredSite=original.requiredSite)
@@ -451,9 +454,8 @@ internal class ModelResearch(
       chosen==null->PublicLookup.Failure.DOCUMENT_UNVERIFIED.description
       else->""
     }
-    return PublicPage(original.source,original.text,rows.map{
-      passages[it.url]?.receipt()?:if(it.remainingText.isEmpty())it else it.copy(remainingText="")
-    },why,selectedByModel=chosen!=null,requiredSite=original.requiredSite)
+    return PublicPage(original.source,original.text,rows.map(::receipt),why,
+      selectedByModel=chosen!=null,requiredSite=original.requiredSite)
   }
   private fun selection(raw:Any?,available:Map<Int,PublicHit>):List<PublicHit>?{
     val list=raw as? JSONArray?:return null
@@ -498,6 +500,15 @@ internal class ModelResearch(
     }
     var feedback=""
     var reconsidered=false
+    var checkSource=false
+    fun sourceGap():PublicPage{
+      AgentTiming.SEARCH_SOURCE_GAP.mark()
+      // Keep read receipts local to the lookup. sourceGap/forAnswer exclude
+      // these unselected passages from both the answer and its citations.
+      val read=hits.values.filter{it.body.isNotBlank()}.take(6).map(::receipt)
+      return PublicPage(original.source,original.text,read,requiredSite=original.requiredSite,
+        needsSource=true,requestBlocked=last.requestBlocked)
+    }
     var reconsideredRead=false
     var requestedAt=-1
     var confirmedAt=-1
@@ -507,7 +518,10 @@ internal class ModelResearch(
     while(true){
       active()
       val denied=PublicLookup.Failure.from(last)?.blocksAlternatives==true
+      val checkingSource=checkSource
+      checkSource=false
       val hasBody=hits.values.any{it.body.isNotBlank()}
+      if(checkingSource && (denied || route?.indexDenial()!=null || !hasBody && budget.remaining()==0))return sourceGap()
       val compact=recovering
       recovering=false
       val selectionOnly=hasBody && !denied && (compact || confirmedAt!=revision &&
@@ -516,6 +530,7 @@ internal class ModelResearch(
       val guide=if(required && hits.isEmpty() && feedback.isEmpty() && !denied)
         "尚无指定来源的可用资料。保留目标与来源约束，换关键词或语言补查，不要用其他网站的同名内容代替。" else feedback
       val (input,shown)=packet(query,guide,selectionOnly,denied,compact)
+      if(checkingSource && hasBody && (!selectionOnly || shown.isEmpty()))return sourceGap()
       if(compact && (shown.isEmpty() || !selectionOnly || route?.indexDenial()!=null))return material(last)
       val missing=original.requireBody && !hasBody
       // An empty decision after the selection prompt means the text read
@@ -538,12 +553,14 @@ internal class ModelResearch(
         catch(e:CancellationException){throw e}
         catch(e:Exception){
           active()
-          val kind=failureKind(e)?:return material(last)
+          val kind=failureKind(e)
+          if(kind==null)return if(checkingSource)sourceGap() else material(last)
           when(kind){
             "timeout"->AgentTiming.SEARCH_REVIEW_TIMEOUT
             "empty","format"->AgentTiming.SEARCH_REVIEW_EMPTY
             else->AgentTiming.SEARCH_REVIEW_ERROR
           }.mark()
+          if(checkingSource)return sourceGap()
           if(compact || denied || route?.indexDenial()!=null)return material(last)
           val transient=kind in retryable
           // The native text bridge can collapse a broken response to
@@ -569,16 +586,35 @@ internal class ModelResearch(
       val parsed=result?.let{runCatching{PlanWire.envelope(it) as? JSONObject}.getOrNull()}
       if(parsed==null && result!=null)AgentTiming.SEARCH_INVALID.mark()
       else if(parsed?.length()==0)AgentTiming.SEARCH_DECLINED.mark()
+      // Before discarding public leads, let the reviewer distinguish a
+      // genuinely required channel from a document it can still locate.
+      // Once a body exists, the only way back is a positive selection
+      // over that revision. No retries, new queries or reads in that pass.
+      if(parsed?.length()==1 && parsed.opt("needsSource")==true){
+        if(!checkingSource && !selectionOnly && scope==null &&
+            original.canSwitchIndex && original.publicWords==original.text && !last.requestBlocked && !last.needsSource &&
+            PublicLookup.Failure.from(last)?.stopsHost!=true && route?.indexDenial()==null){
+          if(hasBody && confirmedAt!=revision){
+            requestedAt=revision
+            checkSource=true
+            continue
+          }
+          if(!hasBody && !reconsidered && feedback.isEmpty() && !attemptedRead &&
+              budget.remaining()>=(if(original.requireBody && backup==null)2 else 1)){
+            reconsidered=true
+            checkSource=true
+            feedback="核对 goal 是否确实限定了当前无法查阅的渠道。若是，仍用 needsSource。若只是缺公开链接、标题或证据，沿用 originalQuery 的主体和必要限定，选读候选或换未试过的公开查法。"
+            continue
+          }
+        }
+        return sourceGap()
+      }
       // A recovery can only select shown bodies or explicitly decline.
       // Invalid commands are not permission to start another tool.
       if(compact && (parsed==null || parsed.length()!=0 &&
           (parsed.length()!=1 || parsed.optJSONArray("use")==null)))return material(last)
-      // A missing source is a request for the parent to reconsider this
-      // goal. No site, URL, query or device action is accepted here.
-      if(parsed?.length()==1 && parsed.opt("needsSource")==true){
-        AgentTiming.SEARCH_SOURCE_GAP.mark()
-        return PublicPage(original.source,original.text,requiredSite=original.requiredSite,needsSource=true)
-      }
+      if(checkingSource && !selectionOnly && (parsed?.length()!=1 || parsed.has("use") ||
+          original.requireBody && parsed.has("excerpts")))return sourceGap()
       val reply=if(selectionOnly && (parsed?.length()!=1 || parsed.optJSONArray("use")==null))JSONObject() else parsed
       val one=reply?.takeIf{it.length()==1}
       val use=one?.optJSONArray("use")
@@ -598,6 +634,7 @@ internal class ModelResearch(
         passages.getOrPut(hit.url){ArticleWindows(hit)}.keep(choice.opt("quote"),rows.getJSONObject(row).optString("body"))
       }
       if(selectionOnly && selected!=null)return material(last,selected)
+      if(selectionOnly && checkingSource)return sourceGap()
       if(selectionOnly && budget.remaining()==0)return material(last)
       if(selectionOnly && original.requireBody && !denied && route?.indexDenial()==null &&
           passages.values.any{it.hasUnread}){
@@ -735,6 +772,7 @@ internal class ModelResearch(
       var index=if(switch && !denied)nextIndex(query)?.takeIf{budget.claim(keepRead=backup!=null)} else null
       val search=next?.takeIf{!denied && index==null && budget.claim(it,keepRead=backup!=null)}
       if(repository==null && index==null && search==null){
+        if(checkingSource)return sourceGap()
         val exhausted=ending || needsRead || article!=null || reply==null ||
           feedback.isNotEmpty() || budget.remaining()<=1
         if(backup!=null && exhausted && route?.indexDenial()==null){
@@ -813,7 +851,7 @@ internal class ModelResearch(
       RELEASE("""{"readRelease":1} 仅 canReadRelease 为真的来源可用。按已找到的 GitHub 项目读取最新正式发布。检查项目身份、平台、版本、发布日期与更新内容。不可用其他平台替代目标，未标平台的发布不代表所有平台。"""),
       EXCERPTS("""{"excerpts":[{"id":1,"quote":"摘要中的连续原句"}]} 只在摘要本身明确给齐问题所需的全部事实、范围和时效且无冲突时使用。用户要求阅读文章、细节不完整或不确定时优先查正文。不能以摘要数量代替质量。"""),
       USE("""{"use":[1]} 选择已读正文、发布记录等交给回答模型。正文按需选段，省略号和段末不表示网页受损。若还缺事实且能续读，先续读。长文优先将编号写成 {"id":1,"quote":"本段关键原句"}，照录 4 至 180 字保留所需事实。可保留不同意见。remaining 为 0 时只可选已有材料或结束。"""),
-      HANDOFF("""{"needsSource":true} 目标指定的渠道缺失、与 site 不符，或必须通过其他工具核实时，交回主模型重新规划。不得借其他网站的介绍推断原渠道的观点。普通检索未命中时优先利用其他可用动作。"""),
+      HANDOFF("""{"needsSource":true} 目标指定的渠道缺失、与 site 不符，或必须通过其他工具核实时，交回主模型重新规划。不得借其他网站的介绍推断原渠道的观点。公开标题或链接本身可检索，缺少它们时先根据主体和已有线索查找，不要求用户代找。"""),
       END("""{} 已没有可行路径。此时保留已查资料及实际缺口。无需输出思维过程。""")
     }
     val RULE=Guide.entries.joinToString("\n"){it.text}
@@ -826,7 +864,8 @@ internal class ModelResearch(
       fun any(test:(JSONObject)->Boolean)=(0 until sources.length()).any{test(sources.getJSONObject(it))}
       fun offered(key:String)=menu && any{it.optBoolean(key)}
       return Guide.entries.filter{item->when(item){
-        Guide.GOAL,Guide.SCOPE,Guide.FACTS,Guide.HANDOFF,Guide.END->true
+        Guide.GOAL,Guide.SCOPE,Guide.FACTS,Guide.END->true
+        Guide.HANDOFF->menu
         Guide.QUERY->queries
         Guide.SITE->queries && offered("canSearchSite")
         Guide.INDEX->queries && input.optBoolean("canSwitchIndex")

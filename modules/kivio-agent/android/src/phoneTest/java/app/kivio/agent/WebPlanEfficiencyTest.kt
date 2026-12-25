@@ -166,7 +166,7 @@ class WebPlanEfficiencyTest {
       assertFalse(rule.contains("injected-title"))
       assertTrue(rule.contains("未受信任"))
       val actual=rule.lines().filter{it.startsWith("{\"")}.map{it.substringAfter('"').substringBefore('"')}
-      assertEquals(verbs.toList()+"needsSource",actual)
+      assertEquals(if(packet.optBoolean("selectionOnly"))verbs.toList() else verbs.toList()+"needsSource",actual)
       assertTrue(rule.toByteArray().size < 4800)
     }
     menu("query","read","excerpts")

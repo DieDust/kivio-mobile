@@ -614,14 +614,16 @@ internal class AgentPlanner(
 }
 
 /** Match only the SDK's stable transport diagnostics, never an instruction or provider body. */
-internal class DecisionError(message:String,private val kind:String="",private val status:Int=0):Exception(message) {
+internal class DecisionError(message:String,private val kind:String="",private val status:Int=0,
+                             private val accountFailure:Boolean=false):Exception(message) {
   // A model turn can end without a usable reply after a successful
   // connection. Only a fresh observation may retry that ambiguous outcome.
-  fun retryRead(attempt:Int)=attempt==0 && kind=="request" && (status==0 || status in 200..299)
+  fun retryRead(attempt:Int)=!accountFailure && attempt==0 && kind=="request" && (status==0 || status in 200..299)
   val retryable=when {
-    status in 400..499->false
-    kind=="service"->status==0 || status in setOf(500,502,503,504,529)
-    kind.isNotBlank()->kind=="connection" || kind=="timeout"
+    // Refresh can have committed before a subscription preflight failed.
+    // Re-observing a screen must never replay that exchange.
+    accountFailure || status!=0 && status !in setOf(500,502,503,504,529)->false
+    kind.isNotBlank()->kind in setOf("service","connection","network","timeout")
     else->message in setOf("模型响应超时，请检查网络后重试。","连接失败，请检查网络、服务地址和 HTTPS 证书。")
   }
   companion object{
@@ -635,10 +637,10 @@ internal class DecisionError(message:String,private val kind:String="",private v
         else->null
       }?:ModelLink.describe(kind,status,false,link)?:when(kind){
         "service"->if(status in 500..599)"模型服务暂时不可用（HTTP $status）" else "模型服务暂时不可用"
-        "connection","timeout"->"模型请求未完成（HTTP $status）"
+        "connection","network","timeout"->"模型请求未完成（HTTP $status）"
         else->reply.getString("error")
       }
-      return DecisionError(message,kind,status)
+      return DecisionError(message,kind,status,reply.optBoolean("planAccount"))
     }
   }
 }
