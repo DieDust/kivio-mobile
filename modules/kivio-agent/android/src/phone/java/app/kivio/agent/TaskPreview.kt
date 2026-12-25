@@ -200,8 +200,10 @@ internal class TaskPreview(
       else->stageTitle(task.displayPhase,false)
     }
   }
-  fun agentGesture(bounds:Rect,kind:String) {
-    if(current && !manual && picture?.drawable!=null)gestures?.control(bounds,kind)
+  fun agentGesture(bounds:Rect?,kind:String) {
+    if(!current || manual)return
+    if(bounds==null || picture?.drawable==null)gestures?.clear()
+    else gestures?.control(bounds,kind)
   }
   private var takeControl:TextView?=null
   private var pauseControl:TextView?=null

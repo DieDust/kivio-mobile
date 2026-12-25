@@ -94,14 +94,21 @@ internal object LocalPageRead {
     fun handoff()=Decision("ask",value=if(english)"Open the result in the preview, then resume." else "暂时没找到相关内容，请打开结果页后继续。")
     val request=ScreenPrivacy.scrub(goal).trim().take(320)
     if(request.isEmpty())return handoff()
-    val quotes=contents(app,step,refs,prior)
+    val switches=refs.singleOrNull{it.step==step && it.page==null && it.switches.isNotEmpty()}
+    val quotes=if(switches==null)contents(app,step,refs,prior)
+      else listOf(switches)+if(switches.needsText)contents(app,step,refs,prior) else emptyList()
     if(quotes.isNotEmpty()){
+      val facts=quotes.joinToString("；"){claim->
+        if(claim.switches.isEmpty())claim.quote else
+          claim.switches.joinToString("；"){it.label+if(it.on==true)" 已开启" else " 已关闭"}
+      }
       val question=LocalQuestion(
         "根据问题判断现有资料是否包含了答案。要求的对象或范围只覆盖一部分时选否。标题、栏目、登录说明、无关内容都不能回答。只能回答是或否。",
         proofExamples,"root ::= \"是\" | \"否\"",
-        "问题：$request。资料："+quotes.joinToString("；"){it.quote}+"。这段资料能回答吗？")
+        "问题：$request。资料：$facts。这段资料能回答吗？")
       when(choose(question)){
-        "是"->return Decision("done",value=excerpt(quotes,english),reason=EXCERPT,checks=quotes)
+        "是"->return if(switches!=null)Decision("done",value=facts,checks=quotes)
+          else Decision("done",value=excerpt(quotes,english),reason=EXCERPT,checks=quotes)
         "否"->Unit
         else->return handoff()
       }

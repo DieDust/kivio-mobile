@@ -21,6 +21,7 @@ internal class VisibleReader(
   private val events:RunTrace,
   retries:PageProgress.Retries,
   private val report:PhoneHost.TaskTurn,
+  multipleGoals:Boolean,
   private val ready:()->Unit,
   private val livePage:()->ObservedPage?
 ) {
@@ -31,7 +32,8 @@ internal class VisibleReader(
   private val main=Handler(Looper.getMainLooper())
   private val proof=TaskEvidence().apply{
     val objective=if(goal.lookup==null)PostEvidence.objective(app,goal.objective,request) else goal.objective
-    start(listOf(TaskEvidence.Item(app,objective,lookup=goal.lookup,coverage=goal.coverage)))
+    start(listOf(TaskEvidence.Item(app,objective,lookup=goal.lookup,coverage=goal.coverage,request=request,
+      scope=goal.objective.takeIf{multipleGoals})),host.readUpdate(report,request))
   }
   private var named:LookupRun?=null
   fun bindLookup(run:LookupRun,page:ObservedPage):Boolean{
@@ -386,7 +388,7 @@ internal class VisibleReader(
           val review=proof.review(d.value)
           if(review.missing.isEmpty()){
             events.verifiedRead(d.requestsImage,d.imageBrief)
-            return Outcome.Done(d.value)
+            return Outcome.Done(proof.verifiedAnswer(d.value,service.englishUi()))
           }
           if(d.reason=="vision"){
             val english=service.englishUi()
@@ -556,7 +558,8 @@ internal class VisibleReader(
             readHint=host.readHint(report,app.packageId))
           var missing=false
           val needPoint=trail.points.needsFrame(d)
-          val needQuote=d.checks.any{!it.retained && it.page==null && page.text.none{line->line.contains(it.quote,true)}}
+          val needQuote=d.checks.any{!it.retained && it.page==null && it.quote.isNotBlank() &&
+            page.text.none{line->line.contains(it.quote,true)}}
           val text=if(!frameView.nativeOnly && pixels!=null && Build.VERSION.SDK_INT>=34 && planner===client &&
               (needPoint || needQuote)){
             val local=if(needQuote)reading?.text?:readImageText(pixels) else null

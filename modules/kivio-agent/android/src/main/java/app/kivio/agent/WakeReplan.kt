@@ -10,7 +10,6 @@ internal object WakeReplan {
 goal 是最新一句。若有 recentDialogue，按先后结合其中的问题、交付要求和本轮更正。取消返回 {"tool":"cancel"}，独立的新任务返回 {"tool":"new"} 交给手机重新规划。没有 recentDialogue 时这两项不可用。
 只有原话已足够确定一个公开查证目标、允许公开检索且不依赖画面内容时，用 {"tool":"search","target":"网页","value":"原话中的主体 关键词"}。只摘用户给出的公开关键词，详细查证可加 "requireBody":true。手机另行保留所有原始要求。
 缺少必要信息、只有画面才能证实、涉及个人资料或指定渠道时，用 {"tool":"ask","value":"只问缺失信息的一个简短问句？"}。不得输出答案、授权、操作或其他字段。"""
-  private val cancel=Regex("""(?:算了|取消|停下|停止|别查了|不用了|别继续了|不用查了|cancel|stop|never mind|nevermind)[吧啊了\s。.!！]*""",RegexOption.IGNORE_CASE)
   private val limited=Regex("""取消|停止|算了|别继续|不再|不准|不可以|不允许|别联网|仅限|只能|仅凭|仅根据|只根据|只允许|只用|仅用|只从|仅从|限于|拒绝|\b(?:cancel|stop|offline|solely|exclusively|never mind|nevermind|no internet|no search)\b""",RegexOption.IGNORE_CASE)
 
   private fun safe(text:String)=MemoryShelf.safe(text) && RecentDialogue.safeQuestion(text)==text
@@ -28,7 +27,7 @@ goal 是最新一句。若有 recentDialogue，按先后结合其中的问题、
         if(row.length()!=2 || row.opt("text")!=RecentDialogue.SCREEN_INCOMPLETE || !safe(prompt))return null
         words+=prompt
       }
-      if(cancel.matches(goal))return GoalStep("cancel")
+      if(cancelsTask(goal))return GoalStep("cancel")
       request.put("recentDialogue",recent)
     }
     words+=goal

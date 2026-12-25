@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveTurnTest {
+  @Test fun onlySpokenDraftsFollowTheLatestCorrection(){
+    val start="请帮我查一下周末从上海出发去 Beijing 的早班车 🚄"
+    val correction="$start，改成下午"
+    assertTrue(OrbMode.LISTEN.followsTail(start))
+    assertTrue(OrbMode.LISTEN.followsTail(correction))
+    assertTrue(OrbMode.SEND.followsTail(correction))
+    for(mode in listOf(OrbMode.SPEAK,OrbMode.WORK,OrbMode.WAIT)){
+      assertFalse(mode.followsTail(correction))
+    }
+  }
+  @Test fun blankDraftsRestoreTheStartOfTheListeningAndSendingHints(){
+    assertTrue(OrbMode.LISTEN.followsTail("正在听"))
+    // The next listen can show the same text as a hint, with no transcript.
+    assertFalse(OrbMode.LISTEN.followsTail(""))
+    assertFalse(OrbMode.SEND.followsTail("  "))
+    assertTrue(OrbMode.LISTEN.followsTail("Actually, make that Saturday"))
+  }
   @Test fun liveListeningIsFiniteAndUserCanResume(){
     val turn=LiveTurn(0)
     assertTrue(turn.canListen(0,false))

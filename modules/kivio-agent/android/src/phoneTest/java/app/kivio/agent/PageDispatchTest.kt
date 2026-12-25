@@ -60,6 +60,21 @@ class PageDispatchTest {
     assertEquals(PageDispatch.UNKNOWN,PageDispatch.request{error("lost")})
   }
 
+  @Test fun onlyAnAcceptedActionShowsAGestureButUncertainAttemptsStillNeedObservation(){
+    val issued=PageDispatch.request{true}
+    assertTrue(issued.showGesture)
+    assertTrue(issued.attempted)
+    for(result in listOf(PageDispatch.request{false},PageDispatch.request{error("lost reply")})){
+      assertFalse(result.showGesture)
+      assertTrue(result.attempted)
+      assertTrue(PageDispatch.Pending(chart,scroll,result,1000).uncertain)
+    }
+    for(result in listOf(PageDispatch.BLOCKED,PageDispatch.STALE)){
+      assertFalse(result.showGesture)
+      assertFalse(result.attempted)
+    }
+  }
+
   @Test fun firstRefusalRefreshesAndSecondRetiresOnlyTheSameDirectionAndArea(){
     val budget=PageProgress.Retries()
     val trail=PageProgress(Any(),budget)

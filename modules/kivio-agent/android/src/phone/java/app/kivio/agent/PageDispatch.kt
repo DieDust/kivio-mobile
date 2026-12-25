@@ -7,6 +7,8 @@ internal enum class PageDispatch {
   BLOCKED, STALE, ISSUED, UNKNOWN;
 
   val attempted get()=this==ISSUED || this==UNKNOWN
+  // A lost reply spends the attempt but cannot justify a touch marker.
+  val showGesture get()=this==ISSUED
 
   // A new observation can survive loading headings, not changes in
   // ownership, selection, editable input or protected content. Store no

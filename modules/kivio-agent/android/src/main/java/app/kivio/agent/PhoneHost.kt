@@ -168,6 +168,12 @@ internal class PhoneHost private constructor(private val context: Context) {
     val sameTurn=anchor==data.optString("anchor")
     val guide=(op=="guide" || op=="promote") && sameTurn && busy && item.skill.isBlank()
     check(!stopping && (busy || PhoneActions.background==null))
+    if(guide && !chat.hasDisplay() && cancelsTask(item.text) &&
+        (!oneShot || voiceDraft?.accepts(wakeOrigin)==true)){
+      stop()
+      if(existing)following.write(chat.id,queue.drop(item.id))
+      return "guided"
+    }
     if(guide && chat.hasDisplay() && AssistantTasks.guide(chat.last()?.optString("task"),item.text)){
       if(existing)following.write(chat.id,queue.drop(item.id))
       return "guided"
@@ -728,6 +734,15 @@ internal class PhoneHost private constructor(private val context: Context) {
     val tail=chat.last()?:return false
     return task!=null && chat.id==task.chatId && tail.optString("task")==task.id && !tail.has("reported") &&
       chat.canSend()
+  }
+  // Recover only the user's validated edits to this exact in-flight request.
+  // Never parse the localized separator or inherit a previous turn's context.
+  @Synchronized internal fun readUpdate(key:TaskTurn?,prompt:String):LocalConversation.Update?{
+    if(key==null || !ownsLookup(key) && key!=startingVisible)return null
+    val chat=selected?:return null
+    if(chat.id!=key.chatId || key.index!=chat.turns.length()-1)return null
+    val turn=chat.last()?.takeIf{it.opt("prompt")==prompt}?:return null
+    return LocalConversation.Update.from(turn)
   }
   // Never reuse an identity across apps, bots or account profiles. Reading
   // an entry can rank a future suggestion but cannot authorize a message.
@@ -1445,7 +1460,12 @@ internal class PhoneHost private constructor(private val context: Context) {
       .apply{if(retryable && receipt==null)put("retryTask",true) else remove("retryTask")}
       .put("activity",RunTrace.concat(turn.optJSONArray("activity"),events))
     SourceCitations.attach(turn)
-    val job=pendingTail?.takeIf{it.turn===turn}
+    val job=pendingTail?.takeIf{it.turn===turn}?.let{pending->
+      val edits=turn.optJSONArray("guidance")?.let{rows->List(rows.length()){rows.optString(it)}}.orEmpty()
+      pending.afterEdits(edits){app,words->
+        runCatching{AssistantTasks.permitsOpen(context,app,words)}.getOrDefault(false)
+      }.also{pendingTail=it}
+    }
     if(job==null && messageOutcome==null && finishReading(chat,turn,readProof)){
       // Only the image ticket may complete this turn. Do not mark the
       // intermediate device read as learned, notify success or drain a queue.
@@ -3231,6 +3251,12 @@ internal class PhoneHost private constructor(private val context: Context) {
               standalone && !local && !detached && artInput==null && tail==null && !parallel && ImageHandoff.eligible(devicePlan)
             }
             AssistantTasks.direct(context,devicePrompt,devicePlan,agent.selected)?.let { response ->
+              val action=response.optJSONObject("action")
+              if(update!=null && action?.optString("kind")=="visibleApp" &&
+                  !AssistantTasks.permitsOpen(context,action.optString("value"),update.parts.drop(1))){
+                return@runCatching answer(context.uiText("查阅范围已变更，未打开应用。","App selection changed. Nothing opened."))
+                  .put("completed",false)
+              }
               if(fromWake && request.has("dictated") && queued==null && explicit.isBlank() && tail==null)
                 wakeApp=WakeAppLaunch.bind(devicePlan,prompt,response.optJSONObject("action"))
               if(!response.optBoolean("completed",true))verified=false

@@ -18,6 +18,7 @@ internal object AssistantTasks {
   fun confirmedApp(c:Context,name:String):String?=null
   fun readApps(c:Context)=emptyList<Pair<String,String>>()
   fun readApp(c:Context,target:String,prompt:String):String?=null
+  fun permitsOpen(c:Context,packageId:String,edits:List<String>)=false
   fun appLabels(c:Context)=emptyList<String>()
   fun controlConnected()=false
   fun canReadPosts(c:Context,target:String,prompt:String)=false

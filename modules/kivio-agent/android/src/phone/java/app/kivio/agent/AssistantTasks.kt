@@ -105,6 +105,8 @@ internal object AssistantTasks {
   }
   fun readApp(c:Context,target:String,prompt:String)=TaskRouter.bind(target,
     c.launchers().filter{ClickService.permitted(it.packageId)},prompt)?.packageId
+  fun permitsOpen(c:Context,packageId:String,edits:List<String>)=ReadScope.permitsOpen(
+    c.launchers().filter{ClickService.permitted(it.packageId)},packageId,edits)
   fun appLabels(c:Context)=c.launchers().filter{ClickService.permitted(it.packageId)}.map{it.title}
   fun controlConnected()=ClickService.live.get()!=null
   fun canReadPosts(c:Context,target:String,prompt:String):Boolean =
@@ -135,6 +137,10 @@ internal object AssistantTasks {
       listOf(OnScreenGoal(app,"open",app.title))
     }
     if(goals==null || goals.map{it.app.packageId}!=ticket.visibleApps)return "应用已变更，请重新发送。"
+    if(draft==null && !ReadScope.accepts(goals.map{it.app}.distinct(),PhoneHost.get(activity).readUpdate(report,q),apps)){
+      sources.research?.cancel()
+      return activity.uiText("查阅范围已变更，已停止原任务。","App selection changed. Stopped.")
+    }
     if(goals.any{it.inspect} && !TaskAccess(activity).valid(ticket)){
       sources.research?.cancel()
       return "模型读取权限已更改，请重新发送。"

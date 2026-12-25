@@ -818,11 +818,11 @@ private class WakeController(private val context:Context, private val systemSess
       val hint=caption.takeIf{now<captionUntil}
       when{
         playback.speaking->orb.update(OrbMode.SPEAK,caption.ifBlank{t("正在朗读","Speaking")})
-        pendingSend!=null->orb.update(OrbMode.SEND,words.ifBlank{t("即将发送","Sending")})
+        pendingSend!=null->orb.update(OrbMode.SEND,words){t("即将发送","Sending")}
         turn.paused && (working || task)->orb.update(if(PhoneActions.taskPhase=="paused")OrbMode.WAIT else OrbMode.WORK,hint?:step())
         turn.paused->orb.update(OrbMode.WAIT,hint?:t("已暂停","Paused"))
-        listening!=null->orb.update(OrbMode.LISTEN,partial.ifBlank{hint?:
-          if(working || task)step() else if(ui.mark.active)t("正在听","Listening") else t("正在连接","Connecting")})
+        listening!=null->orb.update(OrbMode.LISTEN,partial){hint?:
+          if(working || task)step() else if(ui.mark.active)t("正在听","Listening") else t("正在连接","Connecting")}
         working || task->orb.update(OrbMode.WORK,hint?:step())
         else->orb.update(OrbMode.WAIT,hint?:t("实时对话","Live voice"))
       }

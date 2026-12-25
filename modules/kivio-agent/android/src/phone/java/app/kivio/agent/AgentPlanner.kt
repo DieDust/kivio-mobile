@@ -144,6 +144,11 @@ internal class AgentPlanner(
              references:List<TaskEvidence.Claim> = emptyList(),foreground:Boolean=false,reading:ScreenReading?=null,
              trail:PageProgress?=null,readHint:JSONObject?=null):Decision {
     require(!seen.blocked && seen.app==app.packageId && app in apps && (image==null||canLook))
+    val privatePage=ScreenPrivacy.shouldHideImage(seen) || reading?.privateImage==true
+    require(image==null || !privatePage)
+    // OCR protection may only be known after native references were selected.
+    // Use the same filtered order to build the request and resolve the reply.
+    val evidence=if(privatePage)references.filter{it.switches.isEmpty()} else references
     val device=local
     if(device!=null && image==null && requirements.length()>0){
       check(!cancelled)
@@ -154,7 +159,7 @@ internal class AgentPlanner(
         val objective=pending.optString("goal").ifBlank{goal}
         val offered=trail?.options(seen)?:seen.nodes
         val current=if(offered===seen.nodes)seen else seen.copy(nodes=offered)
-        val decision=LocalPageRead.decide(objective,app,current,pending.getInt("step"),references.filter{it.observation==null},memory,device.englishUi){
+        val decision=LocalPageRead.decide(objective,app,current,pending.getInt("step"),evidence.filter{it.observation==null},memory,device.englishUi){
           device.localChoice(this,it){cancelled}
         }
         check(!cancelled)
@@ -164,8 +169,6 @@ internal class AgentPlanner(
     val options=JSONArray()
     apps.forEachIndexed{i,a->options.put(JSONObject().put("id",i+1).put("name",a.title).put("current",a==app)
       .put("objective",objectives[a]?.takeIf{it.isNotBlank()}))}
-    val privatePage=ScreenPrivacy.shouldHideImage(seen) || reading?.privateImage==true
-    require(image==null || !privatePage)
     val sources=JSONArray()
     for((i,p) in memory.withIndex().filter{it.value.app in apps}.takeLast(if(local==null)4 else 2)){
       sources.put(JSONObject().put("page",i+1).put("app",p.app.title).put("text",ScreenPrivacy.scrub(p.text).take(if(local==null)1000 else 480)))
@@ -178,7 +181,7 @@ internal class AgentPlanner(
     val surveys=postGoals.filter{it.optString("coverage")=="survey"}.associateBy{it.getInt("step")}
     val datedSteps=postGoals.filter{it.optBoolean("postDate") && it.getInt("step") !in surveys}
       .map{it.getInt("step")}.toSet()
-    val newer=if(datedSteps.isNotEmpty() && !privatePage && PostNavigation.readable(seen))PostRecency.newerRefs(references,datedSteps)
+    val newer=if(datedSteps.isNotEmpty() && !privatePage && PostNavigation.readable(seen))PostRecency.newerRefs(evidence,datedSteps)
       else emptyMap()
     val guardedEditor=PostNavigation.supports(seen) && (seen.hasEditor || seen.hasDraft)
     val idleDetail=guardedEditor && local==null && !privatePage && postBody && PostNavigation.idleDetail(seen,goal)
@@ -200,11 +203,14 @@ internal class AgentPlanner(
       .apply{PageFacts.state(seen).takeIf{it.isNotEmpty()}?.let{put("verifiedState",JSONArray(it))}}
       .apply{PageFacts.records(seen).takeIf{it.isNotEmpty()}?.let{put("visibleEntries",JSONArray(it.map(ScreenPrivacy::scrub)))}}
       .put("visibleText",seen.text.joinToString("\n"){ScreenPrivacy.scrub(it)}.take(if(local==null)16000 else 720)).put("controls",nodes)
-    if(references.isNotEmpty())state.put("evidence",JSONArray(references.mapIndexed{i,c->
+    if(evidence.isNotEmpty())state.put("evidence",JSONArray(evidence.mapIndexed{i,c->
       JSONObject().put("ref",i+1).put("step",c.step).put("page",c.page)
         .apply{
           val frame=c.observation
-          if(frame==null)put("text",ScreenPrivacy.scrub(c.quote))
+          if(c.switches.isNotEmpty())put("switches",JSONArray(c.switches.map{
+            JSONObject().put("label",it.label).put("checked",it.on)
+          })).apply{if(c.needsText)put("needsText",true)}
+          else if(frame==null)put("text",ScreenPrivacy.scrub(c.quote))
           else put("observation",JSONObject().put("values",JSONArray(frame.values))
             .put("selected",JSONArray(frame.selected)).put("actions",JSONArray(frame.actions)))
         }
@@ -249,12 +255,12 @@ internal class AgentPlanner(
     if(publicPost || idleDetail){
       val needed=postGoals.flatMap{item->
         val step=item.getInt("step")
-        val required=if(references.none{it.step==step})
+        val required=if(evidence.none{it.step==step})
           listOf("postBody","postDate","postVersion").filter{item.optBoolean(it)} else emptyList()
-        val voices=references.filter{it.step==step}.map{it.author.lowercase()}.distinct().size
+        val voices=evidence.filter{it.step==step}.map{it.author.lowercase()}.distinct().size
         when{
           step in surveys && (voices<2 || item.has("evidenceGap"))->required+"independent_sources"
-          newer.keys.any{references[it-1].step==step}->required+"compare_dates"
+          newer.keys.any{evidence[it-1].step==step}->required+"compare_dates"
           else->required
         }
       }.distinct()
@@ -348,6 +354,8 @@ internal class AgentPlanner(
         else->""
       })+
       (if(state.has("clarification"))"\n"+clarificationRules else "")+
+      (if(evidence.any{it.switches.isNotEmpty()})
+        "\nevidence 中 switches 是本轮只读开关，checked 为实际开关值。核对用户所问各项，齐全才 done，checks 用这一组的 step 和 ref。若 needsText 为真，还须另引同一步回答其余问题的完整原文 ref。不要用标题推测状态或点击验证。" else "")+
       (if(postBody)"\n"+PostEvidence.GUIDE+" evidence 中的 author、posted 和 text 同属该条内容。localPostDate 是按手机时区和该帖相对时间范围推算的日期，答复注明该日期和原始相对时间。没有此字段时，按 posted 原文报告，可能跨日就保留相对时间，不猜日期或具体时刻。已核实的相对发布时间满足 postDate，不必因缺精确时刻而求助。单一事实的原文或可见译文足以回答时，直接引用对应 ref，勿继续翻页。用户未要求版本号时不强求版本。" else "")+
       (if(surveys.isNotEmpty())"\n"+PostSurvey.GUIDE else "")+
       (if(newer.isNotEmpty())"\n"+PostRecency.GUIDE else "")+
@@ -461,7 +469,7 @@ internal class AgentPlanner(
         }
       }
     }
-    val parsed=if(type in setOf("open","done","tap","type","scroll"))TaskEvidence.claims(decision,references) else emptyList()
+    val parsed=if(type in setOf("open","done","tap","type","scroll"))TaskEvidence.claims(decision,evidence) else emptyList()
     // An intermediate citation must not turn off the very search controls
     // needed to finish the current lookup. Keep receipts for other goals.
     val readingPost=postGoals.firstOrNull()?.getInt("step")
@@ -491,7 +499,7 @@ internal class AgentPlanner(
       type=="ask" && (!postBody || !PostNavigation.supports(seen)) &&
         decision.opt("reason")==PageProgress.NOT_FOUND && local==null &&
         !privatePage && !seen.hasDraft && !seen.hasEditor &&
-        (state.optBoolean("allowImage") || references.isNotEmpty() || available.any{
+        (state.optBoolean("allowImage") || evidence.isNotEmpty() || available.any{
           !it.selected && (it.scrollDirection || it.kind=="tap" || it.kind=="search") && it.navigationSafe(seen.app)
         })->PageProgress.NOT_FOUND
       withImage->"vision"

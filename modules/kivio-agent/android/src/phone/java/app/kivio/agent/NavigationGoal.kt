@@ -57,7 +57,8 @@ internal data class ObservedPage(
   val searchFeedback:SearchFeedback=SearchFeedback.UNKNOWN,
   val observation:PageFacts.Observation?=null,
   val idleReply:Boolean=false,
-  val nativeStrips:List<ScrollRegion.Strip> = emptyList()
+  val nativeStrips:List<ScrollRegion.Strip> = emptyList(),
+  val switches:List<SwitchReading> = emptyList()
 ) {
   // Ignore clocks, animation and bounds for progress. Use full controls for action validation.
   val structure get()=listOf(app,window,selectedTabs,nodes.map{listOf(it.kind,it.key,it.label,it.selected,it.fileZone,it.inCollection,it.clockTab,it.clockTitle)}).hashCode()

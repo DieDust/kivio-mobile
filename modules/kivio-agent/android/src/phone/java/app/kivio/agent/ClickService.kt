@@ -596,6 +596,8 @@ class ClickService:AccessibilityService(){
     val clock=clockFacts(app)
     val rows=PageFacts.Rows(app)
     val frame=PageFacts.Frame()
+    val switches=SwitchReading.Scan()
+    var clippedLabels=0
     val documents=app=="com.android.documentsui" || app=="com.google.android.documentsui"
     val isCalculator=app in CalculatorGoal.packages || app.contains("calculator",true)
     val texts=linkedSetOf<String>()
@@ -670,6 +672,24 @@ class ClickService:AccessibilityService(){
         }
       @Suppress("DEPRECATION")
       val selected=node.isSelected||selection||filter&&node.isChecked
+      val firstSwitch=switches.size
+      val firstControl=nodes.size
+      val visibleBox=!bounds.isEmpty && viewport.contains(bounds)
+      val priorClips=clippedLabels
+      if(labels.isNotEmpty() && !visibleBox)clippedLabels++
+      if(role in SwitchReading.roles){
+        @Suppress("DEPRECATION")
+        val checked=when{
+          !visibleBox || node.isEditable || !node.isCheckable -> null
+          Build.VERSION.SDK_INT<36 -> node.isChecked
+          else -> when(node.checked){
+            AccessibilityNodeInfo.CHECKED_STATE_TRUE -> true
+            AccessibilityNodeInfo.CHECKED_STATE_FALSE -> false
+            else -> null
+          }
+        }
+        switches.add(parent,labels,checked,ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom),key)
+      }
       val action=interactive||node.isClickable||node.isCheckable||node.isEditable
       if(!action&&(Build.VERSION.SDK_INT>=28 && node.isHeading||key=="breadcrumb_text"||key=="header_title"||role=="TextView"&&bounds.top<164))
         headings.addAll(labels)
@@ -719,6 +739,8 @@ class ClickService:AccessibilityService(){
         if(blocked)break
       }
       val words=(labels+descendants).distinct()
+      val wrapsSwitch=switches.wraps(nodeId,firstSwitch,words,
+        nodes.size==firstControl && !scrollable && !nativeList && visibleBox && clippedLabels==priorClips)
       if(paging!=null && !node.isEditable && (role=="ProgressBar" || role=="TextView") &&
           android.graphics.Rect.intersects(bounds,viewport))
         paging.observe(role,labels,lastItem,ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom),area,
@@ -767,7 +789,7 @@ class ClickService:AccessibilityService(){
         val clearEntry=app=="org.fossify.math" && key=="btn_clear"
         if(clearEntry)entryKey=node
         if(search)add("search",if(recovered!=null)listOf(recovered) else labels)
-        if(!clearEntry&&!node.isEditable&&node.isClickable&&(!node.isCheckable||filter)&&!node.isContextClickable &&
+        if(!clearEntry&&!wrapsSwitch&&!node.isEditable&&node.isClickable&&(!node.isCheckable||filter)&&!node.isContextClickable &&
             (NavigationGoal.safe(words.joinToString(" ")+" "+key) ||
               VisibleNavigation.profileSearch(app,"tap",role,key,words,list || row) ||
               PostResultPage.searchChrome(app,role,key,words,list || row)) &&
@@ -827,7 +849,7 @@ class ClickService:AccessibilityService(){
       else Inspection(ObservedPage(app,window.id,nodes,texts.toList(),headings=headings,fileMessage=fileMessage,mathInput=mathInput,mathResult=mathResult,indicators=paging?.indicators()?:clock.observed(),entries=rows.visible(texts),rows=rows.grouped(texts),
         hasEditor=otherEditor,hasDraft=hasDraft,readingRows=reading.visible(texts),positions=positions,selectedTabs=clock.selectedTabs,
         viewport=area,observation=frame.snapshot(),idleReply=editableCount==1 && idleReply,nativeStrips=strips,
-        searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN).let{page->
+        searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN,switches=switches.readings()).let{page->
           val feedback=paging?.feedback(page)?:page.searchFeedback
           if(feedback==page.searchFeedback)page else page.copy(searchFeedback=feedback)
         },targets,entryKey,scrolls)
@@ -1260,7 +1282,7 @@ class ClickService:AccessibilityService(){
       if(goal.inspect){
         if(!authorizedRead())return stop("模型读取授权已更改。")
         lookup=goal.lookup?.let{LookupLease(LookupRun(goal.app,it,NameSounds::romanize))}
-        reader=VisibleReader(this@ClickService,goal,request,ticket,results.research,events,retries,report,
+        reader=VisibleReader(this@ClickService,goal,request,ticket,results.research,events,retries,report,goals.size>1,
           ready={if(current())again(0)}){
           if(current())visibleTree(goal.app.packageId)?.page else null
         }

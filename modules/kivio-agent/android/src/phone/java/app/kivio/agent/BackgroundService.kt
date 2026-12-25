@@ -368,13 +368,18 @@ class BackgroundService : Service() {
       }
       goals=TaskRouter.resolve(planned, apps, task)
       if(goals.isEmpty()){stop("指定的应用已不可用");return START_NOT_STICKY}
+      val update=PhoneHost.get(this).readUpdate(report,task)
+      if(!ReadScope.accepts(goals.map{it.app}.distinct(),update,apps)){
+        cancelTask(if(english)"App selection changed. Stopped." else "查阅范围已变更，已停止原任务。")
+        return START_NOT_STICKY
+      }
       proof.start(goals.mapIndexed{n,g->
         val step=planned[n]
         val math=if(step.tool=="calculate")CalculatorGoal.formula(step.value) else null
         val objective=if(goals.size==1 && step.tool=="phone" && step.value=="inspect" && g.lookup==null)
           PostEvidence.objective(g.app,g.query,task) else g.query
-        TaskEvidence.Item(g.app,objective,step.tool=="open",math,OnScreenGoal.isolatedPage(step,g.app),g.lookup,step.coverage)
-      })
+        TaskEvidence.Item(g.app,objective,step.tool=="open",math,OnScreenGoal.isolatedPage(step,g.app),g.lookup,step.coverage,task)
+      },update)
       objectives=goals.groupBy{it.app}.mapValues{(_,list)->list.joinToString("，"){it.query}}
       plans=1
     }
@@ -763,7 +768,8 @@ class BackgroundService : Service() {
         if(goals.isEmpty())return@post pause("任务目标不够明确，请补充你想得到的结果")
         scope=goals.map{it.app}.distinct()
         objectives=goals.map{it.app}.zip(route.objectives).toMap()
-        proof.start(goals.mapIndexed{n,g->TaskEvidence.Item(g.app,route.objectives[n],coverage=route.coverage.getOrNull(n).orEmpty())})
+        proof.start(goals.mapIndexed{n,g->TaskEvidence.Item(g.app,route.objectives[n],
+          coverage=route.coverage.getOrNull(n).orEmpty(),request=task)})
         routePending=false
         launch(goals.first().app)
       }
@@ -1005,14 +1011,36 @@ class BackgroundService : Service() {
    * expand the consented app scope or turn an isolated task into a foreground one. */
   fun guide(text:String):Boolean {
     val key=report?:return false
-    if(messaging || choosingContact || handoff || text.isBlank() || !canTakeOver || !valid() || !hasModel || userGesture || assembled!=null || routePending)return false
+    // Stopping is allowed even while editing a message. Never interpret
+    // another guide as a change to the bound recipient or the draft.
+    if(!ended && !finished && !handoff && cancelsTask(text)){
+      invalidate()
+      cancelTask(if(english)"Stopped" else "已停止")
+      return true
+    }
+    if(messaging || choosingContact || handoff || ended || finished || text.isBlank() || !::app.isInitialized)return false
+    val edit=ReadScope.revise(scope,app,text)
+    val narrowed=edit.apps!=scope
     val combined=guidedPrompt(task,text)
-    if(!TaskRouter.accepts(combined))return false
+    val ready=canTakeOver && valid() && hasModel && !userGesture && assembled==null && !routePending && TaskRouter.accepts(combined)
+    if(!ready && !narrowed)return false
     if(!paused || !access.text(profile) || revoked() || !PhoneHost.get(this).ownsLookup(key))proof.clearQuestion()
+    if(narrowed){
+      invalidate()
+      if(!ready || app !in edit.apps || research.parallel || otherSources.isNotBlank() || !proof.restrict(edit.apps) || !proof.inspecting(app)){
+        cancelTask(if(english)"App selection changed. Stopped." else "查阅范围已变更，已停止原任务。")
+        return true
+      }
+      scope=edit.apps
+      objectives=objectives.filterKeys{it in scope}
+      goals=goals.filter{it.app in scope}
+      memory.clear()
+      history.clear()
+    }
     val answered=proof.awaitingReply(app)
-    if(!proof.guide(app,text))return false
+    if(!proof.guide(app,text,edit.subject))return false
     if(answered)memory.forget(app)
-    invalidate()
+    if(!narrowed)invalidate()
     task=combined
     if(proof.lookup(app)==null)lookup=null
     objectives=objectives + (app to guidedPrompt(objectives[app].orEmpty(),text))
@@ -1200,7 +1228,7 @@ class BackgroundService : Service() {
     if(otherSources.isNotBlank() && sources.verified){
       // Both parts already have their own answer. Keep the source and the
       // post separate when reporting a version, including disagreements.
-      if(sources.hasPages && ReleaseEvidence.needsVersion(task)){
+      if(proof.hasSwitchAnswer || sources.hasPages && ReleaseEvidence.needsVersion(task)){
         otherSources=""
         return complete(sources.report(message,english))
       }
@@ -2507,7 +2535,7 @@ class BackgroundService : Service() {
               review.missing.isEmpty() && visited.containsAll(scope) -> {
                 events.add("verify",target=target.title)
                 events.verifiedRead(d.requestsImage,d.imageBrief)
-                complete(d.value)
+                complete(proof.verifiedAnswer(d.value,english))
               }
               !trail.inconclusive(review) -> needDetails("还没核实第 "+review.missing.joinToString("、")+" 项。请补充查找位置，或接管后打开结果页。",now)
               next!=null && next in scope -> {
@@ -2734,6 +2762,7 @@ class BackgroundService : Service() {
     }
     val dispatch=operation.measure{service.applyDecision(screen,seen,d,tipId,search,task)}
     events.dispatched(d,app.title,dispatch)
+    previewGesture(node,dispatch.showGesture)
     val horizontal=node.horizontalScroll && d.type=="scroll"
     if(dispatch==PageDispatch.STALE && eligible && calculator==null && destinationStage==null &&
        valid() && access.text(profile) && (if(horizontal)!revoked() else ++retries<=3)){
@@ -2784,6 +2813,7 @@ class BackgroundService : Service() {
         // Unstable launch or moving keypad. Re-read only before dispatch. Once
         // a key has been sent, CalculatorProgress only accepts its exact echo.
         val sent = try { action?.invoke() } catch (_: Exception) { false }
+        previewGesture(node,sent==true)
         when (sent) {
           null -> {
             val wait = CalculatorProgress.acknowledgement(++unreadyKey)
@@ -2799,17 +2829,18 @@ class BackgroundService : Service() {
     }
   }
 
+  private fun previewGesture(node:Control,accepted:Boolean){
+    val bounds=if(accepted && frameVerified && displayPhase==DisplayPhase.LIVE)
+      android.graphics.Rect.unflattenFromString(node.bounds) else null
+    surfaces().forEach{it.agentGesture(bounds,node.kind)}
+  }
+
   private fun didAct(seen: ObservedPage, d: Decision, node: Control, dispatch:PageDispatch=PageDispatch.ISSUED) {
     val post=lookup==null && !messaging && proof.awaitingPost(app)
     uncertainAction=dispatch==PageDispatch.UNKNOWN
     if(post && d.type!="type"){
       if(uncertainAction)pageProgress.searches.unconfirmed(seen,d,task)
       else pageProgress.searches.sent(seen,d,task)?.let{events.postSubmitted(app.title,it)}
-    }
-    if(frameVerified && displayPhase == DisplayPhase.LIVE) {
-      android.graphics.Rect.unflattenFromString(node.bounds)?.let { bounds ->
-        surfaces().forEach{it.agentGesture(bounds, node.kind)}
-      }
     }
     calculator?.pressed(seen,d)
     arrival.clear()
