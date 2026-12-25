@@ -472,7 +472,7 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
   fun stableReadControl(app:TargetApp,before:ObservedPage,now:ObservedPage,d:Decision):Boolean{
     if(d.id!=-1 || d.checks.isNotEmpty())return false
     return when(d.type){
-      "ask"->d.reason in setOf("",PageProgress.NOT_FOUND,PageProgress.REVISIT)
+      "ask"->d.reason in setOf("",PageProgress.NOT_FOUND,PageProgress.CONTROL_GAP,PageProgress.REVISIT)
       "look","wait"->d.reason.isEmpty() && d.value.isEmpty()
       else->false
     } && stableReadScope(app,before,now)

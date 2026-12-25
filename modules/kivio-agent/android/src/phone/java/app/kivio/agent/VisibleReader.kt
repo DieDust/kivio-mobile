@@ -402,7 +402,18 @@ internal class VisibleReader(
             else "缺少可核实的依据，请引用当前可见的条目或实际文字。")
         }
         "ask"->{
+          if(pageProgress.recoverWithImage(d,ordinary && goal.inspect && named==null && !proof.awaitingPost(app) &&
+              !page.hasEditor && !page.hasDraft && cleanImage(page))){
+            events.retry("unverified")
+            last=page.actionState
+            imageNext=true
+            return Outcome.Wait
+          }
           if(!pageProgress.reconsider(d)){
+            if(d.reason==PageProgress.CONTROL_GAP ||
+               d.reason==PageProgress.NOT_FOUND && PageProgress.controlGap(d.reason,d.value))
+              return Outcome.Stop(if(service.englishUi())"I couldn't verify a safe way to continue on this page."
+                else "未找到能安全操作的入口，任务还没完成。")
             if(d.reason==PostNavigation.GAP && named==null && proof.awaitingPost(app) &&
                PostNavigation.safe(page) && PublicQuery.supports(page.app,request))
               return Outcome.Stop(postReport(service.englishUi()),missingPost=true)
@@ -551,11 +562,13 @@ internal class VisibleReader(
           val reading=frameView.reading
           check(planner===client && (pixels==null || validNow(client,page)))
           val image=frameView.image(pixels?.takeIf{capture})
-          main.post{if(planner===client)receipt=TaskRead(events,app.title,image!=null)}
           val d=client.decide(profile,request,scope,app,exposed,trace,canLook && !frameView.nativeOnly,
             image,prior,
             mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail,
-            readHint=host.readHint(report,app.packageId))
+            readHint=host.readHint(report,app.packageId)){withImage->
+            check(planner===client && (!withImage || validNow(client,page)))
+            main.post{if(planner===client)receipt=TaskRead(events,app.title,withImage)}
+          }
           var missing=false
           val needPoint=trail.points.needsFrame(d)
           val needQuote=d.checks.any{!it.retained && it.page==null && it.quote.isNotBlank() &&

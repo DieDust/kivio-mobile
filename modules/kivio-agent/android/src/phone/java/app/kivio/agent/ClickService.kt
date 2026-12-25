@@ -175,7 +175,8 @@ class ClickService:AccessibilityService(){
   // secondary window. No active-window or default-display fallback.
   private class Inspection(val page:ObservedPage,val targets:Map<Int,AccessibilityNodeInfo>,
                            val newEntry:AccessibilityNodeInfo?=null,
-                           val scrolls:Map<AccessibilityNodeInfo,ScrollTarget> = emptyMap())
+                           val scrolls:Map<AccessibilityNodeInfo,ScrollTarget> = emptyMap(),
+                           val recoveredEditor:AccessibilityNodeInfo?=null)
   private val finishedMath=PreviousCalculation()
   internal fun rememberMath(display:Int,page:ObservedPage,goal:CalculatorGoal) {
     finishedMath.remember(display,page,goal,SystemClock.elapsedRealtime())
@@ -545,13 +546,14 @@ class ClickService:AccessibilityService(){
     }.getOrDefault(emptyMap())
   }
 
-  // The caller has checked the package, window and social-search capability.
+  // The caller has checked the package and window. Outside public social
+  // search also require an accepted search navigation or its exact edit.
   // Recover only a focused, writable control. A prior edit can restore its
   // original localized label, never a different control or different text.
   private fun focusedSearch(root:AccessibilityNodeInfo,node:AccessibilityNodeInfo,app:String,
                             focus:SearchEdit.Focus<AccessibilityNodeInfo>?,inCollection:Boolean,
-                            container:String?):String? {
-    if(!node.isEditable || !node.isEnabled || !node.isFocused || !node.isVisibleToUser ||
+                            container:String?,nativeSearch:Boolean):String? {
+    if(!node.isEditable || !node.isEnabled || !node.isVisibleToUser ||
        root.windowId!=node.windowId || root.packageName?.toString()!=node.packageName?.toString() ||
        !node.hintText.isNullOrBlank() || !node.contentDescription.isNullOrBlank() ||
        !safeSearchEditor(node))return null
@@ -560,10 +562,20 @@ class ClickService:AccessibilityService(){
     val prior=if(node.isShowingHintText)null
       else focus?.matchingLabel(node,app,node.windowId,role,key,node.text?.toString())
     val hint=if(node.isShowingHintText)node.text?.toString() else prior
-    if(!VisibleNavigation.focusedSearch(role,key,node.isFocused,
-        node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT},
-        inCollection,hint,searchAction(node),container) ||
-        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)!=node)return null
+    // A submitted query can lose focus as results arrive. This exact echo
+    // has no writable or submit action, even if the IME is still attached.
+    if(focus?.readOnly==true)return prior?.takeIf{!node.isMultiLine && !node.isContextClickable &&
+      SearchOpening.recognized(role,key,node.inputType,inCollection,it,null,nativeSearch)}
+    if(!node.isFocused)return null
+    val writable=node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}
+    if(focus?.recovered==true){
+      if(!writable || node.isMultiLine || node.isContextClickable ||
+         prior==null && (!focus.accepts(node,app,node.windowId) ||
+           !node.isShowingHintText && !node.text.isNullOrEmpty()) ||
+         !SearchOpening.recognized(role,key,node.inputType,inCollection,hint,searchAction(node),nativeSearch))return null
+    }else if(!VisibleNavigation.focusedSearch(role,key,node.isFocused,writable,inCollection,hint,
+        searchAction(node),container))return null
+    if(root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)!=node)return null
     return prior?:"Search"
   }
 
@@ -602,12 +614,14 @@ class ClickService:AccessibilityService(){
     val isCalculator=app in CalculatorGoal.packages || app.contains("calculator",true)
     val texts=linkedSetOf<String>()
     val positions=mutableListOf<ScreenLine>()
+    val excludedHits=mutableListOf<ScreenLine>()
     val reading=ReadingRows()
     val headings=linkedSetOf<String>()
     var fileMessage=""
     var otherEditor=false
     var hasDraft=false
     var editableCount=0
+    var recoveredEditor:AccessibilityNodeInfo?=null
     var idleReply=false
     var section=""
     var blocked=false
@@ -619,7 +633,7 @@ class ClickService:AccessibilityService(){
     fun walk(node:AccessibilityNodeInfo,depth:Int,selection:Boolean,interactive:Boolean,
              inList:Boolean=false,inRow:Boolean=false,entry:PageFacts.Rows.Item?=null,inRoots:Boolean=false,parent:Int=0,
              parentControl:AccessibilityNodeInfo?=null,inClockTabs:Boolean=false,lastItem:Boolean=false,
-             searchContainer:String?=null,parentGeometry:ScrollGeometry?=null):List<String>{
+              searchContainer:String?=null,parentGeometry:ScrollGeometry?=null,nativeSearch:Boolean=false):List<String>{
       if(blocked||depth>40||++count>1500){blocked=true;return emptyList()}
       if(!node.isVisibleToUser || node.packageName?.toString()!=app || node.windowId!=window.id)return emptyList()
       val nodeId=count
@@ -632,10 +646,11 @@ class ClickService:AccessibilityService(){
         (NavigationGoal.safe(field) || VisibleNavigation.profileSearch(app,"search",role,key,
           listOfNotNull(node.hintText?.toString(),node.contentDescription?.toString()),inList || inRow)) &&
         safeSearchEditor(node)
-      val recovered=if(!identified && node.isEditable && node.isEnabled && node.isFocused &&
-        TaskRouter.knownHandler("social",TargetApp(app,"")))
-        focusedSearch(root,node,app,focus,inList || inRow,searchContainer) else null
+      val recovered=if(!identified && node.isEditable && node.isEnabled && (node.isFocused || focus?.readOnly==true) &&
+        (focus?.recovered==true || TaskRouter.knownHandler("social",TargetApp(app,""))))
+        focusedSearch(root,node,app,focus,inList || inRow,searchContainer,nativeSearch) else null
       val search=identified || recovered!=null
+      if(recovered!=null)recoveredEditor=node
       if(node.isEditable)editableCount++
       if(node.isEditable && !search && node.isEnabled){
         otherEditor=true
@@ -733,7 +748,8 @@ class ClickService:AccessibilityService(){
         val part=if(collection)PageFacts.Rows.Item() else entry
         val footer=if(collection)!inList && i>0 && i==node.childCount-1 else lastItem
         val container=if(role=="SearchView" || role=="SearchBar")role else key
-        val words=walk(child,depth+1,selected,action,list,row,part,roots,nodeId,owner,clockTabs,footer,container,geometry)
+        val words=walk(child,depth+1,selected,action,list,row,part,roots,nodeId,owner,clockTabs,footer,container,geometry,
+          nativeSearch || role=="SearchView" || role=="SearchBar")
         if(collection && part!=null)rows.finish(part)
         if(descendants.size<6)descendants.addAll(words.take(6-descendants.size))
         if(blocked)break
@@ -746,6 +762,13 @@ class ClickService:AccessibilityService(){
         paging.observe(role,labels,lastItem,ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom),area,
           standalone=!action && !row && !list && node.childCount==0 && !node.isLongClickable && viewport.contains(bounds))
       val visible=!blocked && bounds.intersect(viewport)
+      // The model only sees permitted controls, sometimes fewer than the
+      // full tree. A visual proposal cannot bypass any native hit target.
+      if(visible && (!node.isEnabled || node.isClickable || node.isCheckable || node.isEditable ||
+          node.isLongClickable || node.isContextClickable || node.rangeInfo!=null ||
+          node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK ||
+            it.id==AccessibilityAction.ACTION_SET_PROGRESS.id}))
+        excludedHits.add(ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom))
       if(visible && !node.isEditable && parentGeometry!=null){
         val cell=node.collectionItemInfo
         parentGeometry.add(bounds.left,bounds.top,bounds.right,bounds.bottom,cell?.rowIndex,cell?.columnIndex)
@@ -819,6 +842,7 @@ class ClickService:AccessibilityService(){
       return if(node.isClickable)emptyList() else words
     }
     walk(root,0,false,false)
+    if(focus?.recovered==true && recoveredEditor!=null && editableCount>1)otherEditor=true
     // Use the very same visible controls and untrimmed text runs as the
     // message resolver. Keep the generic file/item reader on other screens.
     val field=nodes.singleOrNull{it.kind=="search"}?.let{targets[it.id]}
@@ -849,10 +873,11 @@ class ClickService:AccessibilityService(){
       else Inspection(ObservedPage(app,window.id,nodes,texts.toList(),headings=headings,fileMessage=fileMessage,mathInput=mathInput,mathResult=mathResult,indicators=paging?.indicators()?:clock.observed(),entries=rows.visible(texts),rows=rows.grouped(texts),
         hasEditor=otherEditor,hasDraft=hasDraft,readingRows=reading.visible(texts),positions=positions,selectedTabs=clock.selectedTabs,
         viewport=area,observation=frame.snapshot(),idleReply=editableCount==1 && idleReply,nativeStrips=strips,
-        searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN,switches=switches.readings()).let{page->
+        searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN,switches=switches.readings(),
+        excludedHits=excludedHits).let{page->
           val feedback=paging?.feedback(page)?:page.searchFeedback
           if(feedback==page.searchFeedback)page else page.copy(searchFeedback=feedback)
-        },targets,entryKey,scrolls)
+        },targets,entryKey,scrolls,recoveredEditor)
   }
   internal fun conversation(display:Int,request:MessageRequest):ContactWindow?{
     if(Build.VERSION.SDK_INT<34 || display<=0 || display!=BackgroundService.live?.displayId || locked())return null
@@ -908,7 +933,7 @@ class ClickService:AccessibilityService(){
   /** Transfer just the unique search editor from the original inspection.
    * Do not inspect again on the main thread or infer a node from text.
    * A new inspection is still required immediately before any edit. */
-  internal class SearchNode(val id:Int,val target:AccessibilityNodeInfo)
+  internal class SearchNode(val id:Int,val target:AccessibilityNodeInfo,val recovered:Boolean)
   internal fun observeForSearch(display:Int,app:String,focus:SearchEdit.Focus<AccessibilityNodeInfo>?,
                                capture:(SearchNode)->Unit,gap:(DisplayArrival.Gap)->Unit)=runCatching{
     val current=inspect(display,app,gap,focus)?:return@runCatching null
@@ -916,7 +941,7 @@ class ClickService:AccessibilityService(){
     if(!page.blocked && !page.hasDraft && !page.hasEditor){
       val field=page.nodes.singleOrNull{it.kind=="search"}
       if(field!=null && !field.inCollection)
-        current.targets[field.id]?.let{capture(SearchNode(field.id,it))}
+        current.targets[field.id]?.let{capture(SearchNode(field.id,it,current.recoveredEditor==it))}
     }
     page
   }.getOrElse{gap(DisplayArrival.Gap.QUERY_FAILED);null}
@@ -1083,6 +1108,11 @@ class ClickService:AccessibilityService(){
       clockFace(display,seen.app,tipId)?:return PageDispatch.BLOCKED
     }
     if(!PostNavigation.editorRoute(seen,now.page,d,request))return PageDispatch.BLOCKED
+    if(search?.readOnlyEcho==true){
+      val field=now.page.nodes.singleOrNull{it.kind=="search"}?:return PageDispatch.BLOCKED
+      if(search.consumedControl(now.page,expected) ||
+         search.focus()?.stillVisible(now.page,field.id,now.targets[field.id])!=true)return PageDispatch.BLOCKED
+    }
     if(!now.page.stillApplies(seen,d) || expected !in now.page.nodes || !now.page.safeRoute(seen,d))
       return PageDispatch.stale(seen,now.page)
     val node=now.targets[expected.id]?:return PageDispatch.BLOCKED
@@ -1108,8 +1138,10 @@ class ClickService:AccessibilityService(){
       }
     }
     if(expected.kind=="search"){
-      if(search==null || tipId!=null || visibleRun!=null || BackgroundService.live?.isPaused!=false ||
+      if(search==null || search.readOnlyEcho || tipId!=null || visibleRun!=null || BackgroundService.live?.isPaused!=false ||
          Build.VERSION.SDK_INT<34 || !node.isEditable || !safeSearchEditor(node))return PageDispatch.BLOCKED
+      if(search.focus()?.recovered==true && (!node.isFocused || node.isMultiLine || node.isContextClickable ||
+         !SearchOpening.plainText(node.inputType) || !PostNavigation.readable(now.page)))return PageDispatch.BLOCKED
       return search.attempt(now.page,d,request,node){
         when{
           d.type=="type" && (if(expected.context.isEmpty())node.isShowingHintText || node.text.isNullOrEmpty()

@@ -68,6 +68,17 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   @Synchronized fun missingRoute(reason:Any?,text:String)=explore && (reason==null || reason=="user") &&
     missingEntry.containsMatchIn(text) && !userInput.containsMatchIn(text) &&
     !PublicWeb.looksRestricted(text) && !ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+  // A nonempty tree can still be missing the one target the task needs.
+  // Spend one replan on different evidence before asking for help. Never
+  // replay this path on the same observation, or after a picture was seen.
+  private var requestedFrame=false
+  @Synchronized fun recoverWithImage(d:Decision,canLook:Boolean):Boolean{
+    if(!canLook || !readOnly || !imageAvailable || requestedFrame || lastImage!=null ||
+        d.type!="ask" || d.reason !in setOf(CONTROL_GAP,NOT_FOUND) || needsUser(d.value) || !retry())return false
+    requestedFrame=true
+    replaceProposal("ask","No action was taken. Inspect the current image for a different route. Keep the original goal.")
+    return true
+  }
   private var imageAvailable=false
   private var readOnly=false
   private var reconsideredThisTurn=false
@@ -306,6 +317,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     readRoute=false
     explore=false
     suggested=false
+    requestedFrame=false
     readOnly=false
     imageAvailable=false
     lastImage=null
@@ -332,6 +344,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     navigationCorrection=false
   }
   @Synchronized fun discarded(step:Decision){
+    step.visual?.let{return discarded(it.step)}
     navigation.clear()
     points.discard()
     proposal=null
@@ -406,6 +419,11 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     replaceProposal("tap","$status, no new result. Change the query or route, do not submit it again")
     return true
   }
+  @Synchronized fun visualMiss():Boolean{
+    if(!retry())return false
+    replaceProposal("tap","Visual navigation attempted once. No change verified. Check other routes, do not repeat.")
+    return true
+  }
 
   /** An empty public search field after a settled read permits a different
    * proposal, not another write of the same text. A populated or replaced
@@ -468,9 +486,10 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     reconsidered && clarification?.let{sameQuestion(it,step.value)}==true
   // Never infer authorization from the question or the user's free text.
   @Synchronized fun reconsider(ask:Decision):Boolean{
-    if(ask.type!="ask" || ask.reason !in setOf(NOT_FOUND,REVISIT,PostNavigation.GAP,PostNavigation.UNCLEAR) ||
+    if(ask.reason==CONTROL_GAP && !explore)return false
+    if(ask.type!="ask" || ask.reason !in setOf(CONTROL_GAP,NOT_FOUND,REVISIT,PostNavigation.GAP,PostNavigation.UNCLEAR) ||
        replansLeft==0)return false
-    val suggest=ask.reason==NOT_FOUND && explore
+    val suggest=(ask.reason==NOT_FOUND || ask.reason==CONTROL_GAP) && explore
     if(suggest && suggested)return false
     val current=if(ask.reason==PostNavigation.GAP)Review(routes,feedback,lastImage!=null,versionHint?.version,leadState) else null
     // An image can answer a question about layout without finding the post.
@@ -486,7 +505,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     val offerReturn=current!=null && reviewed==current && !onlyReturn &&
       !correctSearch && returnAvailable && !returnSuggested && !reconsideredThisTurn && feedback!=SearchFeedback.LOADING
     if(reconsidered && !offerReturn && !correctSearch){
-      if(ask.reason==NOT_FOUND){
+      if(ask.reason==NOT_FOUND || ask.reason==CONTROL_GAP){
         if(observation==null || observation==considered)return false
       }else if(reviewed==null || reviewed==current ||
         current?.routes.isNullOrEmpty() && !(current?.image==true && reviewed?.image==false && imageAvailable))return false
@@ -744,6 +763,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     fun limit(english:Boolean)=if(english)"The automatic retry limit was reached. The result is still unverified."
       else "已用完本次任务的自动重试次数，结果仍未核实。"
     const val NOT_FOUND="not_found"
+    const val CONTROL_GAP="missing_control"
+    private val missingControl=Regex("""(?i)(?:没有|无可用|未找到|未提供|看不到|找不到|未发现|缺少|无法|不可用|\b(?:no|missing|cannot|can't|unable to|could not)\b).{0,48}(?:入口|按钮|控件|输入框|搜索框|搜索栏|可点击|可操作|可输入|\b(?:entry|controls?|buttons?|search (?:bar|box|field)|input field|clickable|tappable)\b)|(?:入口|控件|搜索框|输入框|按钮|search (?:bar|box|field)).{0,18}(?:不可用|未显示|无法点击|不可点击|不可见|不存在|not available|not visible)""")
+    private fun needsUser(text:String)=userInput.containsMatchIn(text) || PublicWeb.looksRestricted(text) ||
+      ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+    fun controlGap(reason:Any?,text:String):Boolean{
+      if(reason!=null && reason !in setOf(CONTROL_GAP,NOT_FOUND,"user"))return false
+      if(needsUser(text))return false
+      return reason==CONTROL_GAP || missingControl.containsMatchIn(text)
+    }
     const val REVISIT="read_reply"
     const val GUIDE="""clock 是手机读取的当地时间，用它理解相对日期，不代替资料自身的日期。结合目标、已有依据和 pastPages 判断还缺什么。replansLeft 表示剩余纠错机会，不必用尽。编号仅限当前页。unresolved 表示尚未解决，not executed 表示尚未执行，no visible change 表示已操作但没看到变化。每次从当前 controls、已有证据和授权工具自行选择能补上缺口的一步。对照前后观察判断效果，保留已完成部分。无进展时换方法，不重复无效动作，不要求用户代查。sameImage 表示已看过相同画面，本轮只提供文字。若仅缺页面证据，先换入口、核对其他证据或按授权看图。仍未找到时才返回 {"type":"ask","reason":"not_found","value":"已核实和仍缺的依据"}。不要输出思维过程。"""
   }

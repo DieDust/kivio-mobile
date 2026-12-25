@@ -58,7 +58,9 @@ internal data class ObservedPage(
   val observation:PageFacts.Observation?=null,
   val idleReply:Boolean=false,
   val nativeStrips:List<ScrollRegion.Strip> = emptyList(),
-  val switches:List<SwitchReading> = emptyList()
+  val switches:List<SwitchReading> = emptyList(),
+  // Local vetoes only. Omitted or disabled controls still occupy pixels.
+  val excludedHits:List<ScreenLine> = emptyList()
 ) {
   // Ignore clocks, animation and bounds for progress. Use full controls for action validation.
   val structure get()=listOf(app,window,selectedTabs,nodes.map{listOf(it.kind,it.key,it.label,it.selected,it.fileZone,it.inCollection,it.clockTab,it.clockTitle)}).hashCode()
@@ -212,7 +214,8 @@ internal enum class ScrollAmount { PAGE, SMALL, FINE }
 internal data class Decision(val type:String,val id:Int=-1,val value:String="",val reason:String="",
                              val checks:List<TaskEvidence.Claim> = emptyList(),
                              val surveys:Map<Int,PostSurvey.Review> = emptyMap(),
-                             val amount:ScrollAmount=ScrollAmount.PAGE,val requestsImage:Boolean=false,val imageBrief:String=""){
+                             val amount:ScrollAmount=ScrollAmount.PAGE,val requestsImage:Boolean=false,val imageBrief:String="",
+                             val visual:VisualNavigation.Target?=null){
   val smallScroll get()=amount!=ScrollAmount.PAGE
 }
 

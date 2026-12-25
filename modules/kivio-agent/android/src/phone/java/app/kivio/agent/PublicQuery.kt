@@ -16,6 +16,16 @@ internal object PublicQuery {
   fun supports(app:String,request:String)=request.isNotBlank() &&
     TaskRouter.knownHandler("social",TargetApp(app,"")) && !privateText.containsMatchIn(request)
 
+  // A local search receipt cannot grant access to private terms or a web
+  // index. Ordinary titles may contain words such as "My" and "Me".
+  fun safeRecoveryText(text:String)=text.isNotBlank() && !privateText.containsMatchIn(text) &&
+    !PublicWeb.privateScope(text) && ScreenPrivacy.scrub(text)==text &&
+    !ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+
+  // Voice guidance appends a new line to the in-flight goal. Only relax
+  // line breaks for scope checks. A typed term must still be one literal.
+  fun safeRecoveryRequest(request:String)=safeRecoveryText(request.replace('\n',' ').replace('\r',' '))
+
   private val spaces=Regex("""[\s\p{Zs}]+""")
   fun key(v:String)=v.lowercase().trim().replace(spaces," ")
 

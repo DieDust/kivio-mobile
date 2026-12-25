@@ -19,7 +19,8 @@ internal data class ScreenLine @JvmOverloads constructor(
 }
 
 /** One observation, in display coordinates even when a frame was downscaled.
- * OCR and accessibility are independent readings. Neither supplies click targets. */
+ * OCR coordinates never authorize input. A separate, task-bound visual
+ * proposal requires a full image and fresh checks before any gesture. */
 internal data class ScreenReading(val width:Int,val height:Int,val lines:List<ScreenLine>,val complete:Boolean=true,
                                  private val elements:Map<ScreenLine,List<ScreenLine>> = emptyMap()){
   val sensitive get()=lines.any{ScreenPrivacy.sensitiveCaption.containsMatchIn(it.text)}

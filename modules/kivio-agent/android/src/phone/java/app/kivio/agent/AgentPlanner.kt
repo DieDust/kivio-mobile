@@ -103,7 +103,7 @@ internal class AgentPlanner(
     {"type":"done","value":"本应用的实际结果","checks":[{"step":1,"quote":"原文"}]} 必须引用本页文字、visibleEntries 或 verifiedState 中至少两个字符的连续原文。evidence 有匹配的结果时用实际的 step 与 ref，例如 {"step":1,"ref":2}。仅看见未选中的标签不足以证明结果。引用以前的页时注明 page。不能把无法确认的事说成已完成。
   """.trimIndent()
 
-  private val handoff="""确需用户补充或接管时用 {"type":"ask","reason":"user","value":"只问缺少的具体信息"}。需要登录或授权用 reason=auth，受保护内容用 restricted，缺少证据用 not_found。"""
+  private val handoff="""确需用户补充或接管时用 {"type":"ask","reason":"user","value":"只问缺少的具体信息"}。需要登录或授权用 reason=auth，受保护内容用 restricted，缺少证据用 not_found。缺少操作入口、搜索框或其他控件时，允许看图先用 look，仍没有可行入口用 reason=missing_control。不要把缺控件当成用户没说清楚。"""
 
   private val listRules="""scrollAreas 中 x 横向、y 纵向。结合 above、below 与 columns 区分不同列表。columns 是从左到右的同列原文，可能只列出部分列。priorColumns 是 priorColumnsArea 指定区域之前的列。按实际刻度选择要看的方向，right 看右侧、left 看左侧，手指移动方向相反。每次只选一个已有动作，整页移动，不加 direction、finger 或 amount。仅当当前读数不足时继续查缺项，移动本身不能证明完成。若 focusArea 为真，look 可加横向滚动的 id 只看该区域。"""
 
@@ -142,7 +142,8 @@ internal class AgentPlanner(
              recent:List<String>,canLook:Boolean,image:Bitmap?,memory:List<TaskMemory.Source> = emptyList(),
              objectives:Map<TargetApp,String> = emptyMap(),requirements:JSONArray=JSONArray(),
              references:List<TaskEvidence.Claim> = emptyList(),foreground:Boolean=false,reading:ScreenReading?=null,
-             trail:PageProgress?=null,readHint:JSONObject?=null):Decision {
+             trail:PageProgress?=null,readHint:JSONObject?=null,visual:VisualNavigation?=null,
+             onObservation:(Boolean)->Unit={}):Decision {
     require(!seen.blocked && seen.app==app.packageId && app in apps && (image==null||canLook))
     val privatePage=ScreenPrivacy.shouldHideImage(seen) || reading?.privateImage==true
     require(image==null || !privatePage)
@@ -159,6 +160,7 @@ internal class AgentPlanner(
         val objective=pending.optString("goal").ifBlank{goal}
         val offered=trail?.options(seen)?:seen.nodes
         val current=if(offered===seen.nodes)seen else seen.copy(nodes=offered)
+        onObservation(false)
         val decision=LocalPageRead.decide(objective,app,current,pending.getInt("step"),evidence.filter{it.observation==null},memory,device.englishUi){
           device.localChoice(this,it){cancelled}
         }
@@ -317,11 +319,12 @@ internal class AgentPlanner(
     val crop=if(focus && image!=null)trail?.scrollFocus?.take(seen,available,reading,image.width,image.height)
       else {trail?.scrollFocus?.reset();null}
     if(crop!=null)state.put("imageBounds",crop.bounds)
+    val targets=visual?.takeIf{ordinaryRead && !foreground && image!=null && crop==null && it.matches(seen,reading,goal)}
     var fingerprint:ByteArray?=null
     val message=observation(state,image,crop){jpeg->
       val hash=trail?.fingerprint(jpeg)
       if(hash!=null && trail.seenImage(hash))false
-      else {fingerprint=hash;true}
+      else {fingerprint=hash;targets?.attach(state);true}
     }
     val withImage=message.optJSONArray("content")!=null
     val nativeList=ordinaryRead && allowHorizontal && reading==null && image==null &&
@@ -369,9 +372,13 @@ internal class AgentPlanner(
       if(available.any{it.kind=="tap" && it.imeSearch.isNotEmpty()})
         "\n控件 submitSearch 是当前可点的键盘搜索键。已核实本次输入，若只有联想建议或尚无结果，可用 tap 和该键 id 提交一次。有足够结果直接读取。" else ""
     val payload=JSONObject().put("model",provider.getString("model")).put("stream",false)
-      .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(local==null)policy+"\n"+ScreenReading.GUIDE+PageProgress.GUIDE else policy)).put(message))
+      .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",if(local==null)
+        policy+"\n"+ScreenReading.GUIDE+PageProgress.GUIDE+
+          (if(withImage && targets!=null)VisualNavigation.GUIDE else "") else policy)).put(message))
     // Do not convert a failed request or cancellation into a model error.
     // Return a short correction only for a response we actually received.
+    check(!cancelled)
+    onObservation(withImage)
     val raw=responseText(provider,payload)
     fingerprint?.let{trail?.answeredImage(it)}
     fun reject(issue:PageProgress.Issue):Nothing{
@@ -395,6 +402,12 @@ internal class AgentPlanner(
       scrollPicks[proposal.opt("pickScroll") as? String]?:reject(PageProgress.Issue.TARGET)
     }else proposal
     val type=decision.opt("type") as? String?:reject(PageProgress.Issue.FORMAT)
+    if(type=="visualTap"){
+      if(!withImage || targets==null)reject(PageProgress.Issue.KIND)
+      val target=targets.select(decision)?:reject(PageProgress.Issue.TARGET)
+      trail?.add(state,"planned tap")
+      return Decision(type,visual=target)
+    }
     if(type=="search"){
       if(!appSearch || trail==null)reject(PageProgress.Issue.KIND)
       val value=decision.opt("value") as? String?:reject(PageProgress.Issue.FORMAT)
@@ -494,6 +507,7 @@ internal class AgentPlanner(
       type=="ask" && (publicPost || idleDetail)->PostNavigation.question(decision.opt("reason"),value,available)
       type=="ask" && ordinaryRead && trail?.revisit(state,decision.opt("reason"),value)==true->PageProgress.REVISIT
       type=="ask" && ordinaryRead && trail?.missingRoute(decision.opt("reason"),value)==true->PageProgress.NOT_FOUND
+      type=="ask" && ordinaryRead && PageProgress.controlGap(decision.opt("reason"),value)->PageProgress.CONTROL_GAP
       type=="ask" && ordinaryRead && allowHorizontal && state.has("scrollAreas") &&
         !decision.has("reason")->PageProgress.NOT_FOUND
       type=="ask" && (!postBody || !PostNavigation.supports(seen)) &&
@@ -536,6 +550,25 @@ internal class AgentPlanner(
     if(navigation!=null && type=="tap" && decision.has("thenTap"))
       trail?.navigation?.offer(chosen,navigation,decision.opt("thenTap"))
     return chosen
+  }
+
+  /** Separate, tool-free check of a proposed icon, never a new coordinate
+   * or action. Only the protected full frame's already-authorized crop. */
+  fun checkSearchIcon(provider:JSONObject,image:Bitmap,point:VisualNavigation.Target,spec:DisplaySpec,
+                      beforeSend:()->Unit={}):Boolean{
+    if(!point.icon || local!=null || image.width!=spec.imageWidth || image.height!=spec.imageHeight)return false
+    val x=point.x*image.width/spec.width
+    val y=point.y*image.height/spec.height
+    val r=minOf(minOf(image.width,image.height)/12,x,y,image.width-x,image.height-y)
+    if(r<minOf(image.width,image.height)/24 || r<12)return false
+    val message=observation(JSONObject().put("task","classify_center"),image,ScrollFocus.Crop(x-r,y-r,r*2,r*2,""))
+    val payload=JSONObject().put("model",provider.getString("model")).put("stream",false)
+      .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",VisualNavigation.CHECK_ICON)).put(message))
+    check(!cancelled)
+    beforeSend()
+    val answer=responseText(provider,payload)
+    return runCatching{PlanWire.envelope(answer) as? JSONObject}.getOrNull()
+      ?.let(VisualNavigation::confirmedIcon)==true
   }
 
   private fun observation(state:JSONObject,image:Bitmap?,crop:ScrollFocus.Crop?=null,include:(ByteArray)->Boolean={true}):JSONObject{
