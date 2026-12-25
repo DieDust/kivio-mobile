@@ -792,6 +792,8 @@ internal class Accounts(
         unregister(host)
         latest.hosts().remove(host.text("id"))
       }
+      val staleIgnored = ignored.keys().asSequence().filter { !rows.containsKey(it) }.toList()
+      for (env in staleIgnored) ignored.remove(env)
       latest.catalog(rows)
     }
   }

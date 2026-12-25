@@ -1300,6 +1300,23 @@ export function Home() {
               }}
             />
           ))}
+          {state.account && (state.ignoredCount ?? 0) > 0 && (
+            <Row
+              icon={RefreshCw}
+              iconColor={c.accent}
+              title={t('恢复已隐藏的电脑', 'Restore hidden computers')}
+              subtitle={t(
+                `已隐藏 ${state.ignoredCount} 台，点击恢复显示`,
+                `${state.ignoredCount} hidden — tap to restore`,
+              )}
+              chevron={false}
+              onPress={() => {
+                feedback('select')
+                setHostSheet(false)
+                void mobile.refresh({ resetIgnored: true }).catch(() => {})
+              }}
+            />
+          )}
           <Section title={t('更多视图', 'More views')} />
           <Row
             icon={Folder}

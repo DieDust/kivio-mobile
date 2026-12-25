@@ -1815,9 +1815,15 @@ export function DeviceDetails({ host: h }: { host: Host }) {
       isInteraction: false,
     }).start()
   }, [h.key, reduceMotion, detailEnter])
+  const cloudManaged = h.kind === 'link' || h.learned === true
+  const hideOnlyLabel = cloudManaged
+    ? t('在此手机隐藏', 'Hide on this phone')
+    : t('仅从手机移除', 'Remove from phone')
+  const revokeAndHideLabel = cloudManaged
+    ? t('撤销授权并隐藏', 'Revoke access & hide')
+    : t('撤销电脑授权并移除', 'Revoke access & remove')
   function remove(revoke: boolean) {
-    const title = revoke ? t('撤销授权并移除', 'Revoke access & remove') : t('仅从手机移除', 'Remove from phone')
-    const cloudManaged = h.kind === 'link' || h.learned === true
+    const title = revoke ? revokeAndHideLabel : hideOnlyLabel
     ask(
       title,
       h.label +
@@ -2064,20 +2070,28 @@ export function DeviceDetails({ host: h }: { host: Host }) {
           <View style={{ gap: 6 }}>
             <Button
               variant="secondary"
-              label={t('仅从手机移除', 'Remove from phone')}
+              label={hideOnlyLabel}
               icon={Unlink}
               disabled={busy}
               onPress={() => remove(false)}
             />
             <Txt kind="meta">
-              {t('清除本机缓存与草稿，保留电脑端授权记录。', 'Clears local cache and drafts without revoking on the computer.')}
+              {cloudManaged
+                ? t(
+                    '仅在此手机隐藏并清除缓存，不解绑云端账号；之后可随时恢复显示。',
+                    'Hides on this phone and clears local cache without unlinking from Kivio Link; restore anytime.',
+                  )
+                : t(
+                    '清除本机缓存与草稿，保留电脑端授权记录。',
+                    'Clears local cache and drafts without revoking on the computer.',
+                  )}
             </Txt>
           </View>
           <View style={{ gap: 6 }}>
             <Button
               variant="danger"
               icon={ShieldOff}
-              label={t('撤销电脑授权并移除', 'Revoke access & remove')}
+              label={revokeAndHideLabel}
               disabled={busy}
               onPress={() => remove(true)}
             />

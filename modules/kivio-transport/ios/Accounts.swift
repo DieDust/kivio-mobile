@@ -596,6 +596,12 @@ extension Hub {
         gone[key] = row
         hosts.removeValue(forKey: key)
       }
+      if let rawIgnored = link?["ignored"] as? [String], !rawIgnored.isEmpty {
+        let activeIgnored = rawIgnored.filter { visible[$0] != nil }
+        if activeIgnored.count != rawIgnored.count {
+          link?["ignored"] = activeIgnored
+        }
+      }
     }
     for id in fingerprintChanged { close(id) }
     for (id, host) in gone {
