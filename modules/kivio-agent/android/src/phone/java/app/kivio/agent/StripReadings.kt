@@ -22,11 +22,14 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
   private val saved=linkedMapOf<Int,Record>()
   private var confirmed=false
   private var gap=false
+  private val columns=NativeColumns()
   @Synchronized fun discard(){
+    columns.pending=emptyMap()
     pending=null
     confirmed=false
   }
   @Synchronized fun clear(){
+    columns.clear()
     current=null
     expected=null
     pending=null
@@ -63,6 +66,13 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
     val step=item.optInt("step")
     val goal=item.optString("goal")
     val targets=targets(goal)?:return clear()
+    if(columns.prepare(page,areas,step,goal,targets,state)){
+      current=null
+      saved.clear()
+      expected=null
+      return
+    }
+    columns.clear()
     val old=current?.surface?.scope
     val options=(0 until areas.length()).mapNotNull{i->
       val area=areas.getJSONObject(i)
@@ -98,12 +108,13 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
   }
 
   @Synchronized fun needsFrame(d:Decision)=d.type in setOf("done","scroll") && current?.tip?.time in wanted.keys
-  @Synchronized fun active()=current!=null
+  @Synchronized fun active()=current!=null || columns.view!=null
   @Synchronized fun confirm(unchanged:Boolean){confirmed=unchanged}
 
   // Called only after the existing screen-source and permission checks.
   // The old and new native views must still refer to this exact position.
   @Synchronized fun review(before:ObservedPage,now:ObservedPage,d:Decision):Review?{
+    columns.view?.let{return columns.review(it,before,now,d)}
     val candidate=current?:return null
     val view=candidate.surface
     val scope=view.scope
@@ -134,6 +145,7 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
 
   // A proposed scroll or a second model call alone cannot preserve a row.
   @Synchronized fun moved(before:ObservedPage,step:Decision,after:ObservedPage){
+    columns.view?.let{return columns.moved(it,before,step,after)}
     val old=current?.surface?:return
     val scope=old.scope
     val node=before.nodes.singleOrNull{it.id==step.id && it.horizontalScroll}
@@ -160,8 +172,122 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
     }
   }
 
+  // A native column may expose several values, e.g. a quantity and a
+  // percentage. Preserve the literal labels. Never pick a metric for the
+  // model, combine separate columns or derive a reading from a gesture.
+  private data class Column(val label:String,val values:List<String>,val at:Long)
+  private data class Table(val scope:Scope,val entries:Map<Int,Column>)
+  private inner class NativeColumns {
+    var view:Table?=null
+    var pending=emptyMap<Int,Column>()
+    private var previous=emptyMap<Int,Column>()
+    private var required=emptyMap<Int,String>()
+    fun clear(){
+      view=null
+      pending=emptyMap()
+      previous=emptyMap()
+      required=emptyMap()
+    }
+    private fun observe(page:ObservedPage,node:Control,step:Int,goal:String):Table?{
+      if(!node.horizontalScroll || !node.navigationSafe(page.app) || ScreenPrivacy.shouldHideImage(page) ||
+          page.searchFeedback!=SearchFeedback.UNKNOWN || !VisibleNavigation.horizontalRead(page))return null
+      val rows=linkedMapOf<Int,Column>()
+      for(group in ScrollRegion.columns(page,node,completeOnly=true)){
+        val label=group.singleOrNull{clockMinute(it)!=null}?:continue
+        val at=checkNotNull(clockMinute(label))
+        val values=group.filter{it!=label && measure.matches(normalized(it))}
+        if(values.isEmpty())continue
+        if(at in rows)return null
+        rows[at]=Column(label,values,0)
+      }
+      if(rows.size<2)return null
+      val selected=page.nodes.filter{it.selected}.mapTo(mutableSetOf()){it.copy(id=0).hashCode()}
+      return Table(Scope(page.app,page.window,page.viewport,page.headings,page.selectedTabs,selected,
+        node.key,node.bounds,step,goal),rows)
+    }
+    private fun observe(page:ObservedPage,s:Scope):Table?{
+      val node=page.nodes.firstOrNull{it.horizontalScroll && it.key==s.key && it.bounds==s.bounds}?:return null
+      return observe(page,node,s.step,s.goal)?.takeIf{it.scope==s}
+    }
+    fun prepare(page:ObservedPage,areas:JSONArray,step:Int,goal:String,targets:Map<Int,String>,state:JSONObject):Boolean{
+      val (index,table)=(0 until areas.length()).mapNotNull{i->
+        val area=areas.getJSONObject(i)
+        if(area.optString("axis")!="x")return@mapNotNull null
+        val id=area.getJSONArray("ids").optInt(0)
+        val node=page.nodes.singleOrNull{it.id==id}?:return@mapNotNull null
+        observe(page,node,step,goal)?.let{i to it}
+      }.singleOrNull()?:return false
+      if(view!=table || required!=targets)clear()
+      required=targets
+      view=table
+      pending=emptyMap()
+      previous=previous.filterValues{elapsed()-it.at in 0..120_000L}
+      val visible=previous+table.entries
+      val readings=JSONArray()
+      val missing=JSONArray()
+      for((minute,key) in required){
+        val row=visible[minute]
+        if(row==null)missing.put(key)
+        else readings.put(JSONArray().put(key).put(row.label).put(JSONArray(row.values)))
+      }
+      state.put("columnReadings",JSONObject().put("area",index+1).put("step",step)
+        .put("readings",readings).put("missing",missing))
+      return true
+    }
+    fun review(table:Table,before:ObservedPage,now:ObservedPage,d:Decision):Review{
+      val s=table.scope
+      val reject=Review(s.step,s.goal,false)
+      if(!now.sameReadSurface(before) || observe(before,s)!=table || observe(now,s)!=table){
+        clear()
+        return reject
+      }
+      val visible=table.entries.filterKeys{it in required}
+      if(d.type=="scroll"){
+        val target=before.nodes.singleOrNull{it.id==d.id && it.horizontalScroll}
+        if(target?.key==s.key && target.bounds==s.bounds)pending=visible.mapValues{it.value.copy(at=elapsed())}
+        return reject
+      }
+      if(d.type!="done")return reject
+      val records=previous.filterValues{elapsed()-it.at in 0..120_000L}+visible
+      val checks=d.checks.filter{it.step==s.step}
+      if(records.keys!=required.keys || checks.size!=records.size ||
+          checks.any{it!=TaskEvidence.Claim(s.step,it.quote)} ||
+          checks.map{normalized(it.quote)}.toSet()!=records.values.map{normalized(it.label)}.toSet())return reject
+      val text=normalized(d.value)
+      val times=clock.findAll(text).toList()
+      if(times.size!=records.size || times.map{clockMinute(it.value)}.toSet()!=required.keys)return reject
+      for((i,found) in times.withIndex()){
+        val row=records[clockMinute(found.value)]?:return reject
+        val tail=text.substring(found.range.last+1,times.getOrNull(i+1)?.range?.first?:text.length)
+        val stated=measure.findAll(tail).map(::amount).toList()
+        val values=row.values.mapNotNull{measure.matchEntire(normalized(it))?.let(::amount)}
+        if(stated.isEmpty() || !values.containsAll(stated))return reject
+      }
+      return Review(s.step,s.goal,true)
+    }
+    fun moved(table:Table,before:ObservedPage,d:Decision,after:ObservedPage){
+      val s=table.scope
+      val node=before.nodes.singleOrNull{it.id==d.id && it.horizontalScroll}
+      val next=observe(after,s)
+      if(d.type!="scroll" || node?.key!=s.key || node.bounds!=s.bounds || next==null ||
+         observe(before,s)!=table || !after.sameReadSurface(before) || !ScrollRegion.detectMove(before,after,node))return clear()
+      previous=(previous+pending).filterKeys{it !in next.entries}
+      pending=emptyMap()
+      view=next
+    }
+  }
+
   companion object {
     private val time=Regex("""(?<!\d)(?<!\d[.:])([01]?\d|2[0-3])\s*(?::([0-5]\d)(?!\d)|[点时](?!半|间|段|\d{1,2}\s*分))""")
+    private val twelve=Regex("""(?<![\d.:])(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])m(?![a-z])""",RegexOption.IGNORE_CASE)
+    private val clock=Regex(twelve.pattern+"|"+time.pattern,RegexOption.IGNORE_CASE)
+    private fun clockMinute(raw:String):Int?{
+      val value=normalized(raw)
+      twelve.matchEntire(value)?.groupValues?.let{
+        return (it[1].toInt()%12+if(it[3].equals("p",true))12 else 0)*60+(it[2].toIntOrNull()?:0)
+      }
+      return time.matchEntire(value)?.let(::minute)
+    }
     private val join=Regex("""(?:[、,和及与&]|以及|and|\s)+""",RegexOption.IGNORE_CASE)
     private val measure=Regex("""(?<![\d.+-])([+-]?\d{1,6}(?:\.\d+)?)\s*(°(?:[CF])?|%|‰|[A-Za-z]{1,6}(?:/[A-Za-z]{1,4})?|度)(?![a-zA-Z\d])""")
     private fun normalized(text:String)=Normalizer.normalize(text,Normalizer.Form.NFKC).replace('−','-')
@@ -169,9 +295,9 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
     private fun amount(match:MatchResult)=match.groupValues[1]+match.groupValues[2]
     private fun targets(goal:String):Map<Int,String>?{
       val text=normalized(goal)
-      val all=time.findAll(text).toList()
+      val all=clock.findAll(text).toList()
       if(all.size !in 2..6 || all.zipWithNext().any{(a,b)->!join.matches(text.substring(a.range.last+1,b.range.first))})return null
-      return all.associate{minute(it) to it.value}.takeIf{it.size==all.size}
+      return all.associate{(clockMinute(it.value)?:return null) to it.value}.takeIf{it.size==all.size}
     }
     private fun tip(line:String):Tip?{
       val text=normalized(line).trim()

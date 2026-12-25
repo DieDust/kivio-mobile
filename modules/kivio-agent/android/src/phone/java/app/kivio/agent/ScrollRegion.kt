@@ -81,9 +81,11 @@ internal object ScrollRegion {
       return line.right>line.left && line.bottom>line.top && x in left until right && y in top until bottom
     }
   }
-  // Repair input only. Build examples from the current observation, never
-  // the rejected proposal, an earlier snapshot or the text of a label.
-  fun includeChoices(state:JSONObject){
+  // Build examples from the current observation, never the rejected
+  // proposal, an earlier snapshot or the text of a label. On repeated
+  // malformed replies the model can choose one exact native page action.
+  fun includeChoices(state:JSONObject,simple:Boolean=false):Map<String,JSONObject>{
+    val choices=mutableMapOf<String,JSONObject>()
     val controls=state.getJSONArray("controls")
     val areas=state.getJSONArray("scrollAreas")
     val byId=(0 until controls.length()).map{controls.getJSONObject(it)}.groupBy{it.getInt("id")}
@@ -98,10 +100,15 @@ internal object ScrollRegion {
         if(item.optBoolean("smallScroll"))amounts.put("small")
         if(item.optBoolean("fineScroll"))amounts.put("fine")
         val action=JSONObject().put("type","scroll").put("id",id)
-        rows.put(JSONArray().put(i+1).put(kind).put(action).put(amounts))
+        if(simple){
+          val key="$kind-$id"
+          choices[key]=action
+          rows.put(JSONArray().put(i+1).put(kind).put(JSONObject().put("pickScroll",key)))
+        }else rows.put(JSONArray().put(i+1).put(kind).put(action).put(amounts))
       }
     }
     if(rows.length()>0)state.put("scrollChoices",rows)
+    return choices
   }
 
   private fun box(node:Control):Box?{
@@ -178,13 +185,24 @@ internal object ScrollRegion {
     fun unique(items:List<ScreenLine>)=items.groupBy{it.text}.mapNotNull{(label,group)->
       group.singleOrNull()?.let{label to center(it,horizontal)}
     }.toMap()
-    val first=stable(old,horizontal)
-    val second=stable(fresh,horizontal)
+    val area=box(node)?:return false
+    // A nested carousel can replace several rows of text while its
+    // outer page is stationary. Match the region independently of IDs.
+    val fixed=if(horizontal)emptyList() else before.nodes.asSequence().filter{it.horizontalScroll}
+      .distinctBy{it.key to it.bounds}.filter{oldStrip->after.nodes.any{
+        it.horizontalScroll && it.key==oldStrip.key && it.role==oldStrip.role && it.bounds==oldStrip.bounds
+      }}.mapNotNull(::box).filter{area.covers(it) && (it.top>area.top || it.bottom<area.bottom)}.toList()
+    fun eligible(items:List<ScreenLine>)=if(fixed.isEmpty())items else
+      items.filterNot{line->fixed.any{it.contains(line)}}
+    val sign=if(node.kind=="down" || node.kind=="right")-1 else 1
+    val threshold=maxOf(6,(if(horizontal)area.right-area.left else area.bottom-area.top)/40)
+    if(horizontal && after.sameReadSurface(before) && after.nodes.any{
+        it.horizontalScroll && it.role==node.role && it.key==node.key && it.bounds==node.bounds
+      })columnMotion(old,fresh,sign,threshold)?.let{return it}
+    val first=stable(eligible(old),horizontal)
+    val second=stable(eligible(fresh),horizontal)
     val start=unique(first)
     val end=unique(second)
-    val sign=if(node.kind=="down" || node.kind=="right")-1 else 1
-    val area=box(node)?:return false
-    val threshold=maxOf(6,(if(horizontal)area.right-area.left else area.bottom-area.top)/40)
     val shifts=start.mapNotNull{(label,pos)->end[label]?.let{(it-pos)*sign}}.filter{abs(it)>=threshold}
     if(shifts.isNotEmpty()){
       val correct=shifts.count{it>0}
@@ -201,14 +219,46 @@ internal object ScrollRegion {
     return spread(first,newNames) && spread(second,oldNames)
   }
 
+  // A value unique in each frame can belong to two different columns.
+  // Prefer a stack of labels moving together over unrelated single hits.
+  // A clipped stack can track motion, but never proves a complete reading.
+  private fun columnMotion(old:List<ScreenLine>,fresh:List<ScreenLine>,sign:Int,threshold:Int):Boolean?{
+    fun anchors(lines:List<ScreenLine>)=aligned(lines).filter{it.size>=2}
+      .groupBy{column->column.map{it.text}}.filter{(labels,groups)->groups.size==1 && labels.distinct().size>=2}
+      .mapValues{it.value.single()}
+    val start=anchors(old)
+    if(start.size<2)return null
+    val end=anchors(fresh)
+    if(end.size<2)return null
+    val matches=start.keys.intersect(end.keys)
+    if(matches.isEmpty())return null
+    for(key in matches){
+      val pairs=start.getValue(key).zip(end.getValue(key))
+      val shifts=pairs.map{(a,b)->(center(b,true)-center(a,true))*sign}
+      if(pairs.any{(a,b)->a.top>=b.bottom || b.top>=a.bottom} ||
+          shifts.any{it<threshold} || shifts.max()-shifts.min()>threshold)return false
+    }
+    return true
+  }
+
   // Map by spatial alignment only. Skip overlapping columns and long,
   // private or unoffered labels. Do not infer missing cells or units.
-  fun columns(page:ObservedPage,node:Control):List<List<String>>{
+  fun columns(page:ObservedPage,node:Control,completeOnly:Boolean=false):List<List<String>>{
     if(!node.horizontalScroll || !VisibleNavigation.horizontalRead(page))return emptyList()
+    val area=box(node)?:return emptyList()
+    val others=if(completeOnly)page.nodes.filter{it.horizontalScroll && (it.bounds!=node.bounds || it.key!=node.key)}
+      .mapNotNull(::box) else emptyList()
     val allowed=page.text.toHashSet()
     val cells=lines(page,node).filter{it.text in allowed && it.text.length<=36 &&
-      ScreenPrivacy.scrub(it.text)==it.text && it.text.none(Char::isISOControl)}.distinct()
-      .sortedBy{center(it,true)}
+      ScreenPrivacy.scrub(it.text)==it.text && it.text.none(Char::isISOControl)}
+    return aligned(cells).filterNot{ordered->
+      completeOnly && ordered.any{line->!area.encloses(line) || line.left<=area.left || line.right>=area.right ||
+        others.any{it.overlaps(line)}}
+    }.map{column->column.map{it.text}}.takeIf{it.size>=2}.orEmpty()
+  }
+
+  private fun aligned(lines:List<ScreenLine>):List<List<ScreenLine>>{
+    val cells=lines.distinct().sortedBy{center(it,true)}
     val groups=mutableListOf<MutableList<ScreenLine>>()
     for(cell in cells){
       val column=groups.lastOrNull()
@@ -219,8 +269,8 @@ internal object ScrollRegion {
     }
     return groups.mapNotNull{group->
       val ordered=group.sortedBy{it.top}
-      if(ordered.size>6 || ordered.zipWithNext().any{(a,b)->a.bottom>b.top})null else ordered.map{it.text}
-    }.takeIf{it.size>=2}.orEmpty()
+      if(ordered.size>6 || ordered.zipWithNext().any{(a,b)->a.bottom>b.top})null else ordered
+    }
   }
 
   private fun describeStrip(item:JSONObject,page:ObservedPage,node:Control){
@@ -310,16 +360,24 @@ internal object ScrollRegion {
         continue
       }
       extra-=hints
-      val columns=columns(page,node)
-      if(columns.isNotEmpty()){
-        val values=JSONArray(columns.take(12))
-        val size=values.toString().length+12
-        if(size<=extra){
-          item.put("columns",values)
-          extra-=size
-        }
-      }
       result.put(item)
+    }
+    // Reserve each axis and its nearby headings before attaching data.
+    // Keep both ends visible when several lists share the same screen.
+    for((i,group) in rows.withIndex()){
+      val item=result.getJSONObject(i)
+      if(!item.has("visibleBounds"))continue
+      val columns=columns(page,group.first())
+      val budget=extra/(rows.size-i)
+      for(n in minOf(12,columns.size) downTo 2){
+        val values=JSONArray(columns.take(n-1)+listOf(columns.last()))
+        val size=values.toString().length+12+if(n<columns.size)15 else 0
+        if(size>budget)continue
+        item.put("columns",values)
+        if(n<columns.size)item.put("sampled",true)
+        extra-=size
+        break
+      }
     }
     // Reserve the original region metadata before sharing the remaining
     // budget. One dense chart must not hide another chart's controls.

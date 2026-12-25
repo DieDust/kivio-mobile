@@ -40,6 +40,9 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   private var failures=0
   private var navigationCorrection=false
   @Synchronized fun correctingNavigation()=navigationCorrection
+  private var horizontalRoute=false
+  private var offeredSimpleScroll=false
+  @Synchronized fun simpleScroll()=navigationCorrection && horizontalRoute && offeredSimpleScroll
   private val rejectedThisTurn=mutableSetOf<Issue>()
   private val repaired=mutableSetOf<Pair<Issue,Int?>>()
   private val alternativeOffered=mutableSetOf<Pair<Issue,Int?>>()
@@ -64,6 +67,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     returnAvailable=canReturn
     readRoute=canReturn || canRead
     readOnly=readOnlyPage
+    horizontalRoute=readOnly && !publicPost && canRead && VisibleNavigation.horizontalRead(page) &&
+      !ScreenPrivacy.shouldHideImage(page) && nodes.any{it.horizontalScroll && it.navigationSafe(page.app)}
     imageAvailable=readOnly && canLook && lastImage==null
     if(!publicPost){
       routes=emptySet()
@@ -214,7 +219,12 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       }
     }
     reversal.include(state,page,nodes)
-    if(priorColumns.isNotEmpty())state.put("priorColumns",JSONArray(priorColumns.toList()))
+    if(priorColumns.isNotEmpty()){
+      state.put("priorColumns",JSONArray(priorColumns.toList()))
+      val current=area(state,nodes.mapTo(mutableSetOf()){it.id})?:return
+      val groups=state.getJSONArray("scrollAreas")
+      state.put("priorColumnsArea",(0 until groups.length()).single{groups.getJSONObject(it)===current}+1)
+    }
   }
   private fun identity(node:Control)=node.copy(id=0,bounds="",context="",imeSearch=if(node.kind=="search")"" else node.imeSearch)
   private fun shape(page:ObservedPage)=listOf(page.selectedTabs,page.headings,triedQueries.size,
@@ -257,6 +267,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     scrollFocus.reset()
     pending=null
     navigationCorrection=false
+    horizontalRoute=false
+    offeredSimpleScroll=false
     failures=0
     repaired.clear()
     alternativeOffered.clear()
@@ -369,16 +381,24 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     val issue=(error as? Rejected)?.issue?:return false
     if(!rejectedThisTurn.add(issue))return false
     val key=issue to observation
-    // A second decision on unchanged content is worth correcting only
-    // when there is another applicable route. Never loop on a bad format.
-    val hint=if(repaired.add(key))issue.hint else {
-      val next=hint(alternatives)?:return false
-      if(!alternativeOffered.add(key))return false
-      next
+    val navigationIssue=readOnly && issue in setOf(Issue.FORMAT,Issue.KIND,Issue.TARGET)
+    // Once the regular correction failed, change the response format
+    // once for this read. Only the next observation can provide choices.
+    val simplify=navigationIssue && horizontalRoute && navigationCorrection && !offeredSimpleScroll
+    val hint=when{
+      simplify->"Choose a current scroll option by its exact key or use another available route."
+      horizontalRoute && offeredSimpleScroll && navigationIssue->return false
+      repaired.add(key)->issue.hint
+      else->{
+        val next=hint(alternatives)?:return false
+        if(!alternativeOffered.add(key))return false
+        next
+      }
     }
     if(!retry())return false
+    if(simplify)offeredSimpleScroll=true
     failed("proposal not executed: "+hint)
-    navigationCorrection=readOnly && (issue==Issue.FORMAT || issue==Issue.KIND || issue==Issue.TARGET)
+    navigationCorrection=navigationIssue
     return true
   }
 

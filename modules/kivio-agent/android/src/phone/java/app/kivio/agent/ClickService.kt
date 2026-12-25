@@ -739,7 +739,7 @@ class ClickService:AccessibilityService(){
         if(available.isNotEmpty()){
           val names=labels.joinToString(" · ")
           val axes=if(geometry==null)ScrollGeometry.collection(info?.rowCount,info?.columnCount,rtl)
-            else geometry.resolve(info?.rowCount,info?.columnCount,rtl)
+            else geometry.resolve(info?.rowCount,info?.columnCount,rtl,legacyList=role=="RecyclerView")
           if(axes!=null){
             val offer=ScrollTarget(names,info?.rowCount,info?.columnCount,node.childCount,available,axes)
             if(original!=null && (offer.choose("right",role,key,app)!=null || offer.choose("left",role,key,app)!=null)){

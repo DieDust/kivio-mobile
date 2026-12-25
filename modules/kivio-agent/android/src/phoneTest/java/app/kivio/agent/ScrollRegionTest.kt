@@ -259,6 +259,42 @@ class ScrollRegionTest {
     assertFalse(update.copy(nodes=listOf(outer,strip.copy(bounds="0 160 500 300"))).stableNavigation(first,next))
   }
 
+  @Test fun aSharedColumnOutweighsIdenticalNumbersFromUnrelatedItems(){
+    fun page(vararg data:String):ObservedPage {
+      val cells=data.flatMapIndexed{i,column->
+        column.split("/").mapIndexed{j,label->
+          ScreenLine(label,i*100+10,145+j*36,i*100+90,175+j*36)
+        }
+      }
+      return sample().copy(positions=cells,text=cells.map{it.text})
+    }
+    // C moved left. The same percentages show up farther to the right
+    // on this page, but now describe D and E rather than A and B.
+    val a="41°/5%/A"
+    val b="40°/10%/B"
+    val c="39°/20%/C"
+    val d="38°/5%/D"
+    val e="37°/10%/E"
+    val f="36°/20%/F"
+    val first=page(a,b,c)
+    val later=page(c,d,e,f)
+    assertTrue(later.changedSince(first,next))
+    assertTrue(first.changedSince(later,Decision("scroll",back.id)))
+    assertFalse(first.changedSince(later,next))
+    assertFalse(later.changedSince(first,Decision("scroll",back.id)))
+    assertFalse(first.changedSince(first,next))
+    assertFalse(page(a,d,c).changedSince(first,next))
+    assertFalse(page(b,a,c).changedSince(first,next))
+    assertFalse(page(c,d,e,f).copy(window=7).changedSince(first,next))
+    val down=Decision("scroll",outer.id)
+    assertFalse(later.changedSince(first,down))
+    val one=ScreenLine("Body",10,410,110,480)
+    val two=ScreenLine("Summary",10,510,110,580)
+    val text=listOf(one,two)
+    val moved=text.map{it.copy(top=it.top-90,bottom=it.bottom-90)}
+    assertTrue(later.copy(positions=later.positions+moved).changedSince(first.copy(positions=first.positions+text),down))
+  }
+
   @Test fun counterLikeLabelsAreRealProgressWhenASequenceMoves(){
     val first=sample(4,labelOnly=true)
     val second=sample(6,labelOnly=true)
@@ -313,6 +349,22 @@ class ScrollRegionTest {
     val result=planner.decide(JSONObject().put("model","test"),"查整段数据",listOf(app,TargetApp("b.app","Other")),
       app,sample(),emptyList(),false,null,requirements=requirements)
     assertEquals(listOf(TaskEvidence.Claim(2,"other")),result.checks)
+  }
+
+  @Test fun aStructuredSiblingCannotSuppressOcrForAnEmptyRecyclerOnTheSamePage(){
+    val page=sample()
+    val lower=strip.copy(id=4,bounds="0 370 500 490")
+    val both=page.copy(nodes=listOf(outer.copy(role="NestedScrollView"),strip,back,lower,
+      lower.copy(id=5,kind="left")))
+    assertTrue(NativeRead.structured(page))
+    assertFalse(NativeRead.structured(both))
+    val cells=page.positions.filter{it.top>=140}.map{it.copy(top=it.top+230,bottom=it.bottom+230)}
+    val frame=ScreenReading(500,800,cells)
+    val areas=ScrollRegion.describe(both,both.nodes,frame)
+    assertFalse(areas.getJSONObject(0).has("ocrSample"))
+    assertTrue(areas.getJSONObject(1).has("ocrSample"))
+    assertTrue(NativeRead.structured(both.copy(positions=both.positions+cells)))
+    assertFalse(NativeRead.structured(both.copy(nodes=both.nodes.reversed())))
   }
 
   @Test fun preferNativeTextOnlyOnReadableStructuredSurfaces(){

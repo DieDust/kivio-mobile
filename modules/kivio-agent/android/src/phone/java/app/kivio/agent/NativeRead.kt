@@ -14,14 +14,19 @@ internal object NativeRead {
        page.searchFeedback==SearchFeedback.LOADING || page.positions.size<3 ||
        page.nodes.any{it.kind=="search" || it.imeSearch.isNotEmpty()} ||
        !PostNavigation.readable(page))return false
-    // Leave sparse, canvas-only and ambiguous pages on the OCR path.
-    if(page.nodes.any{it.horizontalScroll && it.role=="HorizontalScrollView" &&
-        ScrollRegion.columns(page,it).isEmpty()})return false
+    // An accessible list elsewhere on the page says nothing about this
+    // strip. Check each distinct region before bypassing authorized OCR.
+    var structuredStrip=false
+    val strips=page.nodes.filter{it.horizontalScroll}.distinctBy{it.bounds to it.key}
+    if(strips.size>6)return false // Outside the planner's region budget.
+    for(strip in strips){
+      val columns=ScrollRegion.columns(page,strip)
+      if(columns.isEmpty())return false
+      if(columns.size>=3)structuredStrip=true
+    }
     if(page.rows.size>=2 && PageFacts.records(page).size>=2)return true
     if((PageFacts.observation(page)?.values?.size?:0)>=3)return true
-    return page.nodes.filter{it.horizontalScroll}.distinctBy{it.bounds}.take(4).any{
-      ScrollRegion.columns(page,it).size>=3
-    }
+    return structuredStrip
   }
 
   // Sample early, preserving the previous total wait for a slow application.

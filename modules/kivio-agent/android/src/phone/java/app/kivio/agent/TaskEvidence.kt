@@ -657,7 +657,12 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     // Both display loops collect earlier pages separately. A same-app
     // navigation can preserve a candidate without completing this read.
     if(d.checks.isNotEmpty()){
-      val pending=if(d.type=="done" || d.type=="open")null else pendingIndex(app)?.takeIf{items[it].postBody}
+      // A valid citation on the way into a detail is not the answer.
+      // Closing this read here also removes its horizontal actions from
+      // both display loops before the detail can be inspected.
+      val pending=if(d.type=="done" || d.type=="open")null else pendingIndex(app)?.takeIf{
+        items[it].postBody || ordinaryRead(app)!=null
+      }
       val compare=compareDates(app,before,now,d,prior)
       for(step in compare)recheckedDates.add(step-1)
       val claims=d.checks.filterNot{it.step==series?.step || it.step in compare || pending!=null && it.step==pending+1}
