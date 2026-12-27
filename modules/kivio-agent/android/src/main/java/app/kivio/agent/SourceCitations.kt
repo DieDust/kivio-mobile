@@ -197,16 +197,29 @@ internal object SourceCitations {
   // Match a short name in the visible reply AND a cited native result. Never
   // return a query, URL, snippet, uncited title or the model's surrounding prose.
   private val titleBreak=Regex("""\s+[-–—|·]\s+|[（(｜：]""")
-  fun publicLead(turn:JSONObject):String? {
+  data class Lead(val name:String,val fromBody:Boolean)
+  fun publicLead(turn:JSONObject):Lead? {
     val answer=turn.opt("text") as? String?:return null
     val links=recorded(turn.optJSONArray("activity")?:return null)?:return null
-    val intro=answer.take(480).replace(Regex("""https?://\S+"""),"")
-    val names=links.values.mapNotNull{link->
-      if(link.optString("kind") !in setOf("snippet","body") || link.getString("url") !in answer)return@mapNotNull null
+    val prose=answer.replace(Regex("""https?://[^\s<>]+""")," ")
+    val nearby=mutableListOf<Lead>()
+    val mentions=mutableListOf<Lead>()
+    for(link in links.values){
+      val url=link.getString("url")
+      if(link.optString("kind") !in setOf("snippet","body") || url !in answer)continue
       val label=link.optString("title").split(titleBreak,limit=2).first().trim()
-      label.takeIf{it in intro && DeviceSubject.publicName(it)}
-    }.distinct()
-    return names.singleOrNull()
+      if(!prose.contains(label,true) || !DeviceSubject.publicName(label))continue
+      // A title from a snippet can clarify conversation, but only a
+      // matching inline reference to a read page can ground a new lookup.
+      val visible=answer.lineSequence().filter{"<$url>" in it}.firstNotNullOfOrNull{DeviceSubject.literal(it,label)}
+      if(visible!=null)nearby+=Lead(visible,link.optString("kind")=="body")
+      else if(label in prose)mentions+=Lead(label,false)
+    }
+    // A coincidental heading elsewhere in a long answer must not compete
+    // with an inline attribution. Equally grounded alternatives stay ambiguous.
+    val names=nearby.ifEmpty{mentions}
+    if(names.distinctBy{it.name.lowercase()}.size!=1)return null
+    return names.firstOrNull{it.fromBody}?:names.first()
   }
 
   fun shortcuts(turn:JSONObject):Map<String,String> {

@@ -325,6 +325,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
       var partial:GoalPlan?=null
       var termSites:List<String>?=null
       var isolated=false
+      val lookup=recent!=null && DeviceSubject.requestsLookup(goal)
       var recoverTransport=false
       for((i,id) in listOf(primary,chat,chat).withIndex()){
         // The third slot only finishes an interrupted, tool-free handoff.
@@ -333,9 +334,14 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
         if(cancelled())throw PlanFailure("cancelled")
         // A deterministic decoder cannot incorporate a repair prompt.
         if(i>0 && primary==OFFLINE && chat==primary)break
-        // An unresolved public question already has a user-only reference.
-        // Do not import a failed answer (or its unrelated hits) as authority.
-        val context=if(isolated || id!=chat || read?.unresolved==true)null else recent?.read(id)
+        // A missing fact does not invalidate the user's topic. Only the
+        // owner can resolve a new lookup against the filtered dialogue.
+        val context=when {
+          isolated || id!=chat -> null
+          read?.unresolved!=true -> recent?.read(id)
+          lookup && recent?.incompleteWeb==true -> recent.read(id)
+          else -> null
+        }
         val edit=termSites?.singleOrNull()?.let{site->
           val plan=checkNotNull(partial)
           WebTools.KeywordEdit(site,plan.steps.single().requireBody,plan.continues)
@@ -405,10 +411,22 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
             continue
           }
           val decoded=decode(raw,true)
-          val scoped=DeviceSubject.resolve(decoded,raw,goal,id,context)
+          val scoped=DeviceSubject.resolve(decoded,raw,goal,id,context,recent)
           val plan=if(context!=null && recent!=null && read==null && sources==null)
             DialogueReply.resolve(scoped,raw,recent.replyWindow,context,goal,i==0) else scoped
           val tool=plan.steps.singleOrNull()?.tool
+          if(i==0 && lookup && context!=null && plan.subject==null && plan.tail==null){
+            val step=plan.steps.singleOrNull()
+            val missingName=step?.tool=="phone" && step.value=="inspect" &&
+              step.target.isNotBlank() && AgentContext.namedApp(goal,step.target)
+            if(missingName || tool=="ask" && plan.askOptions.isEmpty()){
+              // Recheck before asking. Keep a genuine clarification as the
+              // fallback, never an unbound device proposal.
+              if(tool=="ask")partial=plan
+              feedback=PlanRepair.SUBJECT
+              continue
+            }
+          }
           if(i==0 && read?.unresolved==true && chat!=OFFLINE && plan.tail==null &&
               (!read.hasFacts && !read.declinesLookup && ProposalReview.plain(plan.copy(continues=false)) ||
                 tool=="ask" && plan.askOptions.isEmpty() || tool=="open")){

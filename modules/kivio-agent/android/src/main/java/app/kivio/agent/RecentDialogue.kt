@@ -7,13 +7,14 @@ import org.json.JSONObject
  * snapshot, reuse a receipt as a tool argument or share text with a selector. */
 internal class RecentDialogue private constructor(
   private val owner:String,private val text:String,val requiresResolution:Boolean,val publicTopic:Boolean,
-  val replyWindow:Int=0,private val publicLead:String?=null,val editable:Boolean=false,
+  val replyWindow:Int=0,private val publicLead:SourceCitations.Lead?=null,val editable:Boolean=false,
   private val userClue:String?=null,val answeredWeb:Boolean=false,val excerptWeb:Boolean=false,
-  val completeProse:Boolean=false
+  val completeProse:Boolean=false,val incompleteWeb:Boolean=false
 ) {
   fun belongsTo(profile:String)=profile==owner
   fun read(profile:String)=if(belongsTo(profile))JSONArray(text) else null
-  fun lead(profile:String)=publicLead?.takeIf{profile==owner}
+  fun lead(profile:String)=publicLead?.name?.takeIf{belongsTo(profile)}
+  fun bodyName(profile:String)=lead(profile)?.takeIf{publicLead?.fromBody==true}
   fun clue(profile:String)=userClue?.takeIf{profile==owner}
 
   // Only supply calendar arithmetic, never an interpretation of the
@@ -93,7 +94,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
 
     private data class PairText(val prompt:String,val text:String,val status:Boolean=false,val image:Boolean=false,
                                 val topic:Boolean=false,val plain:Boolean=false,val asked:Boolean=false,
-                                val lead:String?=null){
+                                val lead:SourceCitations.Lead?=null,val incompleteWeb:Boolean=false){
       fun json()=JSONObject().put("prompt",prompt).put("text",text)
     }
 
@@ -270,8 +271,8 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
            row.optBoolean("device") && (row.opt("receipt")!=true || row.opt("completed")!=false))return null
         val safe=safeQuestion(question)?:return null
         val lead=SourceCitations.publicLead(row)
-        val status=PUBLIC_INCOMPLETE+if(lead==null)"" else "上次提到的候选名称为「$lead」，只供理解指代，事实仍需核实。"
-        return PairText(safe,status,status=true,lead=lead)
+        val status=PUBLIC_INCOMPLETE+if(lead==null)"" else "上次提到的候选名称为「"+lead.name+"」，只供理解指代，事实仍需核实。"
+        return PairText(safe,status,status=true,lead=lead,incompleteWeb=true)
       }
       if(row.optBoolean("device"))return null
       val report=(row.opt("webResult") as? String)?.takeIf{it.isNotBlank()}
@@ -294,11 +295,25 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
         source.takeLast(limit-head-1).dropWhile{it.isLowSurrogate()}
     }
 
+    // Only the host's pre-dispatch failure can be transparent to history.
+    // Recheck the persisted row, including after a restart or provider change.
+    private val unstartedFields=setOf("prompt","file","recordId","duration","performance","activity",
+      "error","planningFailureOwner")
+    private fun unstarted(row:JSONObject,owner:String):Boolean {
+      if(owner.isBlank() || owner==OFFLINE || row.opt("planningFailureOwner")!=owner ||
+         row.opt("error") !is String || row.optString("file").isNotEmpty() ||
+         row.keys().asSequence().any{it !in unstartedFields} ||
+         safeQuestion(row.optString("prompt"))==null)return false
+      val events=row.optJSONArray("activity")?:return false
+      return (0 until events.length()).all{events.optJSONObject(it)?.opt("kind") in setOf("plan","retry")}
+    }
+
     // A restart drops the live TurnQuestion but keeps its visible request
     // for clarification. A replay of the user's request should still see
     // the preceding public answer. Never resurrect the question or its grants.
-    private fun lastUsable(history:JSONArray,skipQuestion:Boolean):Int {
-      val last=history.length()-if(skipQuestion)2 else 1
+    private fun lastUsable(history:JSONArray,skipQuestion:Boolean,owner:String):Int {
+      var last=history.length()-if(skipQuestion)2 else 1
+      while(last>0 && history.optJSONObject(last)?.let{unstarted(it,owner)}==true)last--
       var at=last
       while(at>0 && last-at<2){
         val row=history.optJSONObject(at)?:break
@@ -323,6 +338,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     private fun recent(history:JSONArray,last:Int,owner:String,count:Int)=buildList<PairText> {
       for(i in last downTo maxOf(0,last-count+1)){
         val row=history.optJSONObject(i)?:break
+        if(unstarted(row,owner))continue
         val pair=visible(row,owner)?:afterTopic(row,history.optJSONObject(i-1),owner)?:break
         if(pair.status && size>=TURNS)break
         add(pair)
@@ -401,7 +417,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
 
     fun capture(history:JSONArray,owner:String,skipQuestion:Boolean=false,reply:String=""):RecentDialogue? {
       if(owner.isBlank() || owner==OFFLINE)return null
-      val pairs=recent(history,lastUsable(history,skipQuestion),owner,DIALOGUE_TURNS)
+      val pairs=recent(history,lastUsable(history,skipQuestion,owner),owner,DIALOGUE_TURNS)
       if(pairs.isEmpty())return null
       val rows=bounded(pairs)
       val last=pairs.first()
@@ -440,7 +456,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
       }
       // Failed public answers stay opaque. The only reusable clue is an
       // overlapping name verbatim from the new user message, never a fact.
-      val clue=if(!skipQuestion && last.status && last.text.startsWith(PUBLIC_INCOMPLETE) &&
+      val clue=if(!skipQuestion && last.incompleteWeb &&
         ResolutionPolicy.eligible(last.prompt) && reply.isNotBlank()){
         val row=history.optJSONObject(history.length()-1)
         // visible() has verified a public-only trace, even for partial
@@ -453,7 +469,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
           ResolutionPolicy.sharedSpan(reply,row.optString("text"),last.prompt) else null
       }else null
       return RecentDialogue(owner,rows.toString(),last.image,last.topic,window,last.lead,editable,clue,
-        deliveredWeb && !excerptWeb,excerptWeb,completeProse=prose)
+        deliveredWeb && !excerptWeb,excerptWeb,completeProse=prose,incompleteWeb=last.incompleteWeb)
     }
 
     // Keep the same pre-turn boundary for both consumers. An expired
@@ -477,11 +493,11 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     // An unfinished request uses the same bounded, inert projection in
     // the SDK and the planner. Other replies retain the normal SDK budget.
     fun restoreAnswer(input:JSONObject,history:JSONArray,skipQuestion:Boolean=false) {
-      val at=lastUsable(history,skipQuestion)
-      val last=history.optJSONObject(at)?:return
       val owner=input.optJSONObject("provider")?.optString("id").orEmpty()
       if(owner==OFFLINE)return
-      val cached=!last.optBoolean("receipt") && (input.has("snapshot") || input.has("imported"))
+      val at=lastUsable(history,skipQuestion,owner)
+      val last=history.optJSONObject(at)?:return
+      val cached=at==history.length()-1 && !last.optBoolean("receipt") && (input.has("snapshot") || input.has("imported"))
       val pairs=recent(history,at,owner,if(cached)TURNS else 16)
       if(pairs.isEmpty())return
       val seed=if(pairs.any{it.status}){

@@ -6,7 +6,7 @@ internal enum class PlanRepair(private val reason:String) {
   FALLBACK(""),
   REPLY("先核对原问题、你的追问和用户补充。若已给出区分线索，不再泛泛追问。公开对象身份或资料不确定用 search，已知则 chat。单步 chat、ask、search 的顶层 replyTo 用原问倒数序号，取消或新问题用 0"),
   RESUME("上轮查证仍有缺口。复核本句是否只是在纠正途径或补充条件。若要求继续查证，保留主题并用对应工具查阅，不能以只开首页、重复询问已知条件或直接表示做不到代替。若是停止、讨论、另做创作或换题，尊重最新要求"),
-  SUBJECT("本轮点名应用查找或播放时，用单步 phone，value=inspect，target 照录本轮应用，objective 写完整目标，省略 lookup 和 coverage。subject 只逐字摘取本轮或已知上文中确定的公开名称。用布尔值 playback 明确是否要求现在播放，若已取消则不要执行"),
+  SUBJECT("先用近期问答核对指代。上轮资料有缺项仍可辨认对象，确有歧义才问。本轮点名应用查找或播放时，用单步 phone，value=inspect，target 照录本轮应用，objective 写完整目标，省略 lookup 和 coverage。subject 只摘取已知的公开名称，playback 明确是否要求现在播放，取消则不执行"),
   REFERENCE("复核本句是在纠正上轮交付物的对象还是另起任务。仅补充对象不能打开或操作应用，按用户原意更新方案。任何图片新提议都要重新确认，取消或询问状态不得重发"),
   EMPTY("没有收到内容"),
   FORMAT("结构错误，单步用 tool，多步用 steps 数组，勿同时返回"),

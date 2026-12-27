@@ -2788,6 +2788,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       var plainVoice=false
       var answeredByOwner=false
       var publicPlanFailed=false
+      var planningFailureOwner:String?=null
       val result=runCatching {
         fun sameTurn()=synchronized(this@PhoneHost){
           !stopping && active && selected===chat && chat.last()===turn && chat.bot==identity &&
@@ -2948,6 +2949,11 @@ internal class PhoneHost private constructor(private val context: Context) {
                 agent.research==null && why.kind in setOf("format","empty","network","timeout","service"))
             if(why.kind!="web_format" && picked==null && queued==null && explicit.isBlank() && !request.has("originalPrompt"))
               help=TaskHelp.planning(why,englishUi)
+            // Set only here, before dispatch. A tool result, a localized
+            // error or a retry button cannot assert that nothing ran.
+            if(standalone && !local && !detached && artInput==null && update==null && !stopping &&
+               why.kind in setOf("format","empty","web_format","network","timeout","service"))
+              planningFailureOwner=id
             return@runCatching failure(why.describe(englishUi){ModelLink.current(context)})
           }
           // Keep a direct conversation free of task UI. These are local
@@ -3709,7 +3715,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       if(result.optBoolean("direct") && !result.has("error"))result.put("performance",agent?.meter?.values("plan"))
       try {
         finish(chat,turn,result,evidence.shortcuts(),obs,revision,learningOwner,learned,hints,notes,boundMessage,picked?.limit(prompt),
-          help,ancestor,devicePrompt,questionOwner,agent?.selected,tail,
+          help,ancestor,devicePrompt,questionOwner,agent?.selected,tail,planningFailureOwner,
           agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp,pendingGoal,deviceSubject,fromWake){
           if(wakeWindow!=null && selected===chat && chat.last()===turn && unlocked() &&
              researchScope==currentScope(id) && researchSelector==routeProfile().optString("id"))
@@ -3789,7 +3795,7 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized private fun finish(chat: Chat, turn: JSONObject, result: JSONObject, links: Map<String,String>,observation:Observation?,revision:Revision?,
     learningOwner:LearningOwner,learned:PhoneRecall.Window?,hints:List<Recall.Hint>,notes:List<MemoryShelf.Edit>,boundMessage:MessageRequest?,limit:TaskHelp.Limit?,
-    assistance:TaskHelp?,parent:TurnQuestion?,devicePrompt:String,configured:String,source:String?,tail:PlanSequence.Pending?,spoken:String,
+    assistance:TaskHelp?,parent:TurnQuestion?,devicePrompt:String,configured:String,source:String?,tail:PlanSequence.Pending?,planningFailureOwner:String?,spoken:String,
     memoryRequest:MemoryReceipt.Request,wakeApp:WakeAppLaunch?,pendingGoal:WakeGoal?,deviceSubject:DeviceSubject?,fromWake:Boolean,onSaved:()->Unit) {
     var help:TaskHelp?=null
     try {
@@ -3820,6 +3826,8 @@ internal class PhoneHost private constructor(private val context: Context) {
         stopping -> turn.put("error", "已停止，本轮未加入模型上下文。")
         result.has("error") -> {
           turn.put("error", result.getString("error"))
+          if(planningFailureOwner==chat.providerId)
+            turn.put("planningFailureOwner",chat.providerId)
           if(assistance?.retry==true && !source.isNullOrEmpty()){
             question=TurnQuestion(turn,chat.providerId,identity,source,android.os.SystemClock.elapsedRealtime(),
               turn.getString("prompt"),assistance.title,configured=configured)

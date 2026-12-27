@@ -27,13 +27,23 @@ internal class DeviceSubject private constructor(
       !unsafe.containsMatchIn(name) && MemoryShelf.safe(name) && PublicWeb.indexTerm(name) &&
       RecentDialogue.safeQuestion(name)==name
 
-    private fun contains(source:String,name:String):Boolean {
-      if(name !in source || !MemoryPolicy.mayLearn(source) || PublicWeb.privateScope(source))return false
-      return source.lineSequence().any{line->
-        name in line && name in ResearchReview.publicExtract(line,line.length) &&
-          !line.contains(Regex("""[{}<>]|(?:sk-|gh[pousr]_)[\w-]{12,}""")) && !unsafe.containsMatchIn(line)
+    // Native references are rendered inline as <https://...>. Remove the
+    // address before testing a literal, not the whole sentence it annotates.
+    private val citation=Regex("""<https://[^<>\s]+>""")
+    private val markup=Regex("""[{}<>]|(?:sk-|gh[pousr]_)[\w-]{12,}""")
+    fun literal(source:String,name:String):String? {
+      if(!MemoryPolicy.mayLearn(source) || PublicWeb.privateScope(source))return null
+      return source.lineSequence().firstNotNullOfOrNull{raw->
+        val line=raw.replace(citation," ")
+        if(markup.containsMatchIn(line) || unsafe.containsMatchIn(line))null
+        else ProposalReview.literal(ResearchReview.publicExtract(line,line.length),name)?.takeIf(::publicName)
       }
     }
+
+    // Route only. resolve() still validates the app, name and playback
+    // independently before granting the current request a subject.
+    fun requestsLookup(goal:String)=!noLookup.containsMatchIn(goal) && !cancelledLookup.containsMatchIn(goal) &&
+      (search.containsMatchIn(goal) || play.containsMatchIn(goal) && !noPlayback.containsMatchIn(goal))
 
     private fun single(raw:String):JSONObject? {
       val value=PlanWire.envelope(raw)
@@ -45,7 +55,8 @@ internal class DeviceSubject private constructor(
       return steps?.takeIf{it.length()==1}?.optJSONObject(0)
     }
 
-    fun resolve(plan:GoalPlan,raw:String,goal:String,profile:String,context:JSONArray?):GoalPlan {
+    fun resolve(plan:GoalPlan,raw:String,goal:String,profile:String,context:JSONArray?,
+                recent:RecentDialogue?=null):GoalPlan {
       val step=plan.steps.singleOrNull()?:return plan
       if(goal.isBlank() || profile.isBlank() || profile==OFFLINE || step.tool!="phone" || plan.tail!=null)return plan
       val item=single(raw)?:return plan
@@ -63,22 +74,29 @@ internal class DeviceSubject private constructor(
       val requested=play.containsMatchIn(goal) && !noPlayback.containsMatchIn(goal)
       PlanRepair.SUBJECT.ensure(!noLookup.containsMatchIn(goal) && !cancelledLookup.containsMatchIn(goal) && (!playback || requested))
       if(requested)PlanRepair.SUBJECT.ensure(item.has("playback"))
-      val current=name in goal
-      if(!current){
+      val current=ProposalReview.literal(goal,name)
+      val resolved=if(current!=null)current else {
         // A user can explicitly request the lookup while declining playback.
         // A stale name cannot turn a cancellation into a new search.
-        PlanRepair.SUBJECT.ensure(context!=null && (!noPlayback.containsMatchIn(goal) || search.containsMatchIn(goal)) &&
-          (0 until context.length()).any{i->
-            val row=context.getJSONObject(i)
-            val prompt=row.getString("prompt")
-            val text=row.getString("text")
-            RecentDialogue.safeQuestion(prompt)!=null &&
-              (contains(prompt,name) || !text.startsWith(RecentDialogue.PUBLIC_INCOMPLETE) && contains(text,name))
-          })
+        PlanRepair.SUBJECT.ensure(!noPlayback.containsMatchIn(goal) || search.containsMatchIn(goal))
+        val rows=context?:throw PlanRepair.Invalid(PlanRepair.SUBJECT)
+        // Keep the spelling that was actually shown, even when the model
+        // changes capitalization. A partial answer is not itself evidence.
+        (rows.length()-1 downTo 0).firstNotNullOfOrNull{i->
+          val row=rows.getJSONObject(i)
+          val prompt=RecentDialogue.safeQuestion(row.getString("prompt"))?:return@firstNotNullOfOrNull null
+          val text=row.getString("text")
+          literal(prompt,name)?:when{
+            !text.startsWith(RecentDialogue.PUBLIC_INCOMPLETE)->literal(text,name)
+            i==rows.length()-1 && requestsLookup(goal)->recent?.bodyName(profile)?.takeIf{it.equals(name,true)}
+            else->null
+          }
+        }?:throw PlanRepair.Invalid(PlanRepair.SUBJECT)
       }
       // A historical answer must not supply an objective, a skill or a
       // continuation. Transport just the name. Keep the current goal verbatim.
-      val subject=DeviceSubject(name,playback,profile,goal,step.target)
+      PlanRepair.SUBJECT.ensure(publicName(resolved) && !resolved.equals(step.target,true))
+      val subject=DeviceSubject(resolved,playback,profile,goal,step.target)
       return if(context==null)plan.copy(subject=subject) else
         GoalPlan(listOf(GoalStep("phone",step.target,"inspect",RecentDialogue.excerpt(goal,320),step.surface)),subject=subject)
     }
