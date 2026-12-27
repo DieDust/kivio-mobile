@@ -347,6 +347,7 @@ export function messageOutcome(turn: Turn): Turn['messageOutcome'] {
  * previous setup attempt must not replay a possible message submission. */
 export function canRetryTask(turn: Turn): boolean {
   return !!turn.retryTask && !!turn.reported && !turn.completed && !turn.messageOutcome && !turn.art &&
+    !turn.checklist?.some(item => item.state === 'done') &&
     !turn.activity?.some(e => e.kind === 'compose_text' || e.kind === 'submit_text' || e.kind === 'message_verified')
 }
 

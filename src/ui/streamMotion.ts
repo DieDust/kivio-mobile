@@ -1,10 +1,12 @@
 import type { Message, MessageSegment, Pending, RetryStatus } from '../core/types'
+import { graphemeBoundaries } from './textBoundaries'
 
 export type Translate = (zh: string, en: string) => string
 export type MessageTool = NonNullable<Message['tools']>[number]
 
 /**
- * Slice a UTF-16 string without splitting a surrogate pair (emoji / CJK Ext B).
+ * Keep the prefix on a grapheme boundary. Avoid segmenting the settled
+ * document on every frame, especially for long code blocks and tables.
  */
 export function safeTextPrefix(text: string, count: number): string {
   if (count <= 0 || !text) return ''
@@ -15,7 +17,40 @@ export function safeTextPrefix(text: string, count: number): string {
   if (prev >= 0xd800 && prev <= 0xdbff) {
     end -= 1
   }
-  return text.slice(0, end)
+  if (!end) return ''
+  const next = text.charCodeAt(end)
+  if (text.charCodeAt(end - 1) !== 0x200d &&
+      (next >= 32 && next < 0x300 || next >= 0x4e00 && next <= 0x9fff)) {
+    return text.slice(0, end)
+  }
+  // Regional indicators pair from the start of the run, which may be
+  // outside the local window. A new window can't reset their parity.
+  const flag = (at: number) => {
+    const code = text.codePointAt(at)
+    return code != null && code >= 0x1f1e6 && code <= 0x1f1ff
+  }
+  if (flag(end)) {
+    let start = end
+    while (start >= 2 && flag(start - 2)) start -= 2
+    if (start !== end) return text.slice(0, end - (end - start) % 4)
+  }
+  // A long combining sequence can straddle both edges. Grow the window
+  // only when the selected cluster touches its artificial left boundary.
+  for (let width = 40; ; width *= 2) {
+    let start = Math.max(0, end - width)
+    if (start && /[\uDC00-\uDFFF]/.test(text[start])) start--
+    const local = graphemeBoundaries(text.slice(start, end + 8))
+    let i = local.length - 1
+    while (i > 0 && start + local[i] > end) i--
+    if (!start || i > 1) return text.slice(0, start + local[i])
+  }
+}
+
+/** Show the start of a new answer without waiting for a timer. When the
+ * host replaces a provisional answer, never show its stale prefix. */
+export function streamFrame(shown: string, target: string) {
+  if (!target.startsWith(shown)) return target
+  return shown.length < 6 ? safeTextPrefix(target, 6) : shown
 }
 
 export interface StreamPacerOptions {
@@ -39,6 +74,7 @@ export class StreamPacer {
   private displayed: number
   private lastTargetLen: number
   private arrivalRate = 0
+  private drainRate = 0
 
   constructor(initialLength = 0, options: StreamPacerOptions = {}) {
     this.maxLagSeconds = options.maxLagSeconds ?? 0.35
@@ -51,18 +87,7 @@ export class StreamPacer {
 
   advance(target: string, dtSeconds: number): string {
     const len = target.length
-    if (len === 0) {
-      this.displayed = 0
-      this.lastTargetLen = 0
-      this.arrivalRate = 0
-      return ''
-    }
-    // Text was replaced or shortened (e.g. text_segment_replaced) — snap immediately.
-    if (len < this.displayed) {
-      this.displayed = len
-      this.lastTargetLen = len
-      return target
-    }
+    if (!len || len < this.displayed) return this.flush(target)
 
     const dt = Math.max(0.001, Math.min(dtSeconds, 0.25))
     const arrived = Math.max(0, len - this.lastTargetLen)
@@ -75,17 +100,20 @@ export class StreamPacer {
     const backlog = len - this.displayed
     if (backlog <= 0) return target
 
-    const rate = Math.max(this.minCharsPerSecond, this.arrivalRate, backlog / this.maxLagSeconds)
+    // A shrinking backlog must not keep moving its own deadline forward.
+    // Retain the fastest required drain rate until the burst is consumed.
+    this.drainRate = Math.max(this.drainRate, backlog / this.maxLagSeconds)
+    const rate = Math.max(this.minCharsPerSecond, this.arrivalRate, this.drainRate)
     this.displayed = Math.min(len, this.displayed + rate * dt)
     if (len - this.displayed < 1) {
       this.displayed = len
+      this.drainRate = 0
     }
     return safeTextPrefix(target, Math.floor(this.displayed))
   }
 
   flush(target: string): string {
-    this.displayed = target.length
-    this.lastTargetLen = target.length
+    this.reset(target.length)
     return target
   }
 
@@ -98,6 +126,7 @@ export class StreamPacer {
     this.displayed = init
     this.lastTargetLen = init
     this.arrivalRate = 0
+    this.drainRate = 0
   }
 }
 

@@ -90,6 +90,7 @@ import { WorkspaceIndex } from './workspaceIndex'
 import { ComputerHome, type ComputerActions } from './computerHome'
 import { homeFor as tabPages, isPhoneRoot, launchPhone, rootTab } from './phonePlaces'
 import { Button, Field, useKit, useWindowMetrics, Toggle, Sheet as ControlSheet } from './kit'
+import { progressDelay } from './phoneWork'
 import { PhoneAbout } from './phoneAbout'
 import { ChatGPTUsage, hasChatGPT } from './phoneChatGPT'
 import { ArtAttachment, ArtModelChoices } from './phoneArt'
@@ -571,6 +572,11 @@ function PhoneScreen({
     [desktop, botVisit],
   )
   const [state, setState] = useState<PhoneView>()
+  const [skipIn, skipMemoryIn] = useState<string>()
+  const memoryScope = state?.id && JSON.stringify([state.id, state.profile, state.bot, state.draftGroup,
+    state.turns[state.turns.length - 1]?.recordId])
+  const skipRecall = !!skipIn && skipIn === memoryScope
+  useEffect(() => { if (skipIn && !skipRecall) skipMemoryIn(undefined) }, [skipIn, skipRecall])
   const chatMode = useSyncExternalStore(phoneChatMode.subscribe, phoneChatMode.snapshot)
   const chatOnly = !!(chatMode.selected && state && sameComposer(chatMode.selected, state))
   const [live, setLive] = useState<Progress>()
@@ -787,21 +793,39 @@ function PhoneScreen({
     if (!active) return
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
+    let previous: string | undefined
+    let frame: Progress | undefined
+    let idleFrames = 0
     async function tick() {
       try {
         const data = await bridge.progress()
         if (disposed || !latestView.current?.active || latestView.current.queueAnchor !== progressRecord) return
-        const progress: Progress | undefined = data ? JSON.parse(data) : undefined
-        if (!progress || (progress.record && progress.record !== progressRecord)) {
+        const hadProgress = !!frame
+        const unchanged = data === previous && hadProgress
+        if (!unchanged) {
+          frame = data ? JSON.parse(data) : undefined
+          previous = data
+        }
+        if (!frame || (frame.record && frame.record !== progressRecord)) {
           // A transient empty frame can also happen while native ownership
-          // changes. If the refreshed turn is still active, keep polling it.
+          // changes. Never reuse a different record. A refresh clears the
+          // preview immediately on commit, cancellation or a new anchor.
+          const wrongRecord = !!frame
+          idleFrames = hadProgress ? 1 : idleFrames + 1
+          frame = undefined
           await refresh()
-          if (!disposed && latestView.current?.queueAnchor === progressRecord) setLive(undefined)
-        } else setLive(progress)
+          if (!disposed && (wrongRecord || idleFrames > 1) && latestView.current?.queueAnchor === progressRecord)
+            setLive(undefined)
+        } else {
+          idleFrames = unchanged ? idleFrames + 1 : 0
+          if (!unchanged) setLive(frame)
+        }
       } catch {
+        frame = undefined
+        idleFrames++
         if (!disposed) fail(t("正在重新获取进度…","Refreshing progress…"))
       }
-      if (!disposed) timer = setTimeout(tick, 220)
+      if (!disposed) timer = setTimeout(tick, progressDelay(frame, AppState.currentState === 'active', idleFrames))
     }
     void tick()
     return () => {
@@ -1705,6 +1729,7 @@ function PhoneScreen({
       directTurn.current = clientTurn ? { key: clientTurn, started: performance.now(), level } : null
       if (chatOnly) forget()
       const request = phoneStartRequest(chatOnly, message, state.endpoint, doc, {
+        ...(skipRecall && !deviceOnly ? { skipRecall: true } : {}),
         clientTurn,
         voiceFrom: clientTurn && !skill ? voiceOffset(phoneSession.snapshot(), state, message) : undefined,
         skill: deviceOnly ? undefined : skill?.id,
@@ -1725,6 +1750,7 @@ function PhoneScreen({
       }
       settle?.(true)
       if (!deviceOnly) {
+        if (skipRecall) skipMemoryIn(undefined)
         useOnce(undefined)
         ticket.current = ''
         setInput((current) => (current.trim() === message.trim() ? '' : current))
@@ -1850,6 +1876,13 @@ function PhoneScreen({
     )
   }
   function click(turn: Turn, key: string, text: string) {
+    if (key === 'manageRecall' || key === 'skipRecall') {
+      if (!state?.id || state.readonly || state.active || !memoryScope || !sameChatMode() ||
+          !turn.recordId || !state.turns.some(row => row.recordId === turn.recordId && row.memoryUse)) return
+      if (key === 'manageRecall') go('memory', 'chat')
+      else skipMemoryIn(memoryScope)
+      return
+    }
     if (key === 'artEdit') {
       if (!state?.id || !sameChatMode() || chatOnly) return
       const image = artResultImage(turn.art, text)
@@ -2091,9 +2124,10 @@ function PhoneScreen({
   const draftGroup = state.groups.find((g) => g.id === state.draftGroup)
   const showSuggestions = state.prefs.homeSuggestions !== '0'
   const supplement = state.prefs.onlineSuggestions === '1'
-  const maySuggest = showSuggestions && page === 'chat' && !disabled && !state.readonly && !input && !sheet &&
+  // Keep the same card through focus, typing and keyboard dismissal.
+  const maySuggest = showSuggestions && page === 'chat' && !disabled && !state.readonly && !sheet &&
     !attachment && !reference && !recording && !skill && !libraryEditor && !entry && !runningTask
-  const starterTyping = typingMessage || keyboard || (!!windowSize.tray && !foldInput?.dock)
+  const starterTyping = !!input || typingMessage || keyboard || (!!windowSize.tray && !foldInput?.dock)
   const starterCovered = !!pane.visible || expanded
   const starters = maySuggest && !state.turns.length ? phoneStarters(state, zh, chatOnly) : undefined
   const canUseStarter = () => {
@@ -2366,6 +2400,15 @@ function PhoneScreen({
                   {!cardShown && <>
                   {!chatOnly && <PendingMessages key={state.id} lines={state.queue} running={canFollow} locked={busy}
                     guiding={state.guiding} onPress={queueAction} />}
+                  {skipRecall && !canFollow && (
+                    <Pressable accessibilityRole="button" onPress={() => skipMemoryIn(undefined)}
+                      style={[row, { paddingHorizontal: 18, minHeight: 44, gap: 10 }]}>
+                      <Text style={{ flex: 1, color: c.secondary, fontSize: 14 }}>
+                        {t('下次提问跳过长期记忆，保留当前对话', 'Next prompt skips saved memory. Chat context stays on.')}
+                      </Text>
+                      <Text style={{ color: c.blue, fontSize: 14 }}>{t('撤销', 'Undo')}</Text>
+                    </Pressable>
+                  )}
                   <Composer
                     shortcuts={shortcuts}
                     fold={foldInput && {plan:foldInput,chat:state.id,reader:state.turns.length?reader:undefined,

@@ -1,12 +1,49 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { phoneTaskTurn, reviewWebResult, taskSurface } from './phoneTaskTurn'
+import { memorySources, outstandingGoals, phoneTaskTurn, remainingDraft, resultFirst, reviewWebResult, taskSurface } from './phoneTaskTurn'
 
 const zh = (value: string) => value
 const en = (_: string, value: string) => value
 const webResult = '网页 · 当前版本 1.2.3\nhttps://example.org/releases'
 const turn = { prompt: '查网页和 X', task: 't1', text: webResult + '\n\n正在执行手机任务…', webResult }
 const device = { background: '打开 X', taskKey: 't1' }
+
+test('settled replies lead with the result, reviews and live actions keep the existing controls first', () => {
+  const done = { ...turn, reported: true, completed: true }
+  assert.equal(resultFirst(done, false, false), true)
+  assert.equal(resultFirst(done, true, false), false)
+  assert.equal(resultFirst(done, false, true), false)
+  assert.equal(resultFirst(turn, false, false), false)
+  assert.equal(resultFirst({ ...done, error: 'partial' }, false, false), false)
+  assert.equal(resultFirst({ ...done, action: { kind: 'desktop', label: 'Review', value: '' } }, false, false), false)
+})
+
+test('show only remaining goals after partial receipt and never replay a message', () => {
+  const first = { app: 'Web', goal: 'Aurora', state: 'done' as const }
+  const second = { app: 'Web', goal: 'Borealis', state: 'pending' as const }
+  const partial = { ...turn, reported: true, completed: false, checklist: [first, second] }
+  assert.deepEqual(outstandingGoals(partial), [second])
+  assert.deepEqual(outstandingGoals({ ...partial, messageOutcome: 'unverified' }), [])
+  assert.deepEqual(outstandingGoals({ ...partial, privateResult: true }), [])
+  assert.deepEqual(outstandingGoals({ ...partial, activity: [{ kind: 'submit_text', state: 'sent' }] }), [])
+  assert.deepEqual(outstandingGoals({ ...partial, completed: true }), [])
+  assert.deepEqual(outstandingGoals({ ...partial, reported: false }), [])
+  const retry = { ...partial, prompt: '对比 Aurora 和 Borealis', retryTask: true, recordId: 'reply' }
+  const draft = remainingDraft(retry, zh)!
+  assert.ok(draft.includes('Borealis') && !draft.includes('Aurora'))
+  assert.equal(remainingDraft({ ...retry, prompt: '查版本' }, zh), undefined)
+  assert.equal(remainingDraft({ ...retry, messageOutcome: 'unverified' }, zh), undefined)
+  assert.equal(remainingDraft({ ...retry, checklist: [first, second, second] }, zh), undefined)
+})
+
+test('memory source summaries contain categories and counts only on settled public records', () => {
+  const item = { prompt: 'demo', recordId: 'r', memoryUse: { manual: true, notes: 2, preferences: true, title: 'private' } }
+  assert.equal(memorySources(item, zh), '手动记忆 · 表达偏好 · 2 条笔记')
+  assert.equal(memorySources({ ...item, privateResult: true }, zh), '')
+  assert.equal(memorySources({ ...item, task: 'pending' }, zh), '')
+  assert.equal(memorySources({ ...item, memoryUse: { method: true } }, en), 'App reading method')
+  assert.equal(memorySources({ ...item, memoryUse: { notes: -4 } }, zh), '')
+})
 
 test('only a visible question for this paused turn replaces the duplicate controls', () => {
   const paused = { ...device, taskPhase: 'paused' as const }

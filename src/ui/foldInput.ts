@@ -1,4 +1,5 @@
 import type { fitWindow } from './adaptive'
+import { graphemeBoundaries } from './textBoundaries'
 
 type Tray = NonNullable<ReturnType<typeof fitWindow>['tray']>
 export type FoldInputPlan = {
@@ -54,40 +55,10 @@ export function foldRange(input: string, selection?: Selection) {
   return { start, end: Math.max(start, Math.min(input.length, selection?.end ?? start)) }
 }
 
-function boundaries(text: string) {
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    const parts = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)
-    return [...Array.from(parts, (p) => p.index), text.length]
-  }
-  // Hermes builds without Segmenter still need whole code points, skin tones,
-  // combining marks and joined emoji when stepping over mixed-language text.
-  const stops: number[] = []
-  let i = 0,
-    prev = '',
-    regional = 0
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!
-    const flag = cp >= 0x1f1e6 && cp <= 0x1f1ff
-    const extender =
-      cp === 0x200d ||
-      prev === '\u200d' ||
-      (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
-      /[\u0300-\u036f\u20d0-\u20ff\ufe00-\ufe0f]/.test(ch) ||
-      (flag && regional % 2 === 1) ||
-      (prev === '\r' && ch === '\n')
-    if (!i || !extender) stops.push(i)
-    regional = flag ? regional + 1 : 0
-    i += ch.length
-    prev = ch
-  }
-  stops.push(i)
-  return stops
-}
-
 export function foldStep(input: string, selection: Selection | undefined, delta: number) {
   const { start, end } = foldRange(input, selection)
   if (start !== end) return delta < 0 ? start : end
-  const stops = boundaries(input)
+  const stops = graphemeBoundaries(input)
   const at = stops.findIndex((i) => i >= start)
   return stops[
     Math.min(stops.length - 1, Math.max(0, at + delta + (delta > 0 && stops[at] !== start ? -1 : 0)))

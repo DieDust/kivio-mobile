@@ -4,6 +4,7 @@ import { projectRecents } from './desktopStart'
 export type ProjectSeed = {
   scope: string
   input: string
+  desktopFallback?: string[]
   links?: { id: string; title: string }[]
   // On Android, names of local conversations and memory topics stay here,
   // outside the language/category payload and the persistent model cache.
@@ -120,14 +121,27 @@ export function desktopSeed(host: Host, group: Group | undefined, set: boolean, 
     for (const item of chat.todos ?? [])
       if (item.status === 'pending' || item.status === 'in_progress') todo.push(item.content)
   }
-  return makeProjectSeed(
+  const seed = makeProjectSeed(
     ['desktop', host.key, host.environmentId, host.hostKeyId || 'paired', group.id],
     set ? 'set' : 'project',
     group.name,
-    topics,
-    todo,
+    topics.filter(({ title }) => !privateOrCommand(title)).map(({ title, excerpt }) => ({
+      title, excerpt: excerpt && !privateOrCommand(excerpt) ? excerpt : undefined,
+    })),
+    todo.filter((item) => !privateOrCommand(item)),
     zh,
   )
+  if (!seed) return
+  // Use only the already scoped and compacted facts. These questions stay
+  // on this card, outside the model payload and the persisted brief cache.
+  const facts = JSON.parse(seed.input) as { recent: [string, string][]; todo: string[] }
+  const task = facts.todo.find(safeSuggestion)
+  const title = facts.recent.map(([name]) => name).find((name) =>
+    safeSuggestion(name) && (!task || suggestionKey(task) !== suggestionKey(name)))
+  const questions: string[] = []
+  if (task) questions.push(zh ? '完成「' + task + '」之前要先核实什么？' : 'What should I check before starting “' + task + '”?')
+  if (title) questions.push(zh ? '关于「' + title + '」，还有哪些问题值得跟进？' : 'Which questions about “' + title + '” are worth following up on?')
+  return { ...seed, desktopFallback: questions.filter(safeSuggestion) }
 }
 
 export function projectActivity(
@@ -219,7 +233,11 @@ export function readBrief(raw: unknown): Brief | undefined {
 // The model decides relevance. Discard verbatim echoes independently of
 // presentation differences, without interpreting intent or rewriting a prompt.
 export function freshBrief(raw: unknown, input: string): Brief | undefined {
-  const copy = readBrief(raw)
+  // Keep strict envelope and cache validation. A single rejected question
+  // should not suppress its independently safe siblings.
+  if (!raw || typeof raw !== 'object' || 'error' in raw || !('actions' in raw) ||
+      !Array.isArray(raw.actions) || raw.actions.length > 3) return
+  const copy = readBrief({ ...raw, actions: raw.actions.filter(safeSuggestion) })
   if (!copy) return
   const source = JSON.parse(input) as { recent: [string, string][]; todo?: string[] }
   const seen = new Set([...source.recent.flat(), ...(source.todo ?? [])].map(suggestionKey))

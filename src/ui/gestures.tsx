@@ -71,10 +71,12 @@ export function animateLayout(reduce: boolean) {
 function RevealMotionAnimated({
   offset = -4,
   duration = 140,
+  initialOpacity = 0,
   children,
 }: {
   offset?: number
   duration?: number
+  initialOpacity?: number
   children: ReactNode
 }) {
   const [progress] = useState(() => new Animated.Value(0))
@@ -90,7 +92,9 @@ function RevealMotionAnimated({
   return (
     <Animated.View
       style={{
-        opacity: progress,
+        opacity: initialOpacity
+          ? progress.interpolate({ inputRange: [0, 1], outputRange: [initialOpacity, 1] })
+          : progress,
         transform: [
           {
             translateY: progress.interpolate({
@@ -115,18 +119,20 @@ export function RevealMotion({
   reduce = false,
   offset = -4,
   duration = 140,
+  initialOpacity,
   children,
 }: {
   animate?: boolean
   reduce?: boolean
   offset?: number
   duration?: number
+  initialOpacity?: number
   children: ReactNode
 }) {
   const [shouldAnimate] = useState(() => animate && !reduce)
   if (!shouldAnimate) return <>{children}</>
   return (
-    <RevealMotionAnimated offset={offset} duration={duration}>
+    <RevealMotionAnimated offset={offset} duration={duration} initialOpacity={initialOpacity}>
       {children}
     </RevealMotionAnimated>
   )

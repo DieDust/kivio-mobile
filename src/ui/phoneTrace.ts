@@ -59,6 +59,7 @@ const discoveryIssues = {
   DOCUMENT_DNS_FAILED: ['原文域名解析失败', 'Original page DNS lookup failed'],
   DOCUMENT_TIMEOUT: ['读取原文超时', 'Original page timed out'],
   DOCUMENT_UNAVAILABLE: ['原文暂不可读', 'Original unavailable'],
+  DOCUMENT_EMPTY: ['页面没有可读正文', 'No readable page text'],
   DOCUMENT_UNVERIFIED: ['原文未能证实答案', 'Original could not confirm the answer'],
   UNRECOGNIZED_PAGE: ['无法解析搜索页', 'Unrecognized search page'],
   TOO_LARGE: ['响应过大', 'Response too large'],

@@ -342,6 +342,9 @@ test('image review and generation have their own pending status without pretendi
 test('unconfirmed sends and failures have distinct outcomes and never replay a stale retry', () => {
   const base = { prompt: 'send', retryTask: true, reported: true, completed: false }
   assert.equal(canRetryTask(base), true) // Display setup failed before the app could be opened.
+  assert.equal(canRetryTask({ ...base, checklist: [
+    { app: 'Web', goal: 'Aurora', state: 'done' }, { app: 'Web', goal: 'Borealis', state: 'pending' },
+  ] }), false)
   assert.equal(messageOutcome({ ...base, text: '发送失败' }), undefined)
   for (const outcome of ['unverified', 'failed'] as const) {
     const result = { ...base, messageOutcome: outcome }

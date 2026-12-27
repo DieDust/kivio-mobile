@@ -8,10 +8,38 @@ export type ReplyReferences = {
   original?: { a: string; b?: string }
 }
 
-// The native stream may already contain a complete URL. Don't split it again
-// into a sequence of bare prefixes during the typing animation.
-export function pacedReplyText(paced: string, target: string) {
-  if (!paced || paced.length >= target.length) return paced
+// Keep the final, unfinished citation together across both native chunks and
+// animation frames. Never generate a source here. Only the citation parser
+// below may turn a complete link backed by this turn into a footnote.
+function pendingReference(paced: string, target: string) {
+  const tail = paced.slice(-410)
+  const start = Math.max(tail.lastIndexOf('['), tail.lastIndexOf('<'))
+  if (start < 0) return
+  const offset = paced.length - tail.length + start
+  if (offset && /[\\!`]/.test(paced[offset - 1])) return
+  const text = target.slice(offset, offset + 411)
+  if (text.startsWith('[') && /^\[\^?\d{0,3}\]?$/.test(text)) {
+    // A bare array index needs no delay. A later non-link character also
+    // disambiguates a literal number, even if the animation is behind.
+    if (!offset || !/[\w\])]/.test(paced[offset - 1])) return offset
+    return
+  }
+  const prefix = /^(?:\[\^?\d{1,3}\]\(|<)/.exec(text)?.[0]
+  if (!prefix) return
+  const end = text.indexOf(prefix === '<' ? '>' : ')', prefix.length)
+  if (end >= 0 && offset + end < paced.length) return
+  const url = text.slice(prefix.length, end < 0 ? undefined : end).toLowerCase()
+  if ((url.startsWith('https://') || 'https://'.startsWith(url)) && !/[\s<>|"`]/.test(url)) return offset
+}
+
+// A committed answer, a rewrite or a cancelled request always wins.
+export function pacedReplyText(paced: string, target: string, streaming = false) {
+  if (!paced || !target.startsWith(paced)) return paced
+  if (streaming) {
+    const offset = pendingReference(paced, target)
+    if (offset != null) return paced.slice(0, offset)
+  }
+  if (paced.length >= target.length) return paced
   const from = Math.max(0, paced.length - 404)
   const around = target.slice(from, paced.length + 8)
   const cursor = paced.length - from
@@ -19,7 +47,7 @@ export function pacedReplyText(paced: string, target: string) {
   for (const match of around.matchAll(/https:\/\//gi)) {
     if (match.index < cursor) start = match.index
   }
-  if (start < 0 || !target.startsWith(paced)) return paced
+  if (start < 0) return paced
   if (/[\s<>)"\x60|，。、！？；：（）【】「」“”‘’]/.test(around.slice(start, cursor))) return paced
   if (/[\s<"\x60|，。、！？；：（）【】「」“”‘’]/.test(around[cursor])) return paced
   return paced.slice(0, from + start)

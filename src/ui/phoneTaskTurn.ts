@@ -3,6 +3,46 @@ import type { Translate } from './kit'
 
 type Task = Pick<PhoneView['device'], 'background' | 'taskKey' | 'taskPhase'>
 
+// The persisted receipt contains categories and counts only. Never use
+// data from an older reply to populate a new prompt or restore a note.
+export function memorySources(turn: Turn, t: Translate) {
+  const use = turn.memoryUse
+  if (!use || !turn.recordId || turn.privateResult || turn.error || (turn.task && !turn.reported)) return ''
+  return [
+    use.manual === true && t('手动记忆', 'Manual memory'),
+    use.preferences === true && t('表达偏好', 'Writing preferences'),
+    typeof use.notes === 'number' && Number.isSafeInteger(use.notes) && use.notes > 0 &&
+      t(`${use.notes} 条笔记`, `${use.notes} saved note${use.notes === 1 ? '' : 's'}`),
+    use.method === true && t('应用查阅方法', 'App reading method'),
+  ].filter(Boolean).join(' · ')
+}
+
+export function resultFirst(turn: Turn, running: boolean, reviewing: boolean) {
+  return !running && !reviewing && !turn.error && !turn.action && !turn.art &&
+    !turn.draft && (!turn.task || turn.reported === true) && !!turn.text?.trim()
+}
+
+export function outstandingGoals(turn: Turn) {
+  if (!turn.reported || turn.completed !== false || turn.privateResult || turn.messageOutcome ||
+      turn.art || turn.error || turn.action || turn.activity?.some(row =>
+        ['submit_text', 'compose_text', 'message_verified'].includes(row.kind))) return []
+  const goals = turn.checklist ?? []
+  return goals.some(item => item.state === 'done') ? goals.filter(item => item.state !== 'done') : []
+}
+
+// A checklist may include system errors or generated search terms. Only
+// offer an editable draft for a unique literal target from the user's text.
+export function remainingDraft(turn: Turn, t: Translate) {
+  if (!turn.retryTask || !turn.task || !turn.recordId) return
+  const missing = outstandingGoals(turn)
+  if (missing.length !== 1) return
+  const term = missing[0].goal.trim()
+  if (!/^[\p{L}\p{N} ._-]{2,64}$/u.test(term) || !turn.prompt.includes(term) ||
+      turn.checklist?.filter(row => row.goal.trim() === term).length !== 1) return
+  return t(`仅补查上次未完成的「${term}」，沿用原来的来源和范围限制。只读核对，不执行写入。`,
+    `Check only the unfinished item “${term}” from my last request. Keep the original source and scope restrictions. Read only.`)
+}
+
 function publishedWebResult(turn: Turn) {
   if (turn.privateResult || turn.error || typeof turn.webResult !== 'string') return
   return turn.webResult.trim() || undefined

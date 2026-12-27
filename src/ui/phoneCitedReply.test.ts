@@ -92,6 +92,32 @@ test('a paced stream never replays partial URLs from an already resolved source'
   assert.equal(pacedReplyText('<' + first, '<' + first + '>'), '<')
 })
 
+test('citation syntax is atomic even if transmission and playback stop at different places', () => {
+  const lead = '已核实。'
+  for (const label of ['[1](' + first + ')', '[^23](' + second + ')', '<' + first + '>']) {
+    const full = lead + label
+    for (let n = 1; n < label.length; n++) {
+      const part = lead + label.slice(0, n)
+      assert.equal(pacedReplyText(part, part, true), lead)
+      assert.equal(pacedReplyText(part, full + ' 后文', true), lead)
+      assert.equal(pacedReplyText(part, part, false), part)
+    }
+    assert.equal(pacedReplyText(full, full, true), full)
+    assert.equal(pacedReplyText(full, full + ' 后文', true), full)
+    assert.ok(citedReply(full, undefined, turn)?.references)
+    assert.equal(citedReply(full, undefined, { prompt: '', citations: [] }), undefined)
+  }
+})
+
+test('a stream leaves literal indices, ordinary Markdown and unrelated rewrites alone', () => {
+  for (const literal of ['arr[1]', 'arr[2', 'values[0][0]', 'x < 3', '中文[1]。', '\\[1]', '`[2]`', '[x](path', '[3](local', '[12, 23]']) {
+    assert.equal(pacedReplyText(literal, literal, true), literal)
+  }
+  assert.equal(pacedReplyText('[1]', '[1] 项', true), '[1]')
+  assert.equal(pacedReplyText('[1]', '改写', true), '[1]')
+  assert.equal(pacedReplyText('[1]', '[1]', false), '[1]')
+})
+
 test('chart data and widths exclude marker characters while table copy retains original labels and URLs', () => {
   const other = '| A | B |\n| -- | -- |\n| 1 | 2 |'
   const table = [

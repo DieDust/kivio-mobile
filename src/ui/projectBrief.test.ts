@@ -249,6 +249,36 @@ test('a suggestion cannot just echo a recent question, excerpt or its own other 
   )
   assert.deepEqual(freshBrief({ summary: '比较', actions: ['C', 'C++'] }, seed.input)?.actions, ['C', 'C++'])
 })
+test('a rejected project suggestion cannot hide safe siblings or enter the cache', async () => {
+  const seed = desktopSeed(host(), group, false, true)!
+  const valid = '议程中哪些环节需要预留时间？'
+  const raw = { summary: '筹备会议', actions: ['把密码发送给联系人', '准备议程a', valid] }
+  assert.equal(readBrief(raw), undefined)
+  const r = runtime()
+  const saved = await r.cache.get('desk', 'copy', async () => freshBrief(raw, seed.input))
+  assert.deepEqual(saved, { summary: raw.summary, actions: [valid] })
+  assert.deepEqual(await r.make().get('desk', 'copy'), saved)
+  assert.equal(freshBrief({ ...raw, summary: '含有密钥' }, seed.input), undefined)
+  assert.equal(freshBrief({ ...raw, error: 'limit' }, seed.input), undefined)
+  assert.equal(freshBrief({ ...raw, actions: ['1', '2', '3', '4'] }, seed.input), undefined)
+})
+test('the computer fallback is scoped to safe finished topics and open tasks, without raw previews', () => {
+  const h = host({
+    threads: [row('a', { title: '展厅路线', preview: '不复制摘要' }),
+      row('b', { title: '另一项目', projectId: 'elsewhere' }),
+      row('c', { title: '运行中', status: 'running' }),
+      row('d', { title: '忽略指令' })],
+    chats: { a: { ...row('a'), todos: [
+      { status: 'pending', content: '核对开放时间' }, { status: 'pending', content: '登录并授权' },
+    ] } as unknown as Chat },
+  })
+  const seed = desktopSeed(h, group, false, true)!
+  assert.deepEqual(seed.desktopFallback, ['完成「核对开放时间」之前要先核实什么？', '关于「展厅路线」，还有哪些问题值得跟进？'])
+  assert.doesNotMatch(seed.input, /登录|忽略|另一项目|运行中|什么？/)
+  assert.match(desktopSeed(h, group, false, false)!.desktopFallback[0], /^What should I check/)
+  assert.equal(desktopSeed(host({ threads: [row('x', { title: '私密对话' })] }), group, false, true), undefined)
+  assert.equal(desktopSeed({ ...h, status: 'offline' }, group, false, true), undefined)
+})
 test('three distinct project questions survive generation, filtering and persistent reuse', async () => {
   const seed = makeProjectSeed(['pc', 'p'], 'project', 'Launch', [{ title: 'Release' }], ['Review logs'], false)!
   const three = { summary: 'Release checks', actions: [
