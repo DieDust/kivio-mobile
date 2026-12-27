@@ -7,6 +7,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResearchContinuationTest {
+  @Test fun aReviewGapDoesNotInventASiteRequirementOrExposeUnselectedSources(){
+    val uncertain=first.copy(needsSource=true)
+    assertFalse(checkNotNull(uncertain.sourceGap(false)).contains("所需来源"))
+    assertFalse(checkNotNull(uncertain.sourceGap(true)).contains("required source"))
+    assertTrue(uncertain.forAnswer().hits.isEmpty())
+    assertTrue(checkNotNull(uncertain.copy(requiredSite="mira.dev").sourceGap(true)).contains("mira.dev"))
+  }
   private val goal="Find the latest public edition of Mira for the handheld console"
   private val step=GoalStep("search","网页","Mira handheld edition",goal)
   private val query=PublicSearch.planned(step,goal)

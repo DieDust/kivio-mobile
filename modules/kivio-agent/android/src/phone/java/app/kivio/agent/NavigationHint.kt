@@ -54,7 +54,7 @@ internal class NavigationHint(private val now:()->Long=System::nanoTime) {
 
   companion object {
     const val GUIDE="若明确还要进入下一层，可在 tap 中附 thenTap 字符串，只填下一页预计新出现的普通导航入口完整标题。只允许一个，不填编号、坐标、搜索或操作按钮。不确定就省略。"
-    fun eligible(page:ObservedPage)=page.window>=0 && !page.hasDraft && !page.hasEditor && !page.idleReply &&
+    fun eligible(page:ObservedPage)=page.window>=0 && !page.blocked && !page.hasDraft && !page.hasEditor && !page.idleReply &&
       page.mathInput.isEmpty() && page.mathResult.isEmpty() && page.searchFeedback==SearchFeedback.UNKNOWN &&
       !ScreenPrivacy.shouldHideImage(page) && page.text.none(ScreenPrivacy.sensitiveCaption::containsMatchIn) &&
       page.nodes.none{it.kind=="search" || it.imeSearch.isNotBlank() || ScreenPrivacy.sensitiveCaption.containsMatchIn(it.label)}
@@ -76,14 +76,17 @@ internal class NavigationHint(private val now:()->Long=System::nanoTime) {
         it.role in setOf("Button","ImageButton","Tab") && it.navigationSafe(page.app)}
       if(unnamed.isEmpty())return
       val areas=taps.associateWith{bounds(it,page.viewport)?:return}
+      val names=reading.lines.groupingBy{it.text.trim().lowercase()}.eachCount()
       fun overlaps(box:List<Int>,line:ScreenLine)=box[0]<line.right && box[2]>line.left &&
         box[1]<line.bottom && box[3]>line.top
       for(node in unnamed){
         val box=areas.getValue(node)
         val line=reading.lines.singleOrNull{overlaps(box,it)}?:continue
-        if(line.left>=line.right || line.top>=line.bottom || line.left<box[0] || line.right>box[2] ||
-            line.top<box[1] || line.bottom>box[3] || !VisibleNavigation.simpleTitle(line.text) ||
-            areas.values.count{overlaps(it,line)}!=1 || reading.lines.count{it.text.equals(line.text,true)}!=1 ||
+        // A scaled OCR line can straddle an edge by a few pixels. Only
+        // annotate small, unique controls. Never extend their hit boxes.
+        if(!fits(line,box,page.viewport) || !VisibleNavigation.simpleTitle(line.text) ||
+            areas.values.count{overlaps(it,line)}!=1 || names[line.text.trim().lowercase()]!=1 ||
+            page.excludedHits.any{overlaps(box,it)} ||
             taps.any{it.label.equals(line.text,true)} ||
             page.positions.any{overlaps(box,it) && !it.text.equals(line.text,true)})continue
         for(i in 0 until controls.length()){
@@ -92,6 +95,17 @@ internal class NavigationHint(private val now:()->Long=System::nanoTime) {
             target.put("ocrLabel",line.text)
         }
       }
+    }
+    private fun fits(line:ScreenLine,box:List<Int>,view:List<Int>):Boolean {
+      val (l,t,r,b)=box
+      if(line.left>=line.right || line.top>=line.bottom || line.left<view[0] || line.top<view[1] ||
+         line.right>view[2] || line.bottom>view[3] ||
+         (r-l).toLong()*(b-t)*10>(view[2]-view[0]).toLong()*(view[3]-view[1]))return false
+      val tolerance=((b-t)/16).coerceIn(1,4)
+      if(line.left<l-tolerance || line.right>r+tolerance || line.top<t-tolerance || line.bottom>b+tolerance)return false
+      val w=minOf(line.right,r)-maxOf(line.left,l)
+      val h=minOf(line.bottom,b)-maxOf(line.top,t)
+      return w>0 && h>0 && w.toLong()*h*10>=(line.right-line.left).toLong()*(line.bottom-line.top)*9
     }
   }
 }

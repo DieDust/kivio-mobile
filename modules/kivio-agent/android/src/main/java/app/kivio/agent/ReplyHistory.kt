@@ -16,7 +16,7 @@ internal object ReplyHistory {
     return (0 until turns.length()).single{record(turns.getJSONObject(it))==key}
   }
   private fun canSeed(row:JSONObject)=
-    !row.optBoolean("priorProvider") && !row.optBoolean("privateResult") && !row.optBoolean("device") && !row.optBoolean("receipt") &&
+    !row.optBoolean("priorProvider") && !row.optBoolean("contextRestricted") && !row.optBoolean("privateResult") && !row.optBoolean("device") && !row.optBoolean("receipt") &&
       !row.has("task") && !row.has("action") && !row.has("error") && row.optString("text").isNotBlank()
 
   fun needsResult(row:JSONObject)=!canSeed(row) || row.optString("file").isNotBlank() ||

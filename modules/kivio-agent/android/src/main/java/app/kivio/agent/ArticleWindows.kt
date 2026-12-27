@@ -91,6 +91,9 @@ internal class ArticleWindows(private val first:PublicHit) {
   private var current=1
   private val unread get()=(1..parts.size).filter{it !in viewed}
   val hasUnread get()=viewed.size<parts.size
+  // Evaluate the exact receipt (including its order and skipped passages)
+  // without marking a window as read until the shared budget is reserved.
+  fun matching(test:(PublicHit)->Boolean):Int?=unread.firstOrNull{test(receipt(it))}
   fun describe(row:JSONObject){
     row.put("passage",current).put("passages",parts.size)
       .put("totalChars",first.body.length+first.remainingText.length)
@@ -122,15 +125,17 @@ internal class ArticleWindows(private val first:PublicHit) {
     val lead=first.body.take(headEnd(first.body,minOf(680,3200-3-parts[page-1].length)))
     return first.copy(body=lead+" … "+parts[page-1],remainingText="")
   }
-  fun receipt():PublicHit{
-    if(viewed.size==1 && saved.isEmpty())return first.copy(remainingText="")
-    val read=viewed.map{page->
+  fun receipt():PublicHit=receipt(null)
+  private fun receipt(extra:Int?):PublicHit{
+    if(extra==null && viewed.size==1 && saved.isEmpty())return first.copy(remainingText="")
+    val pages=if(extra==null)viewed else (viewed+extra).sorted()
+    val read=pages.map{page->
       val part=parts[page-1]
       if(first.extracted && page==1)part.removePrefix(first.extractPrefix) else part
     }
     val text=buildString{
       var last=0
-      for(page in viewed){
+      for(page in pages){
         if(page!=last+1)append(" … ")
         append(parts[page-1])
         last=page

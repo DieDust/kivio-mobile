@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalIntentTest {
+  @Test fun briefRepliesMayVetoUnboundReadingsButNeverApproveTools(){
+    fun plan(prompt:String,follow:Boolean=true,queued:Boolean=false,steer:Boolean=false):List<String>{
+      val calls=mutableListOf<String>()
+      val p=LocalPlanner.plan(prompt,queued,{error("no app discovery")},{_,_->},steer,followUp=follow){q->
+        calls.add(q.input)
+        if(calls.size==1)"查询" else "回答"
+      }
+      assertEquals("chat",p.steps.single().tool)
+      return calls
+    }
+    for(text in listOf("相差几倍","And the other one?","还剩多少","改成三段")){
+      assertEquals(listOf(text),plan(text))
+      assertEquals(2,plan(text,follow=false).size)
+      assertEquals(2,plan(text,queued=true).size)
+      assertEquals(2,plan(text,steer=true).size)
+    }
+    for(text in listOf("查电量","现在几点","看看可用存储","剩余内存","What's on screen","How much battery is left","Quelle heure est-il à Paris")){
+      assertEquals(text,2,plan(text).size)
+    }
+    for(text in listOf("How can I open Notes","请解释如何使用时钟","怎么打开相册")){
+      assertTrue(plan(text).isEmpty())
+    }
+    assertFalse(DialogueTurn.explanation("解释一下，然后帮我打开相机"))
+    assertFalse(DialogueTurn.explanation("How do I change it and check the screen"))
+  }
+
   @Test fun aSingleExactLauncherNeedsTwoModelDecisionsAndNoOtherToolQuestions(){
     for((utterance,name) in listOf("Open Forest" to "Forest","Please launch Blue Sky." to "Blue Sky",
         "请帮我打开记事本。" to "记事本","启动阅读器" to "阅读器","打开 Studio" to "Studio")){

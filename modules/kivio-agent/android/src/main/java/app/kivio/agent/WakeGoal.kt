@@ -50,7 +50,7 @@ internal class WakeGoal private constructor(
     // Reject a whole mixed request. Removing a verb or negation would change
     // its meaning. This guard is additional to the single-step capability check.
     private val unsafe=Regex("""发送|发给|转发|转账|付款|购买|下单|删除|打开|启动|点击|点按|输入|粘贴|复制|安装|拨打|打给|提醒|计时|闹钟|日程|保存|记住|记下|允许|同意|批准|授权|权限|确认执行|我的|隐私|私密|私聊|好友|登录|登陆|\b(?:send|forward|pay|transfer|buy|order|delete|open|launch|click|tap|type|paste|copy|install|call|remind|timer|alarm|save|remember|allow|approve|consent|permission|grant|my|login|sign in)\b""",RegexOption.IGNORE_CASE)
-    private fun safe(value:String)=value.length in 1..480 && MemoryShelf.safe(value) &&
+    internal fun safe(value:String)=value.length in 1..480 && MemoryShelf.safe(value) &&
       RecentDialogue.safeQuestion(value)==value &&
       !unsafe.containsMatchIn(java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC))
 

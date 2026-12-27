@@ -77,6 +77,13 @@ internal object LocalIntent {
   fun question(goal:String,steering:Boolean=false)=LocalQuestion(rule,examples,grammar,goal,
     extraExamples=if(steering)changes else emptyList())
 
+  // Scope of the local readings vocabulary, including the screen fallback.
+  // A generic quantity or comparison alone gives no device field to read.
+  // Leave other languages to the normal review rather than forcing a route.
+  private val measurement=Regex("""(?i)电[池量源]|充电|剩.*电|多少电|手机|本机|设备|系统|内存|运存|存储|空间|容量|硬盘|磁盘|时间|日期|报时|几点|几月|几号|星期|周几|屏幕|画面|截图|界面|\b(?:battery|power|charg\w*|plugged|device|phone|system|status|memory|ram|storage|space|disk|capacity|time|clock|date|day|screen|display|screenshot)\b""")
+  private val otherLanguage=Regex("""[\p{L}&&[^\p{IsHan}a-zA-Z]]""")
+  fun hasReadingSubject(goal:String)=otherLanguage.containsMatchIn(goal) || measurement.containsMatchIn(goal)
+
   // A text request can never reach the action planner. A reading still needs
   // a second, field-specific choice, which may reject a live read altogether.
   fun resolve(choice:String,read:(LocalReview.Choice)->String):GoalPlan?=when(choice){

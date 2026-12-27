@@ -170,6 +170,22 @@ class ArtPlanTest {
     }
   }
 
+  @Test fun explicitEditOrdinalUsesOnlyTheLastGroupAndNeverOverridesASelectedAttachment(){
+    val history=JSONArray().put(pair("older")).put(pair("last"))
+    val step=GoalStep(ArtPlan.TOOL,"p1",objective="make background blue")
+    val prompt="把刚才第二张图的背景改成蓝色"
+    fun review(text:String=prompt,selected:JSONObject?=null,target:String="p1")=
+      ArtPlan.References(history,selected).review(step.copy(target=target),profile(),prompt=text)
+    for(r in listOf(review(),review(target=""),review("Edit the second picture to add a tree"))){
+      assertEquals("last2",r!!.getJSONObject("reference").getString("id"))
+      assertEquals("review",r.getString("status"))
+    }
+    assertEquals("chosen",review(selected=picture("chosen"))!!.getJSONObject("reference").getString("id"))
+    assertFalse(review("生成一张新图，画两张桌子",target="")!!.has("reference"))
+    history.getJSONObject(1).getJSONObject("art").getJSONArray("images").remove(1)
+    assertNull(review())
+  }
+
   @Test fun menuContainsOnlyRecentOrdinalHintsAndExactSecondImageIsUsed(){
     val history=JSONArray()
     repeat(7){history.put(pair("private-"+it+"-"))}

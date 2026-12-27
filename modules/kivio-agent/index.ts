@@ -83,8 +83,9 @@ export type PhoneArt = {
   usage?: { total_tokens?: number; input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number }
 }
 export type Turn = Partial<Progress> & {
+  memoryUse?: { manual?: boolean; preferences?: boolean; notes?: number; method?: boolean }
   art?: PhoneArt
-  citations?: { url: string; title: string; kind: 'body' | 'snippet' | 'title' | 'unknown' }[]
+  citations?: { url: string; title: string; kind: 'body' | 'snippet' | 'title' | 'unknown'; truncated?: boolean }[]
   performance?: ReplyPerformance
   privateResult?:boolean
   receipt?:boolean

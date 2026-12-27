@@ -42,6 +42,7 @@ class HostedSearchReplyTest {
         .put("instructions","Respond directly.").put("context",JSONObject().put("document","old device data"))
       val result=HostedSearchReply(article,english).resolvePublic(req,{true}){input->
         val policy=input.getString("instructions")
+        assertTrue(policy.contains(if(english)"best supported match" else "最符合线索的候选"))
         assertTrue(policy.startsWith("Respond directly."))
         assertTrue((if(english)"selected passages" else "按需选段") in policy)
         assertFalse("old device data" in input.toString() || "Middle event" in policy)
@@ -241,6 +242,179 @@ class HostedSearchReplyTest {
       assertTrue(result.endsWith("\n"+sources.first().url))
       assertTrue(sources.drop(1).none{it.url in result})
     }
+  }
+
+  @Test fun differentUnconfirmedCandidatesDoNotAcquireTheFirstLinkByDefault(){
+    val sources=listOf(PublicHit("North coast","https://museum.dev/n","Regional museum."),
+      PublicHit("Northwind","https://studio.dev/n","Design studio."))
+    val data=PublicPage("网页","North",sources)
+    fun reply(text:String)=HostedSearchReply(data,true)
+      .resolvePublic(JSONObject().put("provider",JSONObject()),{true}){request->
+        assertTrue(request.getString("instructions").contains("unconfirmed leads"))
+        JSONObject().put("text",text).put("snapshot","next").put("calls",JSONArray()).put("publicEvidenceRead",true)
+      }.also(::assertPartial).getString("text")
+    val guess=reply("Northwind is a possible spelling.")
+    assertTrue(sources.none{it.url in guess})
+    assertTrue(sources.last().url in reply("Possibly [Northwind](${sources.last().url})."))
+  }
+
+  @Test fun onlyReplayThePristineToolFreeSummaryAndNeverReopenItsSources(){
+    var attempts=0
+    var reconnects=0
+    val result=HostedSearchReply(page,true).resolvePublic(JSONObject().put("provider",JSONObject()),{true},{reconnects++;true}){req->
+      assertTrue(req.getBoolean("public_evidence") && req.getBoolean("text_only"))
+      val doc=req.getJSONObject("context")
+      assertTrue(original in doc.getString("document"))
+      doc.put("document","mutated by citation marking")
+      if(++attempts==1)JSONObject().put("error","service").put("errorKind","service").put("status",503)
+      else JSONObject().put("text","Answer").put("snapshot","ok").put("publicEvidenceRead",true).put("calls",JSONArray())
+    }
+    assertEquals(2,attempts)
+    assertEquals(1,reconnects)
+    assertEquals("ok",result.getString("snapshot"))
+  }
+
+  @Test fun aLoneUnrelatedTitleCannotAnchorAnUnconfirmedAnswer(){
+    val wrong=PublicHit("介绍银河剧场和周边","https://other.dev/one",body="Unrelated history")
+    val data=PublicPage("网页","星河剧院",listOf(wrong),selectedByModel=true)
+    val prompt="听说过星河剧院吗"
+    val result=HostedSearchReply(data,false,"你$prompt").resolvePublic(JSONObject().put("provider",JSONObject()),{true}){request->
+      val document=request.getJSONObject("context").getString("document")
+      assertFalse("银河" in document || wrong.body in document)
+      JSONObject().put("text","身份尚未核实。").put("snapshot","drop").put("calls",JSONArray()).put("publicEvidenceRead",true)
+    }
+    assertPartial(result)
+    assertTrue(PublicName.closeTitle("morning","About Monring"))
+    assertTrue(PublicName.closeTitle("morning","About Morningg"))
+    assertTrue(PublicName.closeTitle("morning","Morniing"))
+    assertTrue(PublicName.closeTitle("morning","ABOUT Mornng"))
+    assertFalse(PublicName.closeTitle("morning","evening"))
+    assertNull(PublicName.subject("What is the capital of France?"))
+    assertNull(PublicName.subject("你知道怎么打开文件吗？"))
+    assertFalse(data.unresolvedIdentity("What is entropy?"))
+  }
+
+  @Test fun titleHintsCanBridgeAnInformalNameAndAnOfficialTitleButNeverASharedCategoryAlone(){
+    val leads=PublicName.titleHints("蓝宝石剧院","Sapphire Theater",
+      sequenceOf("海湾剧院","Local Theater","Sapphire House of Arts","蓝宝石艺术中心","蓝宝石艺术中心"))
+    assertEquals(listOf("Sapphire House of Arts","蓝宝石艺术中心"),leads)
+    assertEquals(4,PublicName.titleHints("sapphire",null,(1..30).asSequence().map{"Sapphire no. $it"}).size)
+    assertTrue(PublicName.titleHints("sapphire",null,sequenceOf("Sapphire @alice")).isEmpty())
+  }
+
+  @Test fun transportNamesAreNotPartOfAnArticleOrAHypothesis(){
+    val hit=PublicHit("Parallel · Voyager · Archive","https://archive.dev/info","Article details")
+    val second=PublicHit("Exa · Atlas","https://archive.dev/doc","Exa 摘要 · Archive details")
+    assertFalse("Parallel" in hit.subjectText || "Exa" in second.subjectText)
+    assertEquals("Parallel · Original",hit.copy(label="Exa · Parallel · Original").evidenceTitle)
+    assertEquals("Voyager · Archive",SourceCitations.link("网页",hit)?.getString("label"))
+    val page=PublicPage("网页","Voyagr",listOf(hit,second),candidateName="Voyager",reviewClosed=true)
+    val rendered=page.render(2000)
+    assertFalse("Parallel" in rendered || "Exa" in rendered)
+    var seen=false
+    HostedSearchReply(page,false,"What is Voyagr?").resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+      val text=req.getJSONObject("context").getString("document")
+      assertTrue("Voyager · Archive" in text && "Parallel" !in text && "Atlas" !in text)
+      seen=true
+      JSONObject().put("error","test")
+    }
+    assertTrue(seen)
+  }
+
+  @Test fun conditionalFactsNeedSelectedEvidenceForTheNamedCandidateAndACurrentCitation(){
+    val hit=PublicHit("Voyager | Project","https://archive.dev/profile",body="Voyager is a space probe.")
+    val page=PublicPage("网页","Voyagr",listOf(hit),selectedByModel=true,candidateName="Voyager",reviewClosed=true)
+    val goal="What is Voyagr?"
+    assertTrue(page.unresolvedIdentity(goal))
+    assertEquals("Voyager",page.supportedCandidate())
+    assertNull(page.copy(selectedByModel=false).supportedCandidate())
+    assertNull(page.copy(hits=listOf(hit.copy(body="Other spacecraft"))).supportedCandidate())
+    assertNull(page.copy(hits=listOf(hit.copy(body="",snippet=hit.body))).supportedCandidate())
+    assertNull(page.copy(requestBlocked=true).supportedCandidate())
+    fun answer(name:String,ref:String):JSONObject{
+      return HostedSearchReply(page,true,goal).resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+        val text=req.getJSONObject("context").getString("document")
+        assertTrue(hit.body in text && "hypothesis" in text)
+        val claims=ClaimSources(listOf(page),true,goal)
+        val reply=SourceCitations.resolve("Possibly $name, a space probe $ref",listOf(hit.url),false,claims)
+        JSONObject().put("text",reply).put("snapshot","discard").put("publicEvidenceRead",true)
+          .put("citationAccepted",claims.cited && !claims.rejected).put("citationRejected",claims.rejected)
+          .put("calls",JSONArray())
+      }
+    }
+    val ok=answer("Voyager","[[S1]]")
+    assertTrue(ok.getBoolean("completed") && !ok.has("snapshot") && hit.url in ok.getString("text"))
+    assertFalse(answer("Voyager","[[S2]]").getBoolean("completed"))
+    assertFalse(answer("Other","[[S1]]").getBoolean("completed"))
+    assertFalse(answer("Voyager","").getBoolean("completed"))
+  }
+
+  @Test fun failedSynthesisCannotSubstituteTheBodyOfAnUnconfirmedCandidateForAnAnswer(){
+    val hit=PublicHit("Voyager","https://archive.dev/profile",body="Navigation | Voyager | Unrelated details")
+    val page=PublicPage("网页","Voyagr",listOf(hit),selectedByModel=true,candidateName="Voyager",reviewClosed=true)
+    for(selected in listOf(true,false))for(english in listOf(true,false)){
+      val request=JSONObject().put("provider",JSONObject())
+      val host=HostedSearchReply(page.copy(selectedByModel=selected),english,"What is Voyagr?")
+      val answer=host.resolvePublic(request,{true}){JSONObject().put("error","unavailable")}
+      assertPartial(answer)
+      val text=answer.getString("text")
+      assertEquals(selected,"Voyager" in text)
+      assertFalse("Navigation" in text || "Unrelated" in text || hit.url in text || answer.has("snapshot"))
+    }
+  }
+
+  @Test fun aForeignAliasCanSurviveAnEmptyIndexWithoutBecomingEvidenceOrACitation(){
+    val page=PublicPage("网页","罗浮官",candidateName="The Louvre",reviewClosed=true)
+    val result=HostedSearchReply(page,false,"你听说过罗浮官吗？").resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+      val input=req.getJSONObject("context").getString("document")
+      assertTrue("The Louvre" in input && "线索" in input && "https://" !in input)
+      JSONObject().put("text","可能是 The Louvre。[[S1]]").put("snapshot","discard")
+        .put("calls",JSONArray()).put("publicEvidenceRead",true)
+    }
+    assertFalse(result.getBoolean("completed") || result.has("snapshot"))
+    assertTrue("The Louvre" in result.getString("text") && "[[S1]]" !in result.getString("text"))
+  }
+
+  @Test fun aReviewerCanSelectReadableDocumentsWithoutEstablishingWhoWasAskedAbout(){
+    val prompt="你知道蓝岚剧团吗"
+    val unrelated=PublicHit("白云剧团","https://origin.dev/page",body="Unrelated biographical material")
+    val alternate=PublicHit("蓝兰剧团","https://archive.dev/page",body="Unverified history")
+    val data=PublicPage("网页","蓝兰剧团",listOf(unrelated,alternate),selectedByModel=true)
+    assertTrue(data.verified && data.unresolvedIdentity(prompt))
+    assertFalse(data.unresolvedIdentity("介绍蓝兰剧团"))
+    assertFalse(data.unresolvedIdentity("比较这两家剧团"))
+    assertFalse(data.copy(requiredSite="origin.dev").unresolvedIdentity(prompt))
+    val result=HostedSearchReply(data,false,prompt).resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+      val text=req.getJSONObject("context").getString("document")
+      assertTrue("蓝兰剧团" in text && "白云剧团" !in text)
+      assertTrue(data.hits.none{it.body in text || it.url in text})
+      JSONObject().put("text","可能是蓝兰剧团。[[S2]]").put("snapshot","unrelated")
+        .put("calls",JSONArray()).put("publicEvidenceRead",true)
+    }
+    assertPartial(result)
+    assertEquals("可能是蓝兰剧团。",result.getString("text"))
+    assertFalse(result.has("snapshot"))
+  }
+
+  @Test fun anUnselectedArticleAboutAnotherSubjectOnlyProvidesANameLead(){
+    val first=PublicHit("Sunstone","https://one.dev/item",body="A long off-topic biography.")
+    val other=PublicHit("Moonstone","https://two.dev/item",snippet="Other material.")
+    val data=PublicPage("网页","Monstone",listOf(first,other),PublicLookup.Failure.DOCUMENT_UNVERIFIED.description)
+    val question="What is Monstone?"
+    assertTrue(data.unmatchedName(question))
+    assertFalse(data.copy(term="Moonstone").unmatchedName("What is Moonstone?"))
+    assertFalse(data.copy(selectedByModel=true).unmatchedName(question))
+    assertFalse(data.copy(requiredSite="one.dev").unmatchedName(question))
+    assertFalse(data.copy(needsSource=true).unmatchedName(question))
+    assertFalse(data.unmatchedName("Another topic"))
+    val result=HostedSearchReply(data,true,question).resolvePublic(JSONObject().put("provider",JSONObject()),{true}){request->
+      val text=request.getJSONObject("context").getString("document")
+      assertTrue(text,"Moonstone" in text && "Sunstone" !in text)
+      assertFalse(first.body in text || other.snippet in text || first.url in text)
+      JSONObject().put("text","Possibly Moonstone.[[S1]]").put("snapshot","next").put("calls",JSONArray()).put("publicEvidenceRead",true)
+    }
+    assertPartial(result)
+    assertEquals("Possibly Moonstone.",result.getString("text"))
   }
 
   @Test fun summaryDoesNotRepeatCaveatsOrExposePerQueryDiagnostics(){

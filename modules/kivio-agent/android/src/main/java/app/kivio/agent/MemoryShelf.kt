@@ -417,8 +417,45 @@ remember:[[回答偏好项,值,逐字依据,2]]，仅限明确的长期偏好。
     fun needsReview(plan:GoalPlan,hints:List<Recall.Hint>,notes:List<MemoryShelf.Edit>)=
       MemoryReceipt.request(plan)!=MemoryReceipt.Request.NONE && hints.none{it.explicit} && notes.isEmpty()
 
-    // Strong local matches need a planning pass before the first token is
-    // streamed. Matching a word in a note's body alone is insufficient.
+    // Route an explicit memory request to the only model allowed to
+    // propose a change. This signal neither selects a note nor writes it.
+    private val ownerIntent=Regex("""^(?:(?:请你?|麻烦你?)?(?:帮我)?(?:记住|记下|长期记住|保存到(?:长期)?记忆|(?:更正|修改|更新|查看|查询|忘掉|忘记|删除)(?:一下)?我?的?(?:长期记忆|记忆|偏好))|(?:please )?(?:remember\b|(?:correct|update|forget|show) my (?:saved |usual )?(?:preference|memory)\b))""",RegexOption.IGNORE_CASE)
+    fun ownerRequest(prompt:String)=MemoryPolicy.mayLearn(prompt) && ownerIntent.containsMatchIn(prompt.trim())
+
+    // A heading alone does not authorize a read. Only bypass planning for
+    // a standalone question with one saved, scoped, explicitly named note.
+    private val preference=Regex("""(?:我(?:平时|通常|一般|习惯|喜欢|偏好|记下的|保存的|的)(?:喝|点)?([\p{L}\d]{2,24}?)(?:一般|平时|通常)?(?:要几分糖|几分糖|喜欢什么甜度|是什么|是多少|有什么偏好|的偏好是什么)|what(?:'s| is) my (?:usual |saved )?([\p{L}\d ]{2,24}?) preference)[?？]?""",RegexOption.IGNORE_CASE)
+    private val namedPreferences=Regex("""(?:请问)?我(?:之前|以前|平时|通常|保存|记下|记录|已保存|平常)?的\s*([\p{L}\d 、]{2,64}?)\s*(?:分别|各自|都)?(?:是什么|有哪些|是多少)[?？]?""")
+    private val separators=Regex("""\s*(?:和|与|以及|、)\s*""")
+    fun directRead(prompt:String,directory:List<MemoryShelf.Entry>):GoalPlan?{
+      if(directory.isEmpty() || !MemoryPolicy.mayLearn(prompt) || !MemoryShelf.safe(prompt))return null
+      // Resolve every explicit title in the user's order, or let the
+      // owner disambiguate them all. Never select by incidental body text.
+      val names=namedPreferences.matchEntire(prompt)?.groupValues?.get(1)
+      if(names!=null){
+        val titles=separators.split(names)
+        if(titles.size !in 1..3 || titles.distinct().size!=titles.size)return null
+        val indices=titles.map{title->
+          if(title.length !in 2..24)return null
+          val row=directory.singleOrNull{it.title.equals(title,true) || it.topic.equals(title,true)}
+          if(row==null && titles.size==1)return@map 0
+          if(row==null || row.manual || !row.id.startsWith("note-") || !MemoryShelf.safe(row.body))return null
+          directory.indexOf(row)+1
+        }
+        if(indices.distinct().size!=indices.size)return null
+        if(0 !in indices)return GoalPlan(listOf(GoalStep("chat",value="read_memory")),recall=JSONArray(indices))
+      }
+      val groups=preference.matchEntire(prompt)?.groupValues?:return null
+      val topic=groups[1].ifBlank{groups[2]}.trim()
+      val row=MemoryShelf.matching(prompt,directory,focused=true).singleOrNull()?:return null
+      if(row.manual || !row.id.startsWith("note-") || !MemoryShelf.safe(row.body) ||
+         !row.title.equals(topic,true) && !row.topic.equals(topic,true) &&
+           !row.title.equals(topic+"甜度",true))return null
+      return GoalPlan(listOf(GoalStep("chat",value="read_memory")),
+        recall=JSONArray().put(directory.indexOf(row)+1))
+    }
+
+    // Matching a word in a note's body alone is insufficient.
     fun needsLookup(prompt:String,directory:List<MemoryShelf.Entry>)=
       MemoryShelf.matching(prompt,directory,focused=true).isNotEmpty() || MemoryShelf.separatedHeading(prompt,directory)
 

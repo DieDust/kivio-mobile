@@ -99,6 +99,9 @@ internal object PublicQuery {
     return hints.values.toList()
   }
 
+  fun allowed(app:String,request:String,step:Decision)=
+    allowed(app,request,step.value) || step.type=="type" && step.subject?.matches(app,request,step.value)==true
+
   fun allowed(app:String,request:String,value:String):Boolean{
     if(value.length !in 1..120 || value.isBlank() || value.any(Char::isISOControl))return false
     if(!supports(app,request))return value in request && NavigationGoal.safe(value)

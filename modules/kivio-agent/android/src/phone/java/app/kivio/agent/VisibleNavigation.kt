@@ -274,7 +274,7 @@ internal object VisibleNavigation {
     return when(d.type){
       "tap" -> node.kind=="tap"
       "scroll" -> node.scrollDirection
-      "type" -> node.kind=="search" && PublicQuery.allowed(page.app,request,d.value) &&
+      "type" -> node.kind=="search" && PublicQuery.allowed(page.app,request,d) &&
         (original.context.isEmpty() || query?.fresh(d.value)==true)
       else->false
     }

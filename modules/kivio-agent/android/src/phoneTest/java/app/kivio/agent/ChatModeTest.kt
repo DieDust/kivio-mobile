@@ -6,6 +6,106 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatModeTest {
+  @Test fun aShortIdentificationStopsAtTheAnswerOnEitherPath(){
+    val goal="你听说过青山湖剧院吗？"
+    val style=ChatMode.identification(goal)
+    assertTrue("结束" in style && "不邀请" in style)
+    assertEquals(style,ChatMode.identification(goal,"Verdant Hall"))
+    assertTrue("Stop there" in ChatMode.identification("Who is Ada Lovelace?",english=true))
+    for(other in listOf("介绍青山湖剧院的最新演出","你知道甲和乙吗","打开浏览器","请帮我写邀请函","What is the latest version?"))
+      assertEquals("",ChatMode.identification(other))
+  }
+
+  private fun draft()=JSONObject().put("prompt","Compare these options")
+    .put("provider",JSONObject().put("id","owner")).put("context",JSONObject().put("status",""))
+    .put("snapshot","same-turn")
+  private fun connection()=JSONObject().put("error","no connection").put("errorKind","network").put("status",JSONObject.NULL)
+
+  @Test fun aMultiSourceAnswerCanReuseOnlyItsPublicObservations(){
+    fun input()=draft().put("public_evidence",true).put("text_only",true)
+      .put("context",JSONObject().put("observations",true).put("document","first\nsecond"))
+    for(mode in listOf("retry","stopped","partial","declined","serviceDown")){
+      var calls=0
+      var live=true
+      val result=ChatMode.publicSummary(input(),{live},{mode!="declined"}){req->
+        val context=req.getJSONObject("context")
+        assertEquals("first\nsecond",context.getString("document"))
+        context.put("document","stale labels")
+        if(mode=="stopped")live=false
+        calls++
+        if(mode=="partial")connection().put("calls",JSONArray())
+        else if(mode=="retry" && calls==2)reply().put("publicEvidenceRead",true)
+        else connection()
+      }
+      assertEquals(if(mode in listOf("retry","serviceDown"))2 else 1,calls)
+      assertEquals(mode=="retry",result.optBoolean("publicEvidenceRead"))
+    }
+    for(invalid in listOf(input().put("text_only",false),input().put("public_evidence",false),
+        input().put("dialogue",JSONObject()),input().put("recalled",JSONArray().put("note")))){
+      assertThrows(IllegalArgumentException::class.java){
+        ChatMode.publicSummary(invalid,{true},{true}){error("private material")}
+      }
+    }
+  }
+
+  @Test fun onlyExplicitTemporaryServiceStatusesAllowOneTextOnlyRecovery(){
+    val trace=RunTrace()
+    assertFalse(trace.textShown)
+    trace.onTextShown()
+    assertTrue(trace.textShown)
+    assertFalse(RunTrace().textShown)
+    for(status in listOf(400,401,403,429,500,501,502,503,504,505,529,"503",JSONObject.NULL)){
+      val failure=connection().put("errorKind","service").put("status",status)
+      var attempts=0
+      assertSame(failure,ChatMode.recoverText(draft(),failure,199,{true}){retry->
+        attempts++
+        assertTrue(retry.getBoolean("text_only") && retry.getBoolean("chat_only"))
+        failure
+      })
+      assertEquals(if(status==502 || status==503 || status==504)1 else 0,attempts)
+      failure.put("text","started")
+      assertSame(failure,ChatMode.recoverText(draft(),failure,199,{true}){error("partial")})
+    }
+  }
+
+  @Test fun aConnectionFailureCanRecoverOnceWithNoToolsAndTheOriginalConversation(){
+    val original=draft()
+    val failure=connection()
+    var attempts=0
+    val answer=ChatMode.recoverText(original,failure,1700,{true}){retry->
+      attempts++
+      assertTrue(retry.getBoolean("text_only") && retry.getBoolean("chat_only"))
+      assertEquals("owner",retry.getJSONObject("provider").getString("id"))
+      assertEquals("same-turn",retry.getString("snapshot"))
+      assertFalse(retry.has("error"))
+      reply()
+    }
+    assertEquals(1,attempts)
+    assertEquals(reply().getString("text"),answer.getString("text"))
+    assertFalse(original.has("text_only"))
+    assertSame(failure,ChatMode.recoverText(original,failure,200,{true}){failure})
+  }
+
+  @Test fun neverResendWorkOrAcceptAToolResponseAfterReconnect(){
+    fun blocked(input:JSONObject=draft(),response:JSONObject=connection(),elapsed:Long=150,current:Boolean=true){
+      assertSame(response,ChatMode.recoverText(input,response,elapsed,{current}){error("replayed")})
+    }
+    for(key in listOf("text","draft","action","calls","proposal","devicePlan","snapshot","question"))
+      blocked(response=connection().put(key,"payload"))
+    for(kind in listOf("auth","timeout","service","limit","cancelled"))
+      blocked(response=connection().put("errorKind",kind))
+    blocked(response=connection().put("status",429))
+    blocked(elapsed=12001)
+    blocked(current=false)
+    blocked(draft().put("context",JSONObject().put("observations",true)))
+    blocked(draft().put("recalled",true))
+    val failed=connection()
+    var live=true
+    assertSame(failed,ChatMode.recoverText(draft(),failed,200,{live}){live=false;reply()})
+    assertThrows(IllegalArgumentException::class.java){
+      ChatMode.recoverText(draft(),failed,200,{true}){reply().put("action","open")}
+    }
+  }
   private fun request()=JSONObject().put("chatOnly",true)
   private fun reply()=JSONObject().put("calls",JSONArray()).put("text","Here is a draft.")
 

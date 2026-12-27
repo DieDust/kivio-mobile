@@ -134,6 +134,31 @@ class ModelTransportTest {
     }
   }
 
+  @Test fun onlyParsedPagesWithoutTextProduceAnEmptyDocumentReceipt(){
+    val examples=mapOf(
+      "heading.dev" to ("<main><h1>Annual report</h1></main>" to PublicLookup.Failure.DOCUMENT_EMPTY),
+      "shell.dev" to ("<body><script>loadReport()</script></body>" to PublicLookup.Failure.DOCUMENT_EMPTY),
+      "invalid.dev" to ("<html>damaged \uFFFD input</html>" to PublicLookup.Failure.DOCUMENT_UNVERIFIED),
+      "redirect.dev" to ("<meta http-equiv=refresh content='0;url=/other'>" to PublicLookup.Failure.DOCUMENT_UNVERIFIED),
+      "challenge.dev" to ("<form id='challenge-form'></form>" to PublicLookup.Failure.DOCUMENT_RESTRICTED),
+      "signin.dev" to ("<form><input type=password></form>" to PublicLookup.Failure.DOCUMENT_RESTRICTED)
+    )
+    val route=pair()
+    withClient({200 to examples.getValue(it.url.host).first}){client,calls->
+      val service=PublicLookup(client,12000,route)
+      for((host,example) in examples){
+        val hit=PublicHit("Exa · public report","https://$host/report")
+        route.remember(listOf(hit))
+        route.fromExa(listOf(hit))
+        val result=service.readResults(query(),listOf(hit))
+        assertFalse(result.hasReadableContent || result.verified)
+        assertEquals(host,mapOf(hit.url to example.second),result.readIssues)
+        if(example.second==PublicLookup.Failure.DOCUMENT_RESTRICTED)assertFalse(route.canExtract(hit.url))
+      }
+      assertEquals(examples.size,calls.size)
+    }
+  }
+
   @Test fun directReadsRetainEachFailureEvenBesideASuccessfulDocument(){
     val q=query()
     val route=pair()

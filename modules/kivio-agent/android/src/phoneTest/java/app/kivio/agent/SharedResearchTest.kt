@@ -169,7 +169,10 @@ class SharedResearchTest {
       val packet=observed.getValue(target.text)
       val failed=packet.getJSONArray("sources").getJSONObject(i)
       assertEquals(i+1,failed.getInt("id"))
-      assertEquals(preview(target).label,failed.getString("title"))
+      // The adapter retains the provider label. A shared failure must
+      // still expose only this objective's own article title to the model.
+      assertEquals("Exa · "+target.text,pages[i].hits[i].label)
+      assertEquals(target.text,failed.getString("title"))
       assertEquals("DOCUMENT_DNS_FAILED",failed.getString("lastReadIssue"))
       assertEquals("Original "+target.text,answers[i].hits.single().body)
       assertTrue(answers[i].verified && answers[i].readIssues.isEmpty())

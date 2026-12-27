@@ -81,6 +81,83 @@ class BodyRecoveryTest {
     assertEquals(other.url,result.hits.single().url)
   }
 
+  @Test fun automaticReadCanRecoverTheChosenPublicDocumentBeforeTheNextDecision(){
+    for(mode in listOf("auto","original"))for(issue in listOf(PublicLookup.Failure.DOCUMENT_TIMEOUT,
+        PublicLookup.Failure.DOCUMENT_UNAVAILABLE,PublicLookup.Failure.DOCUMENT_RESTRICTED,
+        PublicLookup.Failure.DOCUMENT_EMPTY,PublicLookup.Failure.DOCUMENT_UNVERIFIED,
+        PublicLookup.Failure.DOCUMENT_DNS_BLOCKED,PublicLookup.Failure.CHALLENGE)){
+      val recover=mode=="auto" && (issue==PublicLookup.Failure.DOCUMENT_TIMEOUT ||
+        issue==PublicLookup.Failure.DOCUMENT_UNAVAILABLE || issue==PublicLookup.Failure.DOCUMENT_EMPTY)
+      val route=SearchRoute.global()
+      route.remember(listOf(notes,other))
+      route.fromExa(listOf(notes,other))
+      val copies=mutableListOf<String>()
+      var decisions=0
+      val reader=object:Reader(){
+        override fun review(input:String):String{
+          if(++decisions==1)return """{"tool":"read_source","source_id":1,"mode":"$mode"}"""
+          if(!recover)throw PlanFailure("auth")
+          val selected=JSONObject(input).getJSONArray("sources").getJSONObject(0)
+          assertTrue(selected.getBoolean("extracted"))
+          assertEquals(1,selected.getInt("id"))
+          return """{"use":[1]}"""
+        }
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>):PublicPage{
+          reads+=hits.single().url
+          return page(notes).copy(readIssues=mapOf(notes.url to issue))
+        }
+        override fun extract(query:PublicLookup.Query,url:String):PublicPage{
+          copies+=url
+          assertTrue(route.claimExtract(url))
+          return page(notes.copy(body="Mira changelog from index",extracted=true))
+        }
+      }
+      val budget=ModelResearch.Budget(listOf(q))
+      val answer=ModelResearch(q,reader,budget,{true},route){_,_->}.run(page(notes,other))
+      assertEquals(listOf(notes.url),reader.reads)
+      assertEquals(if(recover)listOf(notes.url) else emptyList<String>(),copies)
+      assertEquals(recover,answer.verified && answer.selectedByModel)
+      assertEquals(AgentContext.MAX_REPLANS-1-copies.size,budget.remaining())
+      if(recover)assertTrue(answer.hits.single().extracted && decisions==2)
+    }
+  }
+
+  @Test fun automaticCopyCannotSpendAnUnavailableReadOrContinueAfterCancellation(){
+    for(condition in listOf("other provider","no budget","cancelled","mixed","denied","optional")){
+      val route=SearchRoute.global()
+      route.remember(listOf(notes,other))
+      if(condition!="other provider")route.fromExa(listOf(notes))
+      val goal=q.copy(requireBody=condition!="optional")
+      val budget=ModelResearch.Budget(listOf(goal))
+      if(condition=="no budget"){
+        val spare=budget.Objective(goal)
+        while(spare.remaining()>1)assertTrue(spare.claim())
+      }
+      var active=true
+      var copies=0
+      val reader=object:Reader(){
+        override fun review(input:String):String{
+          if(reads.isNotEmpty())throw PlanFailure("auth")
+          return if(condition=="mixed")"""{"tool":"read_source","source_ids":[1,2]}"""
+            else """{"tool":"read_source","source_id":1}"""
+        }
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>):PublicPage{
+          reads+=hits.map{it.url}
+          if(condition=="cancelled")active=false
+          if(condition=="denied")route.stoppedDocuments["docs.mira.dev"]=PublicLookup.Failure.DOCUMENT_RESTRICTED
+          val rows=if(condition=="mixed")page(notes,other.copy(body="A visible article")) else page(notes)
+          return rows.copy(readIssues=mapOf(notes.url to PublicLookup.Failure.DOCUMENT_EMPTY))
+        }
+        override fun extract(query:PublicLookup.Query,url:String):PublicPage{copies++;return page()}
+      }
+      val research=ModelResearch(goal,reader,budget,{active},route){_,_->}
+      if(condition=="cancelled")assertThrows(CancellationException::class.java){research.run(page(notes,other))}
+      else research.run(page(notes,other))
+      assertEquals(condition,if(condition=="mixed")listOf(notes.url,other.url) else listOf(notes.url),reader.reads)
+      assertEquals(condition,0,copies)
+    }
+  }
+
   @Test fun afterAReadFailsTheModelCanChooseAnotherOriginalBeforeAnyExtraction(){
     val route=SearchRoute.global()
     route.remember(listOf(notes,other))
@@ -238,6 +315,10 @@ class BodyRecoveryTest {
   }
 
   @Test fun repeatedRewordingsLeaveOneReadForEachConcurrentGoal(){
+    concurrentReads(false)
+    concurrentReads(true)
+  }
+  private fun concurrentReads(freshEvidence:Boolean){
     val queries=listOf("Northern report","Southern report").map{
       PublicSearch.planned(GoalStep("search","网页",it),"Read both original documents.")
     }
@@ -250,7 +331,8 @@ class BodyRecoveryTest {
       override fun cancel(){}
       override fun search(queries:List<PublicLookup.Query>)=queries.map{
         searches+=it.text
-        PublicPage(it.source,it.text)
+        val report=pages.single{p->it.text.startsWith(p.term)}.hits.single()
+        PublicPage(it.source,it.text,if(freshEvidence)listOf(report.copy(snippet=it.text)) else emptyList())
       }
       override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>):PublicPage{
         val hit=hits.single()
@@ -265,7 +347,8 @@ class BodyRecoveryTest {
       }
     }
     val result=TaskResearch.reviewAll(queries,pages,reader,6000,null)
-    assertEquals(AgentContext.MAX_REPLANS,searches.size+opened.size)
+    if(freshEvidence)assertEquals(AgentContext.MAX_REPLANS,searches.size+opened.size)
+    else queries.forEach{q->assertEquals(2,searches.count{it.startsWith(q.text)})}
     assertEquals(pages.map{it.hits.single().url}.sorted(),opened.sorted())
     result.forEachIndexed{i,answer->
       assertTrue(answer.verified && answer.selectedByModel)

@@ -248,7 +248,7 @@ async fn public_evidence_is_a_single_tool_free_request_and_not_a_durable_message
         .unwrap();
     let mut req = public_input(&url);
     req.snapshot = Some(prior["snapshot"].as_str().unwrap().to_owned());
-    req.instructions = "Use the original links".into();
+    req.instructions = "Use the supplied citation IDs".into();
     let out = run(req, &Turn::default()).await.unwrap();
     assert_eq!(out["text"], "A public summary");
     assert_eq!(out["publicEvidenceRead"], true);
@@ -281,11 +281,15 @@ async fn public_evidence_is_a_single_tool_free_request_and_not_a_durable_message
     for text in [
         "Prior answer",
         "Summarize this release",
-        "Use the original links",
+        "Use the supplied citation IDs",
+        "using the citation format below",
+        "Flag snippet-only claims",
     ] {
         assert!(wire.contains(text));
     }
     let later = requests[2]["messages"].to_string();
+    assert!(!wire.contains("Cite the supplied source URLs"));
+    assert!(!later.contains("Use the supplied citation IDs"));
     assert!(later.contains("A public summary"));
     assert!(!later.contains("PUBLIC_FIXTURE_ONLY_42"));
 }

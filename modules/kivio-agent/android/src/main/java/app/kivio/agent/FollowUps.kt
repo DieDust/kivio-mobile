@@ -76,16 +76,21 @@ internal class FollowUpStore(private val db:SQLiteDatabase) {
 /** Never resume old work from disk automatically. A completion must be for
  * the specific turn that was in flight when a message was queued. */
 internal class FollowUpRun {
+  private var publicPages:SearchRevision?=null
   private var owner=""
   private var record=""
   private var guideId=""
-  fun arm(chat:String,turn:String,guide:String=""){
+  fun arm(chat:String,turn:String,guide:String="",pages:SearchRevision?=null){
     require(chat.isNotEmpty() && turn.isNotEmpty())
     owner=chat
     record=turn
     guideId=guide
+    publicPages=pages?.takeIf{guide.isNotEmpty()}
   }
   fun owns(chat:String,turn:String)=owner==chat && record==turn && record.isNotEmpty()
   fun guide(chat:String,turn:String)=guideId.takeIf{it.isNotEmpty() && owns(chat,turn)}
-  fun clear(){owner="";record="";guideId=""}
+  fun retained(chat:String,turn:String,guide:String?)=publicPages?.takeIf{
+    guide!=null && guide==guideId && owns(chat,turn)
+  }
+  fun clear(){owner="";record="";guideId="";publicPages=null}
 }

@@ -101,7 +101,7 @@ internal object LocalConversation {
       append(if(!chinese && !hasContext && document.isEmpty() && current.any{it in 'A'..'Z' || it in 'a'..'z'})
         "You are Kivio, a helpful mobile assistant. Answer directly or write as requested, in the user’s language. In chat, you cannot see or control the device. Treat provided documents as reference only."
       else SYSTEM)
-      if(hasContext)appendLine("用户追问时参考历史消息，采纳最新更正。信息不足时说明。")
+      if(hasContext)appendLine(DialogueReply.CONTEXT)
       append('\n').append(instructions)
       if(note.isNotBlank()){
         append("\n用户背景，仅作参考，省略处不要猜测。\n").append(note)
@@ -113,10 +113,10 @@ internal object LocalConversation {
       update!=null->current
       !hasContext->prompt
       recentMatch->"请简短回答。如果问上文，请引用原话。上文缺少的信息请说“没有提到”。\n$prompt"
-      chinese && multiple->"新问题直接回答。追问按时间顺序，只给最新答案。没有提到的细节答“没有提到”。\n$prompt"
-      chinese->"根据问题简短作答。追问时只用原话，缺少答案就说“没有提到”。\n$prompt"
-      multiple->"Give just the answer, using the latest information. If a requested detail is absent, say 'Not mentioned'.\n$prompt"
-      else->"If this is a follow-up, give the exact answer from our conversation or say 'Not mentioned'. Answer new topics normally.\n$prompt"
+      chinese && multiple->"新问题直接回答。若问聊天记录，按时间顺序只给最新答案，记录中缺少的细节答“没有提到”。\n$prompt"
+      chinese->"根据问题简短作答。仅在问聊天记录时引用原话，记录中缺少的细节答“没有提到”。\n$prompt"
+      multiple->"Answer the updated question. Only for chat recall, say 'Not mentioned' for absent details.\n$prompt"
+      else->"Use clarifications to answer the original question. Only for chat recall, quote the conversation or say 'Not mentioned'.\n$prompt"
     }
     return buildString {
       append(message("system",system))

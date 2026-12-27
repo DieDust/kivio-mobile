@@ -112,10 +112,10 @@ internal object LocalModel {
     }
   }
 
-  fun planGoal(context:Context,goal:String,afterCompletion:Boolean=false,steering:Boolean=false,
+  fun planGoal(context:Context,goal:String,afterCompletion:Boolean=false,steering:Boolean=false,followUp:Boolean=false,
                progress:(String,String)->Unit):String {
     check(LocalAssets.model(context) && !interrupted)
-    return LocalPlanner.plan(goal,afterCompletion,{AssistantTasks.appLabels(context)},progress,steering,context.englishUi()){
+    return LocalPlanner.plan(goal,afterCompletion,{AssistantTasks.appLabels(context)},progress,steering,context.englishUi(),followUp){
       choose(context,it)
     }.encode()
   }

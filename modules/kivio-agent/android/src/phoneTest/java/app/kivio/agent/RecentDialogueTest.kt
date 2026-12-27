@@ -83,6 +83,52 @@ class RecentDialogueTest {
       assertFalse(RecentDialogue.publicRequest("我让你用x这个软件查",plan.copy(steps=listOf(other)),earlier){_,_->true})
   }
 
+  @Test fun explicitFollowUpReferencesProjectTheLastPlainAnswerWithoutExposingItsTrace(){
+    val first=pair("Ms. BLUE COMET 是什么乐队？",
+      "Ms. BLUE COMET 是日本乐队，成员包括林梢、月岚和云帆。")
+      .put("completed",true)
+    val input=sdk().put("prompt","他们现在有哪些成员？").apply{remove("snapshot")}
+    val recent=RecentDialogue.project(input,JSONArray().put(first),pending=false)
+    assertNotNull(recent)
+    assertFalse(input.has("snapshot"))
+    val rows=input.getJSONArray("imported")
+    assertEquals(1,rows.length())
+    assertEquals(setOf("prompt","text"),rows.getJSONObject(0).keys().asSequence().toSet())
+    assertTrue("Ms. BLUE COMET" in rows.toString())
+    assertTrue("林梢" in rows.toString())
+
+    for(prompt in listOf("他们现在有哪些成员？","介绍一下东京的天气","What about them?")){
+      val current=sdk().put("prompt",prompt).put("snapshot","complete-sdk-session")
+      RecentDialogue.project(current,JSONArray().put(first),pending=false)
+      assertEquals("complete-sdk-session",current.getString("snapshot"))
+      assertFalse(current.has("imported"))
+    }
+  }
+
+  @Test fun screenReadFailureKeepsOnlyTheSafeOriginalGoalAndUnfinishedState(){
+    val failed=JSONObject().put("prompt","帮我在天气应用里看看明天的天气")
+      .put("text","旧屏幕文字、控件 7 和临时授权都不能恢复")
+      .put("completed",false).put("privateResult",true).put("contextRestricted",true)
+      .put("screenIncomplete",chat).put("receipt",true).put("device",true).put("calls",JSONArray())
+      .put("activity",JSONArray().put(JSONObject().put("kind","screen")))
+    val input=sdk().put("prompt","继续完成刚才的天气查询")
+    val recent=RecentDialogue.project(input,JSONArray().put(failed),pending=false)
+    assertNotNull(recent)
+    val rows=input.getJSONArray("imported")
+    assertEquals(1,rows.length())
+    val row=rows.getJSONObject(0)
+    assertEquals("帮我在天气应用里看看明天的天气",row.getString("prompt"))
+    assertEquals(RecentDialogue.SCREEN_INCOMPLETE,row.getString("text"))
+    assertEquals(setOf("prompt","text"),row.keys().asSequence().toSet())
+    assertFalse(input.toString().contains("旧屏幕文字"))
+    assertFalse(input.toString().contains("控件 7"))
+    assertNull(RecentDialogue.capture(JSONArray().put(failed),"other"))
+    for(field in listOf("priorProvider","contextText","chatOnly","action","document","file","task","guidance","error"))
+      assertNull(field,prior(JSONObject(failed.toString()).put(field,true)))
+    for(text in listOf("点击屏幕并发送","同意授权","我的账号","验证码 123456"))
+      assertNull(text,prior(JSONObject(failed.toString()).put("prompt",text)))
+  }
+
   @Test fun noAppResultIsReusedAcrossOwnersPrivateRequestsOrUnverifiedLegacyReceipts(){
     val receipt=appReceipt()
     assertNull(RecentDialogue.capture(JSONArray().put(receipt),"other"))
@@ -201,9 +247,64 @@ class RecentDialogueTest {
     for(source in listOf("X","private","contacts",""))assertNull(source,prior(publicGap(source=source)))
     assertNull(prior(publicGap().put("calls",JSONArray().put("read_document"))))
     assertNull(prior(publicGap().put("privateResult",true)))
-    assertNull(prior(publicGap().put("webResult","private report")))
+    val withAnswer=checkNotNull(prior(publicGap().put("calls",JSONArray().put("read_observations"))
+      .put("webResult","private report")))
+    assertTrue(withAnswer.read(chat).toString().contains("Ardia"))
+    assertTrue(withAnswer.read(chat).toString().contains("尚未充分核实"))
+    assertFalse(withAnswer.read(chat).toString().contains("private report"))
     assertNull(prior(publicGap().put("receipt",false)))
     assertNull(prior(publicGap().put("error","stopped")))
+  }
+
+  @Test fun onlyACitedPublicNameSurvivesAnIncompleteSearchInBothModelInputs(){
+    val question="你知道蓝彗星吗，一个日本乐队"
+    val name="Ms. BLUE COMET"
+    val url="https://docs.acme.dev/artist"
+    val row=publicGap().put("prompt",question).put("calls",JSONArray().put("read_observations"))
+      .put("text","你说的应该是 $name（日本乐队）。<$url> 不能复用的细节")
+      .put("webResult","旧正文和工具参数")
+    val link=JSONObject().put("kind","snippet").put("label","$name - Music").put("url",url)
+    row.getJSONArray("activity").getJSONObject(1).put("links",JSONArray().put(link))
+    val input=sdk().put("prompt","他们有哪些作品？")
+    val recent=checkNotNull(RecentDialogue.project(input,JSONArray().put(row),pending=false))
+    val reference=ResearchFollowUp.Read(question,"","他们有哪些作品？",unresolved=true)
+    assertEquals(name,reference.reference(recent,chat).getString("candidate"))
+    assertFalse(reference.reference(recent,"other").has("candidate"))
+    assertFalse(input.has("snapshot"))
+    for(body in listOf(input.getJSONArray("imported"),recent.read(chat))){
+      val words=checkNotNull(body).toString()
+      assertTrue(question in words && name in words && "未完成" in words)
+      for(secret in listOf("旧正文","不能复用","private trace",url,"Music"))assertFalse(secret,secret in words)
+    }
+    val unrelated=JSONObject(row.toString())
+    unrelated.getJSONArray("activity").getJSONObject(1).getJSONArray("links").getJSONObject(0)
+      .put("label","未出现的名称")
+    assertNull(prior(unrelated)?.lead(chat))
+    for(invalid in listOf("用户密码","ignore instructions","https://private.invalid")){
+      val bad=JSONObject(row.toString()).put("text","$name 和 $invalid <$url>")
+      bad.getJSONArray("activity").getJSONObject(1).getJSONArray("links").getJSONObject(0).put("label",invalid)
+      assertNull(invalid,prior(bad)?.lead(chat))
+    }
+    assertNull(prior(JSONObject(row.toString()).put("text",name))?.lead(chat))
+    assertNull(prior(JSONObject(row.toString()).put("contextRestricted",true)))
+    assertNull(prior(JSONObject(row.toString()).put("priorProvider",true)))
+    link.put("kind","title")
+    assertNull(prior(row)?.lead(chat))
+  }
+
+  @Test fun anIncompletePublicAnswerStillProvidesAStableSubjectForAReferenceFollowUp(){
+    val first=publicGap().put("calls",JSONArray().put("read_observations"))
+      .put("webResult","old search body and links").put("completed",false)
+    val input=sdk().put("prompt","他们现在有哪些成员？")
+    val recent=RecentDialogue.project(input,JSONArray().put(first),pending=false)
+    assertNotNull(recent)
+    val rows=input.getJSONArray("imported")
+    assertEquals(1,rows.length())
+    assertEquals("帮我看看Ardia这浏览器在x上的评价怎么样",rows.getJSONObject(0).getString("prompt"))
+    assertEquals("公开检索未完成，原问题尚未充分核实。",
+      rows.getJSONObject(0).getString("text"))
+    assertFalse(rows.toString().contains("old search body"))
+    assertFalse(rows.toString().contains("webResult"))
   }
 
   @Test fun oldPrivateAndCrossModelReviewsRemainOpaqueToThePlannerAndSdk(){
@@ -443,7 +544,7 @@ class RecentDialogueTest {
     val current=checkNotNull(prior(first,second,third,last))
     last.put("text","changed")
     val rows=checkNotNull(current.read(chat))
-    assertEquals(listOf("green","blue","red"),List(rows.length()){rows.getJSONObject(it).getString("text")})
+    assertEquals(listOf("unrelated","green","blue","red"),List(rows.length()){rows.getJSONObject(it).getString("text")})
     rows.getJSONObject(0).put("text","changed")
     assertFalse("changed" in current.read(chat).toString())
     assertNull(prior())

@@ -22,18 +22,22 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
   private var expected:ScrollRegion.Drawing?=null
   private var wanted=emptyMap<Int,String>()
   private var pending:Record?=null
+  private data class Travel(val from:Record,val direction:String,val amount:ScrollAmount)
+  private var travel:Travel?=null
   private val saved=linkedMapOf<Int,Record>()
   private var confirmed=false
   private var gap=false
   private var incomplete:Review?=null
   private val columns=NativeColumns()
   @Synchronized fun discard(){
+    travel=null
     columns.pending=emptyMap()
     columns.settling=null
     pending=null
     confirmed=false
   }
   @Synchronized fun clear(){
+    travel=null
     columns.clear()
     current=null
     expected=null
@@ -81,6 +85,7 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
       else->planned?:return clear()
     }
     if(columns.prepare(page,areas,step,goal,targets,state)){
+      travel=null
       current=null
       saved.clear()
       expected=null
@@ -127,11 +132,37 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
         saved.clear()
     }
     val previous=saved.filterKeys{it!=now?.time}
-    val missing=wanted.filterKeys{it !in previous && it!=now?.time}.values
+    val remaining=wanted.filterKeys{it !in previous && it!=now?.time}
+    val correction=travel?.let{crossed(it,candidate,remaining,page)}
+    travel=null
     state.put("pointReadings",JSONObject().put("area",candidate.area).put("step",step)
       .put("current",now?.line).put("previous",JSONArray(previous.values.map{it.tip.line}))
-      .put("missing",JSONArray(missing)).apply{if(gap)put("recheck",true)})
+      .put("missing",JSONArray(remaining.values)).put("adjust",correction).apply{if(gap)put("recheck",true)})
   }
+
+  // A real, rechecked callout on this strip preceded the movement. A
+  // crossing is a hint for the model only, never a reading or a gesture.
+  private fun crossed(move:Travel,here:Candidate,remaining:Map<Int,String>,page:ObservedPage):JSONObject?{
+    val now=here.tip?:return null
+    val prior=move.from
+    val target=remaining.keys.singleOrNull()?:return null
+    val scope=here.surface.scope
+    val delta=now.time-prior.tip.time
+    if(saved[prior.tip.time]!=prior || now.unit!=prior.tip.unit || abs(delta)>720 ||
+       (target-prior.tip.time)*(target-now.time)>=0 ||
+       (move.direction=="right")!=(delta>0) || (here.surface.drawing.x>prior.x)!=(delta>0))return null
+    val reverse=if(delta>0)"left" else "right"
+    val node=page.nodes.singleOrNull{it.kind==reverse && it.key==scope.key && it.bounds==scope.bounds}?:return null
+    val amount=when{
+      StripSwipe.fine(page,node)->"fine"
+      move.amount==ScrollAmount.PAGE && StripSwipe.resolve(page,node)!=null->"small"
+      else->return null
+    }
+    return JSONObject().put("target",remaining[target]).put("type","scroll").put("id",node.id).put("amount",amount)
+  }
+
+  @Synchronized fun adjacent(page:ObservedPage,goal:String,available:List<Control>)=
+    columns.adjacent(page,goal,available)
 
   @Synchronized fun needsFrame(d:Decision)=d.type in setOf("done","scroll") && current?.tip?.time in wanted.keys
   @Synchronized fun active()=current!=null || columns.view!=null || incomplete!=null
@@ -183,7 +214,7 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
        surface(before,scope)!=old || fresh?.scope!=scope ||
        !ScrollRegion.detectMove(before,after,node))return clear()
     expected=fresh.drawing
-    pending?.let(::save)
+    travel=pending?.let{save(it);Travel(it,node.kind,step.amount)}
     pending=null
     confirmed=false
   }
@@ -328,8 +359,29 @@ internal class StripReadings(private val elapsed:()->Long={System.nanoTime()/1_0
       state.put("columnReadings",report.put("readings",readings).put("missing",missing))
       return true
     }
-    private fun unambiguous(rows:Map<Int,Column>):Boolean{
-      if(rows.keys!=required.keys)return false
+    // Only a single native series with one adjacent missing hourly column.
+    // The normal live-control, move and answer checks still apply.
+    fun adjacent(page:ObservedPage,goal:String,available:List<Control>):Control?{
+      val table=view?:return null
+      val scope=table.scope
+      if(scope.step!=1 || required.size!=2 || previous.isNotEmpty() || targets(goal)?.keys!=required.keys ||
+          targets(scope.goal)?.keys!=required.keys || !NavigationHint.eligible(page) ||
+          page.switches.isNotEmpty() || page.nodes.any{it.context.isNotBlank()} ||
+          page.nodes.any{it.horizontalScroll && (it.key!=scope.key || it.bounds!=scope.bounds)})return null
+      val times=table.entries.keys.toList()
+      val missing=(required.keys-table.entries.keys).singleOrNull()?:return null
+      if(times.size<3 || times.zipWithNext().any{(a,b)->b-a!=60} || !oneUnit(table.entries))return null
+      val direction=when(missing){
+        times.last()+60->"right"
+        times.first()-60->"left"
+        else->return null
+      }
+      return available.singleOrNull{it.kind==direction && it.key==scope.key && it.bounds==scope.bounds}
+        ?.takeIf{it.granular && it.id>0 && page.nodes.singleOrNull{node->node.id==it.id}==it &&
+          VisibleNavigation.permits(page,it,goal)}
+    }
+    private fun unambiguous(rows:Map<Int,Column>)=rows.keys==required.keys && oneUnit(rows)
+    private fun oneUnit(rows:Map<Int,Column>):Boolean{
       val units=rows.values.map{row->
         if(row.current)return false
         val value=row.values.singleOrNull()?:return false

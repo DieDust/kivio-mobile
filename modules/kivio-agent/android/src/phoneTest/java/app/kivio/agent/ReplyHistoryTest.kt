@@ -17,6 +17,15 @@ class ReplyHistoryTest {
     assertTrue(context.toString().contains("bravo"))
     assertFalse(original.getJSONObject(0).has("priorProvider"))
   }
+  @Test fun restrictedVoiceAndLegacyContextNeverReenterSdkViaDeletionOrProfileChanges(){
+    val turns=rows()
+    turns.getJSONObject(1).put("contextRestricted",true).put("contextText",true)
+    for(history in listOf(turns,ReplyHistory.without(turns,0),ReplyHistory.prefix(turns,3,true),
+        ReplyHistory.prefix(turns,3,false),ReplyHistory.switchModel(turns,true))){
+      assertFalse(DesktopCopy.seed(history).toString().contains("bravo"))
+    }
+  }
+
   @Test fun crossingServicesDoesNotSendPriorMessagesEvenOnTheNextSwitch(){
     val transcript=rows().put(JSONObject().put("prompt","q").put("text","imported").put("imported",true))
     val changed=ReplyHistory.switchModel(transcript,false)

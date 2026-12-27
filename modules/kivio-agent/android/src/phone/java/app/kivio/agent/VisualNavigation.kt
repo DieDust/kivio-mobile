@@ -77,6 +77,26 @@ internal class VisualNavigation private constructor(
     }
 
     private val searchLabel=Regex("""(?i)^(?:搜索|查找|搜一搜|search\b|find\b)(?:(?:[\s…:：]|你想|你要).{0,32})?$""")
+    // A custom card often has no accessibility node and no generic tab name.
+    // Permit a visual label only when it is both safe and tied to the current
+    // goal. This keeps arbitrary result text from becoming a coordinate tap
+    // while allowing a clearly named destination to recover from a tree gap.
+    private fun goalLabel(label:String,request:String):Boolean{
+      val normalized=label.trim().lowercase()
+      if(normalized.length !in 2..32 || !NavigationGoal.safe(normalized))return false
+      val goal=request.lowercase()
+      if(goal.isNotBlank() && (goal.contains(normalized) || normalized.contains(goal.trim())))return true
+      val latin=Regex("[a-z0-9]{2,}").findAll(goal).map{it.value}.toList()
+      if(latin.any{normalized.contains(it)})return true
+      val han=Regex("[\\p{IsHan}]{2,}").findAll(goal).map{it.value}.toList()
+      return han.any{term->
+        val max=minOf(6,term.length)
+        (2..max).any{size->(0..term.length-size).any{start->normalized.contains(term.substring(start,start+size))}}
+      }
+    }
+    // A date can be a destination even if the only native node is an
+    // unrelated menu or scroll area. Arbitrary digits in prose are not.
+    private val dateLabel=Regex("""(?i)(?:\d{4}[-/.年])?(?:0?[1-9]|1[0-2])[-/.月](?:0?[1-9]|[12]\d|3[01])日?(?:\s*[(（]?(?:(?:周|星期)[一二三四五六日天]|Mon|Tue|Wed|Thu|Fri|Sat|Sun)[)）]?)?""")
     fun offer(page:ObservedPage,reading:ScreenReading?,request:String):VisualNavigation?{
       if(reading==null || !reading.complete || reading.privateImage || !eligible(page) ||
          reading.width !in 1..8192 || reading.height !in 1..8192 || !PublicQuery.safeRecoveryRequest(request) ||
@@ -88,12 +108,17 @@ internal class VisualNavigation private constructor(
         val line=group.singleOrNull()?:return@mapNotNull null
         val label=line.text.trim()
         val search=searchLabel.matches(label)
-        if(!search && !VisibleNavigation.simpleTitle(label))return@mapNotNull null
+        val title=VisibleNavigation.simpleTitle(label)
+        val known=NavigationGoal.names(label).size>1
+        if(!search && !goalLabel(label,request) && !dateLabel.matches(label) &&
+           !(title && (known || page.nodes.isNotEmpty())))
+          return@mapNotNull null
         if(!NavigationGoal.safe(label) || !safeArea(page,line) || line.bottom-line.top>reading.height/8 ||
            page.selectedTabs.any{it.equals(label,true)} || page.headings.any{it.equals(label,true)} ||
            reading.lines.any{it!==line && it.overlaps(line)})return@mapNotNull null
         Target(line,search)
       }
+      // Keep the independently checked icon route on an icon-only page.
       return VisualNavigation(page,reading,request,options.take(20))
     }
   }

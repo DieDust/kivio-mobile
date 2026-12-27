@@ -365,8 +365,26 @@ private class AssistantSession(context: Context) : VoiceInteractionSession(conte
   }
   private var prepared=false
   private var attempt=-1
+  // Android can switch foreground activities without closing system dialogs.
+  // Retire only the unused Assist capture. Never request new screen data.
+  private var stopWatching:(()->Unit)?=null
+  private fun stopWatchingActivities(){
+    stopWatching?.invoke()
+    stopWatching=null
+  }
+  private fun watchActivities(){
+    if(android.os.Build.VERSION.SDK_INT<32)return
+    val invalidate=wake.captureInvalidation()?:return
+    val callback=object:VisibleActivityCallback{
+      override fun onInvisible(activityId:ActivityId){invalidate()}
+    }
+    runCatching{registerVisibleActivityCallback(context.mainExecutor,callback)}.onSuccess{
+      stopWatching={runCatching{unregisterVisibleActivityCallback(callback)}}
+    }
+  }
   override fun onPrepareShow(args:Bundle?,flags:Int) {
     super.onPrepareShow(args,flags)
+    stopWatchingActivities()
     KivioVoiceService.sessionOpening()
     closeReview()
     if(args?.containsKey(ReviewHub.ID)==true){wake.release();prepared=false;return}
@@ -386,6 +404,8 @@ private class AssistantSession(context: Context) : VoiceInteractionSession(conte
     if(!wake.hasContent() || wake.detached())setContentView(wake.content())
     window?.window?.transparentSystemBars()
     wake.show()
+    stopWatchingActivities()
+    watchActivities()
     wake.checkWindow {
       KivioVoiceService.windowMissing()
       // A live, user-invoked session may lack a visible window after a rebind.
@@ -394,10 +414,23 @@ private class AssistantSession(context: Context) : VoiceInteractionSession(conte
         .onSuccess{wake.release();hide()}
     }
   }
-  override fun onHide(){closeReview();KivioVoiceService.sessionClosed(attempt);prepared=false;wake.release();super.onHide()}
+  override fun onHide(){stopWatchingActivities();closeReview();KivioVoiceService.sessionClosed(attempt);prepared=false;wake.release();super.onHide()}
   override fun onBackPressed(){if(prompt!=null)hide() else wake.back()}
-  override fun onCloseSystemDialogs(){wake.release();hide()}
-  override fun onDestroy(){closeReview();KivioVoiceService.sessionClosed(attempt);wake.release();super.onDestroy()}
+  override fun onLockscreenShown(){
+    // Locking the phone is a safety stop, even while a live turn would
+    // otherwise survive a foreground-app change.
+    wake.release()
+    hide()
+  }
+  override fun onCloseSystemDialogs(){
+    // Android sends this callback when another app or the launcher takes the
+    // foreground. A live turn owns its capsule until the user ends it. Safety
+    // callbacks use onHide/onLockscreenShown and still release the turn.
+    if(wake.keepLiveAfterSystemDialogs())return
+    wake.release()
+    hide()
+  }
+  override fun onDestroy(){stopWatchingActivities();closeReview();KivioVoiceService.sessionClosed(attempt);wake.release();super.onDestroy()}
   @Suppress("DEPRECATION")
   override fun onHandleAssist(data:Bundle?,structure:AssistStructure?,content:AssistContent?){
     if(prompt==null)wake.structure(structure)
@@ -872,6 +905,33 @@ private class WakeController(private val context:Context, private val systemSess
     pendingAction=null
     rememberTask=null
     interacted=false
+  }
+  /**
+   * `ACTION_CLOSE_SYSTEM_DIALOGS` is also emitted for a foreground app change.
+   * Keep the native assistant window for an active live turn, while refusing
+   * to keep it after lockscreen or microphone revocation safety checks.
+   */
+  fun keepLiveAfterSystemDialogs():Boolean {
+    val action=LiveSessionPolicy.onSystemDialogs(
+      systemSession = systemSession,
+      live = hands != null && open,
+      locked = locked,
+      microphoneGranted = permitted,
+    )
+    if(action!=LiveSessionAction.KEEP)return false
+    // The microphone session can outlive the app that supplied Assist data.
+    // Never answer a new screen question with that previous app's capture.
+    discardUnusedCapture()
+    return true
+  }
+  fun captureInvalidation():(()->Unit)? {
+    if(!open || token.isBlank())return null
+    val issued=token
+    return {if(token==issued)discardUnusedCapture()}
+  }
+  private fun discardUnusedCapture(){
+    if(token.isNotBlank())WakeScreen.forget(token)
+    token=""
   }
   fun structure(structure:AssistStructure?){if(open) WakeScreen.structure(token,structure)}
   fun image(screenshot:Bitmap?){WakeScreen.image(if(open)token else "",screenshot)}
@@ -1438,7 +1498,7 @@ private class WakeController(private val context:Context, private val systemSess
     pendingSend?.let{main.removeCallbacks(it);panel?.status?.text=""}
     pendingSend=null
   }
-  private fun stopListening(){
+  private fun stopListening(failed:Boolean=false){
     timeout?.let{main.removeCallbacks(it)}
     timeout=null
     val old=listening
@@ -1451,6 +1511,12 @@ private class WakeController(private val context:Context, private val systemSess
     panel?.mark?.active=false
     if(android.os.Build.VERSION.SDK_INT>=30)panel?.mark?.stateDescription=null
     hands?.orb?.quiet()
+    // The editor mirrors partial results. A failed live preview would otherwise
+    // look like a manual draft to retry() and close the capsule.
+    if(failed)panel?.editor?.let{editor->
+      if(LiveSessionPolicy.discardFailedPreview(hands!=null,editor.isFocused,partial,editor.text.toString()))
+        editor.setText("")
+    }
     partial=""
     spokenTarget=null
     update()
@@ -1521,7 +1587,7 @@ private class WakeController(private val context:Context, private val systemSess
         }
         override fun onError(error:Int){
           if(!active())return
-          stopListening()
+          stopListening(failed=true)
           val quiet=error==SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error==SpeechRecognizer.ERROR_NO_MATCH
           ui.status.text=when(error){
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS->t("请检查麦克风权限","Check microphone access")
@@ -1535,7 +1601,7 @@ private class WakeController(private val context:Context, private val systemSess
         override fun onResults(results:Bundle?){
           if(!active())return
           val q=first(results).takeUnless{hands?.voice(it)==false}.orEmpty()
-          stopListening()
+          stopListening(failed=q.isBlank())
           ui.status.text=if(q.isBlank() && live==null)t("没听清，再试一次","I didn't catch that. Try again.") else ""
           if(q.isBlank()){hands?.retry(true);return}
           transcript=q to results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -1552,7 +1618,7 @@ private class WakeController(private val context:Context, private val systemSess
         }
       })
       engine.startListening(listenIntent(route==VoicePolicy.Engine.LOCAL,preferredSpeech(context),live=live!=null))
-      timeout=Runnable{if(listening===engine){stopListening();ui.status.text=t("点麦克风重试","Tap the mic to retry");hands?.retry(false)}}.also{main.postDelayed(it,if(route==VoicePolicy.Engine.STREAM)50000 else 30000)}
-    }.onFailure{stopListening();ui.status.text=t("语音暂不可用","Voice unavailable");hands?.retry(false)}
+      timeout=Runnable{if(listening===engine){stopListening(failed=true);ui.status.text=t("点麦克风重试","Tap the mic to retry");hands?.retry(false)}}.also{main.postDelayed(it,if(route==VoicePolicy.Engine.STREAM)50000 else 30000)}
+    }.onFailure{stopListening(failed=true);ui.status.text=t("语音暂不可用","Voice unavailable");hands?.retry(false)}
   }
 }

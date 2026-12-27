@@ -5,11 +5,20 @@ import org.json.JSONTokener
 
 /** Planning has no side effects. A model availability error and a broken
  * contract need different recovery. Never display arbitrary server text. */
-internal class PlanFailure(val kind:String):Exception(kind) {
-  val canFallback get()=kind !in setOf("cancelled","locked","plan_auth","plan_limit","plan_region")
+internal open class PlanFailure(val kind:String):Exception(kind) {
+  // A transport interruption before the first public proposal carries no
+  // decision to expand the tools and no invalid arguments to repair.
+  class InterruptedWeb:PlanFailure("network")
+  // The answer already has an owner. A broken connection is not a
+  // request to generate a plan, switch profiles or widen the tool set.
+  class InterruptedAnswer(kind:String,private val reconnect:(()->Boolean)?):PlanFailure(kind){
+    fun resume()=!Thread.currentThread().isInterrupted && reconnect?.invoke()==true
+  }
+  val canFallback get()=this !is InterruptedAnswer && kind !in setOf("cancelled","locked","plan_auth","plan_limit","plan_region")
   val canRepair get()=kind=="empty" || kind=="format"
   fun describe(english:Boolean, link:()->ModelLink={ModelLink.UNKNOWN}):String {
     ModelLink.describe(kind,0,english,link)?.let {
+      if(this is InterruptedAnswer)return it+if(english)"." else "。"
       return if(english)"$it. No actions were run." else "$it。尚未执行。"
     }
     val (zh,en)=when(kind){
@@ -24,6 +33,7 @@ internal class PlanFailure(val kind:String):Exception(kind) {
       "service"->"模型服务暂时不可用，请稍后再试或切换模型。" to "The model service is unavailable. Try later or switch models."
       "context"->"输入超过模型上下文，请缩短指令。" to "The input exceeds the model context. Shorten your request."
       "empty"->"没有收到操作步骤。" to "I received no plan."
+      "web_format"->"没有得到可执行的网页查询，本轮未能核实资料。" to "I couldn't form a valid web query to verify the information."
       "sources"->"未能规划所需来源的独立查证，请重试。" to "I couldn’t plan independent checks for the requested sources. Please retry."
       "format"->"这次没能生成有效的操作步骤。" to "I couldn’t verify the proposed steps."
       "request"->"模型服务未接受规划请求，请检查接口与模型是否兼容。" to "The planning request failed. Check endpoint compatibility."

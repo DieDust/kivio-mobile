@@ -45,6 +45,17 @@ internal object ReleaseEvidence {
     """(?![a-z0-9_]|\.\d|-\w)(?!\s*(?:%|％|倍|秒|毫秒|[kmg]b\b|[kmg]hz\b|fps\b|ms\b|小时|年|月|天|日|人|次))""",RegexOption.IGNORE_CASE)
   private val date=Regex("""(?:19|20)\d{2}\.\d{1,2}(?:\.\d{1,2})?|\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}""")
   private val number=Regex("""\d{1,8}""")
+  // A decimal followed by a physical unit is a measurement. Match the
+  // value AND the unit in the cited passage, even across translations.
+  private val dimension=Regex("""(?i)(?<![a-z0-9_.])(\d{1,8}\.\d{1,8})[\p{Zs}\t]*[-‑–]?[\p{Zs}\t]*(毫米|厘米|公里|千米|米(?!元)|千克|公斤|克|mm|cm|km|kg|g|m|(?:milli|centi|kilo)?met(?:er|re)s?|(?:kilo)?grams?)(?![a-z0-9_])""")
+  private val unitNames=mapOf("毫米" to "mm","厘米" to "cm","公里" to "km","千米" to "km",
+    "米" to "m","公斤" to "kg","千克" to "kg","克" to "g")
+  fun dimensions(text:String)=dimension.findAll(text).map{match->
+    val unit=match.groupValues[2].lowercase().removeSuffix("s")
+    val normalized=unitNames[unit]?:unit.replace("metre","m").replace("meter","m")
+      .replace("gram","g").replace("kilo","k").replace("centi","c").replace("milli","m")
+    match.groupValues[1].trimEnd('0').trimEnd('.') to normalized
+  }.toSet()
   // Updates often mention the supported OS, a dependency, a release
   // date or a rating. A number in one of these slots belongs to that
   // field, even if the surrounding card mentions the requested product.
@@ -54,8 +65,11 @@ internal object ReleaseEvidence {
 
   /** Preserve components and pre-release suffixes. A date, view count,
    * link or unlabelled integer is not proof of a software release. */
-  fun versions(text:String):Set<String>{
-    val plain=text.replace(links," ")
+  fun versions(text:String):Set<String> = mentions(text.replace(links," ")).map{it.second}.toSet()
+
+  // The offsets refer to plain text. Release headings and quoted claims
+  // must use the same token boundaries as the version-only verifier.
+  fun mentions(plain:String):Sequence<Pair<IntRange,String>>{
     return token.findAll(plain).mapNotNull{match->
       val (prefix,value,suffix)=match.destructured
       val direct=prefix.isNotBlank() && prefix!="第"
@@ -65,9 +79,10 @@ internal object ReleaseEvidence {
       if((!direct || prefix.equals("release",true)) && !followed && date.matches(value))return@mapNotNull null
       if(prefix=="第" && !followed)return@mapNotNull null
       val at=match.range.first
+      if(!direct && !followed && '.' in value && dimension.matchAt(plain,at)!=null)return@mapNotNull null
       if(otherNumber.containsMatchIn(plain.substring(maxOf(0,at-40),at)))return@mapNotNull null
-      (value+suffix).lowercase()
-    }.toSet()
+      match.range to (value+suffix).lowercase()
+    }
   }
 
   fun incomplete(answer:String,goal:String)=needsVersion(goal) &&

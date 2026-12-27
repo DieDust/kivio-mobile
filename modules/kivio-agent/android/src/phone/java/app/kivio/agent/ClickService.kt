@@ -1094,8 +1094,27 @@ class ClickService:AccessibilityService(){
     return result
   }
 
+  private fun play(media:MediaPlayback,seen:ObservedPage,fresh:ObservedPage,expected:Control,
+                   node:AccessibilityNodeInfo,authorized:()->Boolean):PageDispatch {
+    val action=node.actionList.singleOrNull{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+      ?:return PageDispatch.BLOCKED
+    val label=listOfNotNull(node.text,node.contentDescription).map{it.toString().trim()}
+      .filter{it.isNotEmpty()}.distinct().singleOrNull()
+    if(!node.isClickable || node.isEditable || node.isCheckable || node.isSelected ||
+       node.isContextClickable || node.isLongClickable || node.rangeInfo!=null || node.childCount!=0 ||
+       label!=expected.label || node.className?.toString()?.substringAfterLast('.')!=expected.role ||
+       node.viewIdResourceName.orEmpty().substringAfterLast('/')!=expected.key ||
+       android.graphics.Rect().also(node::getBoundsInScreen).flattenToString()!=expected.bounds ||
+       !action.label.isNullOrBlank() && action.label.toString() !in setOf("播放","Play","play") ||
+       !authorized() || locked())return PageDispatch.BLOCKED
+    return media.dispatch(seen,fresh,expected,SystemClock.elapsedRealtime()){
+      node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+  }
+
   internal fun applyDecision(display:Int,seen:ObservedPage,d:Decision,tipId:Int?=null,
-                             search:SearchEdit<AccessibilityNodeInfo>?=null,request:String=""):PageDispatch=runCatching{
+                             search:SearchEdit<AccessibilityNodeInfo>?=null,request:String="",
+                             playback:MediaPlayback?=null):PageDispatch=runCatching{
     val expected=seen.nodes.singleOrNull{it.id==d.id}?:return PageDispatch.BLOCKED
     if(expected.horizontalScroll){
       if(tipId!=null || display<=0 || search!=null){AgentTiming.HORIZONTAL_SCOPE.mark();return PageDispatch.BLOCKED}
@@ -1120,6 +1139,13 @@ class ClickService:AccessibilityService(){
     if(node.windowId!=seen.window||!node.isEnabled||!node.isVisibleToUser||node.isPassword ||
       node.packageName?.toString()!=seen.app||node.isAccessibilityDataSensitive||
       display!=BackgroundService.live?.displayId||locked())return PageDispatch.BLOCKED
+    if(playback!=null){
+      if(d.type!="tap" || tipId!=null || visibleRun!=null)return PageDispatch.BLOCKED
+      return play(playback,seen,now.page,expected,node){
+        BackgroundService.live?.playbackAllowed(display,playback)==true
+      }
+    }
+    if(d.type=="tap" && MediaPlayback.transport(expected))return PageDispatch.BLOCKED
     if((VisibleNavigation.submitButton(seen,d) || VisibleNavigation.submitButton(now.page,d)) &&
         PublicQuery.supports(now.page.app,request)){
       val field=now.page.nodes.singleOrNull{it.kind=="search"}?:return PageDispatch.BLOCKED
@@ -1986,7 +2012,7 @@ class ClickService:AccessibilityService(){
             status.update(if(english)"Trying another route" else "换一个入口")
           }
           if(page==null || reading!=null && (!TaskAccess(this@ClickService).valid(ticket) ||
-              !VisibleNavigation.allowed(page,outcome.decision,request,reading.query)))
+              !reading.allowed(page,outcome.decision)))
             return finishRead("页面已变更，操作已停止。")
           val dispatch=applyVisible(page,outcome.decision,reading)
           events.dispatched(outcome.decision,phase.goal.app.title,dispatch)
@@ -2038,7 +2064,7 @@ class ClickService:AccessibilityService(){
     if(reading!=null){
       val run=visibleRun?:return PageDispatch.BLOCKED
       if(!PostNavigation.editorRoute(seen,fresh.page,d,run.request))return PageDispatch.BLOCKED
-      if(!VisibleNavigation.allowed(fresh.page,d,run.request,query))return PageDispatch.BLOCKED
+      if(!reading.allowed(fresh.page,d))return PageDispatch.BLOCKED
     }
     val press=d.type=="tap" && expected.kind=="search" && expected.imeSearch.isNotEmpty()
     val activate=d.type=="tap" && reading!=null && query==null && expected.kind=="search" &&
@@ -2089,6 +2115,12 @@ class ClickService:AccessibilityService(){
           putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,d.value)
         })
       }.also{run.entered=node}
+    }
+    reading?.playback?.takeIf{it.allows(seen,d)}?.let{media->
+      return play(media,seen,fresh.page,expected,node){
+        reading.playbackAllowed() && visibleRun?.authorizedRead()==true && notice?.previewing!=true &&
+          rootInActiveWindow?.windowId==seen.window && BackgroundService.live==null
+      }
     }
     val event=when{
       d.type=="scroll"->{

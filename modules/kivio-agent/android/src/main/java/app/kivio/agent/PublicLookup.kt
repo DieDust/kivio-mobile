@@ -26,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Authenticator
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -59,6 +60,7 @@ internal class PublicLookup(
     DOCUMENT_DNS_FAILED("正文域名解析失败"),
     DOCUMENT_TIMEOUT("网页正文读取超时"),
     DOCUMENT_UNAVAILABLE("网页正文暂时无法读取"),
+    DOCUMENT_EMPTY("页面已打开，未提取到正文"),
     DOCUMENT_UNVERIFIED("网页正文未能核实所查内容"),
     SEARCH_DNS_FAILED("搜索服务域名解析失败"),
     SEARCH_AUTH("检索服务鉴权失败，请检查模型服务的搜索权限"),
@@ -88,6 +90,7 @@ internal class PublicLookup(
           DOCUMENT_DNS_FAILED->"The publisher's address could not be resolved."
           DOCUMENT_TIMEOUT->"Reading the page timed out."
           DOCUMENT_UNAVAILABLE->"The original page is temporarily unavailable."
+          DOCUMENT_EMPTY->"The page opened but returned no readable text."
           DOCUMENT_UNVERIFIED->"The page did not confirm the requested detail."
           SEARCH_DNS_FAILED->"The search service's address could not be resolved."
           SEARCH_AUTH->"Check search access for this provider."
@@ -131,7 +134,11 @@ internal class PublicLookup(
                                              val requireBody:Boolean=false,
                                              private val indexSite:String?=null,
                                              val requiredSite:String="",val siteDenied:Boolean=false,
-                                             val ifEmpty:String?=null) {
+                                             val ifEmpty:String?=null,
+                                             val nameKey:String?=null,
+                                             val alternativeQueries:List<String> = emptyList()) {
+    // Local comparison only. The original subject is never a new public query.
+    val nameLookup get()=nameKey!=null
     val postSite get()=requiredSite.isNotEmpty() && posts==PostAccess.REQUIRED_X &&
       PublicWeb.isPlatformLink("https://$requiredSite/")
     // Recheck both the request and each returned address. Reusing the
@@ -179,7 +186,9 @@ internal class PublicLookup(
       .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
       .cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE)
       .proxyAuthenticator(Authenticator.NONE).cache(null)
-      .connectTimeout(3,TimeUnit.SECONDS).callTimeout(5,TimeUnit.SECONDS).build()
+      // The coroutine owns the whole read (including a directory redirect
+      // and any reconnect). Do not time out the socket before that window.
+      .connectTimeout(5,TimeUnit.SECONDS).callTimeout(MAX_PAGE_MS,TimeUnit.MILLISECONDS).build()
   }
   // Like the SDK's temporary Exa MCP client, this endpoint is independent
   // of configured providers. Never send settings, keys, cookies or history.
@@ -201,6 +210,10 @@ internal class PublicLookup(
   }
   private fun problem(error:Exception,document:Boolean=false):Failure=when(error){
     is PublicWeb.Unreadable->error.failure
+    is TemporaryPage->when(error.status){
+      408,504->Failure.DOCUMENT_TIMEOUT
+      else->Failure.DOCUMENT_UNAVAILABLE
+    }
     is PublicDocument.NonPublicAddress->Failure.DOCUMENT_DNS_BLOCKED
     is UnknownHostException->if(document)Failure.DOCUMENT_DNS_FAILED else Failure.SEARCH_DNS_FAILED
     is InterruptedIOException->if(document)Failure.DOCUMENT_TIMEOUT else Failure.TIMEOUT
@@ -289,8 +302,10 @@ internal class PublicLookup(
           available.withPermit {
             checkLive()
             val page = try {
-              if(!query.siteAllowed())PublicPage(query.source,query.text,unavailable="检索范围与指定来源不符")
-              else lookup(query,started,postRead)
+              if(!query.siteAllowed()){
+                AgentTiming.SEARCH_NOT_SENT.mark()
+                PublicPage(query.source,query.text,unavailable="检索范围与指定来源不符")
+              }else lookup(query,started,postRead)
             } catch (e: CancellationException) {
               throw e
             } catch (e: Unavailable) {
@@ -336,8 +351,24 @@ internal class PublicLookup(
 
   private class RegionalRedirect(val location:String):Exception()
   private class DocumentDirectory(val url:okhttp3.HttpUrl):Exception()
+  private class TemporaryPage(val status:Int,val retryAfter:Boolean):IOException()
+  // A clean close while reading a status line can arrive as an IOException
+  // wrapping EOF. Coroutine stack recovery can also copy the exception
+  // with its original as cause. Every wrapper must be safe to traverse.
+  private fun disconnected(error:IOException):Boolean{
+    var cause:Throwable=error
+    var interrupted=false
+    repeat(8){
+      when(cause){
+        is java.net.SocketException,is java.net.SocketTimeoutException,is java.io.EOFException->interrupted=true
+        else->if(cause.javaClass!=IOException::class.java)return false
+      }
+      cause=cause.cause?:return interrupted
+    }
+    return false
+  }
   private suspend fun readPage(request: Request,document:Boolean=false,publicLookup:Boolean=false,
-                               onClip:()->Unit={}):String=network.withPermit{
+                               freshConnection:Boolean=false,onClip:()->Unit={}):String=network.withPermit{
     currentCoroutineContext().ensureActive()
     checkLive()
     val host=request.url.host
@@ -353,13 +384,32 @@ internal class PublicLookup(
         discovery || host==POST_HOST->backupClient
         else->client
       }
-      val call=transport.newCall(request)
+      // Do not borrow the failed pooled connection. Preserve DNS, TLS,
+      // redirect, cookie and authentication policies on the new socket.
+      val client=if(document && freshConnection)transport.newBuilder()
+        .connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS)).build() else transport
+      val call=client.newCall(request)
       continuation.invokeOnCancellation { call.cancel() }
       call.enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+        override fun onFailure(call: Call, e: IOException){
+          if(document && continuation.isActive && !call.isCanceled()){
+            AgentTiming.SEARCH_BEFORE_HEADERS.mark()
+            when{
+              disconnected(e)->AgentTiming.SEARCH_CONNECTION_LOST
+              e is javax.net.ssl.SSLException->AgentTiming.SEARCH_TLS_STOP
+              e is java.net.ProtocolException->AgentTiming.SEARCH_PROTOCOL_STOP
+              else->AgentTiming.SEARCH_TRANSPORT_STOP
+            }.mark()
+          }
+          continuation.resumeWithException(e)
+        }
         override fun onResponse(call: Call, response: Response) {
           val body = try {
             response.use {
+              if(document){
+                AgentTiming.SEARCH_PAGE_HEADERS.mark()
+                if(it.code in setOf(408,502,503,504))throw TemporaryPage(it.code,it.header("Retry-After")!=null)
+              }
               when (it.code) {
                 200 -> Unit
                 202 -> if(!document && discovery && !service)refuse(host,Failure.SEARCH_INCOMPLETE)
@@ -398,6 +448,7 @@ internal class PublicLookup(
                 // try to parse an incomplete JSON provider response.
                 val clipped=stream.request(1_024_001L)
                 val bytes=if(clipped)stream.readByteArray(1_024_000L) else stream.readByteArray()
+                AgentTiming.SEARCH_PAGE_BODY.mark()
                 val value=String(bytes,mime?.charset(Charsets.UTF_8)?:Charsets.UTF_8)
                 if(clipped || value.length>512_000)onClip()
                 value.take(512_000).trimEnd('\uFFFD').dropLastWhile{c->c.isHighSurrogate()}
@@ -452,7 +503,11 @@ internal class PublicLookup(
       if(query.postSite)return@runBlocking readPublicPosts(query,known.distinctBy{it.url}.take(2))
       val picked=PublicDocument.publicHits(query.text,known).take(2)
       if(picked.isEmpty())return@runBlocking PublicPage(query.source,query.text,unavailable=Failure.DOCUMENT_UNAVAILABLE.description)
-      val result=documents(query.text,false,picked,System.nanoTime(),model=true,publicLookup=query.canSwitchIndex)
+      // A public publisher explicitly named alongside its literal document
+      // may use the ordinary public DNS policy without becoming a search or
+      // extraction grant. Never disclose the URL or any part of its path.
+      val publicHost=query.canSwitchIndex || picked.all{route.publicPublisher(query.text,it.url)}
+      val result=documents(query.text,false,picked,System.nanoTime(),reader=query,publicLookup=publicHost)
       ensureActive()
       checkLive()
       result
@@ -492,21 +547,47 @@ internal class PublicLookup(
   }
 
   private suspend fun documents(text:String,latest:Boolean,hits:List<PublicHit>,started:Long,
-                                reserve:Long=0L,model:Boolean=false,publicLookup:Boolean=false):PublicPage=coroutineScope{
+                                reserve:Long=0L,reader:Query?=null,publicLookup:Boolean=false):PublicPage=coroutineScope{
+    val model=reader!=null
     val current=!model && (latest || PublicWeb.requiresCurrent(text))
     val targets=if(model)hits.take(2).map{PublicDocument.Target(it,null,false,false)}
       else PublicDocument.targets(text,hits,current)
     val linked=java.util.concurrent.atomic.AtomicBoolean(false)
     val clipped=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     data class Document(val raw:String,val directory:Boolean=false)
-    suspend fun document(target:PublicDocument.Target):Document {
+    suspend fun document(target:PublicDocument.Target,recover:Boolean=false):Document {
       if(model)route.reading(target.hit.url)
       val request=Request.Builder().url(target.hit.url)
         .header("User-Agent","KivioMobile/1.0 (Android; public document)")
         .header("Accept","text/html,application/xhtml+xml,text/plain,text/markdown")
         .build()
-      suspend fun read(page:Request)=readPage(page,document=true,publicLookup=publicLookup,
-        onClip={clipped.add(target.hit.url)}).also{currentCoroutineContext().ensureActive();checkLive()}
+      var reconnected=false
+      suspend fun read(page:Request):String {
+        fun activeHost()=stoppedHosts[page.url.host]==null && route.indexDenial()==null
+        suspend fun getBody(fresh:Boolean=false):String{
+          val raw=readPage(page,document=true,publicLookup=publicLookup,freshConnection=fresh,
+            onClip={clipped.add(target.hit.url)})
+          currentCoroutineContext().ensureActive()
+          checkLive()
+          return raw
+        }
+        try{return getBody()}catch(e:IOException){
+          // Only an unfulfilled idempotent GET can be replayed. No new
+          // destination, discovery call, credentials or lifetime. In
+          // particular TLS, address, rate and access failures stay final.
+          if(!recover || reconnected || !activeHost())throw e
+          if(e is TemporaryPage){if(e.retryAfter)throw e}
+          else if(!disconnected(e))throw e
+          currentCoroutineContext().ensureActive()
+          checkLive()
+          reconnected=true
+          delay(180)
+          checkLive()
+          if(!activeHost())throw e
+          AgentTiming.SEARCH_PAGE_RECONNECT.mark()
+          return getBody(fresh=true).also{AgentTiming.SEARCH_PAGE_RECONNECTED.mark()}
+        }
+      }
       // One same-path directory normalization shares the read deadline,
       // cancellation, host veto, guarded DNS and the original receipt.
       return try{Document(read(request))}catch(e:DocumentDirectory){
@@ -518,17 +599,28 @@ internal class PublicLookup(
         stoppedHosts.putIfAbsent(target.hit.url.toHttpUrl().host,Failure.DOCUMENT_RESTRICTED)
         throw Unavailable(Failure.DOCUMENT_RESTRICTED.description)
       }
-      return if(model)PublicDocument.observe(target.hit.copy(sourceTruncated=target.hit.url in clipped),raw,::restricted)
+      return if(model)PublicDocument.observe(target.hit.copy(sourceTruncated=target.hit.url in clipped),raw,::restricted,{
+        throw PublicWeb.Unreadable(Failure.DOCUMENT_EMPTY)
+      },route.captureTable(text,target.hit.url))
         else PublicDocument.read(target,raw,text,current,::restricted)
     }
     val outcomes=targets.map{target->async{
       try{
-        val cap=minOf(4800L,budgetMs*2/3)
+        // Discovery must leave room for other candidates. For a selected
+        // original, share one deadline across all attempts and reserve a
+        // larger fraction for an available, separately authorized copy.
+        val copy=reader?.canSwitchIndex==true && route.canExtract(target.hit.url)
+        val cap=when{
+          reader?.requireBody!=true->minOf(4800L,budgetMs*2/3)
+          copy->minOf(MAX_PAGE_MS,budgetMs/2)
+          else->minOf(MAX_PAGE_MS,budgetMs*2/3)
+        }
         withTimeoutOrNull((remaining(started,cap+reserve)-reserve).coerceAtLeast(0L)){
           val name=target.repository
           // A repository identifier is data for the existing fixed-origin
           // Release provider. Never send a discovered URL to that client.
-          val (raw,directory)=if(name!=null)Document(latestRelease(name)) else document(target)
+          val (raw,directory)=if(name!=null)Document(latestRelease(name))
+            else document(target,recover=reader?.requireBody==true && !copy)
           currentCoroutineContext().ensureActive()
           checkLive()
           val first=if(name==null)parse(target,raw) else PublicDocument.release(name,raw)
@@ -853,7 +945,7 @@ internal class PublicLookup(
       val hits=PublicDocument.publicHits(text,first)
       route.remember(hits)
       if(query.discoveryOnly)return PublicPage("网页",text,hits)
-      val initialPage=documents(text,false,hits,started,model=true)
+      val initialPage=documents(text,false,hits,started,reader=query)
       // HTTP 200 can still mean only a few unrelated titles. If none of
       // the originals was readable, preserve the first results while
       // trying a different free index within the original deadline.
@@ -870,7 +962,7 @@ internal class PublicLookup(
       val fresh=PublicDocument.publicHits(text,extra.orEmpty()).filter{row->hits.none{it.url==row.url}}
       if(fresh.isEmpty())return initialPage
       route.remember(fresh)
-      val next=documents(text,false,fresh,started,model=true)
+      val next=documents(text,false,fresh,started,reader=query)
       return if(next.hasReadableContent)next.copy(hits=next.hits+hits)
         else initialPage.copy(hits=hits+next.hits)
     }
@@ -1112,6 +1204,7 @@ internal class PublicLookup(
       text.isNotBlank() && !sensitive.containsMatchIn(text) &&
       (source !in exact || repositoryName.matches(text))
 
+    private const val MAX_PAGE_MS=12_000L
     private val shared by lazy {
       OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(12, TimeUnit.SECONDS)

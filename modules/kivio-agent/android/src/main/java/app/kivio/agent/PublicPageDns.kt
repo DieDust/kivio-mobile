@@ -13,8 +13,8 @@ import org.json.JSONObject
 /**
  * Some mobile VPNs answer every public hostname with a synthetic address
  * in 198.18.0.0/15, sometimes paired with a synthetic IPv6 address.
- * Never connect to either address. For public web results
- * only, ask for A records over HTTPS using the normal network, then apply
+ * Never connect to either address. For public web results and publishers
+ * explicitly named in a public read, ask for A records over HTTPS, then apply
  * the same address policy at socket resolution. No paths, search terms,
  * credentials or cookies go to the resolver.
  */
@@ -38,6 +38,7 @@ internal object PublicPageDns {
       override fun lookup(hostname:String):List<InetAddress>{
         val local=system.lookup(hostname)
         if(local.none(::syntheticV4) || !local.all{syntheticV4(it) || pairedV6(it)})return local
+        AgentTiming.SEARCH_PUBLIC_RESOLVE.mark()
         return try{resolve(hostname)}catch(_:Exception){throw PublicDocument.NonPublicAddress()}
       }
     })

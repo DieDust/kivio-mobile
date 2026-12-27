@@ -1,5 +1,6 @@
 package app.kivio.agent
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Evidence that this invocation resolved a single, explicitly named launcher.
@@ -38,9 +39,37 @@ internal class WakeConversation {
 
   private var visible:Window?=null
 
+  // Voice receipts stay restricted on disk. Keep only projected Q/A for this
+  // exact window and contiguous turn sequence. No ticket, event or SDK state.
+  private var dialogue=JSONArray()
+  private var previous=""
+  private var owner:WakeGoal.Owner?=null
+  fun forget(){
+    dialogue=JSONArray()
+    previous=""
+    owner=null
+  }
+  fun history(window:Window,current:WakeGoal.Owner,last:String):JSONArray? {
+    if(window!==visible || !window.attached || window.target.chat!=current.chat ||
+       window.target.profile!=current.profile || owner!=current || last.isBlank() || last!=previous)return null
+    return JSONArray(dialogue.toString())
+  }
+  fun answered(window:Window,current:WakeGoal.Owner,last:String,record:String,answer:RecentDialogue?) {
+    if(window!==visible)return
+    val pair=answer?.read(current.profile)?.takeIf{it.length()==1}?.getJSONObject(0)
+    if(pair==null || record.isBlank() || !window.attached || window.target.chat!=current.chat ||
+       window.target.profile!=current.profile)return forget()
+    if(history(window,current,last)==null)forget()
+    dialogue.put(pair)
+    while(dialogue.length()>16 || MemoryShelf.bytes(dialogue.toString())>RecentDialogue.MAX_BYTES)dialogue.remove(0)
+    previous=record
+    owner=current
+  }
+
   fun owns(target:Target)=target.chat.isNotEmpty() && visible?.let{it.attached && it.target==target}==true
 
   fun show(preferred:String,current:Target,held:Boolean):Window {
+    forget()
     return Window(if(held)current.bot else preferred,held,current).also{visible=it}
   }
 
@@ -56,6 +85,7 @@ internal class WakeConversation {
 
   fun bound(window:Window,target:Target){
     check(visible===window)
+    if(window.target!=target)forget()
     window.target=target
     window.attached=true
   }
@@ -63,6 +93,7 @@ internal class WakeConversation {
   fun release(window:Window){
     if(visible!==window)return
     visible=null
+    forget()
   }
 }
 

@@ -10,6 +10,14 @@ class SourceCitationsTest {
   private val app="https://acme.dev/download"
   private val social="https://x.com/acme/status/123456789"
 
+  @Test fun oldSearchIndicesAreNeitherLinksNorVisibleInANewAnswer(){
+    val answer="A and B. [[S1]]"
+    for(suffix in listOf(""," [["," [[S"," [[S23"," [[S23]")){
+      assertEquals("A and B.",SourceCitations.resolve(answer+suffix,emptyList(),preview=true).trim())
+    }
+    assertEquals("Example `[[S1]]`",SourceCitations.resolve("Example `[[S1]]`",emptyList(),preview=true))
+  }
+
   @Test fun onlyLabelsFromTheRenderedPassagesAndThisTurnResolve(){
     val page=PublicPage("网页","Acme",listOf(PublicHit("Changelog",note,body="Version"),PublicHit("App",app,body="New app")))
     val trace=RunTrace().apply{page(page)}
@@ -54,7 +62,7 @@ class SourceCitationsTest {
     for(part in listOf("[[","[[S","[[S1","[[S1]","[[S1]]")){
       assertEquals("A B",SourceCitations.resolve("A[[S2]] B"+part,emptyList(),preview=true))
     }
-    assertEquals("[[S1]]",SourceCitations.resolve("[[S1]]",emptyList()))
+    assertEquals("",SourceCitations.resolve("[[S1]]",emptyList()))
   }
 
   @Test fun citationOrderFollowsProseAndOnlyNativeReadsCanUpgradeTheEvidence(){

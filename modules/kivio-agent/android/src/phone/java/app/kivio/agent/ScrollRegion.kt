@@ -151,6 +151,18 @@ internal object ScrollRegion {
        counters.map{it.text}.distinct().size>=2)return lines
     return lines-counters.toSet()
   }
+  // Negative navigation history only. A reused collection view may now
+  // display a different record. Require native item labels entirely inside
+  // this target. A missing location, a clock or a banner proves nothing.
+  fun itemLabels(page:ObservedPage,node:Control):Set<Int>{
+    if(node.kind!="tap" || !node.inCollection || node.imeSearch.isNotEmpty() ||
+       page.hasDraft || page.hasEditor || page.blocked || page.entries.isEmpty())return emptySet()
+    val area=box(node)?:return emptySet()
+    return page.positions.asSequence().filter{it.text!=node.label && it.text in page.entries &&
+      it.text in page.text && it.right>it.left && it.bottom>it.top && area.encloses(it) &&
+      !ResultProgress.counter.matches(it.text.trim())}.map{PublicQuery.key(it.text)}
+      .filter{it.isNotBlank()}.map{it.hashCode()}.toSet()
+  }
   fun anchors(page:ObservedPage,node:Control):Set<String>{
     val local=lines(page,node)
     if(local.isNotEmpty())return stable(local,node.horizontalScroll).mapTo(linkedSetOf()){PublicQuery.key(it.text)}

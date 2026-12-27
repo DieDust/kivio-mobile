@@ -87,6 +87,17 @@ internal object MessageBinding {
     }.singleOrNull()
   }
   private val endings=setOf('。','！','？','.',',','，','!','?')
+  private val finalQuote=Regex("""(?:发(?:送)?(?:一条)?(?:消息)?|说)\s*[:：]?\s*(?:「([^「」\r\n]+)」|“([^“”\r\n]+)”|"([^"\r\n]+)")\s*[。.!！]?\s*$""")
+  private val rewrite=Regex("""润色|改写|委婉|转述|翻译|帮我写|改成|换成|别发|不要发|先别""")
+  // An explicit, single quoted message is user input. In particular, a
+  // shorter substring proposed by the planner is not the complete quote.
+  private fun verbatim(line:String,recipient:String):String? {
+    val match=finalQuote.find(line)?:return null
+    val lead=line.take(match.range.first).trimEnd()
+    if(!lead.endsWith(recipient) || rewrite.containsMatchIn(lead) ||
+       lead.any{it in "「」“”\""})return null
+    return match.groupValues.drop(1).singleOrNull{it.isNotEmpty()}
+  }
   // A provider can identify separate quoted passages within one utterance.
   // The list is only evidence. Never use it to replace an inconsistent body.
   fun parts(array:JSONArray?):List<String>{
@@ -157,7 +168,8 @@ internal object MessageBinding {
     val inputs=listOf(current,earlier).filter{it.isNotBlank()}
     val channel=proposed.channel
     val channels=(MessageChannel.aliases+available+channel).distinct()
-    val now=MessageDestinations.instruction(current,proposed.content,parts)
+    val quoted=if(parts.isEmpty() && !speech.dictated)verbatim(current,proposed.recipient) else null
+    val now=MessageDestinations.instruction(current,quoted?:proposed.content,parts)
     val prior=MessageDestinations.instruction(earlier,proposed.content,parts)
     val named=channels.filter{it.namedIn(now)}
     if((named.isNotEmpty() && channel !in named) || !localChoice && !channel.namedIn(now) && !channel.namedIn(prior))
@@ -182,7 +194,7 @@ internal object MessageBinding {
     val earlierParts=if(continued && appOnly && '\n' !in earlier && '\r' !in earlier &&
       recipient in earlier && channels.none{it.namedIn(prior)})
       compose(earlier,recipient,proposed.content,parts) else null
-    val literal=comparison?.first?:joined?:earlierParts?:inputs.firstNotNullOfOrNull{original(it,proposed.content)}
+    val literal=quoted?:comparison?.first?:joined?:earlierParts?:inputs.firstNotNullOfOrNull{original(it,proposed.content)}
     val content=literal?:proposed.content
     if(!MessageRequest.validDraft(recipient,content))
       return Result(null,if(english)"What should I send to $recipient?" else "要给「$recipient」发什么？")
@@ -213,7 +225,7 @@ internal object MessageBinding {
     val completed=continued && earlier.isNotBlank() && earlier.contains(recipient) && singleChannel &&
       ((earlier.contains(content) || earlierParts!=null) && appOnly ||
        (localChoice || channel.namedIn(prior)) && (reply==content || reply=="「$content」" || reply=="“$content”"))
-    return Result(resolved,review=adjusted || literal==null || detail!=proposed.detail ||
+    return Result(resolved,review=adjusted || literal==null || quoted!=null && quoted!=proposed.content || detail!=proposed.detail ||
       !(selfContained || suppliedName || completed) || comparison!=null,spelling=comparison?.second)
   }
 }

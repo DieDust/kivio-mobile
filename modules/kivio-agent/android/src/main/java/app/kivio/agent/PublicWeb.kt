@@ -100,7 +100,7 @@ internal object PublicWeb {
     fun priority(link:String,hit:PublicHit):Int {
       val user=link.substringAfter("https://x.com/").substringBefore("/")
       if(relatedAccount(user))return 3
-      val text=hit.label+" "+hit.snippet
+      val text=hit.evidenceTitle+" "+hit.evidenceSnippet
       return when{
         matches(text,user)->2
         name?.containsMatchIn(text)==true->1

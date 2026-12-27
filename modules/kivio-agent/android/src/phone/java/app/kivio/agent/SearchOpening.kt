@@ -30,7 +30,8 @@ internal class SearchOpening<T:Any>(
 
   fun canType(page:ObservedPage,step:Decision,goal:String,node:T):Boolean=
     recovered && target!=null && goal==request && step.type=="type" && step.id==field?.id &&
-      observe(page,step.id,node)===this && step.value in request && step.value.any{it.isLetterOrDigit()} &&
+      observe(page,step.id,node)===this && (step.value in request || step.subject?.matches(app,request,step.value)==true) &&
+      step.value.any{it.isLetterOrDigit()} &&
       PublicQuery.safeRecoveryText(step.value)
 
   companion object {

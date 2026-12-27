@@ -9,6 +9,7 @@ import android.os.Bundle
 
 /** Surface handoff only. Never accept commands, package names, goals or file paths from a caller. */
 class DisplayLease : ContentProvider() {
+  internal companion object { val owners=DisplayOwnership() }
   override fun onCreate():Boolean{
     ConnectionPermission.observeFramework()
     return true
@@ -26,6 +27,14 @@ class DisplayLease : ContentProvider() {
       return Bundle().apply{putBoolean("ok",true)}
     }
     if (uid != 2000 && uid != 0 && uid != android.os.Process.SYSTEM_UID) return null
-    return BackgroundService.live?.lease(uid, Binder.getCallingPid(), method, arg, extras)
+    val pid=Binder.getCallingPid()
+    if(method=="end"){
+      // A release receipt can arrive after the service has been destroyed.
+      // It can retire its own slot but cannot stop a replacement service.
+      val instance=owners.end(arg,uid,pid,extras?.getBoolean("released",false)==true)?:return null
+      BackgroundService.live?.hostEnded(instance,extras?.getString("reason"))
+      return Bundle().apply{putBoolean("ok",true)}
+    }
+    return BackgroundService.live?.lease(uid,pid,method,arg,extras)
   }
 }

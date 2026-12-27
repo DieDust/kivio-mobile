@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PublicSearchTest {
+  @Test fun aRequestToReadTheOfficialSiteSurvivesAShortenedProposal(){
+    val step=GoalStep("search","网页","Verdant Hall","介绍")
+    assertTrue(PublicSearch.planned(step,"请读官网介绍，告诉我这个场馆有什么用途。").requireBody)
+    assertFalse(PublicSearch.planned(step,"不用读官网，只看摘要").requireBody)
+  }
+
   private val x=TargetApp("com.twitter.android","X")
   private val reddit=TargetApp("com.reddit.frontpage","Reddit")
   private val web=GoalPlan(listOf(GoalStep("search","网页","site:x.com Acme 最新更新")))

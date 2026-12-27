@@ -14,6 +14,13 @@ internal data class TaskSources private constructor(
 ) {
   // Assigned only by PhoneHost, after binding a fresh parent turn. Never
   // serialize a live child, provider, observation or cancellation capability.
+  var subject:DeviceSubject?=null
+    private set
+  fun withSubject(value:DeviceSubject?):TaskSources {
+    if(value==null || deferred || research!=null || this!=NONE)return this
+    // Never mutate NONE or expose the subject in the serializable fields.
+    return copy().also{it.subject=value}
+  }
   var research:TaskResearch?=null
     private set
   fun bind(run:TaskResearch):TaskSources{
@@ -192,9 +199,19 @@ internal data class TaskSources private constructor(
     }
     @JvmOverloads fun collect(evidence:GoalEvidence,gap:String?=null,versionOnly:Boolean=false):TaskSources{
       if(evidence.isEmpty() && gap.isNullOrBlank())return NONE
-      val missing=listOf(evidence.missing(),gap.orEmpty()).filter{it.isNotBlank()}.joinToString(" ")
+      val pages=evidence.assessmentPages()
+      val coverage=evidence.coverage()
+      val missing=listOf(evidence.missing(),gap.orEmpty(),coverage.gaps(pages,false)).filter{it.isNotBlank()}.joinToString(" ")
       return TaskSources(evidence.render(7000),missing.isBlank() && evidence.hasFacts,missing,
-        evidence.pages().map{row(it,versionOnly)},evidence.shortOther(),gap.orEmpty())
+        pages.mapIndexed{i,page->
+          val original=row(page,versionOnly)
+          if(coverage.missing.none{it.index==i})original else {
+            val checks=coverage.forPage(i)
+            fun report(english:Boolean)=listOf(original.summary(english),checks.gaps(pages,english))
+              .filter{it.isNotBlank()}.joinToString("\n")
+            original.copy(done=false,version="",reason="",brief=report(false),reportEn=report(true))
+          }
+        },evidence.shortOther(),gap.orEmpty())
     }
     fun restore(result:JSONObject):TaskSources{
       val rows=result.optJSONArray("sourceRows")?:JSONArray()
@@ -211,7 +228,7 @@ internal data class TaskSources private constructor(
 
     fun resolve(required:Boolean,received:TaskSources?):TaskSources=when{
       received!=null && (received.gap.isNotBlank() || required && received.research!=null)->received
-      !required->NONE
+      !required->received?.takeIf{it.subject!=null}?:NONE
       received==null || received.text.isBlank()->TaskSources("",false,"")
       else->received
     }

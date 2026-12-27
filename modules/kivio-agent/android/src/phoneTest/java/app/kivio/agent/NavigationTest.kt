@@ -118,6 +118,23 @@ class NavigationTest {
     }
   }
 
+  @Test fun renumberingTheSameControlsCannotRestartTheSameTapOrSearch(){
+    val guard=LoopWatch()
+    fun screen(id:Int)=page(button(id,"Search"),button(id+1,"Other"))
+    for(n in listOf(3,17)){
+      val p=screen(n)
+      assertTrue(guard.accept(p.structure,Decision("tap",n),page=p))
+      assertTrue(guard.accept(p.structure,Decision("type",n,value="first"),page=p))
+    }
+    val p=screen(41)
+    assertFalse(guard.permits(p.structure,Decision("tap",41),page=p))
+    assertFalse(guard.permits(p.structure,Decision("type",41,value="first"),page=p))
+    assertTrue(guard.permits(p.structure,Decision("tap",42),page=p))
+    assertTrue(guard.permits(p.structure,Decision("type",41,value="other"),page=p))
+    val next=p.copy(window=25)
+    assertTrue(guard.permits(next.structure,Decision("tap",41),page=next))
+  }
+
   @Test fun stallGuardDetectsCyclesWithoutCountingUnrelatedSteps(){
     val guard=LoopWatch()
     val tap=Decision("tap",1)
