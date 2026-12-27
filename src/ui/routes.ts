@@ -3,8 +3,8 @@ import { routesOf } from '../core/devices'
 import type { Page, Target } from './flow'
 import type { LaunchTarget } from './index'
 import type { MobileView } from '../development/windowTerminal'
-import { scopedPhoneCompose, type ComposeMemory } from './newConversation'
 import { openSavedWork } from './savedWork'
+import { canComposeIn } from './newConversation'
 
 // Internal taps from the Android/iOS computer list and the linked sidebar.
 // Read the live routes, since the directory projection can omit draft edits.
@@ -12,7 +12,6 @@ import { openSavedWork } from './savedWork'
 export function resolvePhoneDestination(
   target: LaunchTarget,
   state: State,
-  memory: ComposeMemory = {},
 ): Page | undefined {
   if ('phonePair' in target) {
     if (Object.keys(target).length !== 1) return
@@ -28,8 +27,7 @@ export function resolvePhoneDestination(
   if (target.phoneSaved) return openSavedWork(host, target)
   // Keep device details reachable for a computer that needs reauthorization.
   if (Object.keys(target).length === 1) return { name: 'device', hostId: host.key }
-  const page = resolveTarget(host, target)
-  return page?.name === 'new' && target.phoneNew ? scopedPhoneCompose(host, memory, page) : page
+  return resolveTarget(host, target)
 }
 
 // Keep only a validated locator in memory across folding or a font-scale
@@ -43,6 +41,7 @@ export function mobileWindowPage(host: Host | undefined, page?: Page): MobileVie
       (page.phonePeer && page.phonePeer !== host.hostKeyId))
   )
     return
+  if (page.name === 'new' && !canComposeIn(host, page.projectId, page.setId)) return
   const base = { hostId: host.key, phoneEnvironment: host.environmentId, phonePeer: host.hostKeyId }
   const route: MobileView | undefined =
     page.name === 'chat' && !page.fromEvent && !page.interactionId && !page.notificationId
@@ -70,6 +69,8 @@ export function resolveTarget(host: Host, target: Target): Page | undefined {
       host.environmentId !== target.phoneEnvironment || host.hostKeyId !== target.phonePeer) return
     if (target.conversationId && !host.threads.some(t=>t.id===target.conversationId && !t.archived)) return
   }
+  if (target.phoneNew && Object.keys(target).some((key) =>
+    !['hostId', 'phoneEnvironment', 'phonePeer', 'phoneNew'].includes(key))) return
   if (target.phoneDock) {
     const id = target.conversationId
     if (host.status !== 'online' || host.directoryReady === false || !id ||
@@ -79,7 +80,7 @@ export function resolveTarget(host: Host, target: Target): Page | undefined {
     return { name: 'tools', hostId: host.key, id, initial: target.phoneDock }
   }
   if (target.phoneNew) {
-    if (host.status !== 'online' || !host.writable || host.directoryReady===false ||
+    if (!host.hostKeyId || !canComposeIn(host) ||
       host.environmentId !== target.phoneEnvironment || host.hostKeyId !== target.phonePeer) return
     return { name:'new',hostId:host.key }
   }
@@ -87,14 +88,11 @@ export function resolveTarget(host: Host, target: Target): Page | undefined {
     return host.status === 'online' && host.bots.some((b) => b.id === target.phoneBotId)
       ? { name: 'bot', hostId: host.key, id: target.phoneBotId }
       : undefined
-  if (target.phoneSetId)
-    return !target.phoneProjectId && host.status === 'online' && host.writable && host.sets.some((s) => s.id === target.phoneSetId)
-      ? { name: 'new', hostId: host.key, setId: target.phoneSetId }
-      : undefined
-  if (target.phoneProjectId)
-    return host.status === 'online' && host.writable && host.projects.some((p) => p.id === target.phoneProjectId)
-      ? { name: 'new', hostId: host.key, projectId: target.phoneProjectId }
-      : undefined
+  if (target.phoneSetId !== undefined || target.phoneProjectId !== undefined) {
+    const { phoneProjectId: projectId, phoneSetId: setId } = target
+    if (!canComposeIn(host, projectId, setId)) return
+    return { name: 'new', hostId: host.key, ...(projectId ? { projectId } : { setId }) }
+  }
   if (target.notificationId) {
     const event = host.notices.find((n) => n.id === target.notificationId)
     if (!event || host.status !== 'online' || !host.inboxReady)

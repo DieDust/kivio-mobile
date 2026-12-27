@@ -720,7 +720,7 @@ export interface Mobile {
     }[]
     hasMore: boolean
   }>
-  sendSubagent?(key: string, conversationId: string, agentId: string, content: string): Promise<void>
+  sendSubagent?(key: string, conversationId: string, agentId: string, content: string, expectedGeneration?: number): Promise<void>
   killSubagent?(
     key: string,
     conversationId: string,

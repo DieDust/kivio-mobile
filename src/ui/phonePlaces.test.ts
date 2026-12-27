@@ -250,6 +250,10 @@ test('resizing a remote conversation restores only a verified peer and never rep
   assert.equal(mobileWindowPage(h, { ...chat, fromEvent: true }), undefined)
   assert.equal(mobileWindowPage(h, { ...chat, interactionId: 'approve' }), undefined)
   assert.equal(mobileWindowPage(h, { ...chat, conversationId: 'a2' }), undefined)
+  const direct = { name: 'new' as const, hostId: h.key }
+  assert.deepEqual(mobileWindowPage(h, direct), { ...origin, phoneNew: true })
+  for (const invalid of [{ projectId: '' }, { setId: '' }, { projectId: 'a', setId: 's' }, { projectId: 'removed' }])
+    assert.equal(mobileWindowPage(h, { ...direct, ...invalid }), undefined)
   assert.equal(mobileWindowPage(h, { name: 'new', hostId: h.key, draftTicket: 42 }), undefined)
   const carried = mobileWindowPage(h, chat)!
   for (const next of [

@@ -1,10 +1,10 @@
 import {libraryReads} from './libraryRemote'
-import { deviceIdentityKey, devices, sameDevice } from './devices'
+import { deviceIdentityKey, devices, linkExpired, sameDevice } from './devices'
 import type { Catalog, Transport, Host as Registration } from '../../modules/kivio-transport'
 import { check, errorCode, id, integer, object, record, rows, str, time, unique } from './decode'
 import type { Mobile, State, Task, Upload } from './types'
 import { pendingRows, sameRequest } from './chat'
-import { isPlain, messageReceipt } from './journal'
+import { conversationOrigin, isPlain, matchesNewConversation, messageReceipt } from './journal'
 import { Session } from './session'
 import * as work from './work'
 import { desktopEffort } from './modelEffort'
@@ -66,6 +66,8 @@ export function isSupportedPastedImageMime(mimeType: string): boolean {
 export function createMobile(native: Transport, uuid: () => string, stage: number): Mobile {
   let state: State = { ready: false, hosts: [], account: null, ignoredCount: 0 }
   let epoch = 0
+  let localRequest = 0
+  let localApplied = 0
   let foreground = true
   let connected = true
   let network: string | undefined
@@ -73,6 +75,8 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   let detachLinkEvents: (() => void) | undefined
   let sseDesired = false
   let sseConnected = false
+  let missedEvents = false
+  let streamGap = 0
   let sseUnsupported = false
   let sseDebounceTimer: ReturnType<typeof setTimeout> | undefined
   let pendingFollowUpSync = false
@@ -115,7 +119,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   }
 
   function shouldWatchLinkEvents() {
-    return Boolean(detach && foreground && connected && state.account && state.error !== 'LOGIN')
+    return Boolean(detach && foreground && connected && state.account && !linkExpired(state))
   }
 
   function syncLinkEventsWatcher(forceDisable = false) {
@@ -124,6 +128,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     sseDesired = shouldWatch
     if (!shouldWatch) {
       sseConnected = false
+      missedEvents = false
       clearSseDebounceTimer()
       pendingFollowUpSync = false
     }
@@ -131,21 +136,12 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   }
 
   function scheduleSseRefresh() {
-    if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') return
+    if (!shouldWatchLinkEvents()) return
     if (sseDebounceTimer !== undefined) return
     const currentEpoch = epoch
     sseDebounceTimer = setTimeout(() => {
       sseDebounceTimer = undefined
-      if (
-        currentEpoch !== epoch ||
-        !detach ||
-        !foreground ||
-        !connected ||
-        !state.account ||
-        state.error === 'LOGIN'
-      ) {
-        return
-      }
+      if (currentEpoch !== epoch || !shouldWatchLinkEvents()) return
       if (inFlightCloudRefresh && inFlightCloudRefresh.epoch === currentEpoch) {
         pendingFollowUpSync = true
         return
@@ -156,7 +152,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
 
   function scheduleDiscovery() {
     syncLinkEventsWatcher()
-    if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') {
+    if (!shouldWatchLinkEvents()) {
       clearDiscoveryTimer()
       return
     }
@@ -171,7 +167,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     discoveryTimer = setTimeout(() => {
       discoveryTimer = undefined
       discoveryIntervalMs = 0
-      if (!detach || !foreground || !connected || !state.account || state.error === 'LOGIN') return
+      if (!shouldWatchLinkEvents()) return
       const currentEpoch = epoch
       void syncCloudDirectory(currentEpoch, { force: true })
         .catch(ignored)
@@ -262,7 +258,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           : []
         void Promise.all([drop(r.id), ...siblingKeys.map((k) => drop(k))])
           .then(() => {
-            if (!cloud || !state.account || !foreground || !connected) return
+            if (!cloud || !shouldWatchLinkEvents()) return
             const now = Date.now()
             const last = revocationRefreshAt.get(env) ?? 0
             if (now - last < REVOCATION_REFRESH_COOLDOWN_MS) return
@@ -307,11 +303,13 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
   async function apply(c: Catalog, refresh: boolean, source: 'local' | 'checking' | 'cloud') {
     const fromCloudRefresh = source === 'cloud'
     const accountChanged = !sameAccount(c.account)
+    const locked = !accountChanged && !fromCloudRefresh && linkExpired(state)
     if (accountChanged) {
       lastPresenceByEnv.clear()
       revocationRefreshAt.clear()
       if (!fromCloudRefresh) lastDirectorySyncAt = undefined
       sseConnected = false
+      missedEvents = false
       sseUnsupported = false
       clearSseDebounceTimer()
       pendingFollowUpSync = false
@@ -360,6 +358,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       const s = hosts.get(r.id)
       if (!s) {
         attach(r)
+        if (locked && (r.kind === 'link' || r.learned === true)) hosts.get(r.id)?.lock()
         if (fromCloudRefresh && c.account && (r.kind === 'link' || r.learned === true)) {
           hosts.get(r.id)?.clearLoginRestrictionAndConnect()
         }
@@ -372,7 +371,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         if (fromCloudRefresh && c.account && isCloudManaged(s)) {
           s.clearLoginRestrictionAndConnect()
           if (wokenEnvs.has(r.environmentId)) s.wakeIfOffline()
-        } else if (refresh) {
+        } else if (refresh && !(locked && isCloudManaged(s))) {
           if (s.state.status === 'online') {
             void s.resync()
             void s.tasks().catch(ignored)
@@ -391,18 +390,19 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     if (c.account) {
       if (!connected) linkDirectory = 'offline'
       else if (fromCloudRefresh) linkDirectory = 'ready'
+      else if (locked) linkDirectory = 'failed'
       else if (source === 'checking' && foreground) linkDirectory = 'checking'
       else if (!accountChanged) linkDirectory = state.linkDirectory
     }
     update({
       account: c.account, ignoredCount, ready: true, linkDirectory,
-      error: linkDirectory === 'failed' ? state.error : undefined,
+      error: locked || linkDirectory === 'failed' ? state.error : undefined,
     })
     await Promise.all(cleared)
   }
   function directoryFailure(error: unknown) {
     const code = errorCode(error) ?? 'NETWORK'
-    if (code === 'LOGIN') {
+    if (linkExpired({ account: state.account, error: code })) {
       for (const s of hosts.values()) if (isCloudManaged(s)) s.lock()
     }
     update({
@@ -418,7 +418,8 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     const force = options?.force ?? false
     const resetIgnored = options?.resetIgnored ?? false
     if (currentEpoch !== epoch) return
-    if (!force && (!foreground || !connected)) return
+    // An explicit refresh may precede the OAuth foreground callback.
+    if (!connected || (!force && (!foreground || linkExpired(state)))) return
     if (
       inFlightCloudRefresh &&
       inFlightCloudRefresh.epoch === currentEpoch &&
@@ -432,12 +433,18 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     const run = (async () => {
       if (prior) {
         await prior.catch(ignored)
-        if (currentEpoch !== epoch) return
+        if (currentEpoch !== epoch || !connected || (!force && !foreground)) return
       }
       if (connected && state.account && state.linkDirectory !== 'checking') update({ linkDirectory: 'checking' })
+      // A lookup that starts after a burst covers its pending refresh.
+      // Events received while awaiting the response still need one follow-up.
+      const gapAtStart = streamGap
+      clearSseDebounceTimer()
       const cloud = validCatalog(await native.refreshLink(resetIgnored))
       if (currentEpoch !== epoch) return
       lastDirectorySyncAt = Date.now()
+      // A request started before a disconnect may return an older catalog.
+      if (gapAtStart === streamGap) missedEvents = false
       await apply(cloud, false, 'cloud')
     })()
     const entry = { epoch: currentEpoch, resetIgnored, promise: run }
@@ -453,11 +460,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (
         pendingFollowUpSync &&
         currentEpoch === epoch &&
-        detach &&
-        foreground &&
-        connected &&
-        state.account &&
-        state.error !== 'LOGIN'
+        shouldWatchLinkEvents()
       ) {
         pendingFollowUpSync = false
         void syncCloudDirectory(currentEpoch, { force: true }).catch(ignored)
@@ -481,11 +484,13 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     options?: RefreshOptions,
   ) {
     let currentEpoch = epoch
+    const request = ++localRequest
     const forceCloud = options?.forceCloud ?? refreshSessions
     const resetIgnored = options?.resetIgnored ?? false
     try {
       const local = validCatalog(await native.catalog())
-      if (currentEpoch !== epoch) return
+      if (currentEpoch !== epoch || request < localApplied) return
+      localApplied = request
       // Signing into a different Link account can replace the catalog without
       // a logout. Don't coalesce with, or publish, the previous account's call.
       if (state.account && !sameAccount(local.account)) {
@@ -493,13 +498,27 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         inFlightCloudRefresh = undefined
       }
       await apply(local, refreshSessions, options?.localOnly ? 'local' : 'checking')
-      if (options?.localOnly || !local.account || currentEpoch !== epoch) return
+      if (options?.localOnly || !local.account || currentEpoch !== epoch || request < localApplied) return
     } catch (error) {
-      if (currentEpoch !== epoch) return
+      if (currentEpoch !== epoch || request < localApplied) return
+      localApplied = request
       directoryFailure(error)
       throw error
     }
     await syncCloudDirectory(currentEpoch, { force: forceCloud, resetIgnored })
+  }
+  // Desktop treats zero as an unchecked write. A selected child must never
+  // silently retarget a newer run. Only callers without a snapshot need a read.
+  async function childGeneration(rpc: ReturnType<Session['request']>, conversationId: string, agentId: string, expected?: number) {
+    let value: unknown = expected
+    if (value === undefined) {
+      const snap = object(await rpc('chat_subagent_snapshot', { conversationId }))
+      const matches = rows(snap.agents).filter((a) => a.id === agentId)
+      check(matches.length === 1, 'STALE')
+      value = matches[0].generation
+    }
+    check(typeof value === 'number' && Number.isSafeInteger(value) && value > 0, 'STALE')
+    return value
   }
   const uploadAttachments = async (
     s: Session,
@@ -577,6 +596,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       if (detach) return
       detach = native.onEvent((e) => hosts.get(e.id)?.event(e))
       detachLinkEvents = native.onLinkDirectoryChanged?.((ev) => {
+        if (!shouldWatchLinkEvents()) return
         const wasConnected = sseConnected
         if (ev?.unsupported) {
           sseUnsupported = true
@@ -589,8 +609,14 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         } else {
           sseConnected = Boolean(ev?.connected)
         }
+        if (wasConnected && !sseConnected) {
+          streamGap++
+          missedEvents = true
+        }
         if (wasConnected !== sseConnected) scheduleDiscovery()
-        if (ev?.type !== 'disconnected' && ev?.reason && ev.reason !== 'connected') {
+        if (missedEvents && sseConnected || ev?.type === 'directory_changed' ||
+            ev?.type !== 'disconnected' && ev?.reason && ev.reason !== 'connected') {
+          if (sseConnected) missedEvents = false
           scheduleSseRefresh()
         }
       })
@@ -629,13 +655,20 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         if (active && reachable && changed) hosts.forEach((s) => s.checkRoute())
         return
       }
+      if (connected && !reachable) {
+        // A response from the lost transport cannot restore or revoke a
+        // session established after reconnecting, even for the same account.
+        ++epoch
+        inFlightCloudRefresh = undefined
+        lastDirectorySyncAt = undefined
+      }
       foreground = active
       connected = reachable
       hosts.forEach((s) => s.setActive(active, reachable))
       if (!reachable && state.account) update({ linkDirectory: 'offline' })
       scheduleDiscovery()
       // setActive already initiated exactly one attempt per eligible session.
-      if (active && reachable && detach) void refresh(false, { forceCloud: false }).catch(ignored)
+      if (active && reachable && detach && !linkExpired(state)) void refresh(false, { forceCloud: false }).catch(ignored)
     },
     prepareBackground() {
       hosts.forEach((s) => s.flushPendingCache())
@@ -653,6 +686,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       const force = options?.force ?? false
       const resetIgnored = options?.resetIgnored ?? false
       if (!detach || !foreground || !connected || !state.account) return
+      if (linkExpired(state) && !force && !resetIgnored) return
       // Re-arm native SSE on every foreground return (including short-background grace windows
       // where setActive(false) was skipped) if native paused/disconnected the stream.
       if (shouldWatchLinkEvents() && !sseConnected && !sseUnsupported) {
@@ -844,19 +878,27 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
     async create(key, input, beforeWrite) {
       const s = session(key)
       const { projectId, setId, agentId, model, providerId, reasoning } = input
-      check(
-        !!projectId !== !!setId &&
-          (projectId ? s.state.projects : s.state.sets).some((x) => x.id === (projectId ?? setId)),
-        'STALE',
-      )
-      const target = 'new:' + JSON.stringify([projectId, setId])
+      const target = conversationOrigin(projectId, setId)
+      const guard = s.conversationGuard(projectId, setId)
+      const checkWrite = () => {
+        guard()
+        beforeWrite?.()
+      }
       return s.exclusive(target, async () => {
+        guard()
         const remote = agentId !== 'builtin' && agentId !== 'chat'
         const args = { projectId, setId, ...(!remote ? { model, providerId } : {}) }
-        const result = await s.write({ command: 'chat_create_conversation', args, conversationId: target }, undefined, beforeWrite)
+        const result = await s.write(
+          { command: 'chat_create_conversation', args, conversationId: target, workspacePeer: s.state.hostKeyId },
+          undefined,
+          checkWrite,
+        )
+        guard()
         const cid = result.target
+        // An empty desktop conversation may already own a different mobile
+        // draft. Keep both drafts untouched and let the user open the receipt.
+        check(!s.state.drafts[cid] && !s.state.uploads[cid]?.length, 'STALE')
         const c = object(object(result.value).conversation)
-        check(projectId ? c.project_id === projectId : c.set_id === setId, 'STALE')
         const current = record(c.agent_runtime) ? c.agent_runtime : {}
         const kind = remote ? 'external' : agentId
         if (remote || current.kind !== kind) {
@@ -872,8 +914,11 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
             command: 'chat_set_agent_runtime',
             args: { conversationId: cid, agentRuntime },
             conversationId: cid,
-          }, undefined, beforeWrite)
-          const runtime = object(object(object(set.value).conversation).agent_runtime)
+          }, undefined, checkWrite)
+          guard()
+          const updated = object(object(set.value).conversation)
+          check(matchesNewConversation(updated, projectId, setId), 'STALE')
+          const runtime = object(updated.agent_runtime)
           check(
             runtime.kind === kind &&
               (!remote ||
@@ -886,17 +931,21 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           // Older desktops ignore thinkingLevel during creation. Confirm the
           // selected provider/model even at default effort, before moving a draft.
           if (!remote && reasoning) {
-            beforeWrite?.()
+            checkWrite()
             await s.request(true)(
               'chat_update_conversation',
               { conversationId: cid, thinkingLevel: reasoning },
               s.uuid(),
             )
           }
+          guard()
           await s.open(cid, undefined, true, false)
+          guard()
           const confirmed = s.state.chats[cid]
           check(
             confirmed &&
+              confirmed.projectId === projectId && confirmed.setId === setId &&
+              !confirmed.archived && !confirmed.botId && !confirmed.runId && !confirmed.messages.length &&
               confirmed.agentId === agentId &&
               (!model || model === 'default' || confirmed.model === model) &&
               (remote || !providerId || confirmed.providerId === providerId) &&
@@ -904,6 +953,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
             'STALE',
           )
         }
+        check(!s.state.drafts[cid] && !s.state.uploads[cid]?.length, 'STALE')
         void s.resync()
         return cid
       })
@@ -1551,13 +1601,13 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       return {
         agents: rows(res.agents).flatMap((r) => {
           const agentId = str(r.id)?.trim()
-          if (!agentId) return []
+          if (!agentId || typeof r.generation !== 'number' || !Number.isSafeInteger(r.generation) || r.generation <= 0) return []
           return [
             {
               id: agentId,
               displayName: str(r.displayName ?? r.display_name)?.trim() || agentId,
               status: str(r.status) ?? 'idle',
-              generation: typeof r.generation === 'number' && Number.isFinite(r.generation) ? r.generation : 0,
+              generation: r.generation,
               ...(str(r.activity) ? { activity: str(r.activity) } : {}),
               ...(str(r.model) ? { model: str(r.model) } : {}),
               ...(typeof r.revivable === 'boolean' ? { revivable: r.revivable } : {}),
@@ -1570,6 +1620,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       const s = session(key)
       id(cid)
       id(agentId)
+      check(Number.isSafeInteger(expectedGeneration) && expectedGeneration > 0, 'STALE')
       const res = object(
         await s.request()('chat_subagent_transcript', {
           conversationId: cid,
@@ -1578,6 +1629,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
           cursor: null,
         }),
       )
+      check(res.id === agentId && res.generation === expectedGeneration, 'STALE')
       return {
         entries: rows(res.entries).flatMap((r) => {
           const entryId = str(r.id)?.trim()
@@ -1597,7 +1649,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
         hasMore: res.hasMore === true,
       }
     },
-    async sendSubagent(key, cid, agentId, content) {
+    async sendSubagent(key, cid, agentId, content, selectedGeneration) {
       const s = session(key)
       id(cid)
       id(agentId)
@@ -1605,12 +1657,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       check(clean.length > 0 && clean.length <= 8000, 'INVALID')
       check(s.state.writable, 'DENIED')
       const rpc = s.request(true)
-      const snap = object(await rpc('chat_subagent_snapshot', { conversationId: cid }))
-      const target = rows(snap.agents).find((a) => str(a.id) === agentId)
-      const expectedGeneration =
-        target && typeof target.generation === 'number' && Number.isFinite(target.generation)
-          ? target.generation
-          : 0
+      const expectedGeneration = await childGeneration(rpc, cid, agentId, selectedGeneration)
       await rpc(
         'chat_subagent_send',
         { conversationId: cid, agentId, expectedGeneration, content: clean },
@@ -1624,12 +1671,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       id(agentId)
       check(s.state.writable, 'DENIED')
       const rpc = s.request(true)
-      let gen = expectedGeneration
-      if (gen === undefined) {
-        const snap = object(await rpc('chat_subagent_snapshot', { conversationId: cid }))
-        const target = rows(snap.agents).find((a) => str(a.id) === agentId)
-        gen = target && typeof target.generation === 'number' && Number.isFinite(target.generation) ? target.generation : 0
-      }
+      const gen = await childGeneration(rpc, cid, agentId, expectedGeneration)
       await rpc('chat_subagent_kill', { conversationId: cid, agentId, expectedGeneration: gen }, uuid())
       void s.open(cid, undefined, true, false).catch(ignored)
     },

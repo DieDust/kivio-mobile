@@ -415,7 +415,7 @@ const DirectoryEffects = memo(function DirectoryEffects({
 // stack before rendering to avoid flashing another inbox under the conversation.
 // External intents still go through the deferral and approval checks above.
 function phoneDestination(target:LaunchTarget):Page|undefined {
-  return resolvePhoneDestination(target, mobile.snapshot(), getComposeMemory())
+  return resolvePhoneDestination(target, mobile.snapshot())
 }
 
 const Navigation = memo(function Navigation({ target, launchReady, direct }: Props) {

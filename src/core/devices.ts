@@ -2,6 +2,9 @@ import type { Host, State } from './types'
 
 /** Route IDs are opaque authorization handles. Never derive one from a resource ID. */
 export const routesOf = (state: State) => state.routes ?? state.hosts
+export function linkExpired({ account, error }: Pick<State, 'account' | 'error'>) {
+  return !!account && (error === 'LOGIN' || error === 'REVOKED')
+}
 export const routeFor = (state: State, key: string) =>
   state.hosts.find((h) => h.key === key) ?? state.routes?.find((h) => h.key === key)
 

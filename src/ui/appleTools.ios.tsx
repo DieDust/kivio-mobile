@@ -60,7 +60,6 @@ import { ComputerHome, type ComputerActions } from './computerHome'
 import { Computers, type ComputerLink } from './phoneComputers'
 import { homeFor, launchPhone, rootTab } from './phonePlaces'
 import { mobile } from '../core'
-import { getComposeMemory } from './composeMemory'
 import { resolvePhoneDestination } from './routes'
 import { readPerformance } from './replyStats'
 import { Button, Row, Sheet, Txt, styles, useKit, useWindowMetrics, type Translate } from './kit'
@@ -1152,7 +1151,7 @@ export function AppleTools({
   }
   const connect = () => go('Workspace')
   const openDesktop = (target:ComputerLink) => {
-    const next = resolvePhoneDestination(target, mobile.snapshot(), getComposeMemory())
+    const next = resolvePhoneDestination(target, mobile.snapshot())
     if(next)open(next)
     else notice(t('请检查电脑连接','Check your computer connection'))
   }

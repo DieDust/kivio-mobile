@@ -531,6 +531,34 @@ export function workspaceOperation(command: string, name: unknown) {
   return 'new-workspace:' + JSON.stringify([command, name])
 }
 
+// The desktop accepts zero or one group. Only omission means "no group":
+// malformed IDs must never select the independent, ungrouped draft.
+export function conversationOrigin(projectId?: unknown, setId?: unknown) {
+  check(projectId === undefined || setId === undefined, 'STALE')
+  for (const value of [projectId, setId]) {
+    if (value === undefined) continue
+    check(typeof value === 'string' && value.length && value.trim() === value, 'STALE')
+    id(value)
+  }
+  return 'new:' + JSON.stringify([projectId, setId])
+}
+
+// The desktop may return a matching blank conversation. The legacy folder
+// field still resolves to a project, and a set can supply a default assistant.
+export function matchesNewConversation(c: Row, projectId?: unknown, setId?: unknown) {
+  return (
+    (projectId === undefined || setId === undefined) &&
+    (c.project_id ?? c.projectId ?? undefined) === projectId &&
+    (c.set_id ?? c.setId ?? undefined) === setId &&
+    (c.projectId == null || c.projectId === projectId) &&
+    (c.setId == null || c.setId === setId) &&
+    (projectId !== undefined || c.folder == null) &&
+    (setId !== undefined || (c.assistant_id == null && c.assistantId == null)) &&
+    c.bot_id == null && c.botId == null && c.archived !== true &&
+    (c.messages === undefined || (Array.isArray(c.messages) && !c.messages.length))
+  )
+}
+
 /** Also used in memory for handoffs that must never be written to the journal. */
 export function messageReceipt(conversationId: string, messageId: string | undefined, value: unknown) {
   const body = object(value)
@@ -554,7 +582,7 @@ export function receipt(entry: Entry, value: unknown): { target: string; warning
     const project = entry.command === 'chat_create_project'
     const group = object(project ? body.project : body.set)
     check(body.success === true && group.name === id(entry.args?.name))
-    if (project) check(!group.rootPath && !group.root_path)
+    if (project) check(group.rootPath == null && group.root_path == null)
     return { target: id(group.id) }
   }
   if (entry.command === 'chat_send_message')
@@ -591,7 +619,10 @@ export function receipt(entry: Entry, value: unknown): { target: string; warning
     const target = id(c.id)
     if (entry.command === 'chat_create_conversation') {
       const { projectId, setId } = object(entry.args)
-      check(projectId ? projectId === c.project_id : !!setId && setId === c.set_id)
+      // A bare compact receipt contains no evidence of scope. Reconciliation
+      // uses the desktop's reconstructed conversation just like a live reply.
+      check(body.success === true && body.conversation === c && !target.startsWith('new:'))
+      check(matchesNewConversation(c, projectId, setId))
     } else if (entry.command === 'chat_set_agent_runtime') {
       const runtime = object(c.agent_runtime)
       const expected = object(entry.args?.agentRuntime)
@@ -643,6 +674,13 @@ export async function submit(
   let value: unknown, outcome: ReturnType<typeof receipt>
   let workspaceId: string | undefined
   try {
+    if (entry.command === 'chat_create_conversation') {
+      // Verify the same operation before transport, including a lookup
+      // restored from disk. Missing arguments cannot retarget a project draft.
+      const origin = conversationOrigin(args.projectId, args.setId)
+      check(entry.originId === origin && entry.conversationId === origin)
+      check(Object.keys(args).every((key) => ['projectId', 'setId', 'providerId', 'model'].includes(key)))
+    }
     // A validated 4.0.9 creation receipt cannot be reconstructed by the host
     // after a restart. Keep its ID if only the directory was delayed.
     if (

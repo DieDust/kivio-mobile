@@ -232,6 +232,7 @@ export function shortcutReceiver<T extends Receiver & { directoryReady?: boolean
     (h) =>
       h.key === page.hostId &&
       h.environmentId === remembered.environmentId &&
+      (!remembered.hostKeyId || remembered.hostKeyId === h.hostKeyId) &&
       h.status === 'online' &&
       h.directoryReady !== false &&
       h.writable,

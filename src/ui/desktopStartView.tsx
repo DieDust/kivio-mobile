@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  FolderPlus,
   Layers,
   MessageCircle,
   Monitor,
@@ -31,6 +32,8 @@ type Props = {
   target: RefObject<React.ComponentRef<typeof View> | null>
   onAgent: () => void
   onProject: () => void
+  unbound: boolean
+  onCreate?: () => void
   select: (h: Host, g: Group, isSet: boolean) => void
   open: (id: string, pending?: { interactionId: string; runId: string }) => void
   choosing: boolean
@@ -50,6 +53,8 @@ export function DesktopStart({
   target,
   onAgent,
   onProject,
+  unbound,
+  onCreate,
   select,
   open,
   prompt,
@@ -89,7 +94,7 @@ export function DesktopStart({
     [group, host.threads, host.bots, host.chats, host.projects, host.sets],
   )
   const online = host.status === 'online'
-  const place = group?.name || t('选择工作区', 'Choose workspace')
+  const place = group?.name || (unbound ? t('不使用项目', 'No project') : t('工作区不可用', 'Workspace unavailable'))
   const Project = set ? Layers : group ? Folder : Monitor
   const { width, fontScale } = useWindowDimensions()
   const details = [host.label, online ? platform(host.os) : deviceStatus(host, t)].filter(Boolean).join(' · ')
@@ -187,9 +192,20 @@ export function DesktopStart({
         </View>
       </View>
       <View style={columns ? { flex: 1, minWidth: 0 } : undefined}>
-        {!blocked && !group && !!nearby.length && (
+        {!blocked && unbound && (!!nearby.length || !!onCreate) && (
           <RevealMotion reduce={reduceMotion} offset={5}>
             {heading(t('项目与项目集', 'Projects and sets'))}
+            {onCreate && (
+              <MotionPress
+                disabled={busy}
+                accessibilityRole="button"
+                onPress={() => activate(onCreate)}
+                style={({ pressed }) => [ui.line, { backgroundColor: pressed ? c.hover : undefined }]}
+              >
+                <FolderPlus size={19} color={c.accent} />
+                <Txt kind="label" style={[ui.item, { color: c.accent }]}>{t('新建项目', 'New project')}</Txt>
+              </MotionPress>
+            )}
             {nearby.map(({ group: item, set: isSet }) => {
               const Glyph = isSet ? Layers : FolderOpen
               return (
