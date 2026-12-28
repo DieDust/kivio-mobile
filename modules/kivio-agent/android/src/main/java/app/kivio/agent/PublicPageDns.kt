@@ -39,7 +39,10 @@ internal object PublicPageDns {
         val local=system.lookup(hostname)
         if(local.none(::syntheticV4) || !local.all{syntheticV4(it) || pairedV6(it)})return local
         AgentTiming.SEARCH_PUBLIC_RESOLVE.mark()
-        return try{resolve(hostname)}catch(_:Exception){throw PublicDocument.NonPublicAddress()}
+        return try{resolve(hostname)}catch(e:PublicDocument.NonPublicAddress){throw e}
+          catch(e:java.io.InterruptedIOException){throw e}
+          catch(e:UnknownHostException){throw e}
+          catch(_:Exception){throw UnknownHostException("Public DNS lookup failed")}
       }
     })
 

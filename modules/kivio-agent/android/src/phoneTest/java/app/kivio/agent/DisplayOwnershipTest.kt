@@ -70,4 +70,27 @@ class DisplayOwnershipTest {
       assertEquals(mask==0,result.isSuccess)
     }
   }
+
+  @Test fun asyncDisplayTeardownAndPreReadyHostDeathRecoverOnceAbsent(){
+    val first=claim("async-teardown")
+    assertTrue(book.ready(first,11))
+    book.closed(first,true)
+    // DisplayManagerService has not finished removing display 11 yet when binder death fires.
+    book.lost(first,11,false)
+    assertTrue(book.pending())
+    assertTrue(book.recheck{false})
+    // Once DisplayManager confirms display 11 is gone, recheck unlocks the slot.
+    assertFalse(book.recheck{it===first && it.display==11})
+    assertFalse(book.pending())
+
+    // A host dying between open and ready also unlocks once confirmed dead and absent.
+    val second=claim("pre-ready-death")
+    book.closed(second,true)
+    // Live host (not marked dead) cannot be unlocked by recheck.
+    assertTrue(book.recheck{true})
+    book.lostBeforeReady(second,false)
+    assertTrue(book.pending())
+    assertFalse(book.recheck{it===second && it.display==-1})
+    assertFalse(book.pending())
+  }
 }

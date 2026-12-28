@@ -63,20 +63,23 @@ class OriginalReadTest {
   }
 
   @Test(timeout=12000) fun realPeerClosingBeforeHeadersPermitsOneFreshOriginalGet(){
-    // The fixture's client only contacts its own loopback server. Let
-    // OkHttp produce the real exception chain instead of matching a message.
+    // The fixture's client only contacts its own loopback server. Bind and
+    // target IPv4 loopback explicitly so dual-stack localhost on Linux does
+    // not postpone 127.0.0.1 in the fixture's RouteDatabase toward an unbound ::1.
     MockWebServer().use{server->
       server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
       server.enqueue(MockResponse().setHeader("Content-Type","text/html").setBody(body))
-      server.start()
+      val loopback=java.net.InetAddress.getByAddress(byteArrayOf(127,0,0,1))
+      server.start(loopback,0)
       val fixture=OkHttpClient.Builder().retryOnConnectionFailure(false)
         .callTimeout(3,TimeUnit.SECONDS).build()
       try{
         val result=execute{request,_->
           require(request.url.toString()==link && request.method=="GET")
-          fixture.newCall(Request.Builder().url(server.url(request.url.encodedPath)).build()).execute()
+          val target=server.url(request.url.encodedPath).newBuilder().host("127.0.0.1").build()
+          fixture.newCall(Request.Builder().url(target).build()).execute()
         }
-        assertTrue(result.hasReadableContent)
+        assertTrue("issues=${result.readIssues} unavailable=${result.unavailable}",result.hasReadableContent)
         assertEquals(2,server.requestCount)
         assertEquals(listOf(link,link),requests.map{it.url.toString()})
         repeat(2){assertEquals("/visitor",server.takeRequest(1,TimeUnit.SECONDS)?.path)}

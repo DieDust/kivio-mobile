@@ -6395,3 +6395,63 @@ test('cloud-managed learned LAN pinned-TLS routes follow Link logout/login lifec
   const remaining = e.mobile.snapshot().routes ?? e.mobile.snapshot().hosts
   assert.deepEqual(remaining.map((h) => h.key), ['MANUAL_B'])
 })
+
+test('expired Link session restores linkDirectory from offline to failed when reconnecting', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const acct = { email: 'user@example.com', relay: 'https://link.kivio.app' }
+  e.native.catalog = async () => ({ hosts: [], account: acct })
+  e.native.refreshLink = async () => {
+    throw Object.assign(new Error('LOGIN'), { code: 'LOGIN' })
+  }
+  await e.mobile.start()
+  assert.equal(e.mobile.snapshot().error, 'LOGIN')
+  assert.equal(e.mobile.snapshot().linkDirectory, 'failed')
+  e.mobile.setActive(true, false)
+  assert.equal(e.mobile.snapshot().linkDirectory, 'offline')
+  e.mobile.setActive(true, true)
+  assert.equal(e.mobile.snapshot().error, 'LOGIN')
+  assert.equal(e.mobile.snapshot().linkDirectory, 'failed')
+})
+
+test('a slow local catalog refresh cannot overwrite a newer same-epoch cloud directory sync', async (t) => {
+  const e = environment()
+  t.after(() => e.mobile.stop())
+  const acct = { email: 'user@example.com', relay: 'https://link.kivio.app' }
+  const hostA = {
+    key: 'A',
+    id: 'A',
+    label: 'Work Mac',
+    base: 'https://link.kivio.app',
+    environmentId: 'env_a',
+    hostKeyId: 'hk_a',
+    kind: 'link' as const,
+  }
+  const hostB = {
+    key: 'B',
+    id: 'B',
+    label: 'Home PC',
+    base: 'https://link.kivio.app',
+    environmentId: 'env_b',
+    hostKeyId: 'hk_b',
+    kind: 'link' as const,
+  }
+  let releaseSlowLocal!: () => void
+  let slowMode = false
+  e.native.catalog = async () => {
+    if (slowMode) await new Promise<void>((r) => { releaseSlowLocal = r })
+    return { hosts: [hostA], account: acct }
+  }
+  e.native.refreshLink = async () => ({ hosts: [hostA, hostB], account: acct })
+  await e.mobile.start()
+  assert.deepEqual(e.mobile.snapshot().hosts.map((h) => h.key), ['A', 'B'])
+
+  slowMode = true
+  const localRefresh = e.mobile.refresh('local')
+  await wait(5)
+  await e.mobile.refreshDirectory!({ force: true })
+  assert.deepEqual(e.mobile.snapshot().hosts.map((h) => h.key), ['A', 'B'])
+  releaseSlowLocal()
+  await localRefresh
+  assert.deepEqual(e.mobile.snapshot().hosts.map((h) => h.key), ['A', 'B'])
+})

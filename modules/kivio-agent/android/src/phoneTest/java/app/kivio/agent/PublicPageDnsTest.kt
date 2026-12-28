@@ -58,6 +58,16 @@ class PublicPageDnsTest {
     }
   }
 
+  @Test fun dohTransportAndTimeoutErrorsStayDistinctFromNonPublicAddress(){
+    val timeoutDns=PublicPageDns.guarded(fixed("198.18.1.1")){throw java.io.InterruptedIOException("timeout")}
+    assertThrows(java.io.InterruptedIOException::class.java){timeoutDns.lookup(host)}
+    val failedDns=PublicPageDns.guarded(fixed("198.18.1.1")){throw UnknownHostException("doh 503")}
+    val err=assertThrows(UnknownHostException::class.java){failedDns.lookup(host)}
+    assertFalse(err is PublicDocument.NonPublicAddress)
+    val blockedDns=PublicPageDns.guarded(fixed("198.18.1.1")){throw PublicDocument.NonPublicAddress()}
+    assertThrows(PublicDocument.NonPublicAddress::class.java){blockedDns.lookup(host)}
+  }
+
   private fun record(data:String,name:String=host,type:Int=1)="""{"name":"$name.","type":$type,"TTL":60,"data":"$data"}"""
   private fun response(records:String,question:String=host,ali:Boolean=false):String{
     val q="""{"name":"$question.","type":1}"""

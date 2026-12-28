@@ -384,10 +384,13 @@ internal class PublicLookup(
         discovery || host==POST_HOST->backupClient
         else->client
       }
-      // Do not borrow the failed pooled connection. Preserve DNS, TLS,
-      // redirect, cookie and authentication policies on the new socket.
+      // Do not borrow the failed pooled connection or its RouteDatabase
+      // postponement state. Preserve DNS, TLS, redirect, cookie and
+      // authentication policies on the new socket.
       val client=if(document && freshConnection)transport.newBuilder()
-        .connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS)).build() else transport
+        .connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS))
+        .dns(object:okhttp3.Dns{override fun lookup(hostname:String)=transport.dns.lookup(hostname)})
+        .build() else transport
       val call=client.newCall(request)
       continuation.invokeOnCancellation { call.cancel() }
       call.enqueue(object : Callback {

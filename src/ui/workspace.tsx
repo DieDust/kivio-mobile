@@ -972,6 +972,7 @@ export function NewConversation({
   const [attaching, setAttaching] = useState(false)
   const [hasClipboardImage, setHasClipboardImage] = useState(false)
   const attachSeqRef = useRef(0)
+  const newProjectSeqRef = useRef(0)
   const pickingRef = useRef(false)
   const mountedRef = useRef(true)
   const uploadsRef = useRef(uploads)
@@ -989,6 +990,7 @@ export function NewConversation({
     return () => {
       mountedRef.current = false
       ++attachSeqRef.current
+      ++newProjectSeqRef.current
       pickingRef.current = false
       dismissWaiterRef.current?.cancel()
     }
@@ -1008,6 +1010,7 @@ export function NewConversation({
     closeRuntime()
     setUploads([])
     ++attachSeqRef.current
+    ++newProjectSeqRef.current
     pickingRef.current = false
     setAttaching(false)
     fail('')
@@ -1219,7 +1222,8 @@ export function NewConversation({
   }
 
   async function newProject(host: Host) {
-    if (busy || recording || attaching || creation) return
+    if (busy || recording || attaching || creation || pickerDismissing) return
+    const seq = ++newProjectSeqRef.current
     Keyboard.dismiss()
     const target = place(host)
     if (picker === 'project') {
@@ -1234,6 +1238,7 @@ export function NewConversation({
         },
       })
     }
+    if (newProjectSeqRef.current !== seq) return
     if (mountedRef.current && flow.isVisible()) create({ at: target, kind: 'project' })
   }
 
@@ -1376,6 +1381,7 @@ export function NewConversation({
   )
 
   function chooseProject(targetHost: Host, targetGroup?: Group, isSet = false) {
+    ++newProjectSeqRef.current
     show(undefined)
     const destination: { projectId?: string; setId?: string } = !targetGroup
       ? {} : isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }

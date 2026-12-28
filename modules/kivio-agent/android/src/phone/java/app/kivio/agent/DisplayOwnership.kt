@@ -7,6 +7,7 @@ internal class DisplayOwnership {
     internal var display=-1
     internal var retiring=false
     internal var localClosed=false
+    internal var hostDead=false
     @Volatile var released:Boolean?=null
       internal set
   }
@@ -31,9 +32,35 @@ internal class DisplayOwnership {
   @Synchronized fun lost(owner:Instance,id:Int,absent:Boolean) {
     if(owner!==current || owner.display!=id || id<=0)return
     owner.retiring=true
+    owner.hostDead=true
     if(absent){
       owner.released=true
       if(owner.localClosed)current=null
+    }
+  }
+  @Synchronized fun lostBeforeReady(owner:Instance,absent:Boolean) {
+    if(owner!==current || owner.display!=-1)return
+    owner.retiring=true
+    owner.hostDead=true
+    if(absent){
+      owner.released=true
+      if(owner.localClosed)current=null
+    }
+  }
+  fun recheck(absent:(Instance)->Boolean):Boolean {
+    val owner=synchronized(this){
+      val slot=current?:return false
+      if(!slot.hostDead || slot.released==true)return true
+      slot
+    }
+    val gone=runCatching{absent(owner)}.getOrDefault(false)
+    synchronized(this){
+      if(gone && current===owner){
+        owner.retiring=true
+        owner.released=true
+        if(owner.localClosed)current=null
+      }
+      return current!=null
     }
   }
   @Synchronized fun closed(owner:Instance?,success:Boolean) {

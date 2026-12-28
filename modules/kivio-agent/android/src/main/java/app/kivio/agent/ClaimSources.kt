@@ -54,6 +54,18 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     val dimensions=ReleaseEvidence.dimensions(text)
     if(dimensions.isNotEmpty() && !ReleaseEvidence.dimensions(evidence).containsAll(dimensions))return false
     if(days.isNotEmpty()){
+      if(versions.size>1 && source.hit.release==null){
+        if(requested!=null)return false
+        if(source.versions.size>1){
+          val multiTerm=ReleaseTargets.evidenceTerm(source.page.term,source.page.requiredSite,goal)
+          val allMatch=versions.all{v->
+            val section=ReleaseDates.section(source.content,multiTerm,v)
+            val perVersion=ReleaseDates.publications(source.hit,multiTerm,v,section)
+            perVersion.containsAll(days) && perVersion.size==1
+          }
+          if(!allMatch)return false
+        }
+      }
       if(requested!=null && target!=requested)return false
       val scope=if(scoped || publication)
         ReleaseDates.publications(source.hit,term,target,evidence)

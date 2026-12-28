@@ -33,6 +33,49 @@ class BackgroundService : Service() {
     var last = ""
     private const val NOTICE = 3404
     private const val CHANNEL = PhoneActions.TASK_CHANNEL
+    private val processMain by lazy { Handler(Looper.getMainLooper()) }
+    private fun displayAbsent(context:Context,owner:DisplayOwnership.Instance):Boolean {
+      val dm=context.getSystemService(DisplayManager::class.java)?:return false
+      if(owner.display>0)return dm.getDisplay(owner.display)==null
+      val expected="Kivio Agent ${owner.ticket}"
+      return dm.displays.none{it.name==expected}
+    }
+    private fun watchDisplayRemoval(appCtx:Context,token:DisplayOwnership.Instance){
+      val dm=appCtx.getSystemService(DisplayManager::class.java)?:return
+      val settled=java.util.concurrent.atomic.AtomicBoolean(false)
+      lateinit var listener:DisplayManager.DisplayListener
+      fun finish(){
+        if(!settled.compareAndSet(false,true))return
+        runCatching{dm.unregisterDisplayListener(listener)}
+      }
+      fun probe(){
+        if(!DisplayLease.owners.recheck{owner->displayAbsent(appCtx,owner)} || token.released==true)finish()
+      }
+      listener=object:DisplayManager.DisplayListener{
+        override fun onDisplayAdded(displayId:Int)=Unit
+        override fun onDisplayChanged(displayId:Int)=Unit
+        override fun onDisplayRemoved(displayId:Int){
+          if(token.display>0 && displayId!=token.display)return
+          probe()
+        }
+      }
+      runCatching{dm.registerDisplayListener(listener,processMain)}.onFailure{return}
+      probe()
+      if(!settled.get())processMain.postDelayed({probe();finish()},5_000L)
+    }
+    private fun onHostDeath(appCtx:Context,token:DisplayOwnership.Instance,id:Int,binder:IBinder?){
+      processMain.post{
+        if(token.released==true)return@post
+        val gone=runCatching{displayAbsent(appCtx,token)}.getOrDefault(false)
+        if(id>0)DisplayLease.owners.lost(token,id,gone)
+        else DisplayLease.owners.lostBeforeReady(token,gone)
+        if(!gone)watchDisplayRemoval(appCtx,token)
+        val current=live
+        if(current!=null && !current.ended && current.instance===token &&
+            (binder==null || current.commands===binder))
+          current.stop("副屏服务已断开")
+      }
+    }
     internal fun request(c:Context, source:String?, goal:String, mode:String,profile:String,steps:String?=null,report:PhoneHost.TaskTurn?=null) {
       c.startForegroundService(Intent(c,BackgroundService::class.java)
         .putExtra("target",source).putExtra("goal",goal).putExtra("mode",mode)
@@ -265,7 +308,11 @@ class BackgroundService : Service() {
   private var shizuku:Shizuku.UserServiceArgs? = null
   private val client = object:ServiceConnection{
     override fun onServiceConnected(name:ComponentName?, service:IBinder?) = Unit
-    override fun onServiceDisconnected(name:ComponentName?) { if(live===this@BackgroundService) stop("授权服务已断开") }
+    override fun onServiceDisconnected(name:ComponentName?) {
+      val token=instance
+      if(token!=null && screen<=0 && token.released==null)onHostDeath(applicationContext,token,-1,null)
+      if(live===this@BackgroundService) stop("授权服务已断开")
+    }
   }
   @Volatile private var ended = false
   @Volatile private var owner = -1
@@ -357,7 +404,7 @@ class BackgroundService : Service() {
     // validation and the service taking ownership of this turn.
     val handedOff=PhoneHost.get(this).takeSources(report)
     if(handedOff!=null)research=DeviceResearch(handedOff)
-    if(owners.pending()){
+    if(owners.recheck{owner->displayAbsent(applicationContext,owner)}){
       cancelTask(if(english)"Previous display release is not confirmed. No automation started."
         else "上一个副屏尚未确认释放，本次未执行操作。")
       return START_NOT_STICKY
@@ -537,6 +584,8 @@ class BackgroundService : Service() {
         }finally{if(process.isAlive)process.destroy();rootWorker=null}
       }
       main.post{
+        val token=instance
+        if(token!=null && screen<=0 && token.released==null)onHostDeath(applicationContext,token,-1,null)
         if(!ended && screen<=0 && mode=="root"){
           if(owner<0)rootUnavailable("Root 副屏进程未就绪，请在权限管理中重新验证 Root")
           else stop("Root 已连接，创建副屏时进程退出")
@@ -582,13 +631,11 @@ class BackgroundService : Service() {
       if(screen!=-1 || id<=0)return null
       val token=instance?:return null
       if(!owners.ready(token,id))return null
-      runCatching{binder.linkToDeath({main.post{
-        if(instance!==token || token.released==true)return@post
-        val gone=runCatching{getSystemService(android.hardware.display.DisplayManager::class.java)
-          .getDisplay(id)==null}.getOrDefault(false)
-        owners.lost(token,id,gone)
-        if(!ended && live===this && commands===binder)stop("副屏服务已断开")
-      }},0)}.getOrElse{return null}
+      val appCtx=applicationContext
+      runCatching{binder.linkToDeath({onHostDeath(appCtx,token,id,binder)},0)}.getOrElse{
+        onHostDeath(appCtx,token,id,binder)
+        return null
+      }
       commands=binder
       screen=id
       main.post{

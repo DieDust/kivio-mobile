@@ -442,6 +442,7 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       clearSseDebounceTimer()
       const cloud = validCatalog(await native.refreshLink(resetIgnored))
       if (currentEpoch !== epoch) return
+      localApplied = ++localRequest
       lastDirectorySyncAt = Date.now()
       // A request started before a disconnect may return an older catalog.
       if (gapAtStart === streamGap) missedEvents = false
@@ -666,6 +667,9 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       connected = reachable
       hosts.forEach((s) => s.setActive(active, reachable))
       if (!reachable && state.account) update({ linkDirectory: 'offline' })
+      else if (reachable && state.account && linkExpired(state) && state.linkDirectory === 'offline') {
+        update({ linkDirectory: 'failed' })
+      }
       scheduleDiscovery()
       // setActive already initiated exactly one attempt per eligible session.
       if (active && reachable && detach && !linkExpired(state)) void refresh(false, { forceCloud: false }).catch(ignored)
@@ -745,9 +749,13 @@ export function createMobile(native: Transport, uuid: () => string, stage: numbe
       const clears = toDrop.map((k) => drop(k))
       const [confirmed] = await Promise.all([native.remove(key, revoke), ...clears])
       if (currentEpoch === epoch) {
+        const request = ++localRequest
         try {
           const local = validCatalog(await native.catalog())
-          if (currentEpoch === epoch) await apply(local, false, 'local')
+          if (currentEpoch === epoch && request >= localApplied) {
+            localApplied = request
+            await apply(local, false, 'local')
+          }
         } catch {
           // Best-effort catalog sync after removal
         }

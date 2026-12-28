@@ -79,7 +79,7 @@ internal class GoalCoverage private constructor(val checks:List<Check>) {
         Field.DATE->check.value!=null && ReleaseDates.stated(section,release=true)==setOf(check.value) &&
           (check.version==null || ReleaseEvidence.versions(section).all{it==check.version})
         Field.NOTES->{
-          val page=pages[check.index]
+          val page=pages.getOrNull(check.index)?:return@map check.copy(level=Level.OMITTED)
           val sources=page.forAnswer().hits.filter{it.url in check.urls && it.body.isNotBlank()}.map{hit->
             hit.release?.notes?.takeIf{it.isNotBlank()}?:material(hit,check.target.ifBlank{page.term},check.version)
           }

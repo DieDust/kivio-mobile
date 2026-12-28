@@ -166,4 +166,13 @@ class ReleaseVerificationTest {
     for(fake in listOf("新增多人协同编辑","支持离线导出","新增夜间模式。新增多人协同编辑"))
       assertEquals(fake,5,ready.delivered(pages,answer.replace("新增夜间模式",fake)).confirmed)
   }
+
+  @Test fun multiVersionSingleClauseRequiresEachVersionToMatchTheStatedDate(){
+    val multi=page("Foo","Foo 1.0 released on 2025-01-01. Foo 2.0 released on 2026-02-02.")
+    assertFalse(cited(multi,"Foo 1.0 and 2.0 were both released on 2026-02-02"))
+    val scoped=page("Foo 2.0","Foo 1.0 released on 2025-01-01. Foo 2.0 released on 2026-02-02.")
+    assertFalse(cited(scoped,"Foo 1.0 and 2.0 were both released on 2026-02-02"))
+    val sameDay=page("Foo","Foo 1.0 released on 2026-02-02. Foo 2.0 released on 2026-02-02.")
+    assertTrue(cited(sameDay,"Foo 1.0 and 2.0 were both released on 2026-02-02"))
+  }
 }
