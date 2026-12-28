@@ -319,14 +319,14 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
   const workspace = useMemo(() => workspaces(hosts, saved), [hosts, saved])
   const savedWork = useSavedWork(workspace?.host)
   const choices = useMemo(() => deviceChoices(hosts, h => deviceStatus(h, t)), [hosts, t])
-  const { width, height } = useWindowMetrics()
+  const { width, height, fontScale } = useWindowMetrics()
   const compact = !panel && isShortLandscape(width,height)
   const {usable} = useTypingViewport()
   const [room, measure] = useState(530)
   const [picker, toggle] = useState(false)
   const [searching, find] = useState(false)
   const [filter, query] = useState('')
-  const [creating, newGroup] = useState<NewWorkspace>()
+  const [creating, newGroup] = useState<NewWorkspace & { origin: Place }>()
   const tab = settings.computerDirectory ?? 'recent'
   const [toggled, fold] = useState(new Set<string>())
   const toggleRow = (key: string) => {
@@ -439,6 +439,26 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
   const showSavedRoot = !searching && at.kind !== 'all' && savedWork.size > 0 &&
     (host?.status === 'offline' || host?.status === 'connecting')
   const focusSearch = searching && usable != null && usable < 300
+  // Projects and sets belong to the computer. Keep the original folder too,
+  // so a navigation change can dismiss the sheet without retargeting it.
+  const directory: Place = { ...at, kind: 'all', id: '' }
+  const canCreate = available && writableDirectory(available, directory)
+  const kind = at.kind === 'all' && tab === 'set' ? 'set' : 'project'
+  const createAction = {
+    icon: kind === 'set' ? Plus : FolderPlus,
+    label: kind === 'set' ? t('新建集', 'New set') : t('新建项目', 'New project'),
+    onPress: () => {
+      toggle(false)
+      Keyboard.dismiss()
+      newGroup({ at: directory, kind, origin: at })
+    },
+  }
+  const showLabel = at.kind === 'all' && tab === 'recent' && !panel &&
+    width / Math.max(1, fontScale) >= (zh ? 320 : 390)
+  const createControl = canCreate && (data.length > 0 || searching) && (
+    showLabel ? <Button variant="plain" {...createAction} /> :
+      <Icon width={44} size={20} color={c.blue} {...createAction} />
+  )
   const phase = workspacePhase(host, workspace.missing, refreshing)
   const waiting = phase === 'connecting' || phase === 'syncing'
   const retry = phase === 'offline'
@@ -487,19 +507,7 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
               onPress={() => { feedback('select'); fold(folders.apply) }}
             />
           )}
-          {tab !== 'recent' && writableDirectory(available, at) && (
-            <Icon
-              icon={tab === 'project' ? FolderPlus : Plus}
-              width={42}
-              size={20}
-              color={c.secondary}
-              label={tab === 'project' ? t('新建项目', 'New project') : t('新建集', 'New set')}
-              onPress={() => {
-                Keyboard.dismiss()
-                newGroup({ at: place(available), kind: tab })
-              }}
-            />
-          )}
+          {createControl}
         </DirectoryTabs>
       )}
       {available && workspace.group && !focusSearch && (
@@ -514,6 +522,7 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
             {workspace.group.name}
           </Text>
           <Text numberOfLines={1} style={{ color: c.sub, fontSize: 13, marginRight: 8 }}>{data.length}</Text>
+          {createControl}
         </View>
       )}
       {searching && (
@@ -610,7 +619,7 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
             paddingBottom: panel || focusSearch ? 12 : 104,
           }}
           ListEmptyComponent={
-            <View style={styles.center}>
+            <View style={styles.empty}>
               <MessageSquare size={30} color={c.sub} strokeWidth={1.65} />
               <Text style={{ fontSize: 16, color: c.sub }}>
                 {term ? t('没有匹配结果', 'No matches')
@@ -623,6 +632,7 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
               {available.writable && !term && (at.kind !== 'all' || tab === 'recent') && (
                 <Button label={t('新建电脑对话', 'New desktop chat')} icon={SquarePen} onPress={compose} />
               )}
+              {canCreate && !searching && <Button variant="secondary" {...createAction} />}
             </View>
           }
           renderItem={({ item }) => {
@@ -779,7 +789,7 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
       {sessionMenu}
       {creating && (
         <NewWorkspaceSheet target={creating}
-          host={samePlace(at, creating.at) ? host : undefined}
+          host={canCreate && samePlace(at, creating.origin) ? host : undefined}
           close={() => newGroup(undefined)}
           created={(next) => {
             newGroup(undefined)
@@ -812,6 +822,13 @@ export function ComputerHome({ go, manage, actions, panel, indexed }: Props) {
   )
 }
 const styles = StyleSheet.create({
+  empty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexGrow: 1,
+    paddingVertical: 12,
+    gap: 14,
+  },
   center: {
     flex: 1,
     paddingHorizontal: 22,

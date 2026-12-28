@@ -10,6 +10,7 @@ import { BotPhoto } from './botPhoto'
 type FaceProps = {
   size: number
   working?: boolean
+  restMs?: number
   visible?: boolean
   children?: ReactNode
   mascot?: string
@@ -25,7 +26,7 @@ const clamp = (n: number) => Math.min(1, Math.max(-1, n))
 /** One brief pose, then no frame clock. Touch has its own channel so a
  * cancelled gesture never leaves a frozen squint or restarts a network task. */
 export const LivingBot = memo(function LivingBot({
-  size, working = false, visible = true, children, mascot, portrait, color,
+  size, working = false, restMs, visible = true, children, mascot, portrait, color,
   onTap, accessibleLabel, interactive=!!onTap, staticFace=false,
 }: FaceProps) {
   const { c, dark, reduceMotion, t } = useKit()
@@ -57,12 +58,12 @@ export const LivingBot = memo(function LivingBot({
         isInteraction:false, useNativeDriver:true,
       }).start(({finished})=>{
         if(done || !finished)return
-        timer=setTimeout(cycle, working ? 1680 : 4550)
+        timer=setTimeout(cycle, restMs ?? (working ? 1680 : 4550))
       })
     }
     timer=setTimeout(cycle,working ? 65 : 360)
     return ()=>{done=true;clearTimeout(timer);pose.stopAnimation();pose.setValue(0)}
-  },[animate,working,motion,pose,portrait])
+  },[animate,working,restMs,motion,pose,portrait])
   const u=size/64
   const shapes=useMemo(()=>{
     const samples=(v:Animated.Value, inputRange:number[], outputRange:number[]) =>

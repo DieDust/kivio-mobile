@@ -47,6 +47,47 @@ internal class SearchRoute private constructor(val domestic:Boolean,private val 
   private val discovered=java.util.concurrent.ConcurrentHashMap<String,PublicHit>()
   fun remember(hits:List<PublicHit>){for(hit in hits)discovered.putIfAbsent(hit.url,hit)}
   fun discovered(url:String)=discovered[url]
+  // User-selected documents are read capabilities scoped to the current
+  // objective. They are neither public-index hits nor extraction grants.
+  private data class Original(val hit:PublicHit,val publicPublisher:Boolean,val selected:Boolean)
+  private val supplied=java.util.concurrent.ConcurrentHashMap<String,Original>()
+  private val tables=java.util.concurrent.ConcurrentHashMap<String,PublicTable.Dates>()
+  fun captureTable(term:String,url:String):((PublicTable.Dates)->Unit)?{
+    if(!hasRead(url) || !publicPublisher(term,url))return null
+    return {table->tables.putIfAbsent(url,table)}
+  }
+  fun table(url:String)=tables[url]?.takeIf{
+    PublicDocument.url(url)?.host?.let{host->host !in stoppedDocuments.keys}==true
+  }
+  fun supplied(term:String)=supplied[term]?.hit
+  fun publicPublisher(term:String,url:String)=supplied[term]?.let{it.publicPublisher && it.hit.url==url}==true
+  // The user and planner both chose this exact document. For a short
+  // original with no separate fields to verify, let the answering model
+  // review the full text and cite it in one pass. This cannot grant reads.
+  fun reviewWithAnswer(page:PublicPage):Boolean{
+    val source=supplied[page.term]?.takeIf{it.selected && it.publicPublisher}?:return false
+    val hit=page.hits.singleOrNull()?:return false
+    return page.source=="网页" && page.unavailable.isBlank() && !page.requestBlocked && !page.needsSource &&
+      page.readIssues.isEmpty() && hit.url==source.hit.url && hasRead(hit.url) && indexDenial()==null &&
+      PublicDocument.url(hit.url)?.host?.let{it !in stoppedDocuments.keys}==true &&
+      !hit.extracted && !hit.sourceTruncated && hit.body.isNotBlank() && hit.body.length<=3200 &&
+      hit.remainingText.isEmpty() && hit.passages==null && hit.release==null
+  }
+  fun originals(prompt:String,queries:List<PublicLookup.Query>,selected:PublicLookup.Query?=null):List<PublicPage>?{
+    if(queries.size !in 1..5 || indexDenial()!=null || queries.map{it.requiredSite}.distinct().size!=1)return null
+    val sources=queries.map{q->PublicSearch.requestedSource(prompt,q)?:return null}
+    val source=sources.distinct().singleOrNull()?:return null
+    val host=PublicDocument.url(source.url)?.host?:return null
+    if(stoppedDocuments.containsKey(host))return null
+    val chosen=selected!=null && queries.singleOrNull()==selected &&
+      !selected.canSwitchIndex && !selected.allowService && !selected.nameLookup &&
+      GoalCoverage.fields(prompt).isEmpty() && ReleaseEvidence.versions(prompt).isEmpty()
+    val original=Original(source,PublicSearch.namedPublisher(prompt,host)!=null,chosen)
+    return queries.map{q->
+      supplied[q.text]=original
+      q.scoped(PublicPage(q.source,q.text,listOf(source)))
+    }
+  }
   // A publisher link is a separate local capability. It never becomes a
   // search-index receipt and can never authorize a provider extraction.
   private val publisherLinks=java.util.concurrent.ConcurrentHashMap<String,PublicHit>()
@@ -68,7 +109,7 @@ internal class SearchRoute private constructor(val domestic:Boolean,private val 
     if(listOf(parent,child.url).any{url->PublicDocument.url(url)?.let{stoppedDocuments.containsKey(it.host)}!=false})return null
     return child
   }
-  fun readable(term:String,url:String):PublicHit?=discovered(url)?:publisherLinks.entries.firstNotNullOfOrNull{
+  fun readable(term:String,url:String):PublicHit?=supplied(term)?.takeIf{it.url==url}?:discovered(url)?:publisherLinks.entries.firstNotNullOfOrNull{
     if(it.value.url==url)linked(it.key,term) else null
   }
   // Only the provider that first returned this exact public URL may read

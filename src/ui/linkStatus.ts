@@ -27,9 +27,7 @@ function accessError(code: string | undefined, t: Translate) {
   return ''
 }
 
-export function linkExpired({ account, error }: State) {
-  return !!account && (error === 'LOGIN' || error === 'REVOKED')
-}
+export { linkExpired } from '../core/devices'
 
 // A local route may hide a Link route for the same verified device. Only a
 // completed lookup of the account, across all routes, can report no computers.

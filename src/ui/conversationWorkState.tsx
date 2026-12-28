@@ -1257,6 +1257,10 @@ type TranscriptEntry = {
   timestamp?: number
 }
 
+function transcriptKey(host: string, conversation: string, child: NativeSubagentEntry) {
+  return JSON.stringify([host, conversation, child.id, child.generation])
+}
+
 export function SubagentHubSheet({
   hostKey,
   conversationId,
@@ -1289,6 +1293,8 @@ export function SubagentHubSheet({
   const [loading, setLoading] = useState(() => !initialNativeAgents && Boolean(online && mobile.subagentRoster))
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null)
   const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(initialSelectedId ?? null)
+  const rosterRevision = useRef(0)
+  const transcriptRevision = useRef(new Map<string, number>())
   const [transcripts, setTranscripts] = useState<
     Record<string, { loading: boolean; entries: TranscriptEntry[]; error?: string }>
   >({})
@@ -1301,6 +1307,7 @@ export function SubagentHubSheet({
   )
 
   const refresh = useCallback(() => {
+    const revision = ++rosterRevision.current
     if (!mobile.subagentRoster || !online) {
       setLoading(false)
       return
@@ -1309,6 +1316,7 @@ export function SubagentHubSheet({
     void mobile
       .subagentRoster(hostKey, conversationId)
       .then((res) => {
+        if (revision !== rosterRevision.current) return
         setAgents(res.agents)
         setSelectedId((prev) => {
           if (prev && res.agents.some((a) => a.id === prev)) return prev
@@ -1316,33 +1324,39 @@ export function SubagentHubSheet({
           return res.agents[0]?.id ?? null
         })
       })
-      .catch((err) => notice(problem(err, t)))
-      .finally(() => setLoading(false))
+      .catch((err) => { if (revision === rosterRevision.current) notice(problem(err, t)) })
+      .finally(() => { if (revision === rosterRevision.current) setLoading(false) })
   }, [hostKey, conversationId, online, initialSelectedId, notice, t])
 
   useEffect(() => {
     refresh()
+    return () => { ++rosterRevision.current }
   }, [refresh])
 
   const loadTranscript = useCallback(
     (ag: NativeSubagentEntry) => {
       if (!online || !mobile.subagentTranscript) return
+      const key = transcriptKey(hostKey, conversationId, ag)
+      const revision = (transcriptRevision.current.get(key) ?? 0) + 1
+      transcriptRevision.current.set(key, revision)
       setTranscripts((prev) => ({
         ...prev,
-        [ag.id]: { loading: true, entries: prev[ag.id]?.entries ?? [] },
+        [key]: { loading: true, entries: prev[key]?.entries ?? [] },
       }))
       void mobile
         .subagentTranscript(hostKey, conversationId, ag.id, ag.generation)
         .then((page) => {
+          if (transcriptRevision.current.get(key) !== revision) return
           setTranscripts((prev) => ({
             ...prev,
-            [ag.id]: { loading: false, entries: page.entries.slice(-8) },
+            [key]: { loading: false, entries: page.entries.slice(-8) },
           }))
         })
         .catch((err) => {
+          if (transcriptRevision.current.get(key) !== revision) return
           setTranscripts((prev) => ({
             ...prev,
-            [ag.id]: { loading: false, entries: prev[ag.id]?.entries ?? [], error: problem(err, t) },
+            [key]: { loading: false, entries: prev[key]?.entries ?? [], error: problem(err, t) },
           }))
         })
     },
@@ -1352,9 +1366,9 @@ export function SubagentHubSheet({
   useEffect(() => {
     if (!expandedTranscriptId) return
     const target = agents.find((a) => a.id === expandedTranscriptId)
-    if (!target || transcripts[target.id]) return
+    if (!target || transcripts[transcriptKey(hostKey, conversationId, target)]) return
     loadTranscript(target)
-  }, [expandedTranscriptId, agents, transcripts, loadTranscript])
+  }, [expandedTranscriptId, agents, transcripts, loadTranscript, hostKey, conversationId])
 
   const selectedAgent = useMemo(
     () => (selectedId ? agents.find((a) => a.id === selectedId) : undefined),
@@ -1371,7 +1385,7 @@ export function SubagentHubSheet({
     setBusyId(selectedAgent.id)
     feedback('confirm')
     void mobile
-      .sendSubagent(hostKey, conversationId, selectedAgent.id, message.trim())
+      .sendSubagent(hostKey, conversationId, selectedAgent.id, message.trim(), selectedAgent.generation)
       .then(() => {
         setMessage('')
         notice(t('已向子代理发送消息', 'Message sent to subagent'))
@@ -1494,7 +1508,7 @@ export function SubagentHubSheet({
               const selected = ag.id === selectedId
               const isRunning = online && ag.status === 'running'
               const isTranscriptOpen = expandedTranscriptId === ag.id
-              const tr = transcripts[ag.id]
+              const tr = transcripts[transcriptKey(hostKey, conversationId, ag)]
               const statusLabel = formatNativeSubagentStatus(ag.status, zh)
               return (
                 <SurfaceCard

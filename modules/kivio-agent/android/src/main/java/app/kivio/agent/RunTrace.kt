@@ -6,6 +6,11 @@ import org.json.JSONObject
 /** Inert receipts from Kivio and the OS. The model cannot supply or update these records. */
 internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=null) {
   private val events=mutableListOf<JSONObject>()
+  val timing=if(scoped)AgentTiming.sample() else null
+  // Stream visibility is a replay boundary even when timings are off.
+  @Volatile var textShown=false
+    private set
+  fun onTextShown(){textShown=true;timing?.text()}
   // Never derive an id from a chat, app name, typed text or a screenshot.
   private val scope=if(scoped)java.util.UUID.randomUUID().toString() else null
   private var sequence=0
@@ -16,6 +21,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
   @Volatile var reading:VerifiedRead?=null
     private set
   fun verifiedRead(image:Boolean,brief:String=""){
+    timing?.evidence()
     reading=VerifiedRead(image,if(image)brief else "")
   }
   @Synchronized fun screen(read:WakeRead,success:Boolean){
@@ -38,6 +44,10 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     if(reason in reasons)item.put("reason",reason)
     if(attempt!=null && attempt in 1..9999)item.put("attempt",attempt)
     events.add(item)
+    if(state=="done")when(kind){
+      "open","navigate","tap","scroll","type"->timing?.action()
+      "inspect","calculate","message_verified"->timing?.evidence()
+    }
     changed?.invoke()
   }
   @Synchronized fun retry(reason:String){
@@ -81,6 +91,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     if(item.optString("kind")!=kind)return
     if(item.optString("target")!=target.take(48) || item.optString("state")!="sent")return
     item.put("state",if(changedPage)"done" else "failed")
+    if(changedPage)timing?.action()
     if(changedPage)item.remove("reason") else item.put("reason","no_change")
     if(changedPage && kind=="type" && publicTerm!=null && validQuery("网页",publicTerm))
       item.put("queries",JSONArray(listOf(publicTerm)))
@@ -119,6 +130,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
   }
   fun page(page:PublicPage,queries:List<String>)=page(page,queries,null)
   @Synchronized fun page(page:PublicPage,queries:List<String>,route:SearchRoute?){
+    if(page.verified || page.answerSupported)timing?.evidence()
     val state=when{
       page.verified->"done"
       page.source=="网页" && page.hits.any{it.body.isNotBlank() || it.snippet.isNotBlank()}->"partial"

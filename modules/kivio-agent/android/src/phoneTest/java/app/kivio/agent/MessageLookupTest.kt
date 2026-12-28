@@ -5,6 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageLookupTest {
+  @Test fun quotedFollowUpUsesTheWholeOriginalAndStillRequiresReviewAfterARewrite(){
+    val words="我晚十分钟到"
+    for(raw in listOf("给小林发「$words」","给小林发“$words”。","给小林发送：\"$words\"")){
+      for(guess in listOf("我晚三十分钟到","十分钟","我晚十分钟到")){
+        val result=MessageBinding.resolve(MessageRequest("小林",guess,channel=MessageChannel.QQ),
+          raw,"帮我给我的 QQ 好友发个消息",continued=true)
+        assertEquals(words,result.draft?.content)
+        assertTrue(result.review)
+      }
+    }
+    val guess=MessageRequest("小林","润色后的草稿",channel=MessageChannel.QQ)
+    val rewrite=MessageBinding.resolve(guess,"请用 QQ 帮我润色后给小林发「我晚十分钟到」")
+    assertEquals(guess.content,rewrite.draft?.content)
+    assertTrue(rewrite.review)
+    assertNull(MessageBinding.resolve(guess,"给小林发「请看 QQ」").draft)
+    val direct=MessageBinding.resolve(guess,"用 QQ 给小林发「请看微信，十分钟就到。」")
+    assertEquals("请看微信，十分钟就到。",direct.draft?.content)
+    assertTrue(direct.review)
+  }
+
   @Test fun aFullLiteralNameAndRemarkMustIdentifyOneStableRow(){
     val message=MessageRequest("乔雨","明天见",detail="策划组",channel=MessageChannel.QQ)
     val a=Contact("乔雨","美术组",10,Source(1))

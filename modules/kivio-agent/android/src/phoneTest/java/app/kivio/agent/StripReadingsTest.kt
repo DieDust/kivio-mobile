@@ -42,6 +42,23 @@ class StripReadingsTest {
     return points
   }
 
+  @Test fun firstVerifiedCrossingSuggestsOnlyALiveReverseAdjustmentNotAnAnswer(){
+    fun adjust(points:StripReadings,view:ObservedPage=b,now:String="18:00 晴 4°")=
+      prepare(points,view,sample(now))?.optJSONObject("adjust")
+    val trail=moved()
+    val fresh=b.copy(nodes=listOf(right,left.copy(id=57)))
+    val choice=checkNotNull(adjust(trail,fresh))
+    assertEquals(57,choice.getInt("id"))
+    assertEquals("fine",choice.getString("amount"))
+    assertNull(adjust(trail,fresh))
+    assertNull(adjust(moved(checked=false)))
+    assertNull(adjust(moved(),now="16:00 晴 2°"))
+    assertNull(adjust(moved(),now="18:00 晴 2%"))
+    assertNull(adjust(moved(),b.copy(nodes=listOf(right))))
+    assertNull(adjust(moved(),b.copy(window=21)))
+    assertNull(adjust(moved(),b.copy(selectedTabs=setOf("Tomorrow"))))
+  }
+
   @Test fun pendingMotionKeepsOnlyTheDispatchedStripAndIgnoresLateEvents(){
     val node=Any()
     val strip=a.nativeStrips.single().copy(drawing=null)

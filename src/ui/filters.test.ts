@@ -13,7 +13,8 @@ import {
   rememberComposeRun,
   rememberComposeTarget,
   resolveComposePage,
-  scopedPhoneCompose,
+  canComposeIn,
+  currentComposeHost,
   resolveDefaultRun,
 } from './newConversation'
 import { dailyTime, matchesTerms, parseWorkspaceUrl, searchTerms, statuses, workspaceUrl } from './filters'
@@ -112,23 +113,38 @@ test('an explicit model choice stays bound to the original provider across catal
   assert.equal(conversationModel({ ...agent, models: [other] }, original), undefined)
 })
 
-test('phone compose reuses a chosen project on this machine and protects an unassigned draft', () => {
-  const h = computer('A')
-  h.projects = [
-    { id: 'a', name: 'Alpha' },
-    { id: 'b', name: 'Beta' },
-  ]
-  h.sets = []
-  const page = { name: 'new' as const, hostId: h.key }
-  const memory = rememberComposeTarget({}, { hostId: h.key, environmentId: h.environmentId, projectId: 'b' })
-  assert.deepEqual(scopedPhoneCompose(h, memory, page), { ...page, projectId: 'b' })
-  assert.equal(scopedPhoneCompose({ ...h, environmentId: 'other' }, memory, page), page)
-  assert.equal(scopedPhoneCompose({ ...h, drafts: { 'new:[null,null]': 'writing' } }, memory, page), page)
-  assert.equal(scopedPhoneCompose(h, {}, page), page)
-  assert.deepEqual(scopedPhoneCompose({ ...h, projects: h.projects.slice(0, 1) }, {}, page), {
-    ...page,
-    projectId: 'a',
-  })
+test('an ungrouped selection replaces a remembered project only on the verified computer', () => {
+  const host = { ...computer('A'), hostKeyId: 'key-A', directoryReady: true }
+  const target = { hostId: host.key, environmentId: host.environmentId, hostKeyId: host.hostKeyId }
+  const page = { name: 'new', hostId: host.key }
+  const grouped = rememberComposeTarget({}, { ...target, projectId: 'p' })
+  const direct = readComposeMemory(JSON.stringify(rememberComposeTarget(grouped, target)))
+  assert.deepEqual(resolveComposePage([host], direct), page)
+  assert.deepEqual(resolveComposePage([{ ...host, hostKeyId: 'replacement' }], direct), { name: 'choose' })
+  assert.deepEqual(resolveComposePage([{ ...host, projects: [] }], grouped), { name: 'choose' })
+  assert.deepEqual(resolveComposePage([{ ...host, projects: host.projects.slice(0, 1), threads: [] }]), page)
+  assert.deepEqual(resolveComposePage([{ ...host, threads: [] }, { ...computer('B'), threads: [] }]), { name: 'choose' })
+  for (const bad of [{ projectId: 'p', setId: 's' }, { projectId: '' }, { setId: null }, { hostKeyId: 7 }])
+    assert.deepEqual(readComposeMemory(JSON.stringify({ target: { ...target, ...bad } })), {})
+})
+
+test('the composer rechecks the live route and never treats a deleted group as direct chat', () => {
+  const owner = { ...computer('A'), hostKeyId: 'original', directoryReady: true }
+  const host = { ...owner }
+  const client = { snapshot: () => ({ hosts: [owner], routes: [host], account: null, ready: true }) }
+  assert.equal(currentComposeHost(client, owner), host)
+  assert.equal(currentComposeHost(client, owner, 'p'), host)
+  assert.equal(currentComposeHost(client, owner, undefined, 's'), host)
+  assert.equal(canComposeIn(host, 'p', 's'), false)
+  assert.equal(canComposeIn(host, ''), false)
+  host.projects = []
+  assert.throws(() => currentComposeHost(client, owner, 'p'), /STALE/)
+  for (const changed of [{ directoryReady: false }, { writable: false }, { status: 'offline' as const }]) {
+    assert.equal(canComposeIn({ ...owner, ...changed }), false)
+    assert.deepEqual(resolveComposePage([{ ...owner, ...changed }]), { name: 'choose' })
+  }
+  host.hostKeyId = 'other'
+  assert.throws(() => currentComposeHost(client, owner), /REVOKED/)
 })
 
 test('a saved id alone cannot select the wrong supplier after catalog changes', () => {
@@ -140,7 +156,7 @@ test('a saved id alone cannot select the wrong supplier after catalog changes', 
   assert.equal(resolveDefaultRun(agents, { ...saved, providerId: 'b' }).model, models[1])
 })
 
-test('compose target resolution remembers the last valid project, falls back to recent thread, and ignores revoked hosts', () => {
+test('generic compose restores a valid choice, asks after identity changes and supports an empty computer', () => {
   const a = computer('A')
   a.projects = [
     { id: 'p1', name: 'Alpha' },
@@ -159,21 +175,12 @@ test('compose target resolution remembers the last valid project, falls back to 
   const roundtrip = readComposeMemory(JSON.stringify(memory))
   assert.deepEqual(resolveComposePage([a, b], roundtrip), { name: 'new', hostId: 'B', projectId: 'p3' })
 
-  // If remembered host loses auth or environment changes, falls back safely.
-  assert.deepEqual(resolveComposePage([a, { ...b, status: 'revoked' }], roundtrip), {
-    name: 'new',
-    hostId: 'A',
-    projectId: 'p2',
-  })
-  assert.deepEqual(resolveComposePage([a, { ...b, environmentId: 'changed' }], roundtrip), {
-    name: 'new',
-    hostId: 'A',
-    projectId: 'p2',
-  })
+  // A remembered target cannot silently fall through to a different computer.
+  assert.deepEqual(resolveComposePage([a, { ...b, status: 'revoked' }], roundtrip), { name: 'choose' })
+  assert.deepEqual(resolveComposePage([a, { ...b, environmentId: 'changed' }], roundtrip), { name: 'choose' })
 
-  // Without any projects or sets, falls back to the chooser screen.
   const empty = { ...computer('C'), projects: [], sets: [], threads: [] }
-  assert.deepEqual(resolveComposePage([empty]), { name: 'choose' })
+  assert.deepEqual(resolveComposePage([empty]), { name: 'new', hostId: 'C' })
 
   // Remembered run defaults restore agent + model per scope and survive malformed storage.
   const scope = composeScopeKey(a.environmentId, 'p1')

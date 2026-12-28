@@ -39,6 +39,15 @@ internal object LocalPageRead {
       "任务：$goal。按钮：$buttons。","选择")
   }
 
+  // Use the observed scope gap only for a single, read-only list selector.
+  // Keep an explicit abstention and all dispatch-time permission checks.
+  private val overview=Regex("""(?:全部|所有|其他|其它|更多)[\p{IsHan}]{1,8}""")
+  private fun broaden(wanted:String,name:String)=LocalQuestion(
+    "需要换个入口继续查找。入口能切换对象、查看列表或显示更多相关结果则选1，无关选0。只回答数字。",
+    listOf("要找：丙组成绩。入口：全部分组" to "1","要找：节日活动。入口：我的设备" to "0",
+      "要找：B层地图。入口：其他楼层" to "1","要找：照片。入口：音乐" to "0"),
+    "root ::= \"0\" | \"1\"","要找：$wanted。入口：$name")
+
   private fun label(page:ObservedPage,node:Control):String? {
     if(node.selected || !NavigationGoal.safe(node.label+" "+node.key))return null
     return when(node.kind){
@@ -59,13 +68,10 @@ internal object LocalPageRead {
     }
   }
 
-  private fun contents(app:TargetApp,step:Int,refs:List<TaskEvidence.Claim>,prior:List<TaskMemory.Source>):List<TaskEvidence.Claim>{
+  private fun contents(app:TargetApp,visible:List<TaskEvidence.Claim>,prior:List<TaskMemory.Source>):List<TaskEvidence.Claim>{
     val old=prior.lastOrNull{it.app==app}?.text?.lineSequence()?.toSet().orEmpty()
     // On in-place disclosure the page title and row of tabs stay put.
     // Keep the newly revealed text together, in traversal order.
-    val visible=refs.filter{it.step==step && it.page==null && it.quote!=app.title &&
-      it.quote.length in 2..160 && ScreenPrivacy.scrub(it.quote)==it.quote &&
-      !it.quote.contains("[号码已隐藏]") && it.quote.none(Char::isISOControl)}.distinct()
     val fresh=visible.filter{it.quote !in old}.ifEmpty{visible}
     var budget=400
     return fresh.take(10).takeWhile{budget-=it.quote.length+2;budget>=0}
@@ -74,9 +80,10 @@ internal object LocalPageRead {
   /** Output is a bounded, verbatim digest. Do not render screen-supplied
    * markup as active controls or let a model rewrite figures. */
   private val timestamp=Regex("""(?:[01]?\d|2[0-3]):[0-5]\d(?:\s+\S.{0,27})?""")
+  fun literal(text:String)=text.replace('<','＜').replace('>','＞').replace('[','［').replace(']','］')
+    .replace('|','｜').replace('~','～').replace('*','＊').replace(96.toChar(),'｀')
   fun excerpt(claims:List<TaskEvidence.Claim>,english:Boolean=false):String {
-    val lines=claims.map{it.quote.replace('<','＜').replace('>','＞').replace('[','［').replace(']','］')
-      .replace('|','｜').replace('~','～').replace('*','＊').replace(96.toChar(),'｀')}
+    val lines=claims.map{literal(it.quote)}
     // Only group an entire, repeated time / text pattern. Preserve source
     // order and wording. Partial rows or a lone time stay a simple list.
     if(lines.size>=4 && lines.size%2==0 && lines.indices.all{
@@ -91,13 +98,29 @@ internal object LocalPageRead {
   fun decide(goal:String,app:TargetApp,page:ObservedPage,step:Int,refs:List<TaskEvidence.Claim>,
              prior:List<TaskMemory.Source>,english:Boolean,choose:(LocalQuestion)->String):Decision {
     require(!page.blocked && page.app==app.packageId && step>0)
-    fun handoff()=Decision("ask",value=if(english)"Open the result in the preview, then resume." else "暂时没找到相关内容，请打开结果页后继续。")
+    fun handoff():Decision {
+      // A failed lookup cannot be fixed by asking the user to navigate.
+      // Leave real login/permission decisions with the person.
+      if(page.text.any(PageProgress::needsUser) || ScreenPrivacy.shouldHideImage(page))
+        return Decision("ask",value=if(english)"Check the request in the preview before resuming." else "请核对预览中的请求后再继续。")
+      return Decision("ask",reason=PageProgress.EXHAUSTED,
+        value=if(english)"No verifiable result on the available pages." else "在可查看的页面中没有找到可核实的结果。")
+    }
     val request=ScreenPrivacy.scrub(goal).trim().take(320)
     if(request.isEmpty())return handoff()
     val switches=refs.singleOrNull{it.step==step && it.page==null && it.switches.isNotEmpty()}
-    val quotes=if(switches==null)contents(app,step,refs,prior)
-      else listOf(switches)+if(switches.needsText)contents(app,step,refs,prior) else emptyList()
-    if(quotes.isNotEmpty()){
+    val visible=refs.filter{it.step==step && it.page==null && it.observation==null && it.switches.isEmpty() && it.quote!=app.title &&
+      it.quote.length in 2..160 && ScreenPrivacy.scrub(it.quote)==it.quote &&
+      !it.quote.contains("[号码已隐藏]") && it.quote.none(Char::isISOControl)}.distinct()
+    // A row seen previously may still be essential to a comparison. Only
+    // the current page may supply it and acceptExcerpt will recheck it.
+    val match=if(switches==null && request==goal && NavigationGoal.safe(request))
+      LocalReadCoverage.inspect(request,visible) else null
+    if(match!=null && match.missing.isEmpty())
+      return Decision("done",value=excerpt(match.proof,english),reason=EXCERPT,checks=match.proof)
+    val quotes=if(switches==null)contents(app,visible,prior)
+      else listOf(switches)+if(switches.needsText)contents(app,visible,prior) else emptyList()
+    if(match==null && quotes.isNotEmpty()){
       val facts=quotes.joinToString("；"){claim->
         if(claim.switches.isEmpty())claim.quote else
           claim.switches.joinToString("；"){it.label+if(it.on==true)" 已开启" else " 已关闭"}
@@ -116,8 +139,21 @@ internal object LocalPageRead {
     val candidates=page.nodes.mapNotNull{node->label(page,node)?.let{it to node}}
       .groupBy{it.first}.values.mapNotNull{it.singleOrNull()}.take(18)
     if(candidates.isEmpty())return handoff()
-    val rank=choose(choice(request,candidates.map{it.first})).toIntOrNull()?:return handoff()
-    val node=candidates.getOrNull(rank-1)?.second?:return handoff()
+    val wanted=match?.missing?.joinToString("、")?:request
+    val list=candidates.singleOrNull()?.takeIf{(name,node)->
+      match!=null && overview.matches(name) && name.drop(2) !in wanted &&
+        node.kind=="tap" && node.navigationSafe(page.app) &&
+        !page.hasEditor && !page.hasDraft && !node.inCollection
+    }
+    val question=if(list!=null)broaden(wanted,list.first) else choice(wanted,candidates.map{it.first})
+    val rank=choose(question).toIntOrNull()?:return handoff()
+    val suggested=candidates.getOrNull(rank-1)?.second?:return handoff()
+    // Disambiguate sibling entries only after a positive navigation vote.
+    // A zero, search, scroll, draft or unsafe key cannot be overridden.
+    val node=if(suggested.kind=="tap" && candidates.size>1 && !page.hasDraft && !page.hasEditor &&
+        candidates.all{it.second.kind=="tap" && it.second.navigationSafe(page.app)})
+      candidates.singleOrNull{LocalReadCoverage.namesSubject(wanted,it.first)}?.second?:suggested
+      else suggested
     return when(node.kind){
       "tap"->Decision("tap",node.id)
       "up","down","left","right"->Decision("scroll",node.id)

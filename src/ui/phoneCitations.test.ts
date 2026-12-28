@@ -19,6 +19,19 @@ const event: ToolEvent = {
   links: [{ label: 'PRIVATE_FIXTURE', url: release }, { label: 'Unmentioned', url: notes }],
 }
 const legacy: Turn = { prompt: '旧对话', activity: [event] }
+test('a truncated native body stays distinct from snippets and cannot reattach a rejected citation', () => {
+  const result = phoneCitations('Alpha 1.0 <' + release + '>\nBeta 2.0（引用未核实）', {
+    prompt: '请查两项', citations: [
+      { url: release, kind: 'body', title: 'Alpha', truncated: true },
+      { url: notes, kind: 'snippet', title: 'Beta', truncated: true },
+    ],
+  })
+  assert.equal(result.positions.length, 1)
+  assert.equal(result.sources[0].truncated, true)
+  assert.equal(result.sources[1].truncated, undefined)
+  assert.equal(result.sources[1].kind, 'snippet')
+  assert.ok(result.body.endsWith('Beta 2.0（引用未核实）'))
+})
 const show = (body: string, data: Turn = turn) => {
   const result = phoneCitations(body, data)
   let offset = 0

@@ -46,15 +46,29 @@ internal class TaskResearch(
     private fun active(){if(cancelled || provider()==null)throw CancellationException()}
     private val client=PublicLookup(route=route,checkLive=::active)
     val meter=ReplyMeter()
+    val activity=WebActivity()
+    var revision:SearchRevision?=null
     override fun performance()=meter.values("research")
-    override fun search(queries:List<PublicLookup.Query>)=AgentTiming.SEARCH.measure{client.discover(queries)}
+    override fun search(queries:List<PublicLookup.Query>)=activity.during(WebActivity.Step.SEARCH){
+      AgentTiming.SEARCH.measure{client.discover(queries)}
+    }
     override fun discover(queries:List<PublicLookup.Query>,early:(Int,PublicPage)->Unit)=
       AgentTiming.SEARCH.measure{client.discover(queries,progress,early)}
-    override fun releases(query:PublicLookup.Query,source:PublicHit)=client.releases(query,source)
-    override fun review(input:String)=interpret(input,ResearchReview.RULE)
-    override fun planResearch(input:String)=interpret(input,ModelResearch.ruleFor(JSONObject(input)))
-    override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=AgentTiming.SEARCH_READ.measure{client.readResults(query,hits)}
-    override fun extract(query:PublicLookup.Query,url:String)=AgentTiming.SEARCH_EXTRACT.measure{client.extract(query,url)}
+    override fun releases(query:PublicLookup.Query,source:PublicHit)=activity.reading(WebActivity.Step.RELEASE){
+      client.releases(query,source)
+    }
+    override fun review(input:String)=activity.during(WebActivity.Step.REVIEW){interpret(input,ResearchReview.RULE)}
+    override fun planResearch(input:String):String{
+      val packet=WebTools.present(JSONObject(input))
+      val phase=if(packet.optBoolean("selectionOnly"))WebActivity.Step.SELECT else WebActivity.Step.REVIEW
+      return activity.during(phase){interpret(packet.toString(),ModelResearch.ruleFor(packet))}
+    }
+    override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=activity.reading(WebActivity.Step.READ){
+      AgentTiming.SEARCH_READ.measure{client.readResults(query,hits)}
+    }
+    override fun extract(query:PublicLookup.Query,url:String)=activity.reading(WebActivity.Step.COPY){
+      AgentTiming.SEARCH_EXTRACT.measure{client.extract(query,url)}
+    }
     fun interpret(input:String,rule:String):String{
       if(input.isBlank() || !NativeAgent.available || cancelled)return ""
       val profile=provider()?:return ""
@@ -77,6 +91,7 @@ internal class TaskResearch(
     }
     override fun cancel(){
       cancelled=true
+      activity.close()
       client.cancel()
       val ids=synchronized(handles){handles.toList().also{handles.clear()}}
       for(id in ids)NativeAgent.stopResearch(id)
@@ -97,11 +112,13 @@ internal class TaskResearch(
   val cancelled get()=stopped
   var includeReleaseNotes=false
   private var brief=ResearchBrief(requestVersion)
+  private var criteria=""
   private var installed:((String)->String?)?=null
   private var parentTrace:RunTrace?=null
   fun configure(prompt:String,compare:((String)->String?)?=null){
     check(!started)
     val goal=ResearchBrief.forRequest(prompt)
+    criteria=prompt
     includeReleaseNotes=goal.changes
     brief=goal.copy(version=requestVersion,allowLocalComparison=goal.allowLocalComparison &&
       compare!=null && queries.size==1)
@@ -267,7 +284,7 @@ internal class TaskResearch(
     }
   }
 
-  private fun snapshot(reason:String)=TaskSources.collect(GoalEvidence().apply{
+  private fun snapshot(reason:String)=TaskSources.collect(GoalEvidence(criteria).apply{
     for((i,q) in queries.withIndex())add(results[i]?:PublicPage(q.source,q.text,unavailable=reason))
     supplement?.page?.let{add(it)}
   },versionOnly=requestVersion && !includeReleaseNotes)
@@ -334,6 +351,7 @@ internal class TaskResearch(
                   hit.body.isNotBlank() && initial.hits.none{it.body.trim()==hit.body.trim()}
                 })selectedNewBody=true
               results[i]=result
+              (engine as? Online)?.revision?.accept(q,result)
               current=snapshot("正在核对网页")
               if(++completed==queries.size)finish(PublicLookup.Failure.NO_RESPONSE.description)
             }
@@ -410,6 +428,8 @@ internal class TaskResearch(
         val remaining=left()
         if(remaining<=0L)throw PlanFailure("timeout")
         val wait=when(phase){
+          // There is no pending read to reserve time for in this phase.
+          // All objectives share the task and provider deadlines.
           ModelResearch.ReviewPhase.OPEN->return engine.planResearch(input)
           ModelResearch.ReviewPhase.BEFORE_READ->minOf(8_000L,remaining/2)
           ModelResearch.ReviewPhase.RECOVER_SELECTION->minOf(8_000L,remaining-20L)
@@ -570,7 +590,7 @@ internal class TaskResearch(
         val proposed=ResearchReview.requestedRetry(response)
         missingEvidence=!proposed && scope==null && previous.isEmpty() &&
           ResearchReview.outcome(material,requestVersion) in setOf("NO_HITS","LINKS_ONLY","SNIPPETS_ONLY",
-            "VERSION_MISSING","UNVERIFIED_BODY","DOCUMENT_UNVERIFIED","DOCUMENT_UNAVAILABLE","DOCUMENT_DNS_FAILED",
+            "VERSION_MISSING","UNVERIFIED_BODY","DOCUMENT_UNVERIFIED","DOCUMENT_EMPTY","DOCUMENT_UNAVAILABLE","DOCUMENT_DNS_FAILED",
             "DOCUMENT_DNS_BLOCKED","DOCUMENT_TIMEOUT","DOCUMENT_RESTRICTED")
         if(!missingEvidence && !proposed && !(scope!=null && chosen==null && response.contains("\"answer\"")))return best
         correctedAt=term.text

@@ -8,6 +8,7 @@ import type { Page } from './flow'
 export type ComposeTarget = {
   hostId: string
   environmentId: string
+  hostKeyId?: string
   projectId?: string
   setId?: string
 }
@@ -44,26 +45,29 @@ function readRunDefaults(raw: unknown): ComposeRunDefaults | undefined {
   return { agentId, modelId, providerId, ...(reasoning && reasoning !== 'default' ? { reasoning } : {}) }
 }
 
+function readTarget(raw: unknown): ComposeTarget | undefined {
+  if (!raw || typeof raw !== 'object') return
+  const { hostId, environmentId, hostKeyId, projectId, setId } = raw as Record<string, unknown>
+  if (!safeId(hostId) || !safeId(environmentId) ||
+    (hostKeyId !== undefined && !safeId(hostKeyId)) ||
+    (projectId !== undefined && !safeId(projectId)) ||
+    (setId !== undefined && !safeId(setId)) ||
+    (projectId !== undefined && setId !== undefined)) return
+  return {
+    hostId, environmentId,
+    ...(hostKeyId ? { hostKeyId } : {}),
+    ...(projectId ? { projectId } : setId ? { setId } : {}),
+  }
+}
+
 export function readComposeMemory(raw: string | null): ComposeMemory {
   if (!raw || raw.length > 16384) return {}
   try {
     const data = JSON.parse(raw) as Record<string, unknown>
     if (!data || typeof data !== 'object') return {}
     const result: ComposeMemory = {}
-    const t = data.target as Record<string, unknown> | undefined
-    if (
-      t &&
-      typeof t === 'object' &&
-      safeId(t.hostId) &&
-      safeId(t.environmentId) &&
-      (safeId(t.projectId) || safeId(t.setId))
-    ) {
-      result.target = {
-        hostId: t.hostId,
-        environmentId: t.environmentId,
-        ...(safeId(t.projectId) ? { projectId: t.projectId } : { setId: t.setId as string }),
-      }
-    }
+    const target = readTarget(data.target)
+    if (target) result.target = target
     const lastRun = readRunDefaults(data.lastRun)
     if (lastRun) result.lastRun = sharedRun(lastRun)
     if (data.byScope && typeof data.byScope === 'object') {
@@ -83,16 +87,8 @@ export function readComposeMemory(raw: string | null): ComposeMemory {
 }
 
 export function rememberComposeTarget(memory: ComposeMemory, target: ComposeTarget): ComposeMemory {
-  if (!safeId(target.hostId) || !safeId(target.environmentId)) return memory
-  if (!safeId(target.projectId) && !safeId(target.setId)) return memory
-  return {
-    ...memory,
-    target: {
-      hostId: target.hostId,
-      environmentId: target.environmentId,
-      ...(safeId(target.projectId) ? { projectId: target.projectId } : { setId: target.setId }),
-    },
-  }
+  const checked = readTarget(target)
+  return checked ? { ...memory, target: checked } : memory
 }
 
 // Restore an explicit effort in its own workspace only, never on an
@@ -119,88 +115,57 @@ export function rememberComposeRun(
   }
 }
 
-function hostHasTarget(host: Host, projectId?: string, setId?: string) {
-  if (projectId) return host.projects.some((p) => p.id === projectId)
-  if (setId) return host.sets.some((s) => s.id === setId)
-  return false
+// Absence is an explicit chat scope. An obsolete or malformed group never
+// becomes a request to send the same text outside that group.
+export function canComposeIn(host: Host, projectId?: string, setId?: string) {
+  if (!host.writable || host.status !== 'online' || host.directoryReady === false) return false
+  if (projectId !== undefined)
+    return setId === undefined && !!projectId && host.projects.some((p) => p.id === projectId)
+  if (setId !== undefined) return !!setId && host.sets.some((s) => s.id === setId)
+  return true
 }
 
-/** Resolve the single-tap compose destination (like T3 Code's remembered draft project).
- * Falls back to the project/set chooser only when no usable host has a project or set yet. */
-export function resolveComposePage(hosts: Host[], memory?: ComposeMemory): Page {
-  const usable = hosts.filter((h) => !needsAuth(h) && h.status !== 'upgrade')
-  if (!usable.length) return { name: 'choose' }
+export function currentComposeHost(
+  client: Pick<Mobile, 'snapshot'>,
+  owner: Pick<Host, 'key' | 'environmentId' | 'hostKeyId'>,
+  projectId?: string,
+  setId?: string,
+) {
+  const host = routesOf(client.snapshot()).find((item) => item.key === owner.key)
+  if (!host || needsAuth(host) || host.environmentId !== owner.environmentId || host.hostKeyId !== owner.hostKeyId)
+    throw Error('REVOKED')
+  if (!canComposeIn(host, projectId, setId)) throw Error('STALE')
+  return host
+}
 
-  // 1. Honor the user's last remembered host + project/set when still valid.
+// Generic compose shortcuts restore an explicit choice. The computer's
+// All chats button bypasses this heuristic and always opens its own draft.
+export function resolveComposePage(hosts: Host[], memory?: ComposeMemory): Page {
+  const usable = hosts.filter((h) => canComposeIn(h))
   const remembered = memory?.target
   if (remembered) {
-    const match = usable.find(
-      (h) =>
-        h.key === remembered.hostId &&
-        h.environmentId === remembered.environmentId &&
-        hostHasTarget(h, remembered.projectId, remembered.setId),
-    )
-    if (match) {
-      return {
-        name: 'new',
-        hostId: match.key,
-        ...(remembered.projectId ? { projectId: remembered.projectId } : { setId: remembered.setId }),
+    const match = usable.find((h) => h.key === remembered.hostId &&
+      h.environmentId === remembered.environmentId &&
+      (!remembered.hostKeyId || h.hostKeyId === remembered.hostKeyId))
+    const { projectId, setId } = remembered
+    if (!match || !canComposeIn(match, projectId, setId)) return { name: 'choose' }
+    return { name: 'new', hostId: match.key, ...(projectId ? { projectId } : setId ? { setId } : {}) }
+  }
+
+  let recent: { updatedAt: number; page: Extract<Page, { name: 'new' }> } | undefined
+  for (const host of usable) {
+    for (const { archived, botId, projectId, setId, updatedAt } of host.threads) {
+      if (archived || botId || !canComposeIn(host, projectId, setId)) continue
+      if (!recent || updatedAt > recent.updatedAt) {
+        recent = {
+          updatedAt,
+          page: { name: 'new', hostId: host.key, ...(projectId ? { projectId } : setId ? { setId } : {}) },
+        }
       }
     }
   }
-
-  // 2. Otherwise pick the project/set of the most recently active thread (preferring online hosts).
-  const ordered = [
-    ...usable.filter((h) => h.status === 'online'),
-    ...usable.filter((h) => h.status !== 'online'),
-  ]
-  let bestThread: { updatedAt: number; online: boolean; page: Extract<Page, { name: 'new' }> } | undefined
-  for (const h of ordered) {
-    const online = h.status === 'online'
-    for (const thread of h.threads) {
-      if (thread.archived) continue
-      const page: Extract<Page, { name: 'new' }> | undefined =
-        thread.projectId && hostHasTarget(h, thread.projectId, undefined)
-          ? { name: 'new', hostId: h.key, projectId: thread.projectId }
-          : thread.setId && hostHasTarget(h, undefined, thread.setId)
-            ? { name: 'new', hostId: h.key, setId: thread.setId }
-            : undefined
-      if (!page) continue
-      if (
-        !bestThread ||
-        (online && !bestThread.online) ||
-        (online === bestThread.online && thread.updatedAt > bestThread.updatedAt)
-      ) {
-        bestThread = { updatedAt: thread.updatedAt, online, page }
-      }
-    }
-  }
-  if (bestThread) return bestThread.page
-
-  // 3. Otherwise pick the first available project or set on the first usable host.
-  for (const h of ordered) {
-    if (h.projects[0]) return { name: 'new', hostId: h.key, projectId: h.projects[0].id }
-    if (h.sets[0]) return { name: 'new', hostId: h.key, setId: h.sets[0].id }
-  }
-
-  return { name: 'choose' }
-}
-
-// The phone's "all chats" button is tied to one already verified host.
-// Never jump to a different computer or hide a project-less draft.
-export function scopedPhoneCompose(
-  host: Host,
-  memory: ComposeMemory,
-  fallback: Extract<Page, { name: 'new' }>,
-): Extract<Page, { name: 'new' }> {
-  if (host.key !== fallback.hostId || fallback.projectId || fallback.setId ||
-    host.drafts['new:' + JSON.stringify([null, null])]?.trim()) return fallback
-  const target = memory.target
-  const known = target?.hostId === host.key && target.environmentId === host.environmentId &&
-    hostHasTarget(host, target.projectId, target.setId)
-  if (!known && host.projects.length + host.sets.length !== 1) return fallback
-  const page = resolveComposePage([host], memory)
-  return page.name === 'new' ? page : fallback
+  if (recent) return recent.page
+  return usable.length === 1 ? { name: 'new', hostId: usable[0]!.key } : { name: 'choose' }
 }
 
 /** Resolve initial agent/model from remembered defaults without forcing stale errors on first load. */
@@ -251,16 +216,12 @@ export function conversationModel(agent?: Agent, choice?: Agent['models'][number
 
 export async function moveFirstMessage(
   client: Pick<Mobile, 'snapshot' | 'draft'>,
-  owner: Pick<Host, 'key' | 'environmentId'>,
+  owner: Pick<Host, 'key' | 'environmentId' | 'hostKeyId'>,
   origin: string,
   target: string,
   text: string,
 ) {
-  const current = () => {
-    const host = routesOf(client.snapshot()).find((h) => h.key === owner.key && h.environmentId === owner.environmentId)
-    if (!host || needsAuth(host)) throw Error('REVOKED')
-    return host
-  }
+  const current = () => currentComposeHost(client, owner)
   const initial = current()
   const existing = initial.drafts[target]
   if (

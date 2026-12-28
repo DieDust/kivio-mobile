@@ -50,14 +50,17 @@ internal class PhoneRecall(context:Context){
       require(original.keys().asSequence().toSet()==known && known.all{original.optJSONObject(it)!=null})
       return Recall.Book(data,now).also{save(scope,it)}
     }
+    val raw=decrypt(scope,data)
+    val book=Recall.Book(raw,now)
+    last=Last(scope,raw,now,book.publicState())
+    return book
+  }
+  private fun decrypt(scope:String,data:String):String {
     val blob=Base64.decode(data,Base64.NO_WRAP)
     val cipher=Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.DECRYPT_MODE,dataKey,GCMParameterSpec(128,blob,0,12))
     cipher.updateAAD(scope.toByteArray())
-    val raw=String(cipher.doFinal(blob,12,blob.size-12),Charsets.UTF_8)
-    val book=Recall.Book(raw,now)
-    last=Last(scope,raw,now,book.publicState())
-    return book
+    return String(cipher.doFinal(blob,12,blob.size-12),Charsets.UTF_8)
   }
   fun view(scope:String):JSONObject{
     val prev=last
@@ -70,24 +73,29 @@ internal class PhoneRecall(context:Context){
     return state.put("enabled",enabled).put("project",JSONArray(scope).optString(2)).put("scope",scope).put("generation",generation)
   }
   fun window(scope:String)=if(enabled)runCatching{read(scope).let{Window(scope,generation,it)}}.getOrNull()else null
-  private fun save(scope:String,book:Recall.Book){
+  class Prepared(val scope:String,val revision:Long,val raw:String,val encrypted:String,val state:JSONObject)
+  private fun seal(scope:String,revision:Long,book:Recall.Book):Prepared{
     val raw=book.encoded()
     val cipher=Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE,dataKey)
     cipher.updateAAD(scope.toByteArray())
     check(cipher.iv.size==12)
     val encoded=Base64.encodeToString(cipher.iv+cipher.doFinal(raw.toByteArray()),Base64.NO_WRAP)
+    return Prepared(scope,revision,raw,encoded,book.publicState())
+  }
+  private fun save(scope:String,book:Recall.Book){
+    val change=seal(scope,generation,book)
     // apply() updates the process cache before disk I/O. A reply promising
     // recall in another chat must wait for the actual storage result.
     val previous=store.getString(scope,null)
-    if(!store.edit().putString(scope,encoded).commit()){
+    if(!store.edit().putString(scope,change.encrypted).commit()){
       // SharedPreferences may already expose the failed write in memory.
       last=null
       generation++
       store.edit().putString(scope,previous).commit()
       error("Could not persist local memory")
     }
-    last=Last(scope,raw,System.currentTimeMillis(),book.publicState())
+    last=Last(scope,change.raw,System.currentTimeMillis(),change.state)
     generation++
   }
   fun drop(part:Int,removed:Set<String>){
@@ -134,6 +142,23 @@ internal class PhoneRecall(context:Context){
     return MemoryReceipt.commit(enabled,window.generation==generation,window.book,turn,hints,notes){
       save(window.scope,it)
     }
+  }
+
+  // No keystore work or JSON transformation under the host monitor.
+  // Only explicit writes above may issue a user-visible persistence receipt.
+  fun prepare(window:Window,turn:String,hints:List<Recall.Hint>,notes:List<MemoryShelf.Edit>):Prepared?{
+    var next:Prepared?=null
+    MemoryReceipt.commit(true,true,window.book,turn,hints.filterNot{it.explicit},MemoryPolicy.automaticNotes(notes)){
+      next=seal(window.scope,window.generation,it)
+    }
+    return next
+  }
+  fun publish(change:Prepared):Boolean{
+    if(!enabled || change.revision!=generation)return false
+    store.edit().putString(change.scope,change.encrypted).apply()
+    last=Last(change.scope,change.raw,System.currentTimeMillis(),change.state)
+    generation++
+    return true
   }
 
   // Only equality tags tied to this installation and scope survive a
@@ -189,12 +214,18 @@ internal class PhoneRecall(context:Context){
     if(!enabled || !choice.current(scope,generation))return
     choice.stage(tag(scope,channel,query),itemTag(scope,picked))
   }
-  fun commit(choice:ChoiceReceipt,scope:String,verified:Boolean){
+  class Choice(val scope:String,val revision:Long,val source:String?,val query:String,val picked:String)
+  fun take(choice:ChoiceReceipt,scope:String,verified:Boolean):Choice?{
+    var result:Choice?=null
     choice.finish(scope,generation,enabled && verified){queryTag,selectedTag->
-      val book=read(scope)
-      book.rememberChoice(queryTag,selectedTag)
-      save(scope,book)
+      result=Choice(scope,generation,store.getString(scope,null),queryTag,selectedTag)
     }
+    return result
+  }
+  fun prepare(choice:Choice):Prepared{
+    val book=Recall.Book(choice.source?.let{decrypt(choice.scope,it)},System.currentTimeMillis())
+    book.rememberChoice(choice.query,choice.picked)
+    return seal(choice.scope,choice.revision,book)
   }
   val stamp get()=generation
 }

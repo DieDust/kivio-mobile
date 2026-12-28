@@ -7,7 +7,7 @@ import java.util.Locale
  * only when the user and the plan both identify the same source. A search
  * result, an app's UI and a remembered choice cannot select an application. */
 internal object PublicSearch {
-  const val RULE="\n理解用户想得到的结果和允许的来源。用 search 查公共资料，用 phone inspect 在设备应用内查阅。查阅和只打开首页不同。对照原请求，保留查证主题、时间、适用范围及具体交付要求，区分必需、备选与禁止的来源。限定平台或站点的公开检索用 target=网页，在该步 requiredSite 写其公开域名（无协议、路径、账号或端口），value 只写主题关键词，不重复平台名、域名或搜索语法，objective 保留要核实的内容、发布者身份和范围。各个必需来源分别建步，不要求限定网站则省略。用户评价、原帖、第三方观点不能用产品介绍或厂商宣传代替。只允许应用内查阅或网页无法取得所需内容时考虑换工具。设备读数、账号、订单、消息和记忆不进入检索词或公开目标。"
+  const val RULE="\n理解用户想得到的结果和允许的来源。用 search 查公共资料，用 phone inspect 在设备应用内查阅。查阅和只打开首页不同。对照原请求，保留查证主题、时间、适用范围及具体交付要求，区分必需、备选与禁止的来源。限定平台或站点的公开检索用 search_web，在该步 requiredSite 写其公开域名（无协议、路径、账号或端口），query 只写主题关键词，不重复平台名、域名或搜索语法，objective 保留要核实的内容、发布者身份和范围。各个必需来源分别建步，不要求限定网站则省略。用户评价、原帖、第三方观点不能用产品介绍或厂商宣传代替。只允许应用内查阅或网页无法取得所需内容时考虑换工具。设备读数、账号、订单、消息和记忆不进入检索词或公开目标。"
 
   // A site is a filter over search receipts. It never becomes a URL to
   // open. Public-post hosts use the existing canonical post reader only.
@@ -26,6 +26,77 @@ internal object PublicSearch {
     return actual==host || actual.endsWith(".$host")
   }
   private val filter=Regex("""(?i)(?:^|\s)site:([^\s]+)(?=\s|$)""")
+  fun inlineSite(value:String)=filter.findAll(value).singleOrNull()?.groupValues?.get(1)?.lowercase()
+
+  // A user-provided source and the question about it have different
+  // lifetimes. Only the current turn may use the literal HTTPS address.
+  // Ambiguous boundaries, rewritten addresses and mixed origins fail closed.
+  private val link=Regex("""(?<![^\s，。；、（(])https://[^\s，。；、）)]+(?=$|[\s，。；、）)])""")
+  fun requestedHost(prompt:String):String?{
+    if(prompt.length !in 1..8000 || "https://" !in prompt)return null
+    val source=link.findAll(prompt).singleOrNull()?:return null
+    val host=PublicDocument.url(source.value)?.host?:return null
+    return host.takeIf{reading(prompt,source) && question(prompt,it)!=null}
+  }
+  // Identity for local assessment only. A generic query may describe
+  // the page rather than the product. A redirect or another result must
+  // not inherit this exception, even under the same publisher.
+  fun boundDocument(prompt:String,page:PublicPage):Boolean{
+    if(requestedHost(prompt)!=page.requiredSite)return false
+    val source=literal(prompt,page.requiredSite)?.value?:return false
+    return page.hits.all{it.url==source}
+  }
+  // The link is a reference to a document. Its path is never evidence of a
+  // request to read. Classify the surrounding user text, not URL contents.
+  private fun reading(prompt:String,source:MatchResult):Boolean{
+    val words=prompt.replaceRange(source.range,"原文 document")
+    return !noRead.containsMatchIn(words) && explicitRead.containsMatchIn(words)
+  }
+  private fun literal(prompt:String,site:String):MatchResult?{
+    if(prompt.length !in 1..8000 || !validSite(site) || PublicWeb.isPlatformLink("https://$site/") ||
+        PublicWeb.privateScope(prompt) || !permittedSite(constraints(prompt),site,false))return null
+    val match=link.findAll(prompt).singleOrNull()?:return null
+    val raw=match.value
+    if(raw.any{it in "?#@%"} || raw.any{it.isISOControl()})return null
+    val address=PublicDocument.url(raw)?:return null
+    return match.takeIf{address.toString()==raw && matchesSite(site,raw)}
+  }
+
+  // Keep the user's meaning, never a URL or a planner's summary. The
+  // ordinary transcript and memory filters still apply before handoff.
+  fun question(prompt:String,site:String):String?{
+    if(prompt.length !in 1..8000 || !MemoryPolicy.mayLearn(prompt) || PublicWeb.privateScope(prompt))return null
+    val words=if("://" in prompt){
+      val source=literal(prompt,site)?:return null
+      prompt.replaceRange(source.range," ")
+    }else prompt
+    return RecentDialogue.safeQuestion(ReleaseTargets.publicLabel(words,site,words))
+  }
+
+  // The model independently chose a body read on this site. Bind it to
+  // the exact document the user asked to read, never a model-generated URL.
+  fun requestedSource(prompt:String,q:PublicLookup.Query):PublicHit?{
+    if(!q.siteAllowed() || q.requiredSite.isEmpty() || !q.requireBody || q.postSite ||
+        q.discoveryOnly || q.otherIndex || q.objective.isNullOrBlank() ||
+        prompt.length !in 1..8000)return null
+    val match=literal(prompt,q.requiredSite)?:return null
+    if(!reading(prompt,match))return null
+    val rest=prompt.replaceRange(match.range," ")
+    val label=ReleaseTargets.publicLabel(rest,q.requiredSite,rest)
+    if(siteOrUrl.containsMatchIn(label) || RecentDialogue.safeQuestion(label)==null)return null
+    return PublicHit("",match.value)
+  }
+
+  // The publisher must also be named in the user's words. A personal
+  // subdomain or a label found only in the URL is never public context.
+  fun namedPublisher(prompt:String,host:String):String?{
+    val root=PublicDocument.url("https://$host/")?.topPrivateDomain()?:return null
+    if(host!=root && host!="www.$root")return null
+    val label=root.substringBefore('.')
+    val question=question(prompt,host)?:return null
+    return label.takeIf{it.length>=3 && PublicWeb.indexTerm(it) && !PublicWeb.genericWord(it) &&
+      ReleaseTargets.matches(question,it) && mayClarify(question) && !namedEngine.containsMatchIn(question)}
+  }
   // The model may prepare an inexpensive second query before seeing any
   // external content. No new word, source, URL or search operator can be
   // added. More general reformulations still require a fresh model decision.
@@ -46,30 +117,103 @@ internal object PublicSearch {
     return fewer.joinToString(" ")
   }
   private val siteMarker=Regex("""(?i)(?<![a-z0-9_])site:""")
+  private val literal=Regex("""[\p{L}\p{M}\p{N}._+-]{1,64}""")
+  // The model asked to search again. If exactly one term distinguishes
+  // this goal from every sibling and is absent from the originals, make
+  // that term an exact match. Do not add or remove any public words.
+  fun focusedTerms(q:PublicLookup.Query,documents:Collection<PublicHit>,goals:List<PublicLookup.Query>):String?{
+    if(q !in goals || q.requiredSite.isBlank() || !q.canSwitchIndex || q.postSite || !q.requireBody ||
+        q.otherIndex || q.discoveryOnly || !q.siteAllowed() || documents.isEmpty() || documents.any{it.body.isBlank() || it.remainingText.isNotEmpty() ||
+        it.sourceTruncated || it.extracted || it.passages!=null})return null
+    val words=q.publicWords?:return null
+    val terms=words.split(' ')
+    if(terms.size !in 2..12 || terms.any{!literal.matches(it)})return null
+    val term=terms.singleOrNull{word->
+      word.length>=2 && word.any(Char::isLetterOrDigit) && !PublicWeb.genericWord(word) &&
+        goals.all{it==q || !ReleaseTargets.matches(it.publicWords?:return null,word)} &&
+        documents.none{ReleaseTargets.matches(it.body,word)}
+    }?:return null
+    return terms.joinToString(" "){if(it==term)"\"$it\"" else it}.takeIf{PublicWeb.indexTerm(it)}
+  }
+
+  // These list separators mean the same thing to the index. Do not
+  // strip arbitrary punctuation, operators, or a destination.
+  private fun separators(text:String)=text.replace('、',',').replace('，',',')
   fun scopedTerms(text:String,host:String):String?{
     val suffix=filter.findAll(text).singleOrNull()
     if(suffix!=null && !suffix.groupValues[1].equals(host,true))return null
     val words=if(suffix==null)text else text.replaceRange(suffix.range," ").trim()
-    return words.takeIf{PublicWeb.indexTerm(it)}
+    return separators(words).takeIf{PublicWeb.indexTerm(it)}
   }
 
   // Retain an explicit reading requirement even when a provider shortens
   // the objective to just its search terms. This flag cannot authorize I/O.
-  private val explicitRead=Regex("""(?:阅读|读一读|读一下|通读|读完|读取|查看|核对|打开|读).{0,18}(?:原文|全文|正文|原始文档|文章|发布说明|更新日志)|\b(?:read|open|review|consult)\b.{0,48}\b(?:originals?|full text|articles?|pages?|websites?|documents?|release notes|changelogs?)\b""",RegexOption.IGNORE_CASE)
+  private val explicitRead=Regex("""(?:阅读|读一读|读一下|通读|读完|读取|查看|核对|打开|读).{0,18}(?:原文|全文|正文|原始文档|文章|发布说明|更新日志|官网|官方网站)|\b(?:read|open|review|consult)\b.{0,48}\b(?:originals?|full text|articles?|pages?|websites?|documents?|release notes|changelogs?)\b""",RegexOption.IGNORE_CASE)
   private val noRead=Regex("""(?:不用|不要|无需|禁止|别)(?:再|去)?(?:阅读|查看|打开|读)|只看摘要|\b(?:do not|don't|without|avoid|skip)\s+(?:read|open|review)|\bsnippets? only\b""",RegexOption.IGNORE_CASE)
+  private const val OFFICIAL="""\bofficial\s+(?:[\p{L}\p{N}._+-]+\s+){0,3}(?:sites?|websites?|pages?|docs)\b"""
+  private val verifySite=Regex("""(?:官网|官方(?:网站|页面|文档)).{0,14}(?:核实|核对|查证|确认)|(?:核实|核对|查证|确认).{0,14}(?:官网|官方网站)|\b(?:verify|confirm|check)\b.{0,36}"""+OFFICIAL,RegexOption.IGNORE_CASE)
+
+  // This only bypasses the optional closed-choice classifier. That endpoint
+  // cannot plan a lookup, inspect the page or answer a question. Leave the
+  // full planner in charge even if the request is mixed or quoted.
+  private val publisherSite=Regex("官网|官方网站|"+OFFICIAL,RegexOption.IGNORE_CASE)
+  fun needsPlanner(prompt:String):Boolean {
+    val words=constraints(prompt)
+    return !declined.containsMatchIn(words) && !noRead.containsMatchIn(words) &&
+      !appOnlyOrPrivate.containsMatchIn(prompt) && !privateTask.containsMatchIn(prompt) &&
+        (explicitRead.containsMatchIn(words) || publisherSite.containsMatchIn(words) ||
+        web.containsMatchIn(words) || broad.containsMatchIn(words) || requestedHost(prompt)!=null)
+  }
+
+  // Multiple ways to identify one thing are not independent deliverables.
+  // Let one reviewer see the model's other leads and decide whether they
+  // are worth trying. Keep every separate subject and source constraint.
+  fun oneInquiry(prompt:String,plan:GoalPlan):GoalPlan{
+    if(plan.steps.size<2 || plan!=GoalPlan(plan.steps) ||
+        plan.steps.any{it.tool!="search" || it.target!="网页"})return plan
+    val subject=PublicName.subject(prompt)?:return plan
+    // A separate, scoped source is still an independent obligation.
+    // Its presence must not multiply the same unrestricted inquiry.
+    val queries=plan.steps.map{planned(it,prompt)}
+    val related=queries.indices.filter{i->
+      val q=queries[i]
+      q.nameKey==subject && q.canSwitchIndex && q.publicWords==q.text &&
+        q.requiredSite.isEmpty() && q.siteAllowed() && PublicWeb.indexTerm(q.text) &&
+        ReleaseEvidence.versions(q.text).isEmpty()
+    }
+    if(related.size<2)return plan
+    val question=RecentDialogue.safeQuestion(prompt)?:return plan
+    val start=related.first()
+    val other=related.map{queries[it].text}.distinct().drop(1)
+    val primary=plan.steps[start].copy(objective=question,requireBody=related.any{queries[it].requireBody},
+      alternativeQueries=other)
+    AgentTiming.SEARCH_ALTERNATIVES.mark()
+    return plan.copy(steps=plan.steps.mapIndexedNotNull{i,step->
+      when{
+        i==start->primary
+        i in related->null
+        else->step
+      }
+    })
+  }
 
   /** These are the planner's public arguments, separate from the prompt.
    * The host checks disclosure, never guesses a topic or a desired answer. */
   fun planned(step:GoalStep,prompt:String):PublicLookup.Query{
     require(step.tool=="search" && PublicLookup.valid(step.target,step.value))
     if(step.target!="网页")return PublicLookup.Query(step.target,step.value)
-    val inline=filter.find(step.value)?.groupValues?.get(1)?.lowercase()
-    val required=step.requiredSite.lowercase().ifEmpty{inline.orEmpty()}
+    val inline=inlineSite(step.value)
+    // A literal user document can further constrain an otherwise unscoped
+    // web proposal. Never replace a different site chosen by the planner.
+    val provided=requestedHost(prompt)
+    val required=step.requiredSite.lowercase().ifEmpty{inline?:provided.orEmpty()}
     val scoped=required.isNotBlank()
-    val words=if(scoped)scopedTerms(step.value,required) else null
-    val term=if(scoped && words!=null && inline==null)"site:$required $words" else step.value
+    val publicTerm=if(scoped)separators(ReleaseTargets.publicLabel(step.value,required,prompt)) else step.value
+    val publicPrompt=if(scoped)ReleaseTargets.publicLabel(prompt,required,prompt) else prompt
+    val words=if(scoped)scopedTerms(publicTerm,required) else null
+    val term=if(scoped && words!=null && inline==null)"site:$required $words" else publicTerm
     val objective=step.objective.takeIf{it.isNotBlank() && !PublicWeb.privateScope(it)}
-      ?.let{ResearchReview.publicExtract(it,320)}.orEmpty().ifBlank{term}
+      ?.let{ResearchReview.publicExtract(ReleaseTargets.publicLabel(it,required,prompt),320)}.orEmpty().ifBlank{term}
     // Parse negatives on the normalized wording. In 分别查 and 分别阅读,
     // 别 belongs to 分别. Disclosure checks still see the unmodified prompt.
     val scope=constraints(prompt)
@@ -79,21 +223,53 @@ internal object PublicSearch {
     val missing=!scoped && (siteMarker.containsMatchIn(step.value) || siteMarker.containsMatchIn(prompt))
     if(missing || scoped && (!validSite(required) || words==null || !PublicLookup.valid("网页",term) ||
         !permittedSite(scope,required,posts))){
+      when{
+        missing || !validSite(required) || inline!=null && inline!=required->AgentTiming.SEARCH_REJECT_SITE
+        words==null || !PublicLookup.valid("网页",term)->AgentTiming.SEARCH_REJECT_TERMS
+        else->AgentTiming.SEARCH_REJECT_SCOPE
+      }.mark()
       return PublicLookup.Query("网页",step.value,posts=PublicLookup.PostAccess.DENIED,
         objective=objective,allowService=false,requiredSite=required.takeIf(::validSite).orEmpty(),siteDenied=true)
     }
     val site=PublicWeb.scopedWords(term)?.first
     val share=(PublicWeb.indexTerm(term) || site!=null) && !namedEngine.containsMatchIn(prompt) &&
-      !siteOrUrl.containsMatchIn(prompt) && !PublicWeb.privateScope(prompt) &&
+      !siteOrUrl.containsMatchIn(publicPrompt) && !PublicWeb.privateScope(prompt) &&
       !appOnlyOrPrivate.containsMatchIn(prompt) && !privateTask.containsMatchIn(prompt) && !declined.containsMatchIn(scope)
     // The configured service can be used for the initial public query only.
     return PublicLookup.Query("网页",term,posts=if(posts)PublicLookup.PostAccess.REQUIRED_X else PublicLookup.PostAccess.DENIED,
       backupTerms=term.takeIf{share && PublicWeb.backupTerm(it)},catalog=PublicLookup.Catalog.EXCLUDED,
       indexTerms=term.takeIf{share},objective=objective,indexSite=site.takeIf{share},
-      requireBody=step.requireBody || !noRead.containsMatchIn(scope) && explicitRead.containsMatchIn(scope),
+      requireBody=step.requireBody || !noRead.containsMatchIn(scope) &&
+        (provided!=null || explicitRead.containsMatchIn(scope) || verifySite.containsMatchIn(scope) ||
+          scoped && !posts && GoalCoverage.Field.DATE in GoalCoverage.fields(scope)),
       allowService=share && !scoped && (web.containsMatchIn(prompt) || broad.containsMatchIn(prompt)),requiredSite=required,
-      ifEmpty=if(share && !scoped)shorter(term,step.ifEmpty) else null)
+      ifEmpty=if(share && !scoped)shorter(term,step.ifEmpty) else null,
+      alternativeQueries=if(share && !scoped)step.alternativeQueries else emptyList(),
+      nameKey=if(share && !scoped && site==null && !explicitRead.containsMatchIn(scope) &&
+          !noRead.containsMatchIn(scope))PublicName.inquiry(prompt,term) else null)
   }
+
+  // A malformed argument can use the planner's existing repair slot. The
+  // original site remains a ceiling for the replacement. A model path is
+  // never converted to a read grant or silently dropped from an actual query.
+  fun termRepair(plan:GoalPlan,prompt:String):List<String>?{
+    if(prompt.isBlank() || plan!=GoalPlan(plan.steps,continues=plan.continues) ||
+        plan.steps.any{it.tool!="search" || it.target!="网页"})return null
+    val scope=constraints(prompt)
+    val sites=plan.steps.map{step->
+      val inline=filter.findAll(step.value).singleOrNull()?.groupValues?.get(1)?.substringBefore('/')?.lowercase()
+      val host=step.requiredSite.ifEmpty{inline?:return null}
+      if(inline!=null && inline!=host || !validSite(host) || PublicWeb.isPlatformLink("https://$host/") ||
+          !permittedSite(scope,host,false))return null
+      host
+    }
+    return sites.takeIf{plan.steps.any{planned(it,prompt).siteDenied}}
+  }
+
+  // Historical wording can veto disclosure, never opt into a service.
+  fun mayClarify(words:String)=RecentDialogue.safeQuestion(words)!=null &&
+    !declined.containsMatchIn(constraints(words)) && !privateTask.containsMatchIn(words) &&
+    !appOnlyOrPrivate.containsMatchIn(words)
 
   private fun permittedSite(prompt:String,host:String,post:Boolean):Boolean{
     // An exclusive source is still a public source. Keep actual app-only
@@ -142,7 +318,9 @@ internal object PublicSearch {
   private val broad=Regex("""全网|全平台|不限来源|所有公开来源|\b(?:all public sources|across the web)\b""",RegexOption.IGNORE_CASE)
   // “别上网查” mentions the web and a lookup verb but rules that source
   // out. Do not turn a correct single-app proposal into a missing task.
-  private val declined=Regex("""(?:不|勿|别|无需|无须|禁止|不必)\s*(?:再|另外|另外再|去|允许|要|使用|通过)?\s*(?:上网|联网|互联网|网络|网上|网页|全网|查|看|搜|找|打开)|\b(?:no|without|skip|avoid)\s+(?:the\s+)?(?:web|online)\b""",RegexOption.IGNORE_CASE)
+  private val declined=Regex("""(?:不[要用]?|勿|别|无需|无须|禁止|不必)\s*(?:再|另外|另外再|去|允许|使用|通过)?\s*(?:上网|联网|互联网|网络|网上|网页|全网|查|看|搜|找|打开)|""" +
+    """\b(?:(?:no|without|skip|avoid)\s+(?:the\s+)?(?:web|online)|no\s+(?:(?:more|further)\s+)?searches|(?:without|avoid|skip)\s+(?:searching|browsing)|(?:do not|don['’]t)\s+(?:search|browse|look up))\b""",RegexOption.IGNORE_CASE)
+  fun declinesLookup(prompt:String)=declined.containsMatchIn(constraints(prompt))
 
   // A source check only. Do not create a search term or infer an app from
   // a product, a link, an alternative or a conditional fallback.

@@ -686,9 +686,11 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
 }
 
 export const BOT_GROUP_SEAT_CONV_PREFIX = 'conv_bgs_'
+export const SUBAGENT_CHILD_CONV_PREFIX = 'conv_sub_'
 
 export function isBotGroupSeatThreadId(id: string): boolean {
-  return id.trim().startsWith(BOT_GROUP_SEAT_CONV_PREFIX)
+  const key = id.trim()
+  return key.startsWith(BOT_GROUP_SEAT_CONV_PREFIX) || key.startsWith(SUBAGENT_CHILD_CONV_PREFIX)
 }
 
 export function normalizeShellSnapshot(raw: unknown): ShellSnapshot {

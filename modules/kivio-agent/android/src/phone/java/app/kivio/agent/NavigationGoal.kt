@@ -215,7 +215,7 @@ internal data class Decision(val type:String,val id:Int=-1,val value:String="",v
                              val checks:List<TaskEvidence.Claim> = emptyList(),
                              val surveys:Map<Int,PostSurvey.Review> = emptyMap(),
                              val amount:ScrollAmount=ScrollAmount.PAGE,val requestsImage:Boolean=false,val imageBrief:String="",
-                             val visual:VisualNavigation.Target?=null){
+                             val visual:VisualNavigation.Target?=null,val subject:SearchSubject?=null){
   val smallScroll get()=amount!=ScrollAmount.PAGE
 }
 
@@ -224,21 +224,26 @@ internal data class Decision(val type:String,val id:Int=-1,val value:String="",v
 internal class LoopWatch {
   private val trail=ArrayDeque<Triple<Int,String,Int>>()
   fun clear(){trail.clear()}
-  private fun signature(screen:Int,choice:Decision,scroll:Int?):Triple<Int,String,Int>{
+  private fun signature(screen:Int,choice:Decision,scroll:Int?,page:ObservedPage?):Triple<Int,String,Int>{
     // The planning loop can respond to an overshoot by selecting a short
     // step. A new node id alone must never reset the repetition guard.
     if(scroll!=null && choice.type=="scroll")return Triple(scroll,choice.type,if(choice.smallScroll)1 else 0)
     // A different authorized search is a new route on the same layout.
     // Do not retain the raw text in the loop detector.
     val state=if(choice.type=="type")31*screen+PublicQuery.key(choice.value).hashCode() else screen
-    return Triple(state,choice.type,choice.id)
+    // routeState already includes the ordered control structure. An
+    // accessibility refresh can assign the same controls new transient
+    // ids. Use the position only for refusal, never for dispatch.
+    val ordinal=if(page!=null && choice.type in setOf("tap","type"))
+      page.nodes.indexOfFirst{it.id==choice.id} else -1
+    return Triple(state,choice.type,if(ordinal<0)choice.id else ordinal.inv())
   }
-  @JvmOverloads fun permits(screen:Int,choice:Decision,scroll:Int?=null):Boolean{
-    val key=signature(screen,choice,scroll)
+  @JvmOverloads fun permits(screen:Int,choice:Decision,scroll:Int?=null,page:ObservedPage?=null):Boolean{
+    val key=signature(screen,choice,scroll,page)
     return trail.count{it==key}<2
   }
-  @JvmOverloads fun accept(screen:Int,choice:Decision,scroll:Int?=null):Boolean{
-    val signature=signature(screen,choice,scroll)
+  @JvmOverloads fun accept(screen:Int,choice:Decision,scroll:Int?=null,page:ObservedPage?=null):Boolean{
+    val signature=signature(screen,choice,scroll,page)
     if(trail.count{it==signature}>=2)return false
     trail.addLast(signature)
     if(trail.size>14)trail.removeFirst()

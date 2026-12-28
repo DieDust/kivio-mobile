@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMotionActive } from './chatLoading'
-import { StreamPacer } from './streamMotion'
+import { streamFrame, StreamPacer } from './streamMotion'
 
 /**
  * Smoothly paces live streaming assistant deltas using StreamPacer while
@@ -45,14 +45,18 @@ export function usePacedText(content: string, streaming: boolean): string {
     if (!pacerRef.current) {
       // If opening a thread already mid-stream, start from the already-present buffer
       // so we only pace newly arriving chunks instead of replaying old text.
-      pacerRef.current = new StreamPacer(content.length)
+      pacerRef.current = new StreamPacer(content.length, {
+        minCharsPerSecond: 80,
+        maxLagSeconds: 0.18,
+        rateTauSeconds: 0.32,
+      })
       if (shownRef.current !== content) {
         shownRef.current = content
         setShown(content)
       }
       return
     }
-    if (content.length < shownRef.current.length) {
+    if (!content.startsWith(shownRef.current)) {
       stopLoop()
       const snapped = pacerRef.current.flush(content)
       shownRef.current = snapped
@@ -76,11 +80,11 @@ export function usePacedText(content: string, streaming: boolean): string {
       if (!pacer) return
       const now = Date.now()
       const target = targetRef.current
-      if (now - lastEmitRef.current >= 40 || pacer.caughtUp(target)) {
+      if (now - lastEmitRef.current >= 30 || pacer.caughtUp(target)) {
         const dt = Math.max(0.008, (now - lastTickRef.current) / 1000)
         lastTickRef.current = now
         lastEmitRef.current = now
-        const next = pacer.advance(target, dt)
+        const next = streamFrame(pacer.advance(target, dt), target)
         if (shownRef.current !== next) {
           shownRef.current = next
           setShown(next)
@@ -93,5 +97,5 @@ export function usePacedText(content: string, streaming: boolean): string {
     rafIdRef.current = requestAnimationFrame(step)
   }, [content, streaming, active, stopLoop])
 
-  return streaming && active ? shown : content
+  return streaming && active ? streamFrame(shown, content) : content
 }

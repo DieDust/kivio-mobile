@@ -59,7 +59,7 @@ import { ReplyBar } from './replyBar'
 import { ActionMenu, type MenuActions, MotionPress as Pressable } from './phoneMotion'
 import { ToolCards, VisualCard } from './phoneCards'
 import { canRetryTask, present } from './phoneVisual'
-import { citationTurn, phoneReplyContent } from './phoneTaskTurn'
+import { citationTurn, memorySources, phoneReplyContent, remainingDraft, resultFirst } from './phoneTaskTurn'
 import { displayedPrompt } from './phoneTextActions'
 import { useMessageText } from './phoneTextMenu'
 import { savedRecipe } from './phoneSkills'
@@ -334,9 +334,16 @@ function StarterFrame({ motion, children }: {
   children: React.ReactNode
 }) {
   const { target, duration } = motion
-  const [progress] = useState(() => new Animated.Value(target))
+  const [progress] = useState(() => new Animated.Value(0))
   const [height, measure] = useState(0)
+  const ready = height > 0
+  const frame = React.useMemo(() => ({
+    height: Animated.multiply(progress, height),
+    opacity: progress,
+    transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+  }), [progress, height])
   React.useLayoutEffect(() => {
+    if (!ready) return
     if (!duration) {
       progress.setValue(target)
       return
@@ -348,20 +355,20 @@ function StarterFrame({ motion, children }: {
     })
     animation.start()
     return () => animation.stop()
-  }, [progress, target, duration])
+  }, [progress, target, duration, ready])
   return (
     <Animated.View
-      pointerEvents={motion.pointerEvents}
-      accessibilityElementsHidden={motion.accessibilityElementsHidden}
-      importantForAccessibility={motion.importantForAccessibility}
-      style={{
-        overflow: 'hidden', width: '100%',
-        height: height ? Animated.multiply(progress, height) : target ? undefined : 0,
-        opacity: progress,
-        transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
-      }}
+      pointerEvents={ready ? motion.pointerEvents : 'none'}
+      accessibilityElementsHidden={!ready || motion.accessibilityElementsHidden}
+      importantForAccessibility={ready ? motion.importantForAccessibility : 'no-hide-descendants'}
+      style={[{ overflow: 'hidden', width: '100%' }, frame]}
     >
-      <View style={{ flexShrink: 0 }} onLayout={e => measure(Math.ceil(e.nativeEvent.layout.height))}>
+      {/* Measure at the final width even when the keyboard has collapsed the frame. */}
+      <View
+        collapsable={false}
+        style={{ position: 'absolute', left: 0, right: 0, top: 0 }}
+        onLayout={e => measure(Math.ceil(e.nativeEvent.layout.height))}
+      >
         {children}
       </View>
     </Animated.View>
@@ -542,7 +549,7 @@ export function Message({
   // The image card supplies its own progress and status. Preserve the more
   // detailed native explanations for cancellation and failure.
   const text = turn.art && children && ['review', 'running', 'done'].includes(turn.art.status) ? '' : replyText
-  const pacedText = pacedReplyText(usePacedText(text, streaming), text)
+  const pacedText = pacedReplyText(usePacedText(text, streaming), text, streaming)
   const entered = useRef(running)
   const presentation = React.useMemo(
     () => present(pacedText, streaming, turn.marked, turn.servings),
@@ -612,6 +619,30 @@ export function Message({
     [running, hideActions, turn.task, turn.reported, textActions, presentation.plain],
   )
   const [showSource, toggleSource] = useState(false)
+  const [showMemory, toggleMemory] = useState(false)
+  const sources = running || reviewing ? '' : memorySources(turn, t)
+  const completeAnswer = resultFirst(turn, running, reviewing)
+  // A conversation keeps its work header in one slot from first activity
+  // through commit. A separate device task still puts its receipt last.
+  const after = completeAnswer && !!(turn.task || turn.reported)
+  const missingDraft = completeAnswer && remainingDraft(turn, t)
+  const tools = !inReview && (!turn.task || turn.reported || !children || (activity && !!(activity.length || turn.activity?.length))) && (
+    <ToolCards
+      key={'tools:' + (turn.recordId || turn.task || '')}
+      turn={turn}
+      mascot={mascot}
+      portrait={portrait}
+      activity={activity}
+      stage={!activity?.length ? stage : undefined}
+      replying={!!(replyBody || replySuffix || presentation.visual)}
+      paused={paused}
+      onView={running || (turn.task && !turn.reported) ? undefined : (v) => click('replyView', JSON.stringify(v))}
+      saved={!!savedRecipe(book, turn.procedure)}
+      live={live}
+      running={running}
+      save={book && (!actions || actions.includes('skill')) ? () => click('skill', '') : undefined}
+    />
+  )
   return (
     <View>
       <View style={{ gap: chatFrame.answer }}>
@@ -670,27 +701,7 @@ export function Message({
             </Text>
           </View>
         )}
-        {!inReview && (!turn.task || turn.reported || !children || (activity && !!(activity.length || turn.activity?.length))) && (
-          <ToolCards
-            key={'tools:' + (turn.recordId || turn.task || '')}
-            turn={turn}
-            activity={activity}
-            paused={paused}
-            onView={running || (turn.task && !turn.reported) ? undefined : (v) => click('replyView', JSON.stringify(v))}
-            saved={!!savedRecipe(book, turn.procedure)}
-            live={live}
-            running={running}
-            save={book && (!actions || actions.includes('skill')) ? () => click('skill', '') : undefined}
-          />
-        )}
-        {stage !== undefined && !paused && !activity?.length && (
-          <View style={[row, { gap: 10 }]}>
-            <LivingBot size={26} working mascot={mascot} portrait={portrait} />
-            <Text accessibilityLiveRegion="polite" style={{ color: c.sub, flexShrink: 1 }}>
-              {stage || t('正在思考…', 'Thinking…')}
-            </Text>
-          </View>
-        )}
+        {!after && tools}
         {inlineError && (
           <Pressable onPress={() => click('repeat', prompt)}>
             <Text style={{ color: c.sub, lineHeight: 22 }}>{inlineError}</Text>
@@ -737,11 +748,33 @@ export function Message({
             streaming={streaming}
           />
         )}
+        {after && tools}
         {cited && !streaming && <PhoneSources
           key={'sources:' + (turn.recordId || turn.task || '')}
           sources={cited.sources}
           showSingle={reviewing || turn.completed === false}
         />}
+        {!!sources && (
+          <View>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: showMemory }}
+              onPress={() => toggleMemory(value => !value)} style={[row, { minHeight: 44, gap: 8 }]}>
+              <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 19, color: c.secondary }}>
+                {t('本轮提供给模型的记忆', 'Memory provided this turn')} · {sources}
+              </Text>
+              <Text style={{ color: c.blue, fontSize: 13 }}>{showMemory ? t('收起', 'Hide') : t('选项', 'Options')}</Text>
+            </Pressable>
+            {showMemory && (
+              <View style={[row, { gap: 16, flexWrap: 'wrap' }]}>
+                <Pressable accessibilityRole="button" onPress={() => click('skipRecall', '')} style={{ paddingVertical: 12 }}>
+                  <Text style={{ color: c.blue }}>{t('下次跳过记忆', 'Skip memory next time')}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={() => click('manageRecall', '')} style={{ paddingVertical: 12 }}>
+                  <Text style={{ color: c.blue }}>{t('查看、修改或删除', 'Review, edit or forget')}</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        )}
         {turn.draft && (
           <Pressable
             onPress={() => click('save', result)}
@@ -793,6 +826,12 @@ export function Message({
           </Pressable>
         )}
         {children}
+        {!!missingDraft && (
+          <Pressable accessibilityRole="button" disabled={busy} onPress={() => click('repeat', missingDraft)}
+            style={[row, { minHeight: 44, alignSelf: 'flex-start', paddingHorizontal: 12, backgroundColor: c.tint, borderRadius: corners.field }]}>
+            <Text style={{ color: c.blue }}>{t('编辑缺项补查请求', 'Edit follow-up for missing item')}</Text>
+          </Pressable>
+        )}
         {!inReview && canRetryTask(turn) && (
           <Pressable
             accessibilityRole="button"

@@ -37,6 +37,46 @@ class NestedReadTest {
       requirements=proof.requirements(listOf(app)),foreground=main,trail=trail)
   }
 
+  @Test fun oneAdjacentNativeColumnSkipsOneDecisionButStillRequiresFreshEvidence(){
+    val request="Compare the readings at 13:00 and 19:00"
+    val axis=hours.copy(granular=true)
+    val start=panels().copy(nodes=listOf(axis))
+    val end=panels(1).copy(nodes=listOf(axis))
+    for(main in listOf(true,false)){
+      val proof=TaskEvidence().apply{start(listOf(TaskEvidence.Item(app,request)));observe(app,start)}
+      val trail=PageProgress()
+      val recent=if(main)emptyList() else listOf("已进入 "+app.title)
+      if(!main)trail.progressed(Decision("open"))
+      var calls=0
+      fun plan(page:ObservedPage,progress:PageProgress=trail):Decision {
+        val planner=AgentPlanner{
+          calls++
+          val answer=if(page==end)"""{"type":"done","value":"13:00 50°，19:00 43°","checks":[{"step":1,"quote":"columnReadings"}]}""" else """{"type":"wait"}"""
+          JSONObject().put("choices",JSONArray().put(JSONObject().put("message",JSONObject().put("content",answer))))
+        }
+        return planner.decide(JSONObject().put("model","test"),request,listOf(app),app,page,recent,false,null,
+          requirements=proof.requirements(listOf(app)),foreground=main,trail=progress)
+      }
+      val shift=plan(start)
+      assertEquals(Decision("scroll",17,amount=ScrollAmount.SMALL),shift)
+      assertEquals(0,calls)
+      if(!main){
+        val resumed=PageProgress()
+        assertEquals("wait",plan(start,resumed).type)
+        assertEquals(1,calls)
+        calls=0
+      }
+      assertTrue(VisibleNavigation.allowed(start,shift,request))
+      proof.acceptDecision(app,start,start,shift,points=trail.points)
+      assertEquals(0,proof.count)
+      trail.progressed(start,shift,end)
+      val done=plan(end)
+      assertEquals(1,calls)
+      proof.acceptDecision(app,end,end,done,points=trail.points)
+      assertEquals(1,proof.count)
+    }
+  }
+
   @Test fun navigationDoesNotCloseItsOwnReadEvenIfTheFirstPageHasACorrectCitation(){
     for(kind in listOf("tap","scroll","type")){
       val proof=task()
@@ -46,6 +86,31 @@ class NestedReadTest {
       assertTrue(proof.stableReadScope(app,panels(),panels()))
       assertEquals(listOf(1),proof.review().missing)
     }
+  }
+
+  @Test fun adjacentShortcutRequiresOneNativeAxisFreshHistoryAndUniformMeasurements(){
+    val request="Compare the readings at 13:00 and 19:00"
+    val axis=hours.copy(granular=true)
+    val base=panels().copy(nodes=listOf(axis))
+    fun offer(page:ObservedPage,progress:PageProgress=PageProgress(),recent:Int=0):Control? {
+      val goal=JSONObject().put("goal",request).put("app",1).put("step",1)
+      val state=JSONObject().put("goal",request).put("requirements",JSONArray().put(goal))
+        .put("scrollAreas",ScrollRegion.describe(page,page.nodes))
+      progress.points.prepare(state,page,null,1)
+      return progress.nextColumn(page,request,page.nodes,recent)
+    }
+    val once=PageProgress()
+    assertEquals(axis,offer(base,once))
+    assertNull(offer(base,once))
+    assertNull(offer(base.copy(nodes=listOf(hours))))
+    assertNull(offer(base.copy(nodes=listOf(axis,days))))
+    assertNull(offer(base.copy(nodes=listOf(axis,axis.copy(id=592)))))
+    assertNull(offer(base.copy(positions=base.positions.map{if(it.text=="49°")it.copy(text="49%") else it})))
+    assertNull(offer(base.copy(positions=base.positions.map{if(it.text=="3 PM")it.copy(text="3:30 PM") else it})))
+    assertNull(offer(base,PageProgress().also{it.retry()}))
+    assertNull(offer(base,PageProgress().also{it.progressed(Decision("open"))},2))
+    assertNull(offer(base,PageProgress().also{it.progressed(Decision("open"));it.clear()},1))
+    assertNull(offer(base,PageProgress().also{it.progressed(Decision("open"))}.afterPause(Any()),1))
   }
 
   @Test fun crossingToAnotherAppCanStillCheckTheOneWeAreLeaving(){

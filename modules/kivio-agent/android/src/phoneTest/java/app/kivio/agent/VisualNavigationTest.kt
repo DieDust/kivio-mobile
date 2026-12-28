@@ -59,6 +59,48 @@ class VisualNavigationTest {
     }
   }
 
+  @Test fun askingForAnEntryPointIsNotARequestForUserData(){
+    val question="当前页面能看到12/27（周日）的天气卡片，但没有对应的可用点击控件，请提供可操作该卡片的入口。"
+    for(value in listOf(question,"没有找到按钮，请提供对应的控件编号。","No matching button. Please provide the entry point.")){
+      for(main in listOf(false,true))for(reason in listOf(null,"user","missing_control","not_found")){
+        val trail=PageProgress()
+        val step=decide(ask(reason,value),trail,main=main)
+        assertEquals(value,PageProgress.CONTROL_GAP,step.reason)
+        assertTrue(trail.recoverWithImage(step,true))
+        assertFalse(trail.recoverWithImage(step,true))
+      }
+    }
+    for(value in listOf("请提供入口。","没有按钮，请提供用户名。","没有入口，请提供验证码。",question+"请先登录。",
+        "没有按钮，请确认是否同意授权。","No matching button. Please provide the password.")){
+      assertFalse(value,PageProgress.controlGap("user",value))
+    }
+  }
+
+  @Test fun aVoluntaryLookMayBeRecheckedOnlyOnce(){
+    val trail=PageProgress()
+    val step=decide(ask("missing_control"),trail)
+    trail.answeredImage(trail.fingerprint(byteArrayOf(3)))
+    assertTrue(trail.recoverWithImage(step,true))
+    val after=decide(ask("missing_control"),trail)
+    trail.answeredImage(trail.fingerprint(byteArrayOf(4)))
+    assertFalse(trail.recoverWithImage(after,true))
+  }
+
+  @Test fun aMissingControlCanRequestOneBoundedFreshImageAfterTheFirstFrame(){
+    val trail=PageProgress()
+    val first=decide(ask("missing_control"),trail)
+    assertTrue(trail.recoverWithImage(first,true))
+    trail.answeredImage(trail.fingerprint(byteArrayOf(1)))
+
+    val second=decide(ask("missing_control"),trail)
+    assertTrue(trail.recoverWithImage(second,true))
+    trail.answeredImage(trail.fingerprint(byteArrayOf(2)))
+
+    val third=decide(ask("missing_control"),trail)
+    assertFalse(trail.recoverWithImage(third,true))
+    assertFalse(trail.reconsider(third))
+  }
+
   @Test fun aConcreteAlternativeIsReofferedOnceWithoutActingOnTheQuestion(){
     val trail=PageProgress()
     val here=page.copy(nodes=listOf(menu))
@@ -131,6 +173,29 @@ class VisualNavigationTest {
         """{"type":"visualTap","ref":1,"value":"post"}""","""{"type":"tap","ref":1}""",
         """{"type":"visualTap","x":122,"y":155}""","""{"type":"visualTap","id":1}"""))
       assertNull(raw,offer.select(JSONObject(raw)))
+  }
+
+  @Test fun aGoalRelevantSafeLabelCanRecoverAVisualCardWithoutAnAccessibilityNode(){
+    val card=ScreenLine("Northwind",220,320,430,380)
+    val offer=VisualNavigation.offer(page,reading.copy(lines=listOf(card)),goal)
+    assertNotNull(offer)
+    assertEquals("Northwind",requireNotNull(offer).select(JSONObject("""{"type":"visualTap","ref":1}""")).let{requireNotNull(it).box.text})
+    val unrelated=VisualNavigation.offer(page,reading.copy(lines=listOf(card.copy(text="Unrelated"))),goal)
+    assertNull(unrelated?.select(select))
+    assertNotNull(unrelated?.select(icon))
+    assertNull(VisualNavigation.offer(page,reading.copy(lines=listOf(card.copy(text="Ad 2026"))),goal)?.select(select))
+  }
+
+  @Test fun anOcrWeatherCardCanBeOfferedWhenTheAccessibilityTreeHasNoControls(){
+    val emptyTree=page.copy(nodes=emptyList())
+    val card=ScreenLine("12/27（周日）",220,320,430,380)
+    val offer=VisualNavigation.offer(emptyTree,reading.copy(lines=listOf(card)),"查看明天的天气")
+    assertNotNull(offer)
+    assertEquals("12/27（周日）",requireNotNull(offer).select(select)?.box?.text)
+    val withMenu=page.copy(nodes=listOf(menu))
+    assertEquals(card,VisualNavigation.offer(withMenu,reading.copy(lines=listOf(card)),"读取明天的日程")?.select(select)?.box)
+    val covered=withMenu.copy(nodes=listOf(menu.copy(bounds="210 310 450 390")))
+    assertNull(VisualNavigation.offer(covered,reading.copy(lines=listOf(card)),"读取明天的日程")?.select(select))
   }
 
   @Test fun sensitiveOrUnboundedObservationsCannotSupplyTargets(){

@@ -155,7 +155,7 @@ internal object PublicDocument {
         name
       }else null
       if(repo!=null && link.query!=null)return@mapNotNull null
-      if(!branded && repo==null && topic.hasTerms && !topic.mentions(hit.label+" "+hit.snippet))return@mapNotNull null
+      if(!branded && repo==null && topic.hasTerms && !topic.mentions(hit.evidenceTitle+" "+hit.evidenceSnippet))return@mapNotNull null
       if(!topic.hasTerms && !matchesSubject(query,hit.subjectText))return@mapNotNull null
       Target(hit.copy(url=link.toString()),repo,branded,releasePath.containsMatchIn(path))
     }.sortedByDescending{(if(it.repository!=null)8 else 0)+(if(it.branded)4 else 0)+(if(it.notes)2 else 0)}
@@ -328,9 +328,10 @@ internal object PublicDocument {
   }
 
   private data class Content(val title:String,val main:org.jsoup.nodes.Element,val text:String,val clipped:Boolean)
-  private fun content(raw:String,restricted:()->Unit):Content?{
+  private fun content(raw:String,restricted:()->Unit,track:Boolean=false):Content?{
     if(raw.length !in 20..512000 || '\u0000' in raw || '\uFFFD' in raw)return null
-    val doc=Jsoup.parse(raw)
+    val doc=if(track)Jsoup.parse(raw,"",org.jsoup.parser.Parser.htmlParser().setTrackPosition(true))
+      else Jsoup.parse(raw)
     if(doc.selectFirst("#challenge-form,#captcha-form,.g-recaptcha,.h-captcha,.cf-turnstile,form[action*=captcha],input[type=password]")!=null){
       restricted()
       return null
@@ -349,15 +350,33 @@ internal object PublicDocument {
     return Content(title,main,text.take(200_000).dropLastWhile{it.isHighSurrogate()},text.length>200_000)
   }
 
-  fun observe(hit:PublicHit,raw:String,restricted:()->Unit):Read?{
-    val (title,main,text,clipped)=content(raw,restricted)?:return null
+  fun observe(hit:PublicHit,raw:String,restricted:()->Unit):Read?=observe(hit,raw,restricted,{})
+
+  // Only a successfully parsed public document can be empty. Keep invalid
+  // encodings, redirect stubs, access checks and truncated responses apart.
+  fun observe(hit:PublicHit,raw:String,restricted:()->Unit,empty:()->Unit):Read?=
+    observe(hit,raw,restricted,empty,null)
+
+  fun observe(hit:PublicHit,raw:String,restricted:()->Unit,empty:()->Unit,capture:((PublicTable.Dates)->Unit)?):Read?{
+    val (title,main,text,clipped)=content(raw,restricted,track=hit.sourceTruncated && !hit.extracted)?:return null
+    val heading=if(clipped || hit.extracted)null else ReleaseDates.Heading.read(main,hit.url,hit.sourceTruncated)
     // A heading alone is still only a title. Short table cells, dates and
     // decimals are valid body content, including in another language.
-    main.select("h1,h2,h3,h4,h5,h6,[role=heading]").remove()
-    if(text==title || main.text().none(Char::isLetterOrDigit))return null
-    val body=PublicWeb.compact(text,3200)
-    return Read(hit.copy(label=title.ifBlank{hit.label},body=body,remainingText=text.drop(body.length),
-      sourceTruncated=hit.sourceTruncated || clipped),
+    val contents=if(main.selectFirst("table,div + ol,div + ul")==null)main else main.clone()
+    contents.select("h1,h2,h3,h4,h5,h6,[role=heading]").remove()
+    if(text==title || contents.text().none(Char::isLetterOrDigit)){
+      if(!hit.sourceTruncated && !clipped)empty()
+      return null
+    }
+    var dates:PublicTable.Dates?=null
+    val collect=if(capture==null || hit.sourceTruncated || clipped || hit.extracted)null
+      else {table:PublicTable.Dates->dates=table}
+    val readable=if(contents===main)text else PublicTable.text(main,collect)?.let{PublicWeb.compact(it,200_001)}?:text
+    if(readable.length<=200_000 && capture!=null)dates?.let(capture)
+    val body=PublicWeb.compact(readable,3200)
+    return Read(hit.copy(label=title.ifBlank{hit.label},body=body,remainingText=readable.take(200_000)
+      .dropLastWhile{it.isHighSurrogate()}.drop(body.length),
+      sourceTruncated=hit.sourceTruncated || clipped || readable.length>200_000,publication=heading),
       documentTitle=title)
   }
 

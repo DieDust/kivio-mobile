@@ -145,6 +145,8 @@ test('only a ready, writable, remembered destination gets text, unrelated machin
   assert.equal(shortcutReceiver([], saved, page), undefined)
   assert.equal(shortcutReceiver([host], undefined, page), undefined)
   assert.equal(shortcutReceiver([host], saved, { name: 'choose' }), undefined)
+  assert.equal(shortcutReceiver([host], { ...saved, hostKeyId: 'different' }, page), undefined)
+  assert.equal(shortcutReceiver([host], { ...saved, projectId: undefined }, { name: 'new', hostId: host.key }), undefined)
   assert.equal(shortcutReceiver([host], saved, { ...page, projectId: 'moved' }), undefined)
   for (const change of [
     { directoryReady: false },

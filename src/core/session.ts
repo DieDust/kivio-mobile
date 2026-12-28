@@ -1072,12 +1072,14 @@ export class Session {
     void this.tasks().catch(drop)
     this.refreshPins()
   }
+  private pinRevision = 0
   private refreshPins() {
     if (this.state.status !== 'online') return
     const g = this.generation
+    const revision = ++this.pinRevision
     void this.request()('chat_get_conversation_pins')
       .then((raw) => {
-        if (!this.live(g)) return
+        if (!this.live(g) || revision !== this.pinRevision) return
         this.positions = pins(raw)
         this.patch({ threads: orderThreads(this.state.threads, this.positions) })
       })
@@ -2107,6 +2109,19 @@ export class Session {
       if (key.startsWith('send:')) this.notifyFollowUp(key.slice(5))
     }
   }
+  // A draft stays on its chosen route through the intent flush, runtime
+  // selection and model check. A removed group is not an ungrouped request.
+  conversationGuard(projectId?: string, setId?: string) {
+    const g = this.generation
+    const peer = this.state.hostKeyId
+    return () => {
+      check(this.live(g) && this.state.status === 'online', 'OFFLINE')
+      check(this.state.writable, 'DENIED')
+      check(this.isPrimaryRoute() && this.state.hostKeyId === peer && this.state.directoryReady, 'STALE')
+      if (projectId !== undefined) check(this.state.projects.some((p) => p.id === projectId), 'STALE')
+      if (setId !== undefined) check(this.state.sets.some((s) => s.id === setId), 'STALE')
+    }
+  }
   async createWorkspace(kind: 'project' | 'set', name: string) {
     check((kind === 'project' || kind === 'set') && typeof name === 'string', 'INVALID')
     const clean = name.trim()
@@ -2123,7 +2138,7 @@ export class Session {
     const g = this.generation
     return this.exclusive(key, async () => {
       this.checkWorkspaceCreation(command, clean)
-      // 4.0.9 permits a name-only remote project, never a local folder or clone.
+      // A name-only project needs no authority to create or bind a desktop directory.
       const result = await this.write({
         command,
         args: { name: clean },
@@ -2142,6 +2157,14 @@ export class Session {
     check(!groups.some((group) => group.name.trim() === name), 'CONFLICT')
   }
   private verifyWorkspace(entry: Entry) {
+    if (entry.command === 'chat_create_conversation') {
+      const { projectId, setId } = entry.args ?? {}
+      return async (target: string) => {
+        check(!this.state.bots.some((bot) => bot.homeConversationId === target), 'STALE')
+        for (const row of [this.state.threads.find((thread) => thread.id === target), this.state.chats[target]])
+          if (row) check(!row.archived && !row.botId && row.projectId === projectId && row.setId === setId, 'STALE')
+      }
+    }
     if (!isWorkspaceCreation(entry.command)) return
     const g = this.generation
     return async (target: string) => {
@@ -2230,6 +2253,7 @@ export class Session {
       // computer, even if the environment and local registration survived.
       if (isWorkspaceCreation(e.command) && (!e.workspacePeer || e.workspacePeer !== this.state.hostKeyId))
         continue
+      if (e.command === 'chat_create_conversation' && e.workspacePeer !== this.state.hostKeyId) continue
       if (
         !this.state.full &&
         [

@@ -187,6 +187,17 @@ public final class DisplayHost extends Binder {
                 }
             }
         }
+
+        static void confirm(Release display, Release surface, java.util.function.Consumer<Boolean> callback)
+                throws Exception {
+            boolean released = false;
+            try {
+                finish(display, surface, null);
+                released = true;
+            } finally {
+                callback.accept(released);
+            }
+        }
     }
 
     private void serve(Context seed) throws Exception {
@@ -258,8 +269,13 @@ public final class DisplayHost extends Binder {
             stopping.set(true);
             Bundle end = new Bundle();
             end.putString("reason", reason);
-            Release.finish(vd == null ? null : vd::release, sink == null ? null : sink::release,
-                    token == null ? null : () -> callback.call("end", token, end));
+            Release.confirm(vd == null ? null : vd::release, sink == null ? null : sink::release, released -> {
+                end.putBoolean("released", released);
+                if (token != null) {
+                    try { callback.call("end", token, end); }
+                    catch (Exception ignored) { /* The owner will leave the slot pending. */ }
+                }
+            });
         }
     }
 }

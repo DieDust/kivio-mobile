@@ -21,6 +21,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   fun retry()=retries.take()
   val scrollFocus=ScrollFocus()
   val points=StripReadings()
+  private var steppedColumn=false
+  private var arrived=false
+  @Synchronized fun nextColumn(page:ObservedPage,goal:String,nodes:List<Control>,recentCount:Int):Control? {
+    // Secondary display launch writes one status line. Trust the verified
+    // arrival event, never a matching string from guidance or a web page.
+    if(recentCount!=0 && !(arrived && recentCount==1) || steppedColumn || pending!=null ||
+        history.isNotEmpty() || replansLeft!=AgentContext.MAX_REPLANS)return null
+    return points.adjacent(page,goal,nodes)?.also{steppedColumn=true}
+  }
   fun rejectionMessage(english:Boolean)=if(retries.left==0)limit(english)
     else if(english)"No usable action was found on this page. The rejected action was not executed."
     else "重新核对后仍未找到本页可用的操作，未执行被拒绝的建议。"
@@ -65,33 +74,64 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     explore=nodes.isNotEmpty()
     if(explore && suggested)state.put("readOptions",JSONArray(nodes.take(12).map{it.id}))
   }
-  @Synchronized fun missingRoute(reason:Any?,text:String)=explore && (reason==null || reason=="user") &&
-    missingEntry.containsMatchIn(text) && !userInput.containsMatchIn(text) &&
-    !PublicWeb.looksRestricted(text) && !ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+  @Synchronized fun missingRoute(reason:Any?,text:String)=(explore || imageAvailable || canReview) && (reason==null || reason=="user") &&
+    (missingEntry.containsMatchIn(text) || missingEvidence.containsMatchIn(text)) && !needsUser(text)
+
+  // The model proposes a handoff. Only the host knows whether a new
+  // observation is authorized, an alternative exists or a reply was used.
+  enum class Recovery { IMAGE, ALTERNATIVE, ANSWERED, UNVERIFIED, ASK }
+  @Synchronized fun resolveAsk(d:Decision,canLook:Boolean):Recovery=when{
+    canReview && !reconsidered && d.reason==NOT_FOUND && reconsider(d)->Recovery.ALTERNATIVE
+    recoverWithImage(d,canLook)->Recovery.IMAGE
+    reconsider(d)->Recovery.ALTERNATIVE
+    answeredAgain(d)->Recovery.ANSWERED
+    d.reason in setOf(CONTROL_GAP,NOT_FOUND,EXHAUSTED) && !needsUser(d.value)->Recovery.UNVERIFIED
+    else->Recovery.ASK
+  }
   // A nonempty tree can still be missing the one target the task needs.
-  // Spend one replan on different evidence before asking for help. Never
-  // replay this path on the same observation, or after a picture was seen.
+  // Spend one replan on different evidence before asking for help. A bounded
+  // second frame is allowed, but the same image is never an open-ended loop.
   private var requestedFrame=false
+  private var answeredFrame=false
+  private var imageRecoveryAttempts=0
   @Synchronized fun recoverWithImage(d:Decision,canLook:Boolean):Boolean{
-    if(!canLook || !readOnly || !imageAvailable || requestedFrame || lastImage!=null ||
+    if(!canLook || !readOnly || !imageAvailable || requestedFrame || imageRecoveryAttempts>=2 ||
+        (imageRecoveryAttempts==0 && lastImage!=null && !answeredFrame) ||
+        (imageRecoveryAttempts==1 && lastImage==null) ||
         d.type!="ask" || d.reason !in setOf(CONTROL_GAP,NOT_FOUND) || needsUser(d.value) || !retry())return false
+    // A voluntary look already used the first observation. The host can
+    // request at most one more frame, still subject to JPEG deduplication.
+    imageRecoveryAttempts=if(answeredFrame)2 else imageRecoveryAttempts+1
     requestedFrame=true
-    replaceProposal("ask","No action was taken. Inspect the current image for a different route. Keep the original goal.")
+    replaceProposal("ask",if(imageRecoveryAttempts==1)
+      "No action was taken. Inspect the current image for a different route. Keep the original goal."
+    else "No action was taken. Recheck the current image once for a clear safe route or an alternate entry. Keep the original goal and do not ask the user yet.")
     return true
   }
   private var imageAvailable=false
   private var readOnly=false
+  private var canReview=false
+  private var localObservation=false
+  private data class Gap(val observation:Int,val missing:List<Int>,val frame:Int,val options:Set<SearchRoute>,val leads:Int)
+  private val gaps=mutableMapOf<Gap,Int>()
   private var reconsideredThisTurn=false
   @Synchronized fun observeOptions(page:ObservedPage,nodes:List<Control>,canLook:Boolean,publicPost:Boolean=false,
-                                  canReturn:Boolean=false,canRead:Boolean=false,readOnlyPage:Boolean=false){
+                                   canReturn:Boolean=false,canRead:Boolean=false,readOnlyPage:Boolean=false,
+                                   evidence:List<TaskEvidence.Claim> = emptyList()){
     rejectedThisTurn.clear()
     reconsideredThisTurn=false
+    requestedFrame=false
+    answeredFrame=false
     returnAvailable=canReturn
     readRoute=canReturn || canRead
     readOnly=readOnlyPage
+    // A public search also advances through the separate source ledger.
+    // A screen fingerprint cannot tell whether it has more work to do.
+    localObservation=readOnly && !publicPost
+    canReview=readOnly && evidence.isNotEmpty()
     horizontalRoute=readOnly && !publicPost && canRead && VisibleNavigation.horizontalRead(page) &&
       !ScreenPrivacy.shouldHideImage(page) && nodes.any{it.horizontalScroll && it.navigationSafe(page.app)}
-    imageAvailable=readOnly && canLook && lastImage==null
+    imageAvailable=readOnly && canLook && imageRecoveryAttempts<2
     if(!publicPost){
       routes=emptySet()
       alternatives=emptySet()
@@ -102,7 +142,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       feedback=page.searchFeedback
     }
     observation=listOf(page.app,page.window,page.headings,page.selectedTabs,page.searchFeedback,
-      nodes.map{identity(it).hashCode()}.sorted(),page.text,canLook).hashCode()
+      nodes.map{identity(it).hashCode()}.sorted(),page.text,page.rows,page.switches,evidence,canLook).hashCode()
   }
   @Synchronized fun anotherPage()=PageProgress(readOwner,retries)
   @Synchronized fun waitMiss():Boolean{
@@ -113,6 +153,31 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     return true
   }
   private var lastImage:ByteArray?=null
+  private var emptyRead:ByteArray?=null
+  // Only suppress a second no-control decision. There is no stored answer,
+  // coordinate, action or user question to replay. Capture identity alone
+  // is insufficient: a fresh native tree can still provide a new route.
+  @Synchronized fun emptyFrameKey(page:ObservedPage,state:JSONObject):ByteArray? {
+    if(!readOnly || readRoute || explore || page.nodes.isNotEmpty() || page.searchFeedback!=SearchFeedback.UNKNOWN ||
+       page.blocked || !NavigationHint.eligible(page) || state.has("clarification") || state.has("recovery") ||
+       state.has("publicSearch") || state.has("resolvedSubject") || state.has("imageBounds"))return null
+    val fields=listOf("goal","requirements","current","visibleText","previousPages","labels","ocr","evidence",
+      "verifiedState","visibleEntries","windowBounds","size","previousMethod")
+    val view=JSONArray().put(page.app).put(page.window).put(JSONArray(page.headings.sorted()))
+      .put(JSONArray(page.selectedTabs.sorted())).put(JSONArray(page.excludedHits.map{it.data()}))
+    for(key in fields)view.put(state.opt(key)?:JSONObject.NULL)
+    return fingerprint(view.toString().toByteArray())
+  }
+  @Synchronized fun rememberEmpty(key:ByteArray?,answer:Decision){
+    emptyRead=key?.takeIf{answeredFrame && answer.type=="ask" && answer.reason==CONTROL_GAP &&
+      !needsUser(answer.value) && answer.checks.isEmpty()}
+  }
+  @Synchronized fun repeatedGap(key:ByteArray?,reading:ScreenReading?):Boolean{
+    val last=emptyRead
+    emptyRead=null
+    return key!=null && last!=null && last.contentEquals(key) && imageRecoveryAttempts==2 &&
+      frames.unchanged(reading) && !readRoute && !imageAvailable && !explore
+  }
   private var publicEdit=false
   // Availability is a set, never an action ranking. A newly offered route
   // matters even if the previously available ones are still on screen.
@@ -156,7 +221,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   private val recentQueries=ArrayDeque<String>()
   // Node numbers are allocated anew on each read. A renumbered control is
   // still the same failed route, and the old number can now belong to another.
-  private data class Miss(val app:String,val window:Int,val page:Int,val control:Control)
+  private data class Miss(val app:String,val window:Int,val page:Int,val control:Control,
+                          val labels:Set<Int> = emptySet())
   private val ineffective=mutableSetOf<Miss>()
   private val exhaustedScrolls=mutableSetOf<Int>()
   private val missedScrolls=mutableSetOf<Int>()
@@ -282,6 +348,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     postQuery=null
     clarification=null
     ineffective.clear()
+    gaps.clear()
     exhaustedScrolls.clear()
     missedScrolls.clear()
     horizontalWindow=null
@@ -296,7 +363,10 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     resetAttempt()
   }
   val navigation=NavigationHint()
+  val frames=FrameReadings()
   private fun resetAttempt(keepNavigation:Boolean=false){
+    arrived=false
+    frames.clear()
     if(!keepNavigation)navigation.clear()
     scrollFocus.reset()
     pending=null
@@ -318,9 +388,13 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     explore=false
     suggested=false
     requestedFrame=false
+    imageRecoveryAttempts=0
     readOnly=false
+    localObservation=false
+    canReview=false
     imageAvailable=false
     lastImage=null
+    emptyRead=null
     publicEdit=false
     reviewed=null
     routes=emptySet()
@@ -403,6 +477,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       recentQueries.addLast(step.value)
     }
     resetAttempt(keepNavigation)
+    arrived=step.type=="open"
     history.lastOrNull()?.takeIf{it.optString("step")=="planned "+step.type}
       ?.put("step","observed change after "+step.type)
   }
@@ -475,6 +550,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   // user just answered. It does not authorize an action, login or grant.
   fun revisit(state:JSONObject,reason:Any?,value:String):Boolean{
     val last=state.optJSONObject("clarification")?:return false
+    if(protectedRequest(value))return false
     if(reason!=null && reason!=NOT_FOUND && reason!="user")return false
     if(reason=="user" && !sameQuestion(last,value))return false
     val evidence=state.optJSONArray("evidence")?:return false
@@ -486,10 +562,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     reconsidered && clarification?.let{sameQuestion(it,step.value)}==true
   // Never infer authorization from the question or the user's free text.
   @Synchronized fun reconsider(ask:Decision):Boolean{
-    if(ask.reason==CONTROL_GAP && !explore)return false
+    if(ask.reason in setOf(CONTROL_GAP,NOT_FOUND) && needsUser(ask.value))return false
+    // With no accessibility nodes, a fresh authorized image is still a
+    // recoverable observation. Only fall through to the user after the
+    // bounded image stages have been consumed.
+    val visualRecovery=readOnly && imageAvailable && lastImage!=null
+    if(ask.reason==CONTROL_GAP && !explore && !visualRecovery && !canReview)return false
     if(ask.type!="ask" || ask.reason !in setOf(CONTROL_GAP,NOT_FOUND,REVISIT,PostNavigation.GAP,PostNavigation.UNCLEAR) ||
        replansLeft==0)return false
-    val suggest=(ask.reason==NOT_FOUND || ask.reason==CONTROL_GAP) && explore
+    val suggest=(ask.reason==NOT_FOUND || ask.reason==CONTROL_GAP) && (explore || visualRecovery)
     if(suggest && suggested)return false
     val current=if(ask.reason==PostNavigation.GAP)Review(routes,feedback,lastImage!=null,versionHint?.version,leadState) else null
     // An image can answer a question about layout without finding the post.
@@ -527,7 +608,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       }else if(offerReturn)backHint
         else if(feedback==SearchFeedback.LOADING)"Search results are loading. Observe the settled page before deciding."
         else hint(routes)?:"Post evidence missing. Reconsider current controls, recovery and allowed image before reporting not_found."
-      else->if(suggest)"No detail here. Check current readOptions against the goal for a different route before asking."
+      else->if(canReview)"Check evidence for the pending step. Match the requested subject and value before citing a ref. If missing, use a different safe route."
+        else if(suggest)"No detail here. Check current readOptions against the goal for a different route before asking."
         else "evidence missing, try another available route before asking"
     }
     replaceProposal("ask",hint)
@@ -551,7 +633,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   fun fingerprint(jpeg:ByteArray):ByteArray=MessageDigest.getInstance("SHA-256").digest(jpeg)
   @Synchronized fun seenImage(hash:ByteArray)=lastImage?.contentEquals(hash)==true
   @Synchronized fun answeredImage(hash:ByteArray){
-    if(readOnly && !seenImage(hash))imageAvailable=true
+    answeredFrame=readOnly && !seenImage(hash)
+    if(answeredFrame && imageRecoveryAttempts<2)imageAvailable=true
     lastImage=hash.copyOf()
   }
 
@@ -580,7 +663,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     val key=identity(target)
     if(!(target.kind=="tap" || target.scrollDirection) || !target.navigationSafe(now.app) ||
       now.nodes.count{identity(it)==key}!=1 || replansLeft==0 ||
-      !ineffective.add(Miss(now.app,now.window,shape(now),key)))return false
+      !ineffective.add(Miss(now.app,now.window,shape(now),key,ScrollRegion.itemLabels(now,target))))return false
     if(!retry())return false
     // Replace the proposed step, including its potentially long duplicate
     // observation, with a short outcome. Never discard a contact identity.
@@ -608,7 +691,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   }
   @Synchronized fun options(page:ObservedPage)=if(ineffective.isEmpty())page.nodes else {
     val key=shape(page)
-    page.nodes.filterNot{Miss(page.app,page.window,key,identity(it)) in ineffective}
+    page.nodes.filterNot{node->
+      val target=identity(node)
+      ineffective.any{miss->
+        miss.app==page.app && miss.window==page.window && miss.page==key && miss.control==target &&
+          (miss.labels.isEmpty() || ScrollRegion.itemLabels(page,node).let{labels->
+            labels.isEmpty() || labels.any{it in miss.labels}
+          })
+      }
+    }
   }
   /** The feed behind a search tab can refresh without ever exposing an
    * editor. When the loop detector rejects that same tab, retire only
@@ -633,7 +724,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   // answers may end a dead end, but cannot exhaust a still-live route.
   @Synchronized fun inconclusive(review:TaskEvidence.Review):Boolean{
     if(review.missing.isEmpty() || !review.retry && !readRoute && !imageAvailable)return false
-    return inconclusive(review.missing)
+    // A route that the model keeps ignoring is not new evidence. Allow a
+    // corrected citation, then one chance to navigate. Remember A/B/A loops
+    // without retaining page text, and share the ordinary task retry budget.
+    val key=observation?.takeIf{localObservation}?.let{Gap(it,review.missing,lastImage.contentHashCode(),alternatives,leadState)}
+    val attempts=key?.let{gaps[it]}?:0
+    if(attempts>=2 || !inconclusive(review.missing))return false
+    if(key!=null)gaps[key]=attempts+1
+    if(attempts>0 && explore)suggested=true
+    return true
   }
   @Synchronized fun inconclusive(missing:List<Int> = emptyList()):Boolean{
     if(!retry())return false
@@ -759,18 +858,32 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   }
   companion object {
     private val missingEntry=Regex("""(?i)(?:没有|无可用|未找到|看不到|找不到|未发现|无法|\b(?:no|missing|cannot)\b).{0,36}(?:入口|详情页|控件|\b(?:entry|details?|control|button)\b)""")
-    private val userInput=Regex("""(?i)登录|注册|权限|授权|隐私|密码|验证|接管|解锁|账号|账户|选择|同意|确认|哪|是否|提供|补充|[?？]|\b(?:login|log in|sign in|access|permission|grant|private|restricted|password|verify|choose|confirm|which|unlock|provide|take over)\b""")
+    private val protectedInput=Regex("""(?i)登录|注册|权限|授权|隐私|密码|验证|接管|解锁|账号|账户|用户名|收件人|联系人|发给|支付|付款|删除|同意|\b(?:login|log in|sign in|access|permission|grant|private|restricted|password|passcode|verify|account|recipient|credentials|unlock|take over|payment|delete)\b""")
+    private val userInput=Regex("""(?i)选择|确认|哪|是否|谁|提供|补充|您想|你想|您要|你要|\b(?:choose|confirm|which|who|provide|prefer|would you like|do you want)\b""")
+    private val missingEvidence=Regex("""(?i)(?:未找到|找不到|看不到|未看到|未显示|没有|缺少|无法找到).{0,24}(?:结果|内容|信息|记录|证据|依据)|\b(?:no|missing|cannot find|can't find)\s+(?:matching |visible )?(?:results?|records?|evidence|information)\b""")
     fun limit(english:Boolean)=if(english)"The automatic retry limit was reached. The result is still unverified."
       else "已用完本次任务的自动重试次数，结果仍未核实。"
     const val NOT_FOUND="not_found"
+    const val EXHAUSTED="no_read_route"
     const val CONTROL_GAP="missing_control"
     private val missingControl=Regex("""(?i)(?:没有|无可用|未找到|未提供|看不到|找不到|未发现|缺少|无法|不可用|\b(?:no|missing|cannot|can't|unable to|could not)\b).{0,48}(?:入口|按钮|控件|输入框|搜索框|搜索栏|可点击|可操作|可输入|\b(?:entry|controls?|buttons?|search (?:bar|box|field)|input field|clickable|tappable)\b)|(?:入口|控件|搜索框|输入框|按钮|search (?:bar|box|field)).{0,18}(?:不可用|未显示|无法点击|不可点击|不可见|不存在|not available|not visible)""")
-    private fun needsUser(text:String)=userInput.containsMatchIn(text) || PublicWeb.looksRestricted(text) ||
-      ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+    // Asking the user to locate an entry is a navigation failure. Remove
+    // just that request, never a choice, permission or credential request.
+    private val entryRequest=Regex("""(?i)(?:请(?:你|您)?|麻烦)?提供(?:一个|对应的?|可(?:点击|操作)(?:该|此|这个)?(?:卡片|页面|条目|项目|选项)?的?)*?(?:入口|按钮|控件|搜索框|输入框)(?:位置|编号|信息)?(?:[。！？?!.]|$)|\b(?:please )?(?:provide|locate|show me) (?:the |a |an )?(?:clickable |corresponding |matching )?(?:entry point|control|button|search field)(?:[?!.]|$)""")
+    private val directions=Regex("""(?i)(?:入口|控件|按钮|搜索框|输入框|搜索栏)(?:的?位置)?(?:在|位于|是)?(?:哪里|哪儿|哪[个一]?(?:位置|里)|什么位置)|\bwhere (?:is|are|can I find) (?:the |a |an )?(?:[\w-]+ ){0,3}(?:entry|controls?|buttons?|search (?:field|bar|box))\b""")
+    private val location=Regex("""(?:在|位于)(?:哪里|哪儿|哪个位置|什么位置)""")
+    private fun protectedRequest(text:String)=protectedInput.containsMatchIn(text) ||
+      PublicWeb.looksRestricted(text) || ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
+    fun needsUser(text:String):Boolean{
+      if(protectedRequest(text))return true
+      val rest=directions.replace(text,"")
+      return userInput.containsMatchIn(if(missingControl.containsMatchIn(text))
+        location.replace(entryRequest.replace(rest,""),"") else rest)
+    }
     fun controlGap(reason:Any?,text:String):Boolean{
       if(reason!=null && reason !in setOf(CONTROL_GAP,NOT_FOUND,"user"))return false
       if(needsUser(text))return false
-      return reason==CONTROL_GAP || missingControl.containsMatchIn(text)
+      return reason==CONTROL_GAP || missingControl.containsMatchIn(text) || directions.containsMatchIn(text)
     }
     const val REVISIT="read_reply"
     const val GUIDE="""clock 是手机读取的当地时间，用它理解相对日期，不代替资料自身的日期。结合目标、已有依据和 pastPages 判断还缺什么。replansLeft 表示剩余纠错机会，不必用尽。编号仅限当前页。unresolved 表示尚未解决，not executed 表示尚未执行，no visible change 表示已操作但没看到变化。每次从当前 controls、已有证据和授权工具自行选择能补上缺口的一步。对照前后观察判断效果，保留已完成部分。无进展时换方法，不重复无效动作，不要求用户代查。sameImage 表示已看过相同画面，本轮只提供文字。若仅缺页面证据，先换入口、核对其他证据或按授权看图。仍未找到时才返回 {"type":"ask","reason":"not_found","value":"已核实和仍缺的依据"}。不要输出思维过程。"""

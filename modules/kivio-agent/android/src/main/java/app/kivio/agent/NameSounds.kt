@@ -1,7 +1,7 @@
 package app.kivio.agent
 
-/** ICU is already present on Android. Reuse the transliterator rather than
- * shipping a dictionary or making one network round-trip per candidate. */
+/** Shared by on-device app lookup and public spelling recovery. A reading
+ * is a hint, never proof of identity or permission to use a destination. */
 internal object NameSounds {
   private val latin by lazy {
     android.icu.text.Transliterator.getInstance("Han-Latin; NFD; [:Nonspacing Mark:] Remove; NFC; Lower")

@@ -12,6 +12,7 @@ import {
   ClipboardPaste,
   FileText,
   Folder,
+  FolderPlus,
   Images,
   Layers,
   MessagesSquare,
@@ -41,6 +42,8 @@ import { RuntimePickerSheet } from './conversationWorkState'
 import { ComputerChatHeader, ComputerEditorRow, useComputerDock, useComputerRuntime } from './computerChat'
 import { ComposerHint } from './composerHint'
 import { DesktopStart } from './desktopStartView'
+import { NewWorkspaceSheet, type NewWorkspace } from './newWorkspace'
+import { place, writableDirectory } from './phonePlaces'
 import { starterTarget } from './desktopStart'
 import { chatFrame, editorHeight } from './chatLayout'
 import { ActionMenu } from './phoneMotion'
@@ -98,7 +101,9 @@ import {
 } from './optimisticTimeline'
 import { getComposeMemory, saveComposeRun, saveComposeTarget, subscribeComposeMemory } from './composeMemory'
 import {
+  canComposeIn,
   composeScopeKey,
+  currentComposeHost,
   conversationModel,
   moveFirstMessage,
   resolveDefaultRun,
@@ -399,6 +404,31 @@ const ProjectGroupRow = memo(function ProjectGroupRow({
   )
 })
 
+// Resolve the new ID against the live directory. A refreshed list may reorder
+// computers or replace a route while the name form is open.
+function CreateProject({ target, close, created }: {
+  target: NewWorkspace
+  close: () => void
+  created: (host: Host, project: Group) => void
+}) {
+  const { hosts } = useDirectory()
+  const { notice, t } = useKit()
+  return (
+    <NewWorkspaceSheet
+      target={target}
+      host={hosts.find((h) => h.key === target.at.host)}
+      close={close}
+      created={(at) => {
+        close()
+        const host = mobile.snapshot().hosts.find((h) => writableDirectory(h, target.at))
+        const project = host?.projects.find((g) => g.id === at.id)
+        if (host && project) created(host, project)
+        else notice(t('项目已创建，请刷新原电脑的目录。', 'Project created. Refresh the original computer.'))
+      }}
+    />
+  )
+}
+
 export function Workspace({ choose = false, filter, draftTicket }: { choose?: boolean; filter?: WorkspaceFilter; draftTicket?:number }) {
   const { hosts: rawHosts } = useDirectory()
   const hosts = useOptimisticHosts(rawHosts)
@@ -415,6 +445,7 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
   const [facets, setFacets] = useState<Facets>({ status: filter?.status ?? 'all' })
   const { hostId, status } = facets
   const [picking, pick] = useState(false)
+  const [creation, create] = useState<NewWorkspace>()
   const [search, setSearch] = useState<string | null>(filter?.query || null)
   const [fromLink, linked] = useState(!!filter)
   const searching = search !== null
@@ -467,6 +498,7 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
     pick(false)
   }, [])
   const noHosts = !hosts.length
+  const available = scoped.filter((host) => canComposeIn(host))
 
   const handleToggleGroup = useCallback(
     (itemKey: string, hostKey: string, groupId: string, isSet: boolean, isOpen: boolean) => {
@@ -494,7 +526,7 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
         ...(isSet ? { setId: groupId } : { projectId: groupId }),
       }
       if (choose && draftTicket !== undefined) {
-        const host = rawHosts.find((h) => h.key === hostKey)
+        const host = mobile.snapshot().hosts.find((h) => h.key === hostKey)
         if (!intentDrafts.pending(draftTicket))
           return notice(
             t(
@@ -513,7 +545,7 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
       } else if (choose) replace(page)
       else open(page)
     },
-    [choose, draftTicket, rawHosts, replace, open, notice, t],
+    [choose, draftTicket, replace, open, notice, t],
   )
 
   const render = useCallback(
@@ -614,17 +646,13 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
               ? t('试试更短的关键词，或换个分类。', 'Try fewer words or a different view.')
               : noHosts
                 ? undefined
-                : !index
-                  ? t('选择项目或集，开始第一段对话。', 'Start a conversation in a project or set.')
-                  : index === 1
-                    ? t(
-                        '在电脑上添加项目，然后下拉刷新。',
-                        'Add a project on your computer, then pull to refresh.',
-                      )
-                    : t(
-                        '在电脑上创建集，然后下拉刷新。',
-                        'Create a set on your computer, then pull to refresh.',
-                      )
+                : !available.length
+                  ? t('请连接可写的电脑并等待同步。', 'Connect a writable computer and wait for sync.')
+                  : draftTicket !== undefined
+                    ? t('新建或选择项目后可查看草稿。', 'Create or select a project to review the draft.')
+                    : index === 2
+                      ? t('可以先直接对话，或切到项目页。', 'Start a chat or switch to Projects.')
+                      : t('可以直接对话，也可以新建项目。', 'Chat directly or create a project.')
         }
       >
         {!!query || active ? (
@@ -646,18 +674,16 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
           </>
         ) : noHosts ? (
           <Button label={t('到首页连接', 'Connect from Home')} onPress={() => tab('Home')} />
-        ) : !index ? (
-          <Button icon={Folder} label={t('打开项目', 'Open projects')} onPress={() => select(1)} />
         ) : null}
       </Empty>
     ),
-    [active, query, index, unavailable, hosts.length, noHosts, t, changeSearch, apply, tab],
+    [active, query, index, unavailable, hosts.length, noHosts, available.length, draftTicket, t, changeSearch, apply, tab],
   )
 
   return (
     <>
       <Header
-        title={choose ? t('选择项目或集', 'Choose project or set') : t('项目', 'Projects')}
+        title={choose ? t('新建对话', 'New chat') : t('项目', 'Projects')}
         subtitle={choose ? undefined : summary || undefined}
         onBack={choose ? back : undefined}
         search={{
@@ -718,9 +744,47 @@ export function Workspace({ choose = false, filter, draftTicket }: { choose?: bo
         data={data}
         renderItem={render}
         keyExtractor={keyExtractor}
+        ListHeaderComponent={!filtered && !!available.length ? (
+          <View style={{ gap: 10, paddingHorizontal: 16, paddingVertical: 8 }}>
+            {available.map((host) => (
+              <View key={host.key} style={{ gap: 4 }}>
+                {multi && <Txt kind="meta" numberOfLines={1}>{host.label || host.machine}</Txt>}
+                <View style={[styles.wrap, { gap: 8 }]}>
+                  {draftTicket === undefined && (
+                    <Button
+                      variant="secondary"
+                      icon={MessagesSquare}
+                      label={t('直接对话', 'Chat without a project')}
+                      onPress={() => {
+                        const next = { name: 'new' as const, hostId: host.key }
+                        if (choose) replace(next)
+                        else open(next)
+                      }}
+                    />
+                  )}
+                  {writableDirectory(host, place(host)) && (
+                    <Button
+                      variant="plain"
+                      icon={FolderPlus}
+                      label={t('新建项目', 'New project')}
+                      onPress={() => create({ at: place(host), kind: 'project' })}
+                    />
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : undefined}
         ListFooterComponent={listFooter}
         ListEmptyComponent={listEmpty}
       />
+      {creation && (
+        <CreateProject
+          target={creation}
+          close={() => create(undefined)}
+          created={(host, project) => handleAddGroup(host.key, project.id, false)}
+        />
+      )}
       {picking && (
         <WorkspaceFilters
           filter={{ index, query: search?.trim() || '', ...facets }}
@@ -751,7 +815,6 @@ function NewConversationInputCapsule({
   onAttach,
   onVoice,
   canSend,
-  needsProject,
   onSubmit,
 }: {
   inputRef: React.RefObject<React.ComponentRef<typeof TextInput> | null>
@@ -766,7 +829,6 @@ function NewConversationInputCapsule({
   onAttach?: () => void
   onVoice: () => void
   canSend: boolean
-  needsProject: boolean
   onSubmit: () => void
 }) {
   const { c, dark, t } = useKit()
@@ -850,10 +912,10 @@ function NewConversationInputCapsule({
       ) : (
         <IconButton
           key="send"
-          icon={needsProject ? Folder : ArrowUp}
+          icon={ArrowUp}
           size={19}
           compact
-          label={needsProject ? t('选择项目', 'Choose project') : t('创建并发送', 'Create and send')}
+          label={t('创建并发送', 'Create and send')}
           fill={canSend ? c.prominent : c.hover}
           color={canSend ? c.onProminent : c.muted}
           disabled={!canSend}
@@ -886,7 +948,11 @@ export function NewConversation({
   const [recording, setRecording] = useState(false)
   const listening = useRef(false)
   const dictationSeq = useRef(0)
-  const group = projectId ? h.projects.find((g) => g.id === projectId) : h.sets.find((g) => g.id === setId)
+  const unbound = projectId === undefined && setId === undefined
+  const group = projectId && !setId ? h.projects.find((g) => g.id === projectId)
+    : setId && !projectId ? h.sets.find((g) => g.id === setId) : undefined
+  const available = canComposeIn(h, projectId, setId)
+  const [creation, create] = useState<NewWorkspace>()
   const id = 'new:' + JSON.stringify([projectId, setId])
   const [userAgent, select] = useState<string>()
   const [choice, choose] = useState<Agent['models'][number]>()
@@ -900,7 +966,7 @@ export function NewConversation({
     close: closeRuntime,
   } = useComputerRuntime()
   const [pickedEffort, setEffort] = useState('')
-  const dock = useComputerDock(recording || !!picker, extraPad)
+  const dock = useComputerDock(recording || !!picker || !!creation, extraPad)
   const [pickerDismissing, setPickerDismissing] = useState(false)
   const [uploads, setUploads] = useState<Upload[]>([])
   const [attaching, setAttaching] = useState(false)
@@ -928,15 +994,11 @@ export function NewConversation({
     }
   }, [])
 
-  // Remember the active project/set so tapping the Compose FAB returns here in one tap.
+  // Remember an explicit ungrouped selection as well as a project or set.
   useEffect(() => {
-    if (!group) return
-    saveComposeTarget({
-      hostId: h.key,
-      environmentId: h.environmentId,
-      ...(projectId ? { projectId } : setId ? { setId } : {}),
-    })
-  }, [h.key, h.environmentId, projectId, setId, group])
+    if (!active || !available) return
+    saveComposeTarget({ hostId: h.key, environmentId: h.environmentId, hostKeyId: h.hostKeyId, projectId, setId })
+  }, [active, available, h.key, h.environmentId, h.hostKeyId, projectId, setId])
 
   // Reset per-screen explicit overrides when switching host/project/set so saved defaults apply cleanly.
   useEffect(() => {
@@ -949,7 +1011,7 @@ export function NewConversation({
     pickingRef.current = false
     setAttaching(false)
     fail('')
-  }, [h.key, h.environmentId, projectId, setId, closeRuntime])
+  }, [h.key, h.environmentId, h.hostKeyId, projectId, setId, closeRuntime])
 
   useEffect(() => {
     if (picker !== 'add' || !canUpload) {
@@ -1063,8 +1125,8 @@ export function NewConversation({
     })
 
   const ready =
-    h.writable && !!group && !list.busy && !list.failure && !staleModel && (!!text.trim() || uploads.length > 0)
-  const canSend = ready && !!agent && !agent.unavailable && !needsLookup && !recovered && !recording && !attaching
+    available && !list.busy && !list.failure && !staleModel && (!!text.trim() || uploads.length > 0)
+  const canSend = ready && !busy && !picker && !creation && !!agent && !agent.unavailable && !needsLookup && !recovered && !recording && !attaching
 
   const attachNew = useCallback(
     async (source: AttachmentSource) => {
@@ -1150,13 +1212,29 @@ export function NewConversation({
     })
   }, [active])
 
-  const unbound = !projectId && !setId
-  const chooseFirst = unbound && !attaching && (!!text.trim() || uploads.length > 0) && !recording && !needsLookup && !recovered
-
   const switchProject = () => {
     if (busy || recording) return
     Keyboard.dismiss()
     show('project')
+  }
+
+  async function newProject(host: Host) {
+    if (busy || recording || attaching || creation) return
+    Keyboard.dismiss()
+    const target = place(host)
+    if (picker === 'project') {
+      await dismissWaiterRef.current!.wait({
+        isOpen: true,
+        platform: Platform.OS,
+        beginHide: () => setPickerDismissing(true),
+        onSettled: () => {
+          if (!mountedRef.current) return
+          setPickerDismissing(false)
+          show(undefined)
+        },
+      })
+    }
+    if (mountedRef.current && flow.isVisible()) create({ at: target, kind: 'project' })
   }
 
   async function speak() {
@@ -1173,8 +1251,8 @@ export function NewConversation({
     try {
       const speech = await dictation()
       if (dictationSeq.current !== turn || !speech.trim()) return
-      const current = routesOf(mobile.snapshot()).find((x) => x.key === h.key)
-      if (current) await mobile.draft(h.key, id, [current.drafts[id], speech].filter(Boolean).join(' '))
+      const current = currentComposeHost(mobile, h, projectId, setId)
+      await mobile.draft(h.key, id, [current.drafts[id], speech].filter(Boolean).join(' '))
     } catch {
       if (dictationSeq.current === turn)
         fail(
@@ -1192,7 +1270,6 @@ export function NewConversation({
   }
 
   function submit() {
-    if (chooseFirst) return switchProject()
     if (!canSend || !agent) return
     feedback('confirm')
     run(async () => {
@@ -1204,7 +1281,10 @@ export function NewConversation({
         providerId: model?.providerId,
         reasoning: effort || undefined,
       })
+      const check = () => currentComposeHost(mobile, h, projectId, setId)
+      check()
       const currentText = await flush()
+      check()
       const sentUploads = uploadsRef.current.slice()
       const conversationId = await mobile.create(h.key, {
         projectId,
@@ -1213,7 +1293,8 @@ export function NewConversation({
         model: model?.id,
         providerId: model?.providerId,
         reasoning: effort || undefined,
-      })
+      }, check)
+      check()
       if (currentText) {
         const moved = await moveFirstMessage(mobile, h, id, conversationId, currentText)
         if (!moved) {
@@ -1230,6 +1311,7 @@ export function NewConversation({
           return
         }
       }
+      check()
       setUploads([])
       const msgId = createClientMessageId()
       const outboxKey = localOutboxScope(h.key, h.environmentId, conversationId)
@@ -1293,28 +1375,36 @@ export function NewConversation({
     [edit],
   )
 
-  function chooseProject(targetHost: Host, targetGroup: Group, isSet: boolean) {
+  function chooseProject(targetHost: Host, targetGroup?: Group, isSet = false) {
     show(undefined)
+    const destination: { projectId?: string; setId?: string } = !targetGroup
+      ? {} : isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }
+    const sameHost = h.key === targetHost.key && h.environmentId === targetHost.environmentId &&
+      h.hostKeyId === targetHost.hostKeyId
+    if (sameHost && projectId === destination.projectId && setId === destination.setId) return
+    if (attaching || uploadsRef.current.length) {
+      notice(t('请先移除附件再切换工作区。', 'Remove attachments before changing workspaces.'))
+      return
+    }
     run(async () => {
-      const destination = isSet ? { setId: targetGroup.id } : { projectId: targetGroup.id }
-      // A draft written in All conversations has no project yet. Only
-      // carry it to its first project on this same linked computer.
-      const localChoice = unbound && h.key === targetHost.key && h.environmentId === targetHost.environmentId
+      const check = () => currentComposeHost(mobile, targetHost, destination.projectId, destination.setId)
+      check()
+      // Move only unassigned text to its first project on this computer.
+      // A pending creation still owns its draft until the receipt is reviewed.
+      const localChoice = unbound && sameHost && !needsLookup && !recovered
       let keepChoice = localChoice
       if (localChoice && text.trim()) {
         const draft = await flush()
+        check()
         const target = 'new:' + JSON.stringify([destination.projectId, destination.setId])
         if (!(await moveFirstMessage(mobile, h, id, target, draft))) {
           keepChoice = false
-          notice(
-            t(
-              '没有替换项目草稿，原草稿留在「全部对话」。',
-              'Project draft unchanged. Find the original in All chats.',
-            ),
-          )
+          notice(t('没有替换项目草稿，原草稿留在「全部对话」。',
+            'Project draft unchanged. Find the original in All chats.'))
         }
       }
       if (!flow.isVisible()) return
+      check()
       if (keepChoice && userAgent && choice) {
         saveComposeRun(h.environmentId, destination.projectId, destination.setId, {
           agentId: userAgent,
@@ -1323,11 +1413,6 @@ export function NewConversation({
           reasoning: pickedEffort || undefined,
         })
       }
-      saveComposeTarget({
-        hostId: targetHost.key,
-        environmentId: targetHost.environmentId,
-        ...destination,
-      })
       flow.replace({ name: 'new', hostId: targetHost.key, ...destination })
     }, fail)
   }
@@ -1417,7 +1502,9 @@ export function NewConversation({
             onAgent={openAgents}
             onProject={switchProject}
             select={chooseProject}
-            choosing={!!runtime||!!picker}
+            unbound={unbound}
+            onCreate={writableDirectory(h, place(h)) && !attaching && !uploads.length ? () => void newProject(h) : undefined}
+            choosing={!!runtime || !!picker || !!creation}
             open={(conversationId,request) => flow.open({ name:'chat',hostId:h.key, conversationId,...(request?{interactionId:request.interactionId,runId:request.runId}:{}) })}
             prompt={insertStarter}
             busy={busy || recording}
@@ -1426,6 +1513,9 @@ export function NewConversation({
             compact={shortViewport}
             editing={!!dock.leaveEditor}
           />
+          {!unbound && !group && h.directoryReady && (
+            <Button variant="secondary" label={t('原工作区已不可用，请重新选择', 'Workspace unavailable. Choose another.')} onPress={switchProject} />
+          )}
           {!!list.failure && <Loading state={list} />}
           {needsLookup && (
             <SurfaceCard style={{ padding: 14, gap: 10 }}>
@@ -1577,8 +1667,7 @@ export function NewConversation({
               recording={recording}
               onChangeText={handleTextChange}
               onFocusChange={handleFocusChange}
-              canSend={canSend || chooseFirst}
-              needsProject={unbound}
+              canSend={canSend}
               onSubmit={submit}
               onProject={switchProject}
               onVoice={speak}
@@ -1635,8 +1724,18 @@ export function NewConversation({
         </Sheet>
       )}
 
+      {creation && (
+        <CreateProject
+          target={creation}
+          close={() => create(undefined)}
+          created={(host, project) => chooseProject(host, project)}
+        />
+      )}
       {picker === 'project' && (
         <ProjectSwitcherSheet
+          visible={!pickerDismissing}
+          onDismiss={() => dismissWaiterRef.current?.notifyDismissed()}
+          onCreate={attaching || uploads.length ? undefined : newProject}
           currentHostKey={h.key}
           currentProjectId={projectId}
           currentSetId={setId}
@@ -1649,23 +1748,29 @@ export function NewConversation({
 }
 
 function ProjectSwitcherSheet({
+  visible,
+  onDismiss,
+  onCreate,
   currentHostKey,
   currentProjectId,
   currentSetId,
   close,
   onSelect,
 }: {
+  visible: boolean
+  onDismiss: () => void
+  onCreate?: (host: Host) => void
   currentHostKey: string
   currentProjectId?: string
   currentSetId?: string
   close: () => void
-  onSelect: (host: Host, group: Group, isSet: boolean) => void
+  onSelect: (host: Host, group?: Group, isSet?: boolean) => void
 }) {
   const { hosts } = useDirectory()
   const { c, t, feedback } = useKit()
   const [search, setSearch] = useState('')
   const query = useDeferredValue(search)
-  const usable = useMemo(() => hosts.filter((item) => !needsAuth(item) && item.status !== 'upgrade'), [hosts])
+  const usable = useMemo(() => hosts.filter((item) => canComposeIn(item)), [hosts])
   const conn = useStabilizedConnections(usable)
   const multi = usable.length > 1
   const terms = useMemo(() => searchTerms(query), [query])
@@ -1694,10 +1799,12 @@ function ProjectSwitcherSheet({
     return out
   }, [usable, terms])
 
-  const total = projectItems.length + setItems.length
+  const computers = usable.filter((item) => !terms.length ||
+    matchesTerms(terms, item.label, item.machine, t('不使用项目', 'No project'), t('新建项目', 'New project')))
+  const total = projectItems.length + setItems.length + computers.length
 
   return (
-    <Sheet title={t('切换项目或集', 'Switch project or set')} close={close}>
+    <Sheet title={t('切换工作区', 'Switch workspace')} close={close} visible={visible} onDismiss={onDismiss}>
       {(total > 5 || !!search) && (
         <View style={{ paddingTop: 12 }}>
           <SearchBar
@@ -1707,6 +1814,29 @@ function ProjectSwitcherSheet({
           />
         </View>
       )}
+      {computers.map((item) => {
+        const selected = item.key === currentHostKey && currentProjectId === undefined && currentSetId === undefined
+        return (
+          <View key={item.key}>
+            <Section title={item.label || item.machine} />
+            <Row
+              icon={MessagesSquare}
+              title={t('不使用项目', 'No project')}
+              selected={selected}
+              right={selected && <Check color={c.accent} size={20} />}
+              chevron={false}
+              onPress={() => { feedback('select'); onSelect(item) }}
+            />
+            {onCreate && writableDirectory(item, place(item)) && (
+              <Row
+                icon={FolderPlus}
+                title={t('新建项目', 'New project')}
+                onPress={() => onCreate(item)}
+              />
+            )}
+          </View>
+        )
+      })}
       {!!projectItems.length && (
         <>
           <Section title={t('项目', 'Projects')} />
@@ -1758,7 +1888,7 @@ function ProjectSwitcherSheet({
       {!total && (
         <Empty
           icon={query ? Search : Folder}
-          title={query ? t('没有匹配结果', 'No matches') : t('暂无可用项目或集', 'No projects or sets yet')}
+          title={query ? t('没有匹配结果', 'No matches') : t('暂无在线且可写的电脑', 'No writable computer online')}
         >
           {!!query && <Button variant="plain" label={t('清空搜索', 'Clear search')} onPress={() => setSearch('')} />}
         </Empty>

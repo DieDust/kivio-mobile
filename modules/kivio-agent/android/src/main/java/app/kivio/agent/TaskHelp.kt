@@ -57,7 +57,7 @@ internal data class TaskHelp(
       return TaskHelp(title,hint=if(english)"App name" else "补充应用名称",choices=choices)
     }
     fun planning(failure:PlanFailure,english:Boolean):TaskHelp?{
-      if(failure.kind in setOf("cancelled","locked"))return null
+      if(failure is PlanFailure.InterruptedAnswer || failure.kind in setOf("cancelled","locked"))return null
       val title=when(failure.kind){
         "format","empty"->if(english)"Retry this request?" else "重新规划这次请求？"
         "context"->if(english)"What should I focus on?" else "最需要我完成哪一步？"

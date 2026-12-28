@@ -50,13 +50,15 @@ internal object SourceCitations {
       source=="网页" || source=="Web"->"title"
       else->"unknown"
     }
-    return JSONObject().put("url",url).put("label",title(hit.label)).put("kind",kind)
+    val heading=if(source=="网页" || source=="Web")hit.evidenceTitle else hit.label
+    return JSONObject().put("url",url).put("label",title(heading)).put("kind",kind)
+      .apply{if(hit.sourceTruncated && kind=="body")put("truncated",true)}
   }
 
   // This index exists for one inference only. Use the final evidence after
   // passage selection, intersected with this turn's own native search receipts.
   // The model need not reproduce a URL or determine the visible numbering.
-  fun prepare(request:JSONObject,activity:JSONArray,pages:List<PublicPage>):List<String>{
+  fun prepare(request:JSONObject,activity:JSONArray,pages:List<PublicPage>,coverage:GoalCoverage?=null):List<String>{
     val context=request.optJSONObject("context")?:return emptyList()
     if(!context.optBoolean("observations"))return emptyList()
     val document=context.optString("document")
@@ -76,7 +78,8 @@ internal object SourceCitations {
     if(urls.isNotEmpty()){
       context.put("document",labeled)
       request.put("instructions",request.optString("instructions")+
-        "\n用网址行前的 [[S数字]] 代号引用该来源。只在有依据的结论末尾照抄对应代号，同一来源复用代号。不要输出网址、来源标签、脚注清单或自编编号，客户端会自动显示角标和文末来源。")
+        "\n按用户要求的长度和格式直接作答。每项事实紧跟直接支持它的 [[S数字]]，用网址行前的代号。不同对象分别标注，摘要注明依据。未核实的缺项没有引文。来源列表由界面展示。"+
+        (coverage?.let{VerifiedFields.hints(it,urls)}?:""))
     }
     return urls
   }
@@ -89,7 +92,10 @@ internal object SourceCitations {
   // Leave examples alone. Store normal Markdown autolinks for existing
   // copy/export, history and overlay readers. A plain [1] is never resolved.
   fun resolve(text:String,urls:List<String>,preview:Boolean=false):String{
-    if("[[" !in text || (!preview && urls.isEmpty()))return text
+    return resolve(text,urls,preview,null)
+  }
+  fun resolve(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?):String{
+    if("[[" !in text)return text
     var block=""
     var count=0
     val body=text.split('\n').joinToString("\n"){line->
@@ -103,18 +109,47 @@ internal object SourceCitations {
       else {
         val skip=examples.findAll(line).map{it.range}.iterator()
         var next=if(skip.hasNext())skip.next() else null
+        var rejectedEnd=-1
         marker.replace(line){match->
           while(next!=null && next!!.last<match.range.first)next=if(skip.hasNext())skip.next() else null
           val number=match.groupValues[1]
           when{
             next?.contains(match.range.first)==true->match.value
-            preview || number.startsWith('0') || count++>=64->""
-            else->urls.getOrNull(number.toInt()-1)?.let{"<$it>"}.orEmpty()
+            preview->""
+            number.startsWith('0') || count++>=64->claims?.invalid().orEmpty()
+            else->urls.getOrNull(number.toInt()-1)?.let{url->
+              if(claims==null){
+                if(ClaimSources.requiresMaterial(line.take(match.range.first)))"" else "<$url>"
+              }else{
+                // Still validate each reference. Adjacent rejected markers
+                // for one assertion need only one visible warning.
+                val result=claims.citation(line,match.range.first,url)
+                if(result.startsWith('<'))result else {
+                  val repeated=rejectedEnd>=0 && line.substring(rejectedEnd,match.range.first).isBlank()
+                  rejectedEnd=match.range.last+1
+                  if(repeated)"" else result
+                }
+              }
+            }?:claims?.invalid().orEmpty()
           }
         }
       }
     }
     return if(preview)body.replace(incomplete,"") else body
+  }
+
+  fun annotate(text:String,claims:ClaimSources):String{
+    var block=""
+    return text.split('\n').joinToString("\n"){line->
+      val boundary=fence.find(line)?.groupValues?.get(1)
+      if(boundary!=null || block.isNotEmpty()){
+        if(block.isEmpty())block=boundary.orEmpty()
+        else if(boundary!=null && boundary.first()==block.first() && boundary.length>=block.length &&
+          line.trim()==boundary)block=""
+        line
+      }else if(line.startsWith("    ") || line.startsWith('\t') || examples.containsMatchIn(line))line
+      else claims.annotate(line)
+    }
   }
 
   // Call only on the turn receiving native receipts. A pending web task can
@@ -152,9 +187,39 @@ internal object SourceCitations {
           if(old.optString("title").isBlank() && label.isNotBlank())old.put("title",label)
           if(levels.indexOf(level)>levels.indexOf(old.optString("kind")))old.put("kind",level)
         }
+        if(level=="body" && item.optBoolean("truncated"))sources[url]?.put("truncated",true)
       }
     }
     return sources.takeIf{recorded}
+  }
+
+  // A partial answer can identify a topic without proving any of its claims.
+  // Match a short name in the visible reply AND a cited native result. Never
+  // return a query, URL, snippet, uncited title or the model's surrounding prose.
+  private val titleBreak=Regex("""\s+[-–—|·]\s+|[（(｜：]""")
+  data class Lead(val name:String,val fromBody:Boolean)
+  fun publicLead(turn:JSONObject):Lead? {
+    val answer=turn.opt("text") as? String?:return null
+    val links=recorded(turn.optJSONArray("activity")?:return null)?:return null
+    val prose=answer.replace(Regex("""https?://[^\s<>]+""")," ")
+    val nearby=mutableListOf<Lead>()
+    val mentions=mutableListOf<Lead>()
+    for(link in links.values){
+      val url=link.getString("url")
+      if(link.optString("kind") !in setOf("snippet","body") || url !in answer)continue
+      val label=link.optString("title").split(titleBreak,limit=2).first().trim()
+      if(!prose.contains(label,true) || !DeviceSubject.publicName(label))continue
+      // A title from a snippet can clarify conversation, but only a
+      // matching inline reference to a read page can ground a new lookup.
+      val visible=answer.lineSequence().filter{"<$url>" in it}.firstNotNullOfOrNull{DeviceSubject.literal(it,label)}
+      if(visible!=null)nearby+=Lead(visible,link.optString("kind")=="body")
+      else if(label in prose)mentions+=Lead(label,false)
+    }
+    // A coincidental heading elsewhere in a long answer must not compete
+    // with an inline attribution. Equally grounded alternatives stay ambiguous.
+    val names=nearby.ifEmpty{mentions}
+    if(names.distinctBy{it.name.lowercase()}.size!=1)return null
+    return names.firstOrNull{it.fromBody}?:names.first()
   }
 
   fun shortcuts(turn:JSONObject):Map<String,String> {

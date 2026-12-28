@@ -4,7 +4,9 @@ package app.kivio.agent
  * text or previous provider's details cross this boundary. */
 internal enum class PlanRepair(private val reason:String) {
   FALLBACK(""),
+  REPLY("先核对原问题、你的追问和用户补充。若已给出区分线索，不再泛泛追问。公开对象身份或资料不确定用 search，已知则 chat。单步 chat、ask、search 的顶层 replyTo 用原问倒数序号，取消或新问题用 0"),
   RESUME("上轮查证仍有缺口。复核本句是否只是在纠正途径或补充条件。若要求继续查证，保留主题并用对应工具查阅，不能以只开首页、重复询问已知条件或直接表示做不到代替。若是停止、讨论、另做创作或换题，尊重最新要求"),
+  SUBJECT("先用近期问答核对指代。上轮资料有缺项仍可辨认对象，确有歧义才问。本轮点名应用查找或播放时，用单步 phone，value=inspect，target 照录本轮应用，objective 写完整目标，省略 lookup 和 coverage。subject 只摘取已知的公开名称，playback 明确是否要求现在播放，取消则不执行"),
   REFERENCE("复核本句是在纠正上轮交付物的对象还是另起任务。仅补充对象不能打开或操作应用，按用户原意更新方案。任何图片新提议都要重新确认，取消或询问状态不得重发"),
   EMPTY("没有收到内容"),
   FORMAT("结构错误，单步用 tool，多步用 steps 数组，勿同时返回"),
@@ -19,6 +21,8 @@ internal enum class PlanRepair(private val reason:String) {
   IMAGE("仅在可生图且用户要求时单独提议 {\"tool\":\"generate_image\",\"objective\":\"完整绘图要求\"}，勿加模型或授权"),
   VALUE("核对本步 value 是否缺失或类型不符，缺必要信息用 ask"),
   SOURCE("search 只用支持的公开来源和简短检索词，不传账号、网址或私密信息。指定应用内查找用 phone 和 inspect，保留平台名"),
+  WEB_FORMAT("只返回当前网页工具的一个 JSON 对象，不附加说明或其他指令"),
+  WEB_QUERY("查阅参数不可用。保持原查阅目标和站点，search_web 的 site 只写域名，query 用简短公开关键词，不含网址、域名、路径或搜索语法"),
   SOURCES("查证来源不全。steps 并列所需来源，网页用独立 search，应用用 phone inspect 写明目标。打开应用或站内链接不能替代查证"),
   SEQUENCE("核对步骤顺序并去重，独立工具不可混排，未核实条件只规划查证");
 

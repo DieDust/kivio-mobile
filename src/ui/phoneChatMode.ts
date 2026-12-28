@@ -64,6 +64,7 @@ export function canSwitchChatMode(state: Activity) {
 export function phoneStartRequest(chatOnly: boolean, message: string, endpoint: string | undefined,
   doc: Document | undefined, options: {
     deviceOnly: boolean
+    skipRecall?: boolean
     clientTurn?: string
     voiceFrom?: number
     skill?: string
@@ -80,7 +81,7 @@ export function phoneStartRequest(chatOnly: boolean, message: string, endpoint: 
   if (chatOnly) {
     // A local diagnostics request must never become a message to an online model.
     if (options.deviceOnly) throw new Error('DEVICE_ONLY')
-    return { ...text, chatOnly: true }
+    return { ...text, chatOnly: true, ...(options.skipRecall === true ? { skipRecall: true } : {}) }
   }
   return { ...text, ...options }
 }

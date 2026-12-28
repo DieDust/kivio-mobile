@@ -127,20 +127,31 @@ test('phone workspace only requests scanning for the dedicated scan action', () 
   assert.deepEqual(resolvePhoneDestination({ phonePair: 'link' }, state), { name: 'link', fromPhone: true })
   assert.equal(resolvePhoneDestination({ phonePair: 'scan', hostId: 'A' }, state), undefined)
 })
-test('phone workspace chooses a remembered project only on that computer and preserves a live blank-page draft', () => {
+test('All chats stays ungrouped with one or many projects, including an unassigned draft', () => {
   const h = sample('A')
   h.hostKeyId = 'one'
-  h.projects.push({ id: 'alternate', name: 'Alternate' })
   const state: State = { hosts: [h], account: null, ready: true }
-  const target = { hostId: 'A', phoneEnvironment: 'env-A', phonePeer: 'one', phoneNew: true }
-  const memory = { target: { hostId: 'A', environmentId: 'env-A', projectId: 'alternate' } }
-  assert.deepEqual(resolvePhoneDestination(target, state, memory), {
-    name: 'new', hostId: 'A', projectId: 'alternate',
-  })
+  const identity = { hostId: 'A', phoneEnvironment: 'env-A', phonePeer: 'one' }
+  const target = { ...identity, phoneNew: true }
+  const direct = { name: 'new', hostId: 'A' }
+  assert.deepEqual(resolvePhoneDestination(target, state), direct)
+  h.projects.push({ id: 'alternate', name: 'Alternate' })
+  h.sets = [{ id: 'set', name: 'Set' }]
   h.drafts['new:[null,null]'] = 'keep me'
-  assert.deepEqual(resolvePhoneDestination(target, state, memory), { name: 'new', hostId: 'A' })
-  assert.equal(resolvePhoneDestination({ ...target, phonePeer: 'other' }, state, memory), undefined)
+  assert.deepEqual(resolvePhoneDestination(target, state), direct)
+  assert.deepEqual(resolvePhoneDestination({ ...identity, phoneProjectId: 'alternate' }, state),
+    { ...direct, projectId: 'alternate' })
+  assert.deepEqual(resolvePhoneDestination({ ...identity, phoneSetId: 'set' }, state), { ...direct, setId: 'set' })
+  for (const mixed of [{ phonePeer: 'other' }, { phoneProjectId: 'alternate' }, { phoneSetId: 'set' },
+    { conversationId: 'same' }, { phoneProjectId: '' }])
+    assert.equal(resolvePhoneDestination({ ...target, ...mixed }, state), undefined)
+  h.projects = []
+  h.sets = []
+  assert.deepEqual(resolvePhoneDestination(target, state), direct)
+  assert.equal(resolvePhoneDestination({ ...identity, phoneProjectId: 'alternate' }, state), undefined)
+  assert.equal(h.drafts['new:[null,null]'], 'keep me')
 })
+
 test('cold notice requires the original host and current inbox, never an id from the link', () => {
   const a = sample('A')
   const target = { hostId: 'A', notificationId: 'n', conversationId: 'different', interactionId: 'current' }

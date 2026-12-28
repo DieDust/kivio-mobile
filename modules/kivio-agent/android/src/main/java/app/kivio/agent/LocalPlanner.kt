@@ -5,12 +5,19 @@ package app.kivio.agent
 internal object LocalPlanner {
   @JvmOverloads
   fun plan(goal:String,afterCompletion:Boolean,labels:()->List<String>,
-           progress:(String,String)->Unit,steering:Boolean=false,english:Boolean=false,select:(LocalQuestion)->String):GoalPlan {
+           progress:(String,String)->Unit,steering:Boolean=false,english:Boolean=false,followUp:Boolean=false,
+           select:(LocalQuestion)->String):GoalPlan {
     // A queued request has its own intent. The host, not the model, enforces
     // turn sequencing. Old tool arguments and approvals never enter its input.
     if(afterCompletion)progress("正在处理下一条消息","Planning the next request")
     else progress("正在本机规划任务","Planning on device")
+    if(!steering && DialogueTurn.explanation(goal.trim()))
+      return GoalPlan(listOf(GoalStep("chat")))
     val intent=select(LocalIntent.question(goal,steering))
+    // The transcript may resolve an elliptical question. It must never
+    // become input to a device tool. This gate can only veto a reading.
+    if(intent=="查询" && followUp && !steering && !afterCompletion && !LocalIntent.hasReadingSubject(goal))
+      return GoalPlan(listOf(GoalStep("chat")))
     fun choose(policy:String,examples:List<Pair<String,String>>,grammar:String,prefix:String="") =
       select(LocalQuestion(policy,examples,grammar,goal,prefix))
     // The cloud protocol (chat, ask, JSON) isn't in the constrained local

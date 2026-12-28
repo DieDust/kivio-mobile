@@ -10,6 +10,15 @@ const first = {
 }
 const active = { active: false, device: {} }
 
+test('skipping saved memory is restricted to the selected prompt in either composer mode', () => {
+  for (const chatOnly of [true, false]) {
+    const once = phoneStartRequest(chatOnly, 'read', 'local', undefined, { deviceOnly: false, skipRecall: true })
+    assert.equal('skipRecall' in once && once.skipRecall, true)
+    const next = phoneStartRequest(chatOnly, 'read', 'local', undefined, { deviceOnly: false })
+    assert.equal('skipRecall' in next, false)
+  }
+})
+
 test('chat-only is per active conversation, including the first transition from an unsaved draft', () => {
   const mode = createPhoneChatMode()
   assert.equal(mode.snapshot().selected, undefined)

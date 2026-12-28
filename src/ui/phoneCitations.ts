@@ -71,16 +71,18 @@ function collect(turn: Turn) {
   if (turn.privateResult || turn.error) return links
   // As in ETA's CitationFormatter, keep insertion order and fill missing
   // titles on duplicates. A trace never upgrades a title to a full read.
-  function add(url: unknown, kind: Citation['kind'], title?: unknown, target?: string) {
+  function add(url: unknown, kind: Citation['kind'], title?: unknown, target?: string, truncated?: boolean) {
     if (!kinds.includes(kind)) return
     const safe = publicUrl(url)
     if (!safe || (target && !matchesProvider(target, safe.host))) return
     const old = links.get(safe.url)
+    const cut = kind === 'body' && truncated === true
     if (old) {
+      if (cut) old.truncated = true
       if (!old.title) old.title = publicTitle(title)
       if (kinds.indexOf(kind) > kinds.indexOf(old.kind)) old.kind = kind
     } else if (links.size < 64) {
-      const source = { ...safe, kind, title: publicTitle(title), id: 0 }
+      const source = { ...safe, kind, title: publicTitle(title), id: 0, ...(cut && { truncated: true }) }
       if (target === undefined) direct.add(source)
       links.set(safe.url, source)
     }
@@ -88,7 +90,7 @@ function collect(turn: Turn) {
   if ('citations' in turn) {
     // Even an empty native list is authoritative. Do not revive excluded rows.
     if (Array.isArray(turn.citations)) {
-      for (const row of turn.citations.slice(0, 128)) if (row) add(row.url, row.kind, row.title)
+      for (const row of turn.citations.slice(0, 128)) if (row) add(row.url, row.kind, row.title, undefined, row.truncated)
     }
   } else if (Array.isArray(turn.activity)) {
     // Legacy RunTrace.page stored only labels and URLs. Labels can contain

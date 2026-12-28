@@ -40,7 +40,7 @@ internal object DesktopCopy {
     var left=14400
     for(i in turns.length()-1 downTo 0){
       val raw=turns.optJSONObject(i)?:continue
-      if(raw.optBoolean("priorProvider"))continue
+      if(raw.optBoolean("priorProvider") || raw.optBoolean("privateResult") || raw.optBoolean("contextRestricted"))continue
       val turn=visible(raw)?:continue
       val reply=turn.optString("text")
       val prompt=turn.optString("prompt")

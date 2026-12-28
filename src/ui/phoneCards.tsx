@@ -1,7 +1,11 @@
 import { corners } from './corners'
+import { outstandingGoals } from './phoneTaskTurn'
 import { MotionPress as Pressable } from './phoneMotion'
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Linking, StyleSheet, Text, View, ActivityIndicator, useWindowDimensions } from 'react-native'
+import { Animated, Linking, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { LivingBot } from './botMotion'
+import { PhoneDisclosure } from './phoneDisclosure'
+import { workDisclosure } from './phoneWork'
 import { chartFit } from './chartLayout'
 import { PhoneTrend } from './phoneTrend'
 import {
@@ -175,7 +179,7 @@ function ActivityGroup({ group, last, expanded, toggle }: {
   expanded: boolean
   toggle: () => void
 }) {
-  const { c, reduceMotion, t } = useKit()
+  const { c, t } = useKit()
   const latest = group.items.find((item) => item.running) ?? group.items[group.items.length - 1]
   const Icon = Object.hasOwn(icons, latest.kind) ? icons[latest.kind as keyof typeof icons] : Cpu
   const tone = group.running ? c.accent : group.failed ? c.danger : c.muted
@@ -187,9 +191,7 @@ function ActivityGroup({ group, last, expanded, toggle }: {
   return (
     <View style={[row, { alignItems: 'stretch', gap: 9 }]}>
       <View style={{ width: 20, alignItems: 'center', paddingTop: 13 }} pointerEvents="none">
-        {group.running && !reduceMotion
-          ? <ActivityIndicator size="small" color={tone} />
-          : <Icon size={16} color={tone} strokeWidth={1.8} />}
+        <Icon size={16} color={tone} strokeWidth={1.8} />
         {!last && <View style={{ width: 1, flex: 1, marginTop: 5, marginBottom: -8, backgroundColor: c.border }} />}
       </View>
       <View style={{ flex: 1 }}>
@@ -211,19 +213,21 @@ function ActivityGroup({ group, last, expanded, toggle }: {
           </View>
           <Arrow open={expanded} />
         </Pressable>
-        {expanded && (
-          <RevealMotion reduce={reduceMotion} offset={-3}>
-            <View style={{ gap: 2, paddingBottom: 7 }}>
-              {group.items.map(item => <ActionResult key={item.key} item={item} />)}
-            </View>
-          </RevealMotion>
-        )}
+        <PhoneDisclosure open={expanded}>
+          {() => <View style={{ gap: 2, paddingBottom: 7 }}>
+            {group.items.map(item => <ActionResult key={item.key} item={item} />)}
+          </View>}
+        </PhoneDisclosure>
       </View>
     </View>
   )
 }
 
-export function ToolCards({ turn, live, activity, paused, running, save, saved, onView }: {
+export function ToolCards({ turn, live, activity, paused, running, save, saved, onView, stage, replying, mascot, portrait }: {
+  stage?: string
+  replying: boolean
+  mascot?: string
+  portrait?: string
   onView?: (v: { toolsExpanded?: boolean; toolDetails?: number[] }) => void
   saved?: boolean
   turn: Turn
@@ -233,12 +237,13 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   running: boolean
   save?: () => void
 }) {
-  const { c, feedback, reduceMotion, t, zh } = useKit()
+  const { c, feedback, t, zh, reduceMotion } = useKit()
   const [manual, choose] = useState<boolean>()
   const [choices, remember] = useState(new Map<string, boolean>())
   const { rows, receipts } = phoneActivity(turn, running ? live : undefined, activity)
   const { groups, total, retries } = traceGroups(rows, t, paused)
   const goals = turn.reported ? turn.checklist : undefined
+  const missing = running ? [] : outstandingGoals(turn)
   const busy = !turn.reported && (running || !!activity)
   const outcome = busy ? undefined : messageOutcome(turn)
   const inspected = imageAfterInspection(turn)
@@ -247,29 +252,35 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   const basis = !busy && !bad && snippetAnswer(turn, receipts, t)
   const canSave = !busy && !bad && !!turn.completed && (!inspected || turn.art?.status === 'done') &&
     !!turn.procedure?.length && !!save
-  if (!outcome && !groups.length && !turn.skill && !canSave && !goals?.length) return null
-
-  // Keep the active timeline open between tool calls. Explicit input wins,
-  // even if the last action finishes while the user is reading its details.
-  const summary = !!goals?.length || groups.length > 1 || (!!outcome && groups.length > 0)
-  const open = !summary || (manual ?? turn.toolsExpanded ?? busy)
+  const summary = !!goals?.length || groups.length > 0
+  const waiting = !summary && stage !== undefined && !paused && busy && !replying
+  if (!outcome && !summary && !turn.skill && !canSave && !waiting) return null
+  // One brief pose between rests keeps the user's avatar and leaves idle
+  // frames to on-device inference. The label still follows every new phase.
+  const indicator = busy && !paused
+    ? <LivingBot size={22} working restMs={4550} mascot={mascot} portrait={portrait} />
+    : null
+  const { open, label } = workDisclosure({
+    busy, paused, stage, replying, groups, manual, saved: turn.toolsExpanded,
+  }, t)
+  const webOnly = groups.some(g => g.phase === 'search') &&
+    groups.every(g => g.phase === 'search' || g.phase === 'plan' || g.phase === 'retry' || g.phase === 'verify')
+  const incomplete = webOnly ? t('部分资料未核实', 'Some details unverified') : t('有步骤未完成', 'Incomplete')
   const status = outcome === 'unverified' ? t('发送结果待核实', 'Send unconfirmed')
     : outcome === 'failed' ? t('应用提示发送失败', 'App reported a send failure')
-    : paused ? t('已暂停', 'Paused')
-    : busy ? t('正在处理', 'Working') : bad ? t('有步骤未完成', 'Incomplete')
+    : label || (bad ? incomplete
     : inspected ? t('查阅记录', 'Reading activity')
-    : basis || (showCompletion ? t('任务完成', 'Completed') : t('操作记录', 'Activity'))
+    : basis || (showCompletion ? t('任务完成', 'Completed') : t('操作记录', 'Activity')))
   const title = [
     status,
     !inspected && goals && goals.length > 1 && t('目标 ', 'Goals ') + goals.filter(g => g.state === 'done').length + '/' + goals.length,
-    total > 0 && t(total + ' 步', total + (total === 1 ? ' step' : ' steps')),
+    total > 0 && (!busy || !open) && t(total + ' 步', total + (total === 1 ? ' step' : ' steps')),
     retries > 0 && t('重试 ' + retries + ' 次', retries + (retries === 1 ? ' retry' : ' retries')),
   ].filter(Boolean).join(' · ')
   const savedOpen = (group: TraceGroup) => group.items.some(item => turn.toolDetails?.includes(item.index))
   const groupOpen = (group: TraceGroup) => choices.get(group.key) ?? savedOpen(group)
   function press() {
     feedback('select')
-    animateLayout(reduceMotion)
   }
   function toggleGroup(group: TraceGroup) {
     press()
@@ -282,6 +293,16 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
   }
   return (
     <View style={{ gap: 3 }}>
+      {waiting && (
+        <View style={[row, { gap: 9, minHeight: 44 }]}>
+          {indicator}
+          <View style={{ flexShrink: 1 }} accessibilityLiveRegion="polite">
+            <RevealMotion key={label} reduce={reduceMotion} offset={3} duration={125} initialOpacity={0.72}>
+              <Text style={{ color: c.secondary, fontSize: 14.5, lineHeight: 21 }}>{label}</Text>
+            </RevealMotion>
+          </View>
+        </View>
+      )}
       {(summary || turn.skill || bad || canSave || (showCompletion && !basis)) && (
         <View style={[row, { flexWrap: 'wrap', gap: 7 }]}>
           {summary ? (
@@ -289,6 +310,7 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
               accessibilityRole="button"
               accessibilityState={{ expanded: open }}
               accessibilityLabel={title}
+              accessibilityLiveRegion={busy ? 'polite' : 'none'}
               onPress={() => {
                 press()
                 choose(!open)
@@ -296,11 +318,15 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
               }}
               style={({ pressed }) => [row, { flexShrink: 1, gap: 9, minHeight: 44, opacity: pressed ? 0.55 : 1 }]}
             >
-              <View style={{ width: 20, alignItems: 'center' }}>
+              <View style={{ width: 22, alignItems: 'center' }}>
                 {bad ? <CircleAlert size={16} color={c.warning} />
-                  : <ListChecks size={17} color={busy ? c.accent : showCompletion && !basis ? c.success : c.muted} />}
+                  : indicator ?? <ListChecks size={17} color={c.muted} />}
               </View>
-              <Text style={{ fontWeight: '600', fontSize: 14.5, lineHeight: 20, color: c.secondary, flexShrink: 1 }}>{title}</Text>
+              <View style={{ flexShrink: 1 }}>
+                <RevealMotion key={status} animate={busy} reduce={reduceMotion} offset={3} duration={125} initialOpacity={0.72}>
+                  <Text style={{ fontWeight: '500', fontSize: 14, lineHeight: 20, color: busy ? c.text : c.secondary }}>{title}</Text>
+                </RevealMotion>
+              </View>
               <Arrow open={open} />
             </Pressable>
           ) : bad || (showCompletion && !basis) ? (
@@ -329,11 +355,28 @@ export function ToolCards({ turn, live, activity, paused, running, save, saved, 
           )}
         </View>
       )}
-      {open && !!goals?.length && <TaskChecklist goals={goals} />}
-      {open && groups.map((group, index) => (
-        <ActivityGroup key={group.key} group={group} last={index === groups.length - 1}
-          expanded={groupOpen(group)} toggle={() => toggleGroup(group)} />
-      ))}
+      {!open && missing.length > 0 && (
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: false }}
+          onPress={() => { press(); choose(true); onView?.({ toolsExpanded: true }) }}
+          style={{ paddingVertical: 9, paddingHorizontal: 12, gap: 4, backgroundColor: c.surface, borderRadius: corners.field }}>
+          <Text style={{ color: c.secondary, fontSize: 14, lineHeight: 20 }} numberOfLines={3}>
+            {t('待核实', 'To verify')} · {[missing[0].app, missing[0].goal].filter(Boolean).join(' · ')}
+          </Text>
+          <Text style={{ color: c.accent, fontSize: 13 }}>
+            {missing.length === 1 ? t('查看核对记录', 'Review activity')
+              : t(`查看全部 ${missing.length} 项缺口`, `Review ${missing.length} outstanding items`)}
+          </Text>
+        </Pressable>
+      )}
+      {summary && <PhoneDisclosure open={open} enter={busy}>
+        {() => <>
+          {!!goals?.length && <TaskChecklist goals={goals} />}
+          {groups.map((group, index) => (
+            <ActivityGroup key={group.key} group={group} last={index === groups.length - 1}
+              expanded={groupOpen(group)} toggle={() => toggleGroup(group)} />
+          ))}
+        </>}
+      </PhoneDisclosure>}
     </View>
   )
 }

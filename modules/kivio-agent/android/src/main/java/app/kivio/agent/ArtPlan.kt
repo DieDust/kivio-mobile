@@ -145,9 +145,26 @@ imageStudio 可用时，用户明确要求生成或修改图片才单独提议 {
         if(group>=4 || byToken.size>=8)break
       }
     }
-    fun review(step:GoalStep,profile:JSONObject,bindSelection:Boolean=true):JSONObject?{
+    // A literal ordinal is meaningful only within the latest generated
+    // group. Never let a missing second item spill into an older group.
+    private val editOrdinal=Regex("""(?i)^(?:(?:请你?|帮我|麻烦你?)\s*)*(?:(?:把|将|修改|编辑|调整|改一下)\s*(?:刚才|刚刚|上次|上一组|最新一组|刚生成|刚画)?的?第\s*([一二12])\s*张(?:图(?:片)?)?(?=.{0,50}(?:改|换|去掉|加上|调|保留|裁|放大|缩小|变成))|(?:please\s+)?(?:edit|modify|change|crop|resize)\s+(?:the\s+)?(first|second|1st|2nd)\s+(?:image|picture)\b)""")
+    private val otherOrdinal=Regex("""(?i)第\s*[一二三四\d]+\s*张|\b(?:first|second|1st|2nd)\s+(?:image|picture)\b""")
+    fun review(step:GoalStep,profile:JSONObject,bindSelection:Boolean=true,prompt:String=""):JSONObject?{
       if(!valid(step))return null
-      val ref=if(step.target.isEmpty())selected?.takeIf{bindSelection} else byToken[step.target]?:return null
+      val literal=if(selected==null && step.imageCount==1 && prompt.length in 1..480)
+        editOrdinal.find(prompt.trim()) else null
+      val ref=when{
+        literal!=null && otherOrdinal.findAll(prompt).count()==1->{
+          val order=literal.groupValues.drop(1).first{it.isNotEmpty()}.lowercase()
+          val index=if(order in setOf("1","一","first","1st"))1 else 2
+          val item=(0 until menu.length()).map{menu.getJSONObject(it)}.singleOrNull{
+            it.optInt("group")==1 && it.optInt("index")==index
+          }?:return null
+          byToken[item.getString("id")]?:return null
+        }
+        step.target.isEmpty()->selected?.takeIf{bindSelection}
+        else->byToken[step.target]?:return null
+      }
       val size=step.value.ifEmpty{
         val w=ref?.optInt("width")?:0
         val h=ref?.optInt("height")?:0

@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HabitReviewTest {
+  @Test fun memoryOptOutIsLocalToTheExplicitTurnAndTheReceiptHasNoContent(){
+    val request=JSONObject().put("skipRecall",true)
+    assertTrue(MemoryPolicy.suppressed(request))
+    assertFalse(MemoryPolicy.suppressed(JSONObject().put("prompt","skipRecall")))
+    assertFalse(MemoryPolicy.suppressed(JSONObject().put("skipRecall","true")))
+    assertNull(MemoryPolicy.supplied(false,false,0))
+    val usage=checkNotNull(MemoryPolicy.supplied(false,true,2))
+    assertEquals(setOf("preferences","notes"),usage.keys().asSequence().toSet())
+    assertEquals(2,usage.getInt("notes"))
+  }
   private val steps=listOf("battery","storage")
   private val clean=MobileSkills.empty().put("scope","private-project")
   private val first=MobileSkills.learn(clean,steps)!!

@@ -162,6 +162,10 @@ class BackgroundService : Service() {
   private var otherSources=""
   private var research=DeviceResearch(TaskSources.NONE)
   private val sources get()=research.sources
+  private val subject:DeviceSubject? get()=sources.subject?.takeIf{
+    val goal=goals.singleOrNull()
+    goal!=null && goal.lookup==null && !messaging && SearchSubject.bind(it,profile,task,goal.app)!=null
+  }
   private var assembled:String?=null
   private var summaryProfile=""
   private var routePending=false
@@ -218,9 +222,13 @@ class BackgroundService : Service() {
   private fun revoked()=locked() || research.interrupted ||
     !connected() && !PhoneActions.controlsEnabled(this) ||
     mode=="shizuku" && ConnectionPermission.running() && !ConnectionPermission.authorized()
-  private fun reportToChat(text:String,cancel:Boolean=false){
+  // A verified player stays on the user's display until they close or move
+  // it. Keep the preview's task key, but never report that turn twice.
+  private var playerReported=false
+  private fun reportToChat(text:String,cancel:Boolean=false,playing:Boolean=false){
+    if(playerReported)return
     val key=report?:return
-    report=null
+    if(playing)playerReported=true else report=null
     val abort=research.parallel && (cancel || revoked())
     val child=research.detach(abort)
     val outcome=if(finished || child!=null)text else sources.report(text,english)
@@ -229,7 +237,7 @@ class BackgroundService : Service() {
       proof.size>0->proof.checklist()
       else->DeviceResearch.pendingSteps(plannedReads)
     }
-    val done=finished && !abort && !proof.surveyPending && (if(child==null)sources.verified else proof.size>0 && proof.remaining.isEmpty())
+    val done=(finished || playing) && !abort && !proof.surveyPending && (if(child==null)sources.verified else proof.size>0 && proof.remaining.isEmpty())
     runCatching{PhoneHost.get(this).finishTask(key,outcome,done,events.snapshot(),
       checklist,retryable,SystemClock.elapsedRealtime()-serviceStart,timings.values("actions"),
       if(abort)null else blockedStep,if(messaging)"" else if(proof.size<=1 || !::app.isInitialized)task else proof.readGoal(app,objectives[app].orEmpty()),profile,notifyResult=!handoff,
@@ -253,6 +261,7 @@ class BackgroundService : Service() {
   private var started = false
   @Volatile private var finished = false
   @Volatile private var paused = false
+    set(value){field=value;events.timing?.pause(value)}
   private var shizuku:Shizuku.UserServiceArgs? = null
   private val client = object:ServiceConnection{
     override fun onServiceConnected(name:ComponentName?, service:IBinder?) = Unit
@@ -263,6 +272,8 @@ class BackgroundService : Service() {
   private var ownerUid = -1
   @Volatile private var screen = -1
   @Volatile private var commands:IBinder?=null
+  @Volatile private var instance:DisplayOwnership.Instance?=null
+  private val owners get()=DisplayLease.owners
   private var moving=false
   private var launching=false
   private var moved=false
@@ -346,6 +357,11 @@ class BackgroundService : Service() {
     // validation and the service taking ownership of this turn.
     val handedOff=PhoneHost.get(this).takeSources(report)
     if(handedOff!=null)research=DeviceResearch(handedOff)
+    if(owners.pending()){
+      cancelTask(if(english)"Previous display release is not confirmed. No automation started."
+        else "上一个副屏尚未确认释放，本次未执行操作。")
+      return START_NOT_STICKY
+    }
     val decoded=steps?.let{runCatching{GoalPlan.decode(it)}.getOrNull()}
     val planned=decoded?.device.orEmpty()
     readOnlyRequest=planned.isNotEmpty() && planned.size==decoded?.steps?.size &&
@@ -402,6 +418,13 @@ class BackgroundService : Service() {
     }
     scope=survey?.apps?.map{channel->apps.single{it.packageId==channel.packageId}}?:goals.map{it.app}.distinct()
     if(goals.isNotEmpty())app=goals.first().app
+    if(sources.subject?.playback==true){
+      if(!readOnlyRequest || research.parallel || !proof.bindPlayback(app,subject,profile)){
+        cancelTask("播放目标已变化，已停止。")
+        return START_NOT_STICKY
+      }
+      readOnlyRequest=false
+    }
     routePending=goals.isEmpty()
     PhoneActions.lastTask=null
     val nm=getSystemService(NotificationManager::class.java)
@@ -460,7 +483,7 @@ class BackgroundService : Service() {
         "shizuku"->{
           progress("正在连接 Shizuku")
           val args=Shizuku.UserServiceArgs(ComponentName(this,DisplayHost::class.java))
-            .daemon(false).processNameSuffix("kivioDisplay").tag("kivio-display").version(28)
+            .daemon(false).processNameSuffix("kivioDisplay").tag("kivio-display").version(29)
           shizuku=args
           Shizuku.bindUserService(args,client)
         }
@@ -530,6 +553,7 @@ class BackgroundService : Service() {
     if(method=="open"){
       if(owner!=-1 || screen>0)return null
       val surface=sink?.surface?:return null
+      instance=owners.claim(ticket,uid,pid)?:return null
       owner=pid
       ownerUid=uid
       return Bundle().apply{
@@ -556,12 +580,33 @@ class BackgroundService : Service() {
       val id=extras?.getInt("id",-1)?:return null
       val binder=extras.getBinder("owner")?:return null
       if(screen!=-1 || id<=0)return null
-      runCatching{binder.linkToDeath({main.post{if(!ended)stop("副屏服务已断开")}},0)}.getOrElse{return null}
+      val token=instance?:return null
+      if(!owners.ready(token,id))return null
+      runCatching{binder.linkToDeath({main.post{
+        if(instance!==token || token.released==true)return@post
+        val gone=runCatching{getSystemService(android.hardware.display.DisplayManager::class.java)
+          .getDisplay(id)==null}.getOrDefault(false)
+        owners.lost(token,id,gone)
+        if(!ended && live===this && commands===binder)stop("副屏服务已断开")
+      }},0)}.getOrElse{return null}
       commands=binder
       screen=id
-      main.post{if(!ended){progress(if(routePending)"正在安排应用顺序" else "正在准备应用");startTarget(0)}}
-    }else if(method=="end"){
-      val reason=when(extras?.getString("reason")){
+      main.post{
+        if(!ended && live===this && instance===token && commands===binder && owners.active(token,id)){
+          events.timing?.event(AgentTiming.DISPLAY,SystemClock.elapsedRealtime()-serviceStart)
+          progress(if(routePending)"正在安排应用顺序" else "正在准备应用")
+          startTarget(0)
+        }
+      }
+    }else if(method!="active" || !owners.active(instance,screen))return null
+    return Bundle().apply {putBoolean("ok",!ended)}
+  }
+
+  internal fun hostEnded(token:DisplayOwnership.Instance,code:String?){
+    main.post{
+      if(instance!==token || live!==this)return@post
+      if(ended){stopSelf();return@post}
+      val reason=when(code){
         "client" -> "副屏服务无法核验 Kivio 身份，请检查应用版本和授权"
         "focus" -> "系统缺少焦点隔离，未执行"
         "ime_pending", "ime" -> "系统还没确认副屏键盘已隔离。未切换主屏，点重试可重新建立副屏。"
@@ -572,10 +617,9 @@ class BackgroundService : Service() {
         "display" -> "系统未批准受信任副屏"
         else -> "副屏已关闭"
       }
-      val pending=extras?.getString("reason") in setOf("ime","ime_pending","ime_service")
-      main.post{retryable=pending && !started && screen<0;stop(reason)}
-    }else if(method!="active")return null
-    return Bundle().apply {putBoolean("ok",!ended)}
+      retryable=token.released==true && code in setOf("ime","ime_pending","ime_service") && !started && screen<0
+      stop(reason)
+    }
   }
 
   // Keep the lease guard until the host has replied. A pause, manual gesture
@@ -586,7 +630,7 @@ class BackgroundService : Service() {
     !ended && epoch==lease.generation && launchVersion==lease.version && SystemClock.elapsedRealtime()<lease.deadline
   private fun serviceAvailable()=DisplayAuthority.serviceAvailable(mode,{SystemDisplay.ready},ConnectionPermission::authorized)
   private fun lockState(id:Int)=DisplayAuthority.lockState(id,{
-    !ended && acceptingHost && live===this && screen==id && commands?.isBinderAlive==true && connected() &&
+    !ended && acceptingHost && live===this && screen==id && owners.active(instance,id) && commands?.isBinderAlive==true && connected() &&
       returning?.let(::backActive)!=false && serviceAvailable()
   }){
     val users=getSystemService(UserManager::class.java)
@@ -600,7 +644,7 @@ class BackgroundService : Service() {
     if(ended || live!==this)return DisplayLoss.OWNER
     if(!connected())return DisplayLoss.controls(PhoneActions.controlsEnabled(this),ClickService.live.get()!=null)
     if(locked())return DisplayLoss.LOCKED
-    if(screen<=0 || commands?.isBinderAlive!=true)return DisplayLoss.HOST
+    if(screen<=0 || !owners.active(instance,screen) || commands?.isBinderAlive!=true)return DisplayLoss.HOST
     if(!serviceAvailable())return DisplayLoss.ACCESS
     return try{
       val display=getSystemService(DisplayManager::class.java).getDisplay(screen)
@@ -709,6 +753,7 @@ class BackgroundService : Service() {
   fun onRevoked(id:String){
     if(Looper.myLooper()!=main.looper){main.post{onRevoked(id)};return}
     if(ended || finished || id.isBlank())return
+    if(profile==id && proof.playback!=null && !playerReported)return cancelTask("播放授权已变更，已停止。")
     if(profile==id)discardFrame()
     if(id==profile && research.parallel)return cancelTask("当前模型的页面读取授权已撤销")
     if(messaging){
@@ -1037,6 +1082,11 @@ class BackgroundService : Service() {
       return true
     }
     if(messaging || choosingContact || handoff || ended || finished || text.isBlank() || !::app.isInitialized)return false
+    if(proof.playback!=null){
+      invalidate()
+      cancelTask(if(english)"The request changed. Playback automation stopped." else "请求已变化，已停止原播放操作。")
+      return false
+    }
     val edit=ReadScope.revise(scope,app,text)
     val narrowed=edit.apps!=scope
     val combined=guidedPrompt(task,text)
@@ -1244,6 +1294,7 @@ class BackgroundService : Service() {
   }
   private fun complete(message:String){
     if(ended || finished)return
+    proof.playback?.takeIf{proof.remaining.isNotEmpty()}?.let{return stop(it.missing(english))}
     proof.surveyReport(english)?.let{return stop(it)}
     if(research.parallel && !valid())return stop("副屏已失效")
     if(otherSources.isNotBlank() && sources.verified){
@@ -1408,6 +1459,19 @@ class BackgroundService : Service() {
       if(!messaging)return protectPage()
       discardFrame()
       return stop("此页包含受保护内容")
+    }
+    proof.playback?.let{media->
+      if(!media.attempted && visited.isEmpty() && !access.text(profile))return needAccess()
+      if(!playbackAllowed(screen,media))return cancelTask("播放授权已变化，已停止。")
+      if(media.attempted){
+        val now=SystemClock.elapsedRealtime()
+        if(proof.verifyPlayback(app,top,now))return playing(media)
+        if(media.expired(now)){
+          events.observed("tap",app.title,false)
+          return stop(media.missing(english))
+        }
+        return schedule(250)
+      }
     }
     if(!pageProgress.acceptsRetry(top)){
       AgentTiming.HORIZONTAL_STOP.mark()
@@ -1693,6 +1757,10 @@ class BackgroundService : Service() {
       // Ambiguous UI or unsupported OEM layout. Do not claim success.
       proof.deferPage(app)
       destinationStage=null
+    }
+    proof.playback?.let{media->
+      if(proof.verifyPlayback(app,state,SystemClock.elapsedRealtime()))return playing(media)
+      media.single(state)?.let{return applyDecision(state,it)}
     }
     val bare=AutoStep.empty(state)
     if(bare && ++noElements<3)return schedule(380)
@@ -2414,12 +2482,18 @@ class BackgroundService : Service() {
     progress(if(look)"正在本机核对副屏画面" else "正在判断下一步 · "+state.nodes.size+" 个控件")
     val view=if(binding==null){
       val offered=searchEdit.offer(state,task)
+      val media=proof.playback?.offered(state)
+      val editor=if(media!=null)searchEdit.pendingSearch()?:searchEdit.retained(state,task) else null
       val live=pageProgress.liveOptions(state)
       val restrict=offered.nodes.any{it.horizontalScroll} &&
         (lookup!=null || messaging || protectedPage || !proof.stableReadScope(target,state,state) ||
           !VisibleNavigation.horizontalRead(state))
-      if(live===state.nodes && !restrict)offered else offered.copy(nodes=offered.nodes.filter{option->
-        !(restrict && option.horizontalScroll) && live.any{it.id==option.id}
+      if(live===state.nodes && !restrict && media==null && offered.nodes.none(MediaPlayback::transport))offered
+      else offered.copy(nodes=offered.nodes.filter{option->
+        !(restrict && option.horizontalScroll) && live.any{it.id==option.id} &&
+          (option.kind!="tap" || media!=null && option in media ||
+            !MediaPlayback.transport(option) && (media==null ||
+              VisibleNavigation.allowed(state,Decision("tap",option.id),task,editor)))
       })
     }else state.copy(nodes=state.nodes.filter{it.kind in setOf("up","down")})
     val trail=pageProgress
@@ -2433,8 +2507,11 @@ class BackgroundService : Service() {
     val visualScope=look && requestedImage!=null && binding==null && !messaging && !protectedPage &&
       !uncertainAction && !research.parallel && profile!=OFFLINE && display>0 && Build.VERSION.SDK_INT>=34 &&
       proof.stableReadScope(target,state,state) && target in approved && access.vision(profile)
+    val shareReading=!messaging && binding==null && !protectedPage
     thread(name="kivio-next-action"){
-      val frameView=PublicPostFrame.inspect(state,purpose.takeIf{offerLink},source?.let{ScreenReading.read(it,spec)},look)
+      val frameView=PublicPostFrame.inspect(state,purpose.takeIf{offerLink},source?.let{
+        if(shareReading)trail.frames.read(state,it,spec) else ScreenReading.read(it,spec)
+      },look)
       val blocked=frameView.blocked
       if(blocked!=null){
         main.post{
@@ -2467,7 +2544,7 @@ class BackgroundService : Service() {
         val visual=if(visualScope && pixels!=null && reading?.width==spec.width && reading.height==spec.height)
           VisualNavigation.offer(state,reading,purpose) else null
         val next=client.decide(provider,purpose,approved,target,view,trace,allowImage,pixels,prior,plan,requirements,references,reading=reading,trail=trail,
-          readHint=PhoneHost.get(this).readHint(report,target.packageId),visual=visual){withImage->
+          readHint=PhoneHost.get(this).readHint(report,target.packageId),visual=visual,subject=subject){withImage->
           check(epoch==generation && access.text(profile) && (source==null || access.automatic()) &&
             (!withImage || vision && !revoked() && PhoneHost.get(this).executionConfiguration(profile)?.optString("id")==profile))
           main.post{
@@ -2572,6 +2649,12 @@ class BackgroundService : Service() {
           events.postPage(state,now)
         }
         if(binding!=null && d.type in setOf("type","tap","open"))return pause("只允许查看已核对的条目")
+        proof.playback?.takeIf{d.type=="done"}?.let{media->
+          if(!trail.inconclusive(proof.review()))return stop(media.missing(english))
+          events.retry("unverified")
+          verificationHint=MediaPlayback.HINT
+          return schedule(170)
+        }
         if(d.type=="visualTap"){
           if(!visualScope || !ordinary || pixels==null || d.visual==null)return pause("未取得有效的图像定位。")
           return visitVisualTarget(state,now,d.visual,pixels,display,exclusive)
@@ -2623,7 +2706,7 @@ class BackgroundService : Service() {
                 events.verifiedRead(d.requestsImage,d.imageBrief)
                 complete(proof.verifiedAnswer(d.value,english))
               }
-              !trail.inconclusive(review) -> needDetails("还没核实第 "+review.missing.joinToString("、")+" 项。请补充查找位置，或接管后打开结果页。",now)
+              !trail.inconclusive(review) -> retryLimit(now,proof.unverified(english))
               next!=null && next in scope -> {
                 events.retry("unverified")
                 verificationHint="只核对尚缺依据的步骤，保留已核实的结果，不要重做之前的操作。"
@@ -2651,32 +2734,37 @@ class BackgroundService : Service() {
             }
           }
           "look" ->if(!look&&allowImage)askModel(now,true)else pause("控件不足，当前模型无法读取副屏图")
-          "ask" ->if(trail.recoverWithImage(d,ordinary && !look && allowImage && !uncertainAction &&
+          // A second bounded frame may be needed when the first image showed
+          // the page but no accessibility control. PageProgress owns the
+          // finite budget and image fingerprint checks, so a prior look does
+          // not by itself force an immediate handoff to the user.
+          "ask" ->when(trail.resolveAsk(d,ordinary && allowImage && !uncertainAction &&
               !now.hasDraft && !now.hasEditor && proof.inspecting(app) && !proof.awaitingPost(app) &&
               !ScreenPrivacy.shouldHideImage(now))){
-            events.retry("unverified")
-            verificationHint="当前入口还未核实。结合本次截图找可见导航方式，不重复刚才的操作。"
-            askModel(now,true)
-          }else if(trail.reconsider(d)){
-            events.retry("unverified")
-            progress(if(english)"Looking for other evidence" else "当前依据不足，正在换个方式核对")
-            schedule(150)
-          }else if(trail.answeredAgain(d)){
-            // The same question after a fresh check is not another decision
-            // for the user. Keep the display available without a second card.
-            pause(if(english)"I received your reply but couldn't verify the result. Check the display to continue."
-              else "已收到你的补充，重新核对后仍无法确认结果。可点开副屏查看并继续。")
-          }else if(d.reason==PageProgress.CONTROL_GAP ||
-              d.reason==PageProgress.NOT_FOUND && PageProgress.controlGap(d.reason,d.value)){
-            hint=PreviewHint.NEED_HELP
-            pause(if(english)"No safe entry could be verified. The task is unfinished. Check the display to continue."
-              else "还没找到能安全操作的入口，任务未完成。可以点开副屏查看或接管。")
-          }else {
-            val question=d.value.ifBlank{if(english)"What detail should I check?" else "需要一点线索才能继续核实。"}.take(140)
-            val readQuestion=binding==null && !messaging && !research.parallel && !protectedPage &&
-              !proof.awaitingPost(target) && !revoked() && reading?.privateImage!=true && profile!=OFFLINE &&
-              PhoneHost.get(this).ownsLookup(report) && proof.askRead(target,state,now,question)
-            needDetails(question,now.takeIf{d.reason==PostNavigation.GAP},readQuestion)
+            PageProgress.Recovery.IMAGE->{
+              events.retry("unverified")
+              verificationHint="当前入口还未核实。结合本次截图找可见导航方式，不重复刚才的操作。"
+              askModel(now,true)
+            }
+            PageProgress.Recovery.ALTERNATIVE->{
+              events.retry("unverified")
+              progress(if(english)"Looking for other evidence" else "当前依据不足，正在换个方式核对")
+              schedule(150)
+            }
+            PageProgress.Recovery.ANSWERED->{
+              // The same question after a fresh check is not another decision
+              // for the user. Keep the display available without a second card.
+              pause(if(english)"I received your reply but couldn't verify the result. Check the display to continue."
+                else "已收到你的补充，重新核对后仍无法确认结果。可点开副屏查看并继续。")
+            }
+            PageProgress.Recovery.UNVERIFIED->retryLimit(now,proof.unverified(english))
+            PageProgress.Recovery.ASK->{
+              val question=d.value.ifBlank{if(english)"What detail should I check?" else "需要一点线索才能继续核实。"}.take(140)
+              val readQuestion=binding==null && !messaging && !research.parallel && !protectedPage &&
+                !proof.awaitingPost(target) && !revoked() && reading?.privateImage!=true && profile!=OFFLINE &&
+                PhoneHost.get(this).ownsLookup(report) && proof.askRead(target,state,now,question)
+              needDetails(question,now.takeIf{d.reason==PostNavigation.GAP},readQuestion)
+            }
           }
           "back" ->returnToParent(now)
           "search" ->when {
@@ -2883,15 +2971,40 @@ class BackgroundService : Service() {
     }
   }
 
+  internal fun playbackAllowed(display:Int,media:MediaPlayback)=screen==display && display>0 &&
+    proof.playback===media && subject===media.subject &&
+    !finished && !paused && !handoff && !userGesture && !protectedPage && !revoked() &&
+    valid() && access.text(profile) && PhoneHost.get(this).ownsLookup(report) &&
+    PhoneHost.get(this).executionConfiguration(profile)?.optString("id")==profile
+
+  private fun playing(media:MediaPlayback){
+    if(!playbackAllowed(screen,media) || proof.remaining.isNotEmpty())return stop(media.missing(english))
+    if(media.attempted)events.observed("tap",app.title,true)
+    events.add("verify",target=app.title)
+    awaiting=null
+    previous=null
+    memory.clear()
+    handoff=true
+    val message=media.result(english)
+    pause(message)
+    reportToChat(message,playing=true)
+  }
+
   private fun applyDecision(seen:ObservedPage,d:Decision,tipId:Int?=null){
     val node=seen.nodes.find{it.id==d.id}?:return pause("目标控件不存在")
     if(!valid()||paused||finished||ended)return
+    val media=proof.playback
+    val play=media?.takeIf{it.allows(seen,d)}
+    if(media!=null && (!playbackAllowed(screen,media) || media.attempted ||
+          d.type=="tap" && play==null &&
+            !VisibleNavigation.allowed(seen,d,task,searchEdit.pendingSearch()?:searchEdit.retained(seen,task))))
+      return stop(media.missing(english))
     if(d.type=="tap" && node.label.isBlank() && node.key.isBlank() && d.reason!="vision" && vision)
       return askModel(seen,true)
     if(d.type !in setOf("tap","type","scroll") ||
       node.horizontalScroll && (d.type!="scroll" || !hasModel || lookup!=null || messaging || tipId!=null ||
         protectedPage || !proof.stableReadScope(app,seen,seen) || !VisibleNavigation.allowed(seen,d,task)) ||
-      d.type=="type" && (node.kind!="search" || !PublicQuery.allowed(seen.app,task,d.value)) ||
+      d.type=="type" && (node.kind!="search" || !PublicQuery.allowed(seen.app,task,d)) ||
       d.type=="tap" && (node.label.isBlank()&&node.key.isBlank() && !(vision&&AutoStep.namedByVision(node,d,task)) ||
         !node.navigationSafe(seen.app)))
       return pause("操作超出目标或需要核对，已暂停")
@@ -2901,7 +3014,7 @@ class BackgroundService : Service() {
     val scroll=if(d.type=="scroll" && hasModel && lookup==null && !messaging && tipId==null &&
       !protectedPage && proof.inspecting(app))VisibleNavigation.readScroll(seen,d) else null
     val route=VisibleNavigation.routeState(seen,d,task,searchEdit.retained(seen,task),scroll)
-    if(!watch.permits(route,d,scroll)){
+    if(!watch.permits(route,d,scroll,seen)){
       if(scroll!=null && pageProgress.stalledScroll(scroll)){
         events.retry("no_change")
         record(if(english)"Checking the available results and other routes" else "重复翻页没有新内容，正在核对已有结果和其他入口")
@@ -2934,7 +3047,7 @@ class BackgroundService : Service() {
       }
       previewFocus(Rect.unflattenFromString(node.bounds))
     }
-    val dispatch=operation.measure{service.applyDecision(screen,seen,d,tipId,search,task)}
+    val dispatch=operation.measure{service.applyDecision(screen,seen,d,tipId,search,task,play)}
     if(eligible && dispatch!=PageDispatch.ISSUED)hint=PreviewHint.UNCONFIRMED
     events.dispatched(d,app.title,dispatch)
     previewGesture(node,dispatch.showGesture)
@@ -2961,7 +3074,7 @@ class BackgroundService : Service() {
       }
       return pause("未能安全执行这一步，已暂停。")
     }
-    watch.accept(route,d,scroll)
+    watch.accept(route,d,scroll,seen)
     if(!eligible)searchEdit.clear()
     else if(node.kind!="search" && !VisibleNavigation.submitButton(seen,d)){
       if(proof.awaitingPost(app))searchEdit.leavingResults(seen,d,task)
@@ -3125,27 +3238,39 @@ class BackgroundService : Service() {
   fun stop(message:String)=endDisplay(message,cancel=false)
   private fun cancelTask(message:String)=endDisplay(message,cancel=true)
   private fun endDisplay(message:String,cancel:Boolean){
-    if(ended)return
+    synchronized(this){
+      if(ended)return
+      ended=true
+      acceptingHost=false
+      owners.stop(instance)
+    }
     controls.get()?.clearStrip(screen)
     searchEdit.clear()
-    ended=true
     if(research.parallel && !finished)invalidate()
     if(!finished || research.parallel)discardFrame()
     val reason=messageOutcome(message)
     ReviewHub.dismiss(ticket)
     last=reason
-    if(!finished){
+    if(!finished && !playerReported){
       reportToChat(reason,cancel)
       if(!research.parallel)PhoneActions.lastTask=sources.report(reason,english)
     }
-    // Android 8+ fatally crashes the app if startForegroundService() is torn
-    // down via stopSelf() without first satisfying startForeground().
+    // Even an early cancellation must satisfy startForegroundService()
+    // before either the host receipt or the timeout can stop the service.
     if(!foregroundPromoted)runCatching{promoteForeground()}
     if(foregroundPromoted)runCatching{stopForeground(STOP_FOREGROUND_REMOVE)}
-    stopSelf()
+    // Stop dispatch immediately. Let the host observe one missed heartbeat
+    // and return its release receipt before tearing down the bound service.
+    if(instance!=null && instance?.released==null){
+      main.postDelayed({if(ended && live===this)stopSelf()},1600)
+    }else stopSelf()
   }
   override fun onDestroy(){
-    ended=true
+    synchronized(this){
+      ended=true
+      acceptingHost=false
+      owners.stop(instance)
+    }
     readSample=null
     val parallel=research.parallel
     if(owner<0)rootWorker?.destroy()
@@ -3171,12 +3296,18 @@ class BackgroundService : Service() {
       if (released != null) PhoneActions.displayEnded?.invoke(released,moved)
     }
     shizuku?.let{runCatching{Shizuku.unbindUserService(it,client,true)}}
-    sink?.setOnImageAvailableListener(null,null)
+    val detached=runCatching{sink?.setOnImageAvailableListener(null,null)}.isSuccess
     invalidate()
-    pendingImage?.close()
+    val imageClosed=runCatching{pendingImage?.close()}.isSuccess
     pendingImage=null
-    sink?.close()
-    frames?.clear()
+    val sinkClosed=runCatching{sink?.close()}.isSuccess
+    val framesClosed=runCatching{frames?.clear()}.isSuccess
+    val released=detached && imageClosed && sinkClosed && framesClosed
+    owners.closed(instance,released)
+    val pending=!released || instance!=null && instance?.released!=true
+    if(pending && live==null)PhoneActions.lastTask=if(english)"Automation stopped. Display release not confirmed."
+      else "自动操作已停止，副屏资源尚未确认释放。"
+    AgentTiming.finish(events.timing,if(pending)RunSample.End.PENDING else RunSample.End.RELEASED)
     frames=null
     lastFrame=null
     access.clear()
@@ -3185,6 +3316,6 @@ class BackgroundService : Service() {
     surfaces().forEach{it.collapse()}
     previews.clear()
     super.onDestroy()
-    if((finished || parallel) && live==null)PhoneHost.get(applicationContext).displayReleased()
+    if((finished || parallel || playerReported) && live==null)PhoneHost.get(applicationContext).displayReleased()
   }
 }

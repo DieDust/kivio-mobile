@@ -327,6 +327,7 @@ export function useProjectCard(
   const { copy, binding, phase, activate, allowed, disable } = current
   const working = phase === 'working'
   const offered = phase === 'offer'
+  const local = phase === 'later' && allowed && seed?.desktopFallback?.length ? seed.desktopFallback : undefined
   const Mark = phase === 'later' ? RefreshCw : Sparkles
   const model = binding.model
   const issue = binding.issue()
@@ -343,12 +344,14 @@ export function useProjectCard(
               ? t('等待模型回复超时', 'Model timed out')
               : issue === 'network'
                 ? t('暂时无法连接模型', 'Unable to reach the model')
-                : phone ? t('可手动刷新项目建议', 'Refresh project suggestions manually') : t('暂时没有建议', 'No suggestions yet')
+                : phone
+                  ? t('可手动刷新项目建议', 'Refresh project suggestions manually')
+                  : t('这次没有生成有效建议，点击重试', 'No usable suggestions were generated. Tap to retry')
   const label = offered
     ? t('开启项目建议', 'Enable project suggestions')
     : working
       ? t('正在整理近期进展', 'Reading recent activity')
-      : unavailable
+      : local ? t('本机建议', 'On-device suggestions') : unavailable
   return (
     <>
       <RevealMotion reduce={reduceMotion} offset={4} duration={155}>
@@ -363,7 +366,7 @@ export function useProjectCard(
             <MotionPress
               accessibilityRole={copy || working ? 'text' : 'button'}
               disabled={!!copy || working}
-              accessibilityLabel={copy?.summary}
+              accessibilityLabel={local ? t('重新生成在线建议', 'Retry online suggestions') : copy?.summary}
               onPress={activate}
               style={({ pressed }) => [
                 ui.heading,
@@ -380,6 +383,9 @@ export function useProjectCard(
                 <Text style={[ui.label, { color: c.text }]} numberOfLines={copy ? 3 : 2}>
                   {copy?.summary || label}
                 </Text>
+                {local && !!issue && (
+                  <Text style={[ui.sub, { color: c.secondary }]} numberOfLines={2}>{unavailable}</Text>
+                )}
                 {offered && (
                   <Text style={[ui.sub, { color: c.secondary }]}>
                     {t(
@@ -390,7 +396,9 @@ export function useProjectCard(
                 )}
               </View>
               {phase === 'later' && (
-                <Text style={{ color: c.accent, fontWeight: '500', fontSize: 13 }}>{phone ? t('刷新', 'Refresh') : t('重试', 'Retry')}</Text>
+                <Text style={{ color: c.accent, fontWeight: '500', fontSize: 13 }}>
+                  {phone ? t('刷新', 'Refresh') : local ? t('重试在线建议', 'Retry online') : t('重试', 'Retry')}
+                </Text>
               )}
             </MotionPress>
             {allowed && (
@@ -404,7 +412,7 @@ export function useProjectCard(
               </MotionPress>
             )}
           </View>
-          {!phone && copy?.actions.map((text) => (
+          {!phone && (copy?.actions ?? local)?.map((text) => (
             <MotionPress
               key={text}
               accessibilityRole="button"
@@ -430,7 +438,7 @@ export function useProjectCard(
         </View>
       </RevealMotion>
       {personal}
-      {!copy && children ? children : recent}
+      {!copy && !local && children ? children : recent}
     </>
   )
 }

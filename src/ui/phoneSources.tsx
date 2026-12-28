@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react'
-import { Linking, StyleSheet, Text, View } from 'react-native'
+import { Animated, Linking, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { ArrowUpRight, ChevronDown, ChevronRight, Copy, Globe } from 'lucide-react-native'
+import { ArrowUpRight, ChevronDown, Copy, Globe } from 'lucide-react-native'
+import { useRotation } from './gestures'
+import { PhoneDisclosure } from './phoneDisclosure'
 import { corners } from './corners'
 import { useKit, type Translate } from './kit'
 import { MotionPress as Pressable } from './pressMotion'
@@ -45,14 +47,14 @@ export function PhoneSources({ sources, showSingle = false }: {
   sources: readonly PhoneCitation[]
   showSingle?: boolean
 }) {
-  const { c, t, feedback, notice } = useKit()
+  const { c, t, feedback, notice, reduceMotion } = useKit()
   // Keep one partial result directly reachable while the app asks for help.
   // Respect an explicit collapse when the task or review changes state.
   const [choice, setExpanded] = useState<boolean>()
   const expanded = choice ?? (showSingle && sources.length === 1)
   const open = useOpenReplyLink()
+  const rotation = useRotation(expanded, reduceMotion)
   if (!sources.length) return null
-  const Chevron = expanded ? ChevronDown : ChevronRight
   const count = t(`${sources.length} 个来源`, `${sources.length} ${sources.length === 1 ? 'source' : 'sources'}`)
   const hosts = Array.from(new Set(sources.map(source => source.host))).slice(0, 2).join(' · ')
   return (
@@ -70,43 +72,45 @@ export function PhoneSources({ sources, showSingle = false }: {
         <Globe size={15} color={c.secondary} />
         <Text numberOfLines={1} style={[styles.count, { color: c.text }]}>{count}</Text>
         <Text numberOfLines={1} style={[styles.hosts, { color: c.secondary }]}>{expanded ? '' : hosts}</Text>
-        <Chevron size={16} color={c.secondary} />
+        <Animated.View style={rotation}><ChevronDown size={16} color={c.secondary} /></Animated.View>
       </Pressable>
-      {expanded && sources.map(source => {
-        const label = sourceKind(source.kind, t)
-        const title = source.title || source.host
-        const hasTitle = title !== source.host
-        return (
-          <View key={source.id} style={[styles.row, { borderTopColor: c.border }]}>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel={citationLabel(source, t) + ' · ' + label}
-              onPress={() => open(source)}
-              style={({ pressed }) => [styles.link, { opacity: pressed ? 0.6 : 1 }]}
-            >
-              <Text style={[styles.number, { color: c.accent }]}>{source.id}</Text>
-              <View style={styles.detail}>
-                {hasTitle && <Text numberOfLines={2} style={[styles.title, { color: c.text }]}>{title}</Text>}
-                <View style={styles.meta}>
-                  <Text numberOfLines={1} style={[styles.host, hasTitle ? { color: c.secondary } : [styles.title, { color: c.text }]]}>{source.host}</Text>
-                  <ArrowUpRight color={c.secondary} size={12} />
-                  <Text style={[styles.kind, { color: c.secondary, backgroundColor: c.surface }]}>{label}</Text>
+      <PhoneDisclosure open={expanded}>
+        {() => sources.map(source => {
+          const label = source.truncated ? t('部分原文', 'Truncated text') : sourceKind(source.kind, t)
+          const title = source.title || source.host
+          const hasTitle = title !== source.host
+          return (
+            <View key={source.id} style={[styles.row, { borderTopColor: c.border }]}>
+              <Pressable
+                accessibilityRole="link"
+                accessibilityLabel={citationLabel(source, t) + ' · ' + label}
+                onPress={() => open(source)}
+                style={({ pressed }) => [styles.link, { opacity: pressed ? 0.6 : 1 }]}
+              >
+                <Text style={[styles.number, { color: c.accent }]}>{source.id}</Text>
+                <View style={styles.detail}>
+                  {hasTitle && <Text numberOfLines={2} style={[styles.title, { color: c.text }]}>{title}</Text>}
+                  <View style={styles.meta}>
+                    <Text numberOfLines={1} style={[styles.host, hasTitle ? { color: c.secondary } : [styles.title, { color: c.text }]]}>{source.host}</Text>
+                    <ArrowUpRight color={c.secondary} size={12} />
+                    <Text style={[styles.kind, { color: c.secondary, backgroundColor: c.surface }]}>{label}</Text>
+                  </View>
                 </View>
-              </View>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('复制来源链接', 'Copy source link') + ' · ' + source.id + ' · ' + source.host}
-              onPress={() => Clipboard.setStringAsync(source.url)
-                .then(() => notice(t('已复制链接', 'Link copied')))
-                .catch(() => notice(t('复制失败', 'Could not copy')))}
-              style={({ pressed }) => [styles.copy, { opacity: pressed ? 0.6 : 1 }]}
-            >
-              <Copy size={16} color={c.secondary} />
-            </Pressable>
-          </View>
-        )
-      })}
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('复制来源链接', 'Copy source link') + ' · ' + source.id + ' · ' + source.host}
+                onPress={() => Clipboard.setStringAsync(source.url)
+                  .then(() => notice(t('已复制链接', 'Link copied')))
+                  .catch(() => notice(t('复制失败', 'Could not copy')))}
+                style={({ pressed }) => [styles.copy, { opacity: pressed ? 0.6 : 1 }]}
+              >
+                <Copy size={16} color={c.secondary} />
+              </Pressable>
+            </View>
+          )
+        })}
+      </PhoneDisclosure>
     </View>
   )
 }
