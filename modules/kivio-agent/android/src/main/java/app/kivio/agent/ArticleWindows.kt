@@ -86,6 +86,17 @@ internal class ArticleWindows(private val first:PublicHit) {
       nominal+=2500
     }
   }
+  // Keep the original page numbering and unread cursor intact. These
+  // additional windows are continuous, local excerpts, not page reads.
+  private var focus:List<String> = emptyList()
+  fun locate(query:String,objective:String,find:String?):PublicHit{
+    if(first.remainingText.isBlank() || find==null && first.remainingText.length<=1600)return first
+    val exact=find?.let{first.body+first.remainingText}?:first.remainingText
+    focus=SearchPassages.locate(exact,query,objective,first.evidenceSnippet,find)
+      .filterNot{it.isBlank() || it in first.body}
+    return if(focus.isEmpty())first else receipt()
+  }
+
   private val viewed=sortedSetOf(1)
   private val saved=linkedSetOf<String>()
   private var current=1
@@ -99,6 +110,7 @@ internal class ArticleWindows(private val first:PublicHit) {
       .put("totalChars",first.body.length+first.remainingText.length)
       .put("returnedChars",parts[current-1].length)
     if(hasUnread)row.put("canReadMore",true).put("unread",JSONArray(unread))
+    if(focus.isNotEmpty())row.put("locatedPassages",focus.size)
     if(saved.isNotEmpty())row.put("kept",JSONArray(saved))
   }
   fun next(request:JSONObject?):Int?{
@@ -116,7 +128,7 @@ internal class ArticleWindows(private val first:PublicHit) {
     val quote=(raw as? String)?.trim()?:return
     if(saved.size<6 && quote.length in 4..180 && quote.any(Char::isLetterOrDigit) &&
         !quote.first().isLowSurrogate() && !quote.last().isHighSurrogate() &&
-        quote in shown && viewed.any{quote in parts[it-1]})saved+=quote
+        quote in shown && (focus.any{quote in it} || viewed.any{quote in parts[it-1]}))saved+=quote
   }
   fun show(page:Int):PublicHit{
     require(page in unread)
@@ -127,7 +139,7 @@ internal class ArticleWindows(private val first:PublicHit) {
   }
   fun receipt():PublicHit=receipt(null)
   private fun receipt(extra:Int?):PublicHit{
-    if(extra==null && viewed.size==1 && saved.isEmpty())return first.copy(remainingText="")
+    if(extra==null && viewed.size==1 && saved.isEmpty() && focus.isEmpty())return first.copy(remainingText="")
     val pages=if(extra==null)viewed else (viewed+extra).sorted()
     val read=pages.map{page->
       val part=parts[page-1]
@@ -141,7 +153,11 @@ internal class ArticleWindows(private val first:PublicHit) {
         last=page
       }
     }
-    return first.copy(body=text,remainingText="",passages=ReadPassages(read,saved.toList(),first.url))
+    val extraText=focus.filterNot{it in text}
+    // Keep the real provenance prefix on extracted copies. Feed the same
+    // independently bounded spans to the reviewer and final renderer.
+    val combined=if(extraText.isEmpty())text else text+" … "+extraText.joinToString(" … ")
+    return first.copy(body=combined,remainingText="",passages=ReadPassages(read+extraText,saved.toList(),first.url))
   }
 }
 

@@ -20,9 +20,22 @@ internal object ResearchReview {
   private val space=Regex("""\s+""")
   private fun safe(value:String)=PublicLookup.valid("网页",value) && !restricted.containsMatchIn(value) &&
     !address.containsMatchIn(value) && !platform.containsMatchIn(value)
+  private val addressNumbers=Regex("""(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])""")
+  fun restrictedIndexText(value:String)=restricted.containsMatchIn(value)
+  fun safeIndexText(value:String,intent:SearchIntent?):Boolean =
+    addressNumbers.findAll(value).none{m->m.value.split('.').all{it.toInt()<=255}} &&
+    !restrictedIndexText(value) && !address.containsMatchIn((intent?.forIndexCheck(value)?:value).replace('/',' '))
+
   fun publicExtract(value:String,limit:Int):String{
     if(restricted.containsMatchIn(value))return ""
     return PublicWeb.compact(value.replace(address,"…"),limit)
+  }
+  // Retain user-supplied search symbols in the review goal. The mask
+  // only disambiguates addresses in the goal, never source material.
+  fun objective(value:String,intent:SearchIntent?):String{
+    if(intent==null || restricted.containsMatchIn(value))return publicExtract(value,320)
+    val masked=intent.forAddressCheck(value)
+    return if(address.containsMatchIn(masked))publicExtract(value,320) else PublicWeb.compact(value,320)
   }
   // Display only. The verifier always keeps the original evidence.
   // Markdown headings from scraped release notes should not turn into

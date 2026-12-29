@@ -62,8 +62,6 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   private var selectedDocument:PublicLookup.Query?=null
   private var discovery:AgentContext.Discovery?=null
   private var remainingChecks=AgentContext.MAX_REPLANS
-  private var webBudget:ModelResearch.Budget?=null
-  private var webStart=0L
   private val appNames=AppNameRecovery()
   fun deviceGoal(prompt:String,plan:GoalPlan)=appNames.bind(discovery?.bind(prompt,plan)?:prompt,plan)
   fun appQuestion(gap:TaskHelp)=appNames.question(gap,english)
@@ -201,7 +199,11 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
           (if(fix)PlanRepair.IMAGE.instruction else "")).put("input",input)).also{checkLive()}
     }
     fun inspect(raw:String,proposed:Boolean=false):String {
-      textChosen=ProposalReview.textChosen(raw) || proposed && dialogue?.proposedTextSearch==true
+      // The compact dialogue already selected a text-only public read.
+      // Return the whole proposal to the ordinary decoder and scope checks.
+      textChosen=proposed && dialogue?.proposedTextSearch==true
+      if(textChosen)return raw
+      textChosen=ProposalReview.textChosen(raw)
       if(artReferences==null || imageReviewed)return raw
       val fallback=proposed || resolveSubject || needsMemory || dialogue?.withoutTools==true || dialogue?.requestedTools==true
       if(turn.has("localReadings") && ImageHandoff.imageIntent(raw)){
@@ -278,6 +280,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // Rust owns this deadline and reports "timeout". stopDecision stays a
     // terminal cancellation (including replacement by another task).
     if(repair==null && provider.getString("id")!=chat.getString("id"))args.put("selector",true)
+    if(turn.optJSONObject("researchReference")?.has("documents")==true)AgentTiming.SEARCH_REVISIT_OFFERED.mark()
     return inspect(textStep(args))
   }
 
@@ -951,50 +954,6 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       .also{checkLive()}
   }
 
-  fun reconsider(query:PublicLookup.Query,page:PublicPage,current:()->JSONObject?,
-                 missing:List<GoalCoverage.Field> = emptyList()):PublicPage?{
-    val budget=webBudget?:return null
-    fun left()=65_000L-(SystemClock.elapsedRealtime()-webStart)
-    if(page.reviewClosed || offline || remainingChecks<=0 || scheduledGuard!=null || ticket.isNotBlank() || steering ||
-       searchRoute.indexDenial()!=null || budget.remaining()<2 || left()<12_000L)return null
-    checkLive()
-    val provider=current()?:return null
-    val next=try{
-      SourceReview.revised(query,page,missing){packet->
-        checkLive()
-        remainingChecks--
-        stage=words("正在换个查法核实资料","Trying a different search")
-        textStep(JSONObject().put("provider",PlanWire.provider(provider)).put("selector",true)
-          .put("system",SourceReview.REFORMULATE).put("input",packet))
-      }
-    }catch(e:PlanFailure){if(!e.canFallback)throw e else null}?:return null
-    checkLive()
-    if(left()<8_000L || searchRoute.indexDenial()!=null || current()==null ||
-       !budget.Objective(query).claim(next.text,keepRead=true))return null
-    val engine=TaskResearch.Online(searchRoute,{_,_->}){checkLive();current()}
-    engine.actionBudget=budget
-    webReview=engine
-    try{
-      checkLive()
-      AgentTiming.SEARCH_REPLAN.mark()
-      stage=words("正在查阅其他来源","Reading alternative sources")
-      // Start discovery inside the existing wall-clock budget.
-      val queries=listOf(next)
-      val seen=if(TaskResearch.canReviewEarly(queries))null else engine.search(queries)
-      if(left()<=0L)return null
-      val answer=TaskResearch.reviewAll(queries,seen,engine,left(),searchEvents,{
-        stage=words("正在核实补查结果","Checking new evidence")
-      }).singleOrNull()
-      checkLive()
-      if(answer!=null && (answer.verified || answer.answerSupported))searchRecovered=true
-      return answer
-    }finally{
-      webReview=null
-      engine.cancel()
-      meter.add(engine.performance())
-    }
-  }
-
   // Keep the exact normalized (and possibly refocused) requests alongside
   // their results. A follow-up must not infer them a second time.
   data class SearchResult(val requests:List<PublicLookup.Query>,val pages:List<PublicPage>)
@@ -1004,7 +963,6 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
              continuation:ResearchFollowUp.Read?=null):SearchResult{
     checkLive()
     val started=SystemClock.elapsedRealtime()
-    webStart=started
     val interactive=scheduledGuard==null && !offline && current!=null
     val requested=steps.map{
       if(interactive){
@@ -1031,22 +989,40 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     }
     // Only independent model-led web objectives can overlap discovery and
     // review. Hand the entire batch to one client before any request starts.
-    val supplied=if(interactive && !steering && userPrompt!=null && userPrompt==prompt && "https://" in userPrompt)
+    val supplied=if(interactive && !steering && continuation==null && userPrompt!=null && userPrompt==prompt && "https://" in userPrompt)
       searchRoute.originals(userPrompt,queries,selectedDocument.takeIf{single}) else null
-    val pages=if(supplied!=null)supplied.also{AgentTiming.SEARCH_DIRECT_SOURCE.mark()}
+    val revisit=if(interactive && single && !steering && userPrompt!=null && continuation!=null &&
+        continuation.answerQuestion()==userPrompt && steps.size==1 && queries.size==1)
+      continuation.reopen(steps.single().revisit,queries.single(),searchRoute) else null
+    if(revisit==null && steps.any{it.revisit.isNotEmpty()})AgentTiming.SEARCH_REVISIT_DENIED.mark()
+    val pages=if(revisit!=null)listOf(revisit)
+      else if(supplied!=null)supplied.also{AgentTiming.SEARCH_DIRECT_SOURCE.mark()}
       else if(interactive && TaskResearch.canReviewEarly(queries))null
       else AgentTiming.SEARCH.measure{lookup.discover(queries,::progress)}.also{checkLive()}
     if(!interactive || queries.none{it.objective!=null})return SearchResult(requested,checkNotNull(pages))
     val engine=TaskResearch.Online(searchRoute,::progress){checkLive();current()}
     engine.revision=revision
     if(queries.size==1 && queries.single().objective!=null){
-      webBudget=ModelResearch.Budget(queries,prompt,continuation.takeIf{single},
-        answerReview=single && userPrompt==prompt && !steering && textChosen && continuation==null)
-      engine.actionBudget=webBudget
+      // Search scope may include a previous public subject. Bind an
+      // answer to the current user turn, never to those expanded terms.
+      val question=userPrompt?.takeIf{single && textChosen && !steering &&
+        if(continuation==null)it==prompt else it==continuation.answerQuestion()}
+      engine.actionBudget=ModelResearch.Budget(queries,question?:prompt,continuation.takeIf{single},
+        answerReview=question!=null,
+        readWithDiscovery=!steering && textChosen)
     }else if(TaskResearch.canReviewEarly(queries)){
-      webBudget=ModelResearch.Budget(queries,prompt)
-      engine.actionBudget=webBudget
+      val budget=ModelResearch.Budget(queries,prompt,readWithDiscovery=!steering && textChosen)
+      engine.actionBudget=budget
+      // Same-document field extraction already has a single shared reader.
+      // Independent calls report their outcomes together, including misses.
+      if(budget.readWithDiscovery && budget.shared==null && queries.none{it.postSite || it.nameLookup || it.backgroundSearch}){
+        val direct=prompt.takeIf{userPrompt==prompt && kept.isEmpty() && continuation==null &&
+          !PublicWeb.privateScope(it) && GoalCoverage.fields(it).isEmpty() && queries.none{q->q.siteDenied}}
+        budget.session=WebToolSession(queries,direct,engine::planBatch)
+      }
     }
+    // A fingerprint alone can only reorder freshly rediscovered results.
+    engine.actionBudget?.priorSources=research
     webReview=engine
     return try{
       checkLive()
@@ -1059,14 +1035,10 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         stage=words("正在补查并核对来源","Checking additional sources")
       },{searchRecovered=true})
       checkLive()
-      val answer=if(userPrompt!=null && !steering && kept.isEmpty())
-        SourceReview.fill(prompt,queries,reviewed){q,page,missing->
-          reconsider(q,page,current,missing)
-        } else reviewed
+      engine.actionBudget?.session?.publish(searchRoute,reviewed)
       searchRecorded=searchEvents!=null
-      checkLive()
-      SearchResult(requested,if(kept.isEmpty())answer else {
-        val fresh=queries.zip(answer).toMap()
+      SearchResult(requested,if(kept.isEmpty())reviewed else {
+        val fresh=queries.zip(reviewed).toMap()
         requested.map{kept[it]?:fresh.getValue(it)}
       })
     }finally{

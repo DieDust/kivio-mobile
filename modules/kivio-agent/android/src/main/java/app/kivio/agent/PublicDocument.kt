@@ -40,9 +40,11 @@ internal object PublicDocument {
   private val productRelease=Regex("""^(?:(?:release|version|build|正式版|版本)\s*[:：]?\s*)?v?\d""",RegexOption.IGNORE_CASE)
   private val headingNumber=Regex("""\d{1,8}\.\d{1,8}""")
 
-  private fun namedHost(host:String)=host.length<=253 && hostPattern.matches(host) &&
-    reserved.none{host==it || host.endsWith("."+it)}
-  fun publicHost(host:String)=namedHost(host) && placeholders.none{host==it || host.endsWith("."+it)}
+  private fun reservedHost(host:String)=reserved.any{host==it || host.endsWith("."+it)}
+  private fun placeholder(host:String)=placeholders.any{host==it || host.endsWith("."+it)}
+  fun reservedName(host:String)=reservedHost(host) || placeholder(host)
+  private fun namedHost(host:String)=host.length<=253 && hostPattern.matches(host) && !reservedHost(host)
+  fun publicHost(host:String)=namedHost(host) && !placeholder(host)
   // Enforce the address policy in the resolver used by the actual socket.
   // Checking DNS separately and then resolving again would race a DNS change.
   fun publicAddress(address:InetAddress):Boolean{
@@ -151,7 +153,7 @@ internal object PublicDocument {
     if(PublicWeb.isPostQuery(query))return emptyList()
     val topic=PublicWeb.Topic(query)
     val scopes=site.findAll(query).map{it.groupValues[1].lowercase().removePrefix("www.").trimEnd('/')}.toList()
-    if(scopes.size>1 || ("site:" in query.lowercase() && scopes.isEmpty()))return emptyList()
+    if(scopes.size>1 || PublicWeb.hasSiteOperator(site.replace(query," ")))return emptyList()
     val scope=scopes.firstOrNull()
     return hits.mapNotNull{hit->
       val link=url(hit.url)?:return@mapNotNull null
@@ -336,12 +338,12 @@ internal object PublicDocument {
   // are transport concerns. Relevance, dates and numbers belong to the reader.
   fun publicHits(query:String,hits:List<PublicHit>):List<PublicHit>{
     val filters=site.findAll(query).map{it.groupValues[1].lowercase().removePrefix("www.").trimEnd('/')}.toList()
-    if(filters.size>1 || ("site:" in query.lowercase() && filters.isEmpty()))return emptyList()
+    if(filters.size>1 || PublicWeb.hasSiteOperator(site.replace(query," ")))return emptyList()
     val scope=filters.firstOrNull()
     return hits.mapNotNull{hit->
       val link=url(hit.url)?:return@mapNotNull null
       if(scope!=null && link.host!=scope && !link.host.endsWith("."+scope))return@mapNotNull null
-      PublicHit(hit.label,link.toString(),hit.snippet)
+      PublicHit(hit.label,link.toString(),hit.snippet,indexExcerpts=hit.indexExcerpts,indexTruncated=hit.indexTruncated)
     }.distinctBy{it.url}
   }
 

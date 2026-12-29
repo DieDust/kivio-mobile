@@ -21,6 +21,7 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
         }
       }.toSet()
     }
+    val bodyTerms by lazy{words.findAll(content).map{it.value.lowercase()}.toHashSet()}
     val identifiers=names.flatMap{words.findAll(it).map{m->m.value.lowercase()}}.toSet()
   }
   // One displayed URL can have several independently selected windows.
@@ -39,13 +40,19 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     private set
   var cited=false
     private set
+  var hasCitedStatement=false
+    private set
+  var checkedMarkers=0
+    private set
   fun invalid():String {rejected=true;return ""}
 
   private fun belongs(text:String,source:Source):Boolean {
     val owner=targets.singleOrNull{ReleaseTargets.matches(source.page.term,it)}
     if(owner!=null && targets.any{it!=owner && ReleaseTargets.matches(text,it)})return false
     val tokens=words.findAll(text).map{it.value.lowercase()}.distinct().toList()
-    val named=tokens.mapNotNull{unique[it]?.singleOrNull()}.distinct()
+    // Title terms are a disambiguation hint. The cited passage itself
+    // may explicitly discuss the same subject under a different heading.
+    val named=tokens.filterNot{it in source.bodyTerms}.mapNotNull{unique[it]?.singleOrNull()}.distinct()
     if(named.any{it!=source && it.identifiers.none{key->key in source.identifiers && key in tokens && key !in general}})return false
     if(rows.any{other->other!==source && other.names.any{name->
         name.length in 2..48 && name.any{it.code>127} && text.contains(name) && !source.text.contains(name)
@@ -101,8 +108,30 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     return true
   }
 
+  // A weaker reference can be omitted only when one selected original
+  // contains the entire standalone statement. Never join separate windows.
+  fun supportedGroup(prefix:String,links:List<String>):Set<String>?{
+    val claim=prefix.trim().removeSuffix(".").removeSuffix("。")
+    if(claim.length !in 4..640 || !claim.any(Char::isLetter) || compound.containsMatchIn(claim) ||
+        targets.size>1 || links.distinct().size!=links.size)return null
+    var original=false
+    val kept=mutableSetOf<String>()
+    for(url in links){
+      val candidates=sources[url]?:return null
+      for(source in candidates){
+        if(!belongs(claim,source))continue
+        kept.add(url)
+        if(source.page.verified && source.page.selectedByModel && source.page.disputedFields.isEmpty() &&
+            source.hit.body.isNotBlank() && !source.hit.extracted && !source.hit.sourceTruncated &&
+            sentences.splitToSequence(source.content).any{it.trim()==claim})original=true
+      }
+    }
+    return kept.takeIf{original && it.size<links.size}
+  }
+
   fun citation(line:String,at:Int,url:String):String {
     val candidates=sources[url]
+    if(candidates!=null)checkedMarkers++
     val prefix=line.take(at).takeLast(640)
     val claim=clause(prefix)
     val parts=ReleaseDates.statements(claim)
@@ -119,6 +148,7 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
       return if(english)" (citation not verified)" else "（引用未核实）"
     }
     cited=true
+    if(claim.any(Char::isLetterOrDigit))hasCitedStatement=true
     return "<$url>"
   }
 
@@ -154,10 +184,20 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
         if(raw.endsWith('%'))"$decimal%" else decimal
       }.toSet()
     }
+    private val compound=Regex("""[|,，、。;；!?！？<>\[\]&/与和及或并]|\.(?=\s|$)|\b(?:and|or|but|while|vs)\b""",RegexOption.IGNORE_CASE)
+    private val sentences=Regex("""[。\r\n]|\.(?=\s|$)""")
     private val afterClaim=Regex("""\[\[S\d+\]\]\s*(?:[，,。;；|、]|\.\s)\s*""")
-    private fun clause(prefix:String)=afterClaim.split(prefix).last().replace(markers,"").trimEnd()
-      .trimEnd('。','!','！','；',';').substringAfterLast('。').substringAfterLast('；')
-      .substringAfterLast(';').replace(monthPeriod,"$1 ").substringAfterLast(". ").trim()
+    private val literal=Regex("""\x60[^\x60\n]+\x60""")
+    private fun clause(prefix:String):String{
+      val line=afterClaim.split(prefix).last().replace(markers,"").trimEnd()
+        .trimEnd('。','!','！','；',';')
+      // Find prose boundaries without splitting on punctuation inside a
+      // code span. Check the original text, including every numeric value.
+      val prose=literal.replace(line){" ".repeat(it.value.length)}
+      val cut=maxOf(prose.lastIndexOfAny(charArrayOf('。','；',';')),
+        monthPeriod.replace(prose,"$1 ").lastIndexOf(". "))
+      return line.substring(cut+1).trim()
+    }
     // Only old callers lack claim metadata. A URL alone cannot verify a
     // specific version or date. Examples never enter this branch.
     fun requiresMaterial(prefix:String):Boolean {

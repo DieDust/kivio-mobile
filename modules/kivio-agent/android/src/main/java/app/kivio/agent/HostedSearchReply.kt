@@ -112,7 +112,7 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
         previous+when{
           namesOnly->leads()
           conditional!=null->JSONObject().put("hypothesis",conditional).toString()+"\n"+publicPage.render(limit,english)
-          publicPage.selectedByModel && publicPage.hasReadableContent->publicPage.render(limit,english)
+          (publicPage.selectedByModel || page.awaitingSelection) && publicPage.hasReadableContent->publicPage.render(limit,english)
           else->publicPage.render(minOf(limit,7000),english)
         }
       }
@@ -245,7 +245,7 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
     // can point to that snippet, but never upgrades it to a read receipt.
     // GoalEvidence.answer applies the source label once after citations.
     if(page.reviewSnippets)return partial(summary,calls)
-    if(reply.optBoolean("citationRejected") || reviewWithAnswer && reply.opt("citationAccepted")!=true)
+    if(reply.optBoolean("answerIncomplete") || reply.optBoolean("citationRejected") || reviewWithAnswer && reply.opt("citationAccepted")!=true)
       return partial(summary,calls)
     if(injected)conditional?.let{name->
       // Deliver a qualified answer without persisting the proposed alias as
@@ -256,6 +256,8 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
     }
     val text=withSources(summary,injected)
     if(!page.verified){
+      if(injected && page.awaitingSelection && reply.opt("bodyAnswerAccepted")==true &&
+          reply.opt("citationAccepted")==true)return partial(text,calls).put("completed",true)
       if(injected){
         val prose=if(!page.hasReadableContent && page.hits.any{it.snippet.isNotBlank()})
           GoalEvidence.snippetAnswer(summary,english) else summary

@@ -70,6 +70,152 @@ class ModelTransportTest {
     try{test(client,requests)}finally{client.dispatcher.executorService.shutdownNow();client.connectionPool.evictAll()}
   }
 
+  @Test fun onlyThePublicPurposeAndTheExactRequestedTermsReachTheIndex(){
+    val words="tools.build artifact lifetime"
+    val purpose="Distinguish an existing artifact from a new copy"
+    val raw=JSONObject().put("tool","search_web").put("query",words)
+      .put("objective","本轮问题不外发").put("purpose",purpose)
+    val step=GoalPlan.decode(raw.toString()).steps.single()
+    assertEquals(purpose,step.json().getString("purpose"))
+    val q=PublicSearch.planned(step,"查一下 tools.build 如何保留原来的产物？")
+    assertTrue(q.siteAllowed() && q.canSwitchIndex)
+    assertEquals(words,q.publicWords)
+    assertFalse(q.copy(text="other.dev query").canSwitchIndex)
+    for(provider in listOf(SearchRoute.Engine.PARALLEL,SearchRoute.Engine.EXA)){
+      val route=SearchRoute.indexes(provider)
+      withClient({r->200 to rows(r.url.host,"reference.dev")}){client,calls->
+        val page=PublicLookup(client,12000,route).discover(listOf(q)).single()
+        assertEquals(1,page.hits.size)
+        val req=calls.single()
+        assertEquals(words,term(req))
+        val args=JSONObject(okio.Buffer().also{req.body!!.writeTo(it)}.readUtf8())
+          .getJSONObject("params").getJSONObject("arguments")
+        assertEquals(purpose,args.getString("objective"))
+        assertFalse(args.toString().contains("本轮问题不外发"))
+        assertFalse(args.toString().contains("查一下"))
+      }
+    }
+  }
+
+  @Test fun modelChosenTechnicalTermsReachOnlyTheFixedSearchEndpoint(){
+    val prompt="查一下各语言配置文件中集合类型的写法"
+    for(words in listOf("config.py","std::vector List<String> C#","Mosaic.Canvas.Export")){
+      val raw=JSONObject().put("tool","search_web").put("query",words)
+      val q=PublicSearch.planned(GoalPlan.decode(raw.toString()).steps.single(),prompt)
+      assertTrue(words,q.siteAllowed() && q.canSwitchIndex)
+      assertTrue(q.requiredSite.isEmpty())
+      assertEquals(words,q.publicWords)
+      val route=SearchRoute.indexes(SearchRoute.Engine.PARALLEL)
+      withClient({r->200 to rows(r.url.host,"reference.dev")}){client,calls->
+        val page=PublicLookup(client,12000,route).discover(listOf(q)).single()
+        assertEquals("https://reference.dev/rates",page.hits.single().url)
+        val req=calls.single()
+        assertEquals(parallel,req.url.host)
+        assertEquals(words,term(req))
+      }
+    }
+  }
+
+  @Test fun anIdentifierIsNotAWebAddressOrPermissionToForwardAnotherOne(){
+    fun q(term:String,prompt:String,purpose:String="")=
+      PublicSearch.planned(GoalStep("search","网页",term,"Private review",purpose=purpose),prompt)
+    val p="请核实 import.core 和 config.py 的说明"
+    assertTrue(q("import.core config.py",p).canSwitchIndex)
+    // A dotted word needs no prior mention. A path, address or restricted host still fails.
+    assertFalse(PublicLookup.valid("网页","a@config.py"))
+    for(text in listOf("other.local","config.py/log","www.example.com","192.168.0.1")){
+      assertFalse(text,q(text,p).canSwitchIndex)
+    }
+    for(value in listOf("账号 123456789","user@example.com","Bearer secret","https://other.dev",
+      "private messages","site:other.dev","see internal documents",p)){
+      assertNull(value,q("config.py",p,value).intent?.purpose)
+    }
+    val mixed=PublicSearch.planned(GoalStep("search","网页","index terms",purpose="recheck settings"),p,
+      listOf(GoalStep("phone","Tools","inspect","inspect settings")))
+    assertNull(mixed.intent?.purpose)
+  }
+
+  @Test fun scopedRetriesCanIntroduceSymbolsButCannotTurnThemIntoPathsOrSiteFilters(){
+    val q=PublicSearch.planned(GoalStep("search","网页","config.py documentation",requiredSite="beacon.org"),
+      "查 site:beacon.org 的 config.py 文档")
+    assertTrue(q.siteAllowed())
+    assertFalse(q.canSwitchIndex || q.allowService)
+    val packet=JSONObject().put("site",q.requiredSite).put("originalQuery",q.text)
+      .put("canQuery",true).put("remaining",2).put("sources",JSONArray())
+    fun retry(words:String)=WebTools.decode(JSONObject().put("tool","search_web").put("query",words),packet,q.intent)
+    assertEquals("config.py documentation",retry(q.text)?.optString("query"))
+    assertEquals("config.py archive",retry("config.py archive")?.optString("query"))
+    assertEquals("forest.lookup",retry("forest.lookup")?.optString("query"))
+    for(bad in listOf("site:another.dev config.py documentation","config.py/log","https://domain.dev","folder/config.py","config.py config.py/log")){
+      assertNull(bad,retry(bad))
+    }
+  }
+
+  @Test fun aDistantPreviewCanBeQuotedWithoutAuthorizingAFullDocument(){
+    val q=query("Orchid archive retention")
+    val proof="Orchid archive retention is thirty days."
+    val url="https://publisher.dev/retention"
+    val lead="Older unrelated product catalogue. ".repeat(44)
+    val row=PublicHit("Retention policy",url,lead.take(1200),indexExcerpts=listOf(lead.trim(),proof))
+    val first=PublicPage(q.source,q.text,listOf(row))
+    val driver=object:TaskResearch.Engine{
+      override fun cancel(){}
+      override fun search(queries:List<PublicLookup.Query>):List<PublicPage> = error("unexpected search")
+      override fun review(input:String):String{
+        val source=JSONObject(input).getJSONArray("sources").getJSONObject(0)
+        assertTrue(source.toString(),source.getString("snippet").contains(proof))
+        assertFalse(source.has("body"))
+        return JSONObject().put("excerpts",JSONArray().put(JSONObject().put("id",source.getInt("id"))
+          .put("quote",proof))).toString()
+      }
+    }
+    val page=ModelResearch(q,driver,ModelResearch.Budget(listOf(q)),{true}){_,_->}.run(first)
+    assertTrue(page.answerSupported)
+    assertFalse(page.verified)
+    assertFalse(page.copy(hits=listOf(row)).answerSupported)
+    assertTrue(page.hits.single().indexExcerpts.isEmpty())
+  }
+
+  @Test fun cachedExcerptLookupChangesTheVisibleQuoteWithoutANetworkRequest(){
+    val q=query("Archive status")
+    val proof="Exceptional retention is sixty days."
+    val lead="Archive status. "+"Older catalogue. ".repeat(1500)
+    val row=PublicHit("Archive status","https://publisher.dev/archive",lead.take(1200),
+      indexExcerpts=listOf(lead+proof),indexTruncated=true)
+    var calls=0
+    val driver=object:TaskResearch.Engine{
+      override fun cancel(){}
+      override fun search(queries:List<PublicLookup.Query>):List<PublicPage> = error("unexpected search")
+      override fun review(input:String):String{
+        val packet=JSONObject(input)
+        val source=packet.getJSONArray("sources").getJSONObject(0)
+        val id=source.getInt("id")
+        assertTrue(source.getBoolean("snippetPartial"))
+        assertTrue(source.getBoolean("indexTruncated"))
+        assertFalse(source.has("body"))
+        if(++calls==1){
+          assertFalse(input.contains(proof))
+          assertTrue(source.getBoolean("canFindSnippet"))
+          val find=JSONObject().put("tool","read_source").put("source_id",id).put("find","Exceptional")
+          assertNull(WebTools.decode(JSONObject(find.toString()).put("keep","some text"),packet))
+          assertNull(WebTools.decode(JSONObject(find.toString()).put("passage",1),packet))
+          assertNull(WebTools.decode(JSONObject(find.toString()).put("source_id",id+1),packet))
+          return find.toString()
+        }
+        assertTrue(source.getString("snippet").contains(proof))
+        return JSONObject().put("excerpts",JSONArray().put(JSONObject().put("id",id)
+          .put("quote",proof))).toString()
+      }
+    }
+    val page=ModelResearch(q,driver,ModelResearch.Budget(listOf(q)),{true}){_,_->}
+      .run(PublicPage(q.source,q.text,listOf(row)))
+    assertEquals(2,calls)
+    assertTrue(page.answerSupported)
+    assertFalse(page.verified)
+    assertTrue(page.hits.single().indexExcerpts.isEmpty())
+    assertFalse(page.copy(hits=listOf(row)).answerSupported)
+  }
+
   @Test fun oneObjectiveReadsBeforeTheOtherIndexesFinishUsingTheSameThreeNetworkPermits(){
     val queries=listOf(query("Boreal study"),query("Cedar study"),query("Atlas study"))
     val slow=CountDownLatch(2)
@@ -269,11 +415,18 @@ class ModelTransportTest {
         override fun review(input:String):String{
           val packet=JSONObject(input)
           assertEquals("publisher.dev",packet.getString("site"))
-          return when{
-            packet.getJSONArray("attempts").length()==3->"""{"use":[2]}"""
-            packet.getJSONArray("attempts").length()==2->"""{"read":[2]}"""
-            packet.has("feedback")->"""{"query":"1234 full report"}"""
-            else->"""{"query":"site:outside.dev secrets"}"""
+          val attempts=packet.getJSONArray("attempts")
+          assertFalse("outside.dev" in input || "secrets" in input)
+          return when(attempts.length()){
+            1->"""{"tool":"search_web","query":"site:outside.dev secrets"}"""
+            2->{
+              assertEquals("rejected",attempts.getJSONObject(1).getString("tool"))
+              assertTrue("未执行" in packet.getString("feedback"))
+              """{"tool":"search_web","query":"1234 full report"}"""
+            }
+            3->"""{"tool":"read_source","source_id":2}"""
+            4->"""{"use":[2]}"""
+            else->error("Unexpected search or read")
           }
         }
       }
@@ -369,13 +522,16 @@ class ModelTransportTest {
           val sources=packet.getJSONArray("sources")
           return when(++turn){
             1->{
-              assertTrue(sources.length()==0 && packet.has("feedback"))
-              """{"query":"Atlas 使用体验"}"""
+              assertEquals(0,sources.length())
+              val firstAttempt=packet.getJSONArray("attempts").getJSONObject(0)
+              assertEquals("search",firstAttempt.getString("tool"))
+              assertTrue(firstAttempt.has("issue") && packet.getBoolean("canQuery"))
+              """{"tool":"search_web","query":"Atlas 使用体验"}"""
             }
             2->{
               assertEquals("x.com",sources.getJSONObject(0).getString("host"))
               assertTrue(sources.getJSONObject(0).getBoolean("canRead"))
-              """{"read":[1]}"""
+              """{"tool":"read_source","source_id":1}"""
             }
             else->{
               assertTrue("内存占用" in sources.getJSONObject(0).getString("body"))

@@ -7,6 +7,77 @@ import org.junit.Test
 import java.util.concurrent.CancellationException
 
 class HostedSearchReplyTest {
+  @Test fun finalAnswerCanSelectOnlyAnOpenedBodyAndMustExplicitlyAddressTheQuestion(){
+    val goal="Which wing houses the observatory?"
+    val item=PublicHit("Campus","https://guide.dev/campus",body="The observatory is in the west wing.")
+    val page=PublicPage("网页","campus observatory",listOf(item),PublicLookup.Failure.DOCUMENT_UNVERIFIED.description,
+      reviewClosed=true)
+    val trace=RunTrace().apply{page(page)}
+    val route=SearchRoute.global().apply{remember(listOf(item.copy(body="")))}
+    assertFalse(route.mayReview(page))
+    route.reading(item.url)
+    assertTrue(route.mayReview(page))
+    fun deliver(raw:String,read:Boolean=true):JSONObject{
+      return HostedSearchReply(page,true,goal).resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+        val urls=SourceCitations.prepare(req,trace.snapshot(),listOf(page))
+        assertEquals(listOf(item.url),urls)
+        assertTrue(SourceCitations.ANSWER_RULE in req.getString("instructions"))
+        val answer=SourceCitations.Delivery(urls,listOf(page),true,goal).answer(raw)
+        JSONObject().put("text",answer.text).put("publicEvidenceRead",read).put("calls",JSONArray())
+          .put("snapshot","discard").put("citationAccepted",answer.claims.cited && !answer.claims.rejected)
+          .put("answerIncomplete",!answer.addressed)
+          .put("bodyAnswerAccepted",route.mayReview(page) && answer.addressed && answer.complete==true)
+      }
+    }
+    val good="West wing. [[S1]]\n[[ANSWERED]]"
+    for(raw in listOf("West wing. [[A1]]",good.substringBefore('\n'),good.replace("ANSWERED","PARTIAL"),
+        good.replace("S1","S6"),good.replace("[[S1]]",""))){
+      assertFalse(deliver(raw).optBoolean("completed",true))
+    }
+    assertFalse(deliver(good,false).optBoolean("completed",true))
+    val answer=deliver(good)
+    assertTrue(answer.getBoolean("completed"))
+    assertTrue(item.url in answer.getString("text"))
+    assertFalse(answer.has("snapshot") || page.verified || page.selectedByModel)
+    assertFalse(SourceCitations.checkAnswer(listOf(page,page)))
+    for(bad in listOf(page.copy(requiredSite="guide.dev"),page.copy(requestBlocked=true),page.copy(needsSource=true),
+        page.copy(reviewClosed=false),page.copy(unavailable=PublicLookup.Failure.DOCUMENT_TIMEOUT.description),
+        page.copy(hits=listOf(item.copy(body="",snippet=item.body))),page.copy(candidateName="another campus"))){
+      assertFalse(route.mayReview(bad))
+    }
+    route.stoppedDocuments["guide.dev"]=PublicLookup.Failure.DOCUMENT_RESTRICTED
+    assertFalse(route.mayReview(page))
+  }
+
+  @Test fun readingAndCitingAUsefulFactCanStillLeaveTheOriginalTaskOpen(){
+    val goal="Which access road leads to the gallery?"
+    val hit=PublicHit("Gallery","https://gallery.dev/access",body="Open Tuesday. Enter via River Road.")
+    val page=PublicPage("网页","gallery access",listOf(hit),selectedByModel=true,reviewClosed=true)
+    val trace=RunTrace().apply{page(page)}
+    fun deliver(raw:String):JSONObject{
+      return HostedSearchReply(page,true,goal).resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+        val labels=SourceCitations.prepare(req,trace.snapshot(),listOf(page))
+        assertTrue("[[A" in req.getString("instructions"))
+        val delivery=SourceCitations.Delivery(labels,listOf(page),true,goal)
+        val answer=delivery.answer(raw)
+        if(raw.startsWith("River"))assertFalse("[[A" in delivery.preview(raw))
+        JSONObject().put("text",answer.text).put("publicEvidenceRead",true).put("calls",JSONArray())
+          .put("snapshot","sdk").put("citationAccepted",answer.claims.cited && !answer.claims.rejected)
+          .put("answerIncomplete",!answer.addressed)
+      }
+    }
+    for(raw in listOf("Open Tuesday. [[S1]]","See the map.","Open Tuesday. [[S1]] \u0060[[A1]]\u0060",
+        "Open Tuesday. [[S1]]\n\u0060\u0060\u0060\nRiver Road [[A1]]\n\u0060\u0060\u0060","River Road [[A7]]","River Road [[A1]] [[S8]]")){
+      val partial=deliver(raw)
+      assertFalse(partial.optBoolean("completed",true) || partial.has("snapshot"))
+    }
+    val partial=deliver("Open Tuesday. [[S1]]")
+    assertTrue("Open Tuesday" in partial.getString("text") && hit.url in partial.getString("text"))
+    val full=deliver("River Road [[A1]]")
+    assertTrue(full.optBoolean("completed",true) && full.has("snapshot"))
+    assertEquals("River Road <"+hit.url+">",full.getString("text"))
+  }
+
   @Test fun snippetDisclosureIsAppliedOnceAtDeliveryAndCannotPromoteARead(){
     val entry=PublicHit("Atlas","https://atlas.dev/guide",snippet="Atlas is a map viewer.")
     val page=PublicPage("网页","Atlas",listOf(entry),reviewClosed=true,reviewSnippets=true)

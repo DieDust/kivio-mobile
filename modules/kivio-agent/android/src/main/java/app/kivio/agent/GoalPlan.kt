@@ -27,7 +27,12 @@ internal data class GoalStep @JvmOverloads constructor(
   // Transient, derived only from other checked steps of this proposal.
   // Not a wire option, persisted skill parameter or executable action.
   val alternativeQueries:List<String> = emptyList(),
-  val backgroundSearch:Boolean=false
+  val backgroundSearch:Boolean=false,
+  val purpose:String="",
+  // Host-only. Never supplied by a tool, serialized, or restored by decode.
+  val priorTerms:SearchIntent.PriorTerms?=null,
+  // Turn-local indices into the previous answer. Never persist them in a skill.
+  val revisit:List<Int> = emptyList()
 ) {
   fun json()=JSONObject().put("tool",tool).put("target",target).put("value",value).put("objective",objective)
     .apply {
@@ -39,6 +44,7 @@ internal data class GoalStep @JvmOverloads constructor(
       if(contactDetail.isNotBlank())put("contactDetail",contactDetail)
       if(requireBody)put("requireBody",true)
       if(backgroundSearch)put("searchPriority","optional")
+      if(purpose.isNotEmpty())put("purpose",purpose)
       if(tool=="search" && ifEmpty.isNotBlank())put("ifEmpty",ifEmpty)
       if(requiredSite.isNotEmpty())put("requiredSite",requiredSite)
       if(coverage.isNotEmpty())put("coverage",coverage)
@@ -108,7 +114,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
       在本轮点名的应用内查找或播放公开对象，直接用一步 {"tool":"phone","target":"本轮应用名","value":"inspect","objective":"本轮目标与限制","subject":"公开名称","playback":false}。从 goal 和 recentDialogue 解析指代，选用与用户意图相符的完整原名，以最新更正为准。只有本轮要求立即播放才设 playback=true，并用 request 逐字引用本轮要求执行的完整分句。播放指定作品另加 track=true，已知作者填 by。若提供 defaultPlayer，未点名应用的立即播放可用该 target。
       私人联系人、文件或指定条目的精确定位另用 lookup={"kind":"contact","name":"原名"}，kind 为 contact/file/item，原字照录。只找位置或确认存在、不读内容在 lookup 加 "locate":true。lookup 和 subject 分属不同任务。
       仅确需读唤醒画面且未拒绝用 screen_text 或 screen_image（图片、视频、布局）。status 读手机，value 选 time,battery,charging,storage,memory 逗号分隔，明确全部用 all，需分析留空。公开资料优先一手来源。网页用 search_web。专用 search 的 target=GitHub/Hacker News/维基百科/Wikipedia。仓库概况或明确只问最新正式版用 GitHub 仓库或 GitHub Release，value 仅 owner/repo。同页能回答多项就一起查，独立来源分别查。检索排在应用操作前，自动汇总不附 chat。search 不带 coverage、lookup 或 locate。
-      网页检索结构 {"tool":"search_web","query":"主体 核心主题","objective":"这个对象要核实的全部事实及范围"}。query 用最合适的语言简短定位，不堆叠问题、交付字段和同义词。可提供 ifEmpty，从 query 删去修饰词保留主体，首查无结果时才用。查变更细节、多项事实、阅读原文或交叉核实时必须加 "requireBody":true，摘要仅选文。尊重只看摘要的限制。所有字段排除个人信息、网址和操作指令。
+      网页检索结构 {"tool":"search_web","query":"主体 核心主题","objective":"这个对象要核实的全部事实及范围"}。${WebTools.SEARCH_WORDS}可提供 ifEmpty，从 query 删去修饰词保留主体，首查无结果时才用。查变更细节、多项事实、阅读原文或交叉核实时必须加 "requireBody":true，摘要仅选文。尊重只看摘要的限制。所有字段排除个人信息、网址和操作指令。
       以下工具单独返回。timer、alarm 都会新建，只在明确现在设置时用，只要求看页面（包括强调不启动）直接用 phone，不要追问。明确要预填具体时间但不启动或不保存，才 ask 是否改为只打开对应页面。timer 直接给 duration_seconds 整数秒，alarm 的 value 为 HH:mm。objective 摘原句完整时间含单位，alarm 指定日期才在 target 摘录如明早。时长明确就换算，不重复追问。仅明确无条件要求完成后倒计时可在 message 或设备步骤后追加 timer。computer 只用于明确交给配对电脑，machine 电脑原名，entity=project/bot/thread，target 原名，delivery=open/terminal/files/diff/inspect（只读）/request，objective 逐字摘完整任务和限制。calendar 的 value 日程标题，map 地点。linux 打开手机终端。panel 让用户自己调整设置，value=volume/internet/nfc/display/sound/storage/language/time/keyboard/notifications/location/alarms。wifi、bluetooth、battery 打开对应设置，查询读数用 status。
     """.trimIndent()+AgentContext.GUIDE+PublicSearch.RULE+ChatHistoryLookup.RULE+PublicScope.RULE
     val rule=OUTPUT+taskRules
@@ -187,7 +193,7 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           PlanRepair.LOOKUP.ensure(!item.getJSONObject("lookup").has("locate") || flag==lookup.locate)
           lookup.copy(locate=flag)
         }else lookup
-        val supplied=slot("value","content",220)
+        val supplied=slot("value","content",if(tool=="search" && item.opt("target")=="网页")PublicWeb.MAX_QUERY_CHARS else 220)
         val amount=if(tool=="timer" && item.has("duration_seconds"))PlanRepair.TIME.checked{
           val number=field("duration_seconds",5)
           require(number.isNotEmpty())
@@ -215,7 +221,12 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
             PublicSearch.shorter(amount,item.opt("ifEmpty") as? String).orEmpty() else "",
           backgroundSearch=tool=="search" && item.opt("target")=="网页" &&
             item.opt("searchPriority")=="optional" && list.length()==1 && envelope?.opt("continues")!=true &&
-            envelope?.opt("deliverable")!="image" && requiredSite.isBlank() && item.opt("requireBody")!=true)
+            envelope?.opt("deliverable")!="image" && requiredSite.isBlank() && item.opt("requireBody")!=true,
+          revisit=if(tool=="search" && envelope?.opt("continues")==true && list.length()==1)
+            ResearchFollowUp.selection(item.optJSONArray("revisit")) else emptyList(),
+          purpose=(item.opt("purpose") as? String)?.trim()?.takeIf{
+            tool=="search" && item.opt("target")=="网页" && PublicWeb.publicPurpose(it)
+          }.orEmpty())
         val s=if(tool=="open" && rawStep.value.isNotEmpty() &&
           DevicePages.titles[rawStep.target]?.containsKey(rawStep.value)==true){
           PlanRepair.PAGE.ensure(rawStep.objective.isBlank() && bound==null)
@@ -527,9 +538,15 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
             continue
           }
           if(sources==null || termSites!=null || read!=null && plan.continues){
-            val bound=if(read==null || !plan.continues)plan else read.bind(plan,
+            val resolved=if(read==null || !plan.continues)plan else read.bind(plan,
               (PlanWire.envelope(raw) as? JSONObject)?.opt("reuseChecked")==true)
-            val request=read?.request(bound)?:goal
+            val request=read?.request(resolved)?:goal
+            val previous=if(context!=null && id==chat && edit==null && proposal==null &&
+                resolved.tail==null && resolved.steps.all{it.tool=="search" && it.target=="网页"})
+              recent?.publicQuestion(id,context) else null
+            val bound=if(previous==null)resolved else resolved.copy(steps=resolved.steps.map{
+              SearchIntent.bindPrevious(it,previous,request)
+            })
             termSites?.let{sites->
               val original=checkNotNull(partial)
               if(bound!=GoalPlan(bound.steps,continues=original.continues) ||

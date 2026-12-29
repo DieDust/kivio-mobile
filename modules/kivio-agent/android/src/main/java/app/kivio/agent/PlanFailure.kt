@@ -77,9 +77,11 @@ internal object PlanWire {
       if(status==401 || status==403 || kind=="auth")return "auth"
       if(status==429 || kind=="limit")return "limit"
       if(status==413 || kind=="context")return "context"
+      if(kind=="idle_timeout")return kind
       if(status==408 || kind=="timeout")return "timeout"
       if(kind=="network" || kind=="connection")return "network"
       if(kind=="service")return "service"
+      if(kind=="truncated" || kind=="protocol")return kind
       if((response.optString("errorKind") in setOf("tools_unsupported","unsupported_tools") ||
           response.opt("toolsUnsupported")==true && response.optString("errorKind") in setOf("","invalid")) &&
         status in setOf(0,400,404,415,422,501))return "tools_unsupported"

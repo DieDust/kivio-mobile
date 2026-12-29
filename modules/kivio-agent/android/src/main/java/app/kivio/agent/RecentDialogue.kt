@@ -13,9 +13,12 @@ internal class RecentDialogue private constructor(
   private val citedTitles:List<String> = emptyList(),private val discovery:String="",
   private val commonNames:List<String> = emptyList(),private val archive:DialogueArchive?=null,
   private val readRequest:String?=null,private val references:Map<Int,Quote> = emptyMap(),
-  val toolResult:Boolean=false,val toolHistory:Boolean=false
+  val toolResult:Boolean=false,val toolHistory:Boolean=false,private val webQuestion:String?=null
 ) {
   fun belongsTo(profile:String)=profile==owner
+  fun publicQuestion(profile:String,rows:JSONArray)=webQuestion?.takeIf{
+    belongsTo(profile) && rows.optJSONObject(rows.length()-1)?.opt("prompt")==it
+  }
   fun anchorsRead(profile:String,question:String)=belongsTo(profile) && readRequest==question
   fun read(profile:String):JSONArray? {
     if(!belongsTo(profile))return null
@@ -349,7 +352,10 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
       if(search && (row.opt("completed")==false || !row.has("completed") && lastState in setOf("failed","partial","empty"))){
         if(!publicOnly || row.optJSONArray("calls")==null ||
            row.optBoolean("device") && (row.opt("receipt")!=true || row.opt("completed")!=false))return null
-        val safe=safeQuestion(question)?:return null
+        val safe=safeQuestion(question)?:run{
+          if(row.opt("receipt")!=true || owner.isBlank() || owner==OFFLINE)return null
+          SearchIntent.historyTopic(question)?:return null
+        }
         val names=SourceCitations.publicNames(row)
         val status=PUBLIC_INCOMPLETE+if(names.isEmpty())"" else
           "上次提到的候选名称为"+names.joinToString("、"){"「"+it.name+"」"}+"，只供理解指代，事实仍需核实。"
@@ -601,7 +607,8 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
       return RecentDialogue(owner,rows.toString(),last.image,last.topic,window,last.names,editable,clue,
         deliveredWeb && !excerptWeb,excerptWeb,completeProse=prose,incompleteWeb=last.incompleteWeb,
         quotedWeb=intact && last.quoted,citedTitles=last.titles,discovery=discovery,commonNames=common,archive=archive,
-        readRequest=request,references=references,toolResult=last.tool,toolHistory=pairs.any{it.tool})
+        readRequest=request,references=references,toolResult=last.tool,toolHistory=pairs.any{it.tool},
+        webQuestion=last.prompt.takeIf{intact && !skipQuestion && (last.incompleteWeb || deliveredWeb)})
     }
 
     // Keep the same pre-turn boundary for both consumers. An expired

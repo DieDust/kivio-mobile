@@ -77,18 +77,45 @@ internal object SourceCitations {
     }
     if(urls.isNotEmpty()){
       context.put("document",labeled)
+      val outcome=if(checkAnswer(pages))ANSWER_RULE else ""
       val scope=if(request.optBoolean("public_background"))"取自摘要的事实" else "每项事实"
       request.put("instructions",request.optString("instructions")+
-        "\n按用户要求的长度和格式直接作答。"+scope+"紧跟直接支持它的 [[S数字]]，用网址行前的代号。不同对象分别标注，摘要注明依据。未核实的缺项没有引文。来源列表由界面展示。"+
+        "\n按用户要求的长度和格式直接作答。"+scope+"紧跟直接支持它的 [[S数字]]，用网址行前的代号。不同对象分别标注，摘要注明依据。未核实的缺项没有引文。来源列表由界面展示。"+outcome+
         (coverage?.let{VerifiedFields.hints(it,urls)}?:""))
     }
     return urls
   }
 
-  private val marker=Regex("""\[\[S([0-9]{1,6})\]\]""")
-  private val incomplete=Regex("""\[\[(?:S[0-9]{0,6}\]?)?$""")
+  // A successful read or a valid citation alone says nothing about whether
+  // the answer addresses the user's goal. Ask in the same response, and
+  // validate it separately from citation layout. A model can put a
+  // citation after a table or code example without losing the decision.
+  const val ANSWER_RULE="\n最后单独一行标记整份答复的结果。用户所问各项及关键限制均已回答写 [[ANSWERED]]，否则写 [[PARTIAL]]。按最终答案判断，忽略中间失败或多余的查法。"
+  private val outcome=Regex("""(?:^|\n)\s*\[\[(ANSWERED|PARTIAL)\]\]\s*$""")
+  private fun verdict(text:String):MatchResult?{
+    val end=outcome.find(text)?:return null
+    var block=""
+    for(line in text.take(end.range.first).lineSequence()){
+      val boundary=fence.find(line)?.groupValues?.get(1)?:continue
+      if(block.isEmpty())block=boundary
+      else if(boundary.first()==block.first() && boundary.length>=block.length && line.trim()==boundary)block=""
+    }
+    return end.takeIf{block.isEmpty()}
+  }
+  // Recognize both terminal dispositions before parsing tool actions.
+  // The caller still needs a body receipt. A partial answer is a signal
+  // to look for missing evidence, never proof that the task succeeded.
+  fun finalText(raw:String):String?{
+    val text=raw.trim()
+    if(text.startsWith("{") || verdict(text)==null)return null
+    return text
+  }
+  fun checkAnswer(pages:List<PublicPage>)=pages.any{it.source=="网页" && it.verified && !it.publicationSet} ||
+    pages.singleOrNull()?.awaitingSelection==true
+  private val marker=Regex("""\[\[[SA]([0-9]{1,6})\]\]""")
+  private val incomplete=Regex("""\[\[(?:[SA][0-9]{0,6}\]?)?$""")
   private val fence=Regex("""^ {0,3}(\x60{3,}|~{3,})""")
-  private val examples=Regex("""\x60+[^\x60\n]*\x60+|!?\[[^\]\n]{0,320}\]\([^)\n]{0,520}\)|\\\[\[S[0-9]+\]\]""")
+  private val examples=Regex("""\x60+[^\x60\n]*\x60+|!?\[[^\]\n]{0,320}\]\([^)\n]{0,520}\)|\\\[\[[SA][0-9]+\]\]""")
 
   // Leave examples alone. Store normal Markdown autolinks for existing
   // copy/export, history and overlay readers. A plain [1] is never resolved.
@@ -96,15 +123,45 @@ internal object SourceCitations {
    * never grant a final receipt and never carry over to the next turn. */
   class Delivery(private val urls:List<String>,private val pages:List<PublicPage>,
                  private val english:Boolean,private val prompt:String){
+    private val warning=if(english)" (citation not verified)" else "（引用未核实）"
     private var prefix=""
     private var shown=""
-    fun finish(text:String):Pair<String,ClaimSources>{
+    data class Answer(val text:String,val claims:ClaimSources,val addressed:Boolean,val sources:Set<String>,
+                      val complete:Boolean?,val grounded:Boolean,val partialHandles:Set<Int> = emptySet())
+    fun answer(text:String,finished:Boolean?=null):Answer{
       val claims=ClaimSources(pages,english,prompt)
-      val rendered=resolve(text,urls,false,claims,editRejected=true)
-      if(!claims.rejected || rendered.any(Char::isLetterOrDigit))return rendered to claims
-      return (if(english)"The cited sources do not support that conclusion."
-        else "所引资料无法支持这项结论。") to claims
+      val end=verdict(text)
+      val decision=end?.let{it.groupValues[1]=="ANSWERED"}
+      val complete=if(finished==false || decision==false)false else finished?:decision
+      val content=if(end==null)text else text.take(end.range.first).trimEnd()
+      var legacy=false
+      var body=false
+      val sources=linkedSetOf<String>()
+      // The legacy citation marker cannot settle an unselected read.
+      val selecting=complete==true && pages.singleOrNull()?.awaitingSelection==true
+      val frame=if(complete==null)Frame.UNMARKED else Frame.MARKED
+      val grouped=complete==true && marker.findAll(content).take(65).count() in 2..64
+      val rendered=render(content,urls,false,claims,true,warning,frame,grouped){url,answers->
+        sources.add(url)
+        if(pages.any{page->(page.verified || selecting) && page.hits.any{it.url==url && it.body.isNotBlank()}}){
+          body=true
+          legacy=legacy || answers
+        }
+      }
+      val visible=if(!claims.rejected || rendered.any(Char::isLetterOrDigit))rendered
+        else if(english)"The cited sources do not support that conclusion." else "所引资料无法支持这项结论。"
+      val grounded=body && claims.cited && !claims.rejected && marker.replace(content,"").any(Char::isLetterOrDigit)
+      // Report only handles actually checked by this renderer. A literal
+      // example, missing reference or legacy label cannot count as a receipt.
+      val partial=if(body && decision==true && complete==true && claims.hasCitedStatement && claims.rejected){
+        val labels=marker.findAll(content).take(65).toList()
+        if(labels.size in 2..64 && labels.size==claims.checkedMarkers &&
+            labels.all{it.value.startsWith("[[S")} && "[[" !in marker.replace(content,""))
+          labels.mapTo(linkedSetOf()){it.groupValues[1].toInt()} else emptySet()
+      }else emptySet()
+      return Answer(visible,claims,grounded && (complete?:legacy),sources,complete,grounded,partial)
     }
+    fun finish(text:String):Pair<String,ClaimSources> = answer(text).let{it.text to it.claims}
 
     // Buffer only material waiting for its inline source. Never show an
     // unchecked numeric claim and then retract it on the completed frame.
@@ -113,7 +170,8 @@ internal object SourceCitations {
       val end=marker.findAll(raw).take(64).lastOrNull()?.range?.last?:return ""
       val complete=raw.substring(0,end+1)
       if(complete!=prefix){
-        val (text,claims)=finish(complete)
+        val claims=ClaimSources(pages,english,prompt)
+        val text=render(complete,urls,false,claims,true,warning){_,_->}
         shown=if(!claims.cited)"" else inline.replace(text,"").trim()
         prefix=complete
       }
@@ -145,11 +203,18 @@ internal object SourceCitations {
     }
     return last
   }
-  private fun edited(line:String,marks:List<Mark>):String {
+  // A terminal answer is an independent message. Remove a rejected
+  // reference, not the explanation or example to which it was attached.
+  // Tables still use their cell-level validation. Literal pipes inside
+  // inline code are not table separators.
+  private enum class Frame { PREVIEW, UNMARKED, MARKED }
+  private fun edited(line:String,marks:List<Mark>,warning:String,frame:Frame):String {
+    val table=line.trimStart().startsWith('|') && examples.replace(line,"").count{it=='|'}>=2
     val out=StringBuilder()
     var previous=0
     var i=0
     while(i<marks.size){
+      val start=i
       val first=marks[i]
       var end:Int
       val links=mutableListOf<String>()
@@ -159,9 +224,21 @@ internal object SourceCitations {
         end=mark.end
       }while(i<marks.size && line.substring(end,marks[i].at).isBlank())
       val span=line.substring(previous,first.at)
+      // Snippet answers can finish without a verdict. Keep a standalone
+      // code example with a warning only on delivery. Never let a literal
+      // embedded in a sentence rescue an unsupported numeric claim.
+      val code=previous==0 && !table && span.any(Char::isLetter) && span.trimStart().startsWith('`') &&
+        examples.matches(span.trim().trimEnd{it in ".,!?;。，！？；"}) &&
+        line.substring(end).all{it.isWhitespace() || it in ".,!?;。，！？；"}
+      val retain=frame==Frame.MARKED && (!table || examples.containsMatchIn(span)) ||
+        frame==Frame.UNMARKED && code ||
+        previous==0 && span.isBlank() && line.substring(end).isBlank()
       if(links.isNotEmpty()){
         out.append(span).append(links.joinToString(""))
-      }else{
+        if(links.size<i-start && retain)out.append(warning)
+      }else if(retain){
+        out.append(span).append(warning)
+      }else if(!code){
         val pipe=span.lastIndexOf('|')
         if(pipe>=0 && (line.trimStart().startsWith('|') || line.indexOf('|',end)>=0)){
           out.append(span.take(pipe+1))
@@ -180,22 +257,44 @@ internal object SourceCitations {
     return out.append(line.substring(previous)).toString()
   }
 
-  fun resolve(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?,editRejected:Boolean=false):String{
+  fun resolve(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?,editRejected:Boolean=false):String=
+    render(text,urls,preview,claims,editRejected){_,_->}
+  // Consider only a single terminal group. Leave other sentences, literal
+  // examples, legacy markers and invalid IDs to the strict renderer below.
+  private fun pruneGroup(line:String,urls:List<String>,claims:ClaimSources):String{
+    if(line.length>640 || examples.containsMatchIn(line))return line
+    val marks=marker.findAll(line).toList()
+    if(marks.size<2 || marks.any{!it.value.startsWith("[[S") || it.groupValues[1].startsWith('0')} ||
+        marks.zipWithNext().any{(a,b)->!line.substring(a.range.last+1,b.range.first).isBlank()})return line
+    val suffix=line.substring(marks.last().range.last+1)
+    if(suffix.trim() !in setOf("",".","。"))return line
+    val prefix=line.take(marks.first().range.first)
+    val links=marks.map{urls.getOrNull(it.groupValues[1].toInt()-1)?:return line}
+    val keep=claims.supportedGroup(prefix,links)?:return line
+    return prefix+marks.filterIndexed{i,_->links[i] in keep}.joinToString(""){it.value}+suffix
+  }
+
+  private fun render(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?,editRejected:Boolean,
+                     warning:String="（引用未核实）",frame:Frame=Frame.PREVIEW,
+                     grouped:Boolean=false,credited:(String,Boolean)->Unit):String{
     if("[[" !in text)return text
     var block=""
     var count=0
-    val body=text.split('\n').joinToString("\n"){line->
-      val boundary=fence.find(line)?.groupValues?.get(1)
+    val body=text.split('\n').joinToString("\n"){raw->
+      val boundary=fence.find(raw)?.groupValues?.get(1)
       if(boundary!=null || block.isNotEmpty()){
         if(block.isEmpty())block=boundary.orEmpty()
         else if(boundary!=null && boundary.first()==block.first() && boundary.length>=block.length &&
-          line.trim()==boundary)block=""
-        line
-      }else if("[[" !in line || line.startsWith("    ") || line.startsWith('\t'))line
+          raw.trim()==boundary)block=""
+        raw
+      }else if("[[" !in raw || raw.startsWith("    ") || raw.startsWith('\t'))raw
       else {
+        val line=if(grouped && claims!=null)pruneGroup(raw,urls,claims) else raw
         val skip=examples.findAll(line).map{it.range}.iterator()
         var next=if(skip.hasNext())skip.next() else null
         var rejectedEnd=-1
+        var claimStart=0
+        var citedEnd=0
         val edits=if(editRejected)mutableListOf<Mark>() else null
         val rendered=marker.replace(line){match->
           while(next!=null && next!!.last<match.range.first)next=if(skip.hasNext())skip.next() else null
@@ -210,8 +309,18 @@ internal object SourceCitations {
               }else{
                 // Still validate each reference. Adjacent rejected markers
                 // for one assertion need only one visible warning.
-                val result=claims.citation(line,match.range.first,url)
-                if(result.startsWith('<'))result else {
+                // A sentence can end before its citation. Keep adjacent
+                // references bound to that same claim until new prose starts.
+                if(citedEnd>claimStart && marker.replace(line.substring(citedEnd,match.range.first),"")
+                    .any(Char::isLetterOrDigit))claimStart=citedEnd
+                val prefix=line.substring(claimStart,match.range.first).replace("[[A","[[S")
+                val result=claims.citation(prefix,prefix.length,url)
+                if(result.startsWith('<')){
+                  if(prefix.trimEnd().lastOrNull()?.let{it in ".!?！？"}==true)citedEnd=match.range.last+1
+                  credited(url,match.value.startsWith("[[A") &&
+                    marker.replace(line.take(match.range.first),"").any(Char::isLetterOrDigit))
+                  result
+                }else {
                   val repeated=rejectedEnd>=0 && line.substring(rejectedEnd,match.range.first).isBlank()
                   rejectedEnd=match.range.last+1
                   if(repeated)"" else result
@@ -222,7 +331,7 @@ internal object SourceCitations {
           edits?.add(Mark(match.range.first,match.range.last+1,replacement))
           replacement
         }
-        if(edits!=null && edits.any{!it.replacement.startsWith('<')})edited(line,edits) else rendered
+        if(edits!=null && edits.any{!it.replacement.startsWith('<')})edited(line,edits,warning,frame) else rendered
       }
     }
     return if(preview)body.replace(incomplete,"") else body

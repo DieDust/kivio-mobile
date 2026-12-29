@@ -1,4 +1,5 @@
 use super::{json, run, Input, Turn};
+mod web;
 use jni::{
     objects::{JObject, JString},
     sys::{jlong, jstring},

@@ -173,17 +173,27 @@ class ModelResearchTest {
     assertEquals(before,budget.remaining())
   }
 
-  @Test fun onlyTheUnfinishedReleaseReadsOneMatchingDocumentAndSelectionCannotStartNewTools(){
-    for(decision in listOf("""{"use":[2]}""","""{"query":"Aurora"}""","{}")){
+  @Test fun onlyTheUnfinishedReleaseRequestsTheDateAndTheCompletedQueryCannotRestart(){
+    for(decision in listOf("both","duplicate","original")){
       val budget=ModelResearch.Budget(listOf(alpha,beta))
       val initial=budget.remaining()
       val engine=Engine{packet->
-        if(packet.has("missingFields")){
-          assertEquals(beta.text,packet.getString("originalQuery"))
-          assertTrue(packet.getBoolean("selectionOnly"))
-          assertEquals("""["发布日期"]""",packet.getJSONArray("missingFields").toString())
-          decision
-        }else """{"use":[1]}"""
+        if(packet.getString("originalQuery")==alpha.text)return@Engine """{"use":[1]}"""
+        assertEquals(beta.text,packet.getString("originalQuery"))
+        assertFalse(packet.optBoolean("selectionOnly"))
+        val history=packet.getJSONArray("attempts")
+        when{
+          history.length()==1->{
+            assertEquals("""["发布日期"]""",packet.getJSONArray("openFields").toString())
+            """{"tool":"read_source","source_id":2}"""
+          }
+          decision=="both"->"""{"use":[1,2]}"""
+          decision=="duplicate" && history.length()==2->"""{"tool":"search_web","query":"Aurora"}"""
+          else->{
+            if(decision=="duplicate")assertRejected(packet)
+            """{"use":[1]}"""
+          }
+        }
       }
       var reads=0
       engine.read={
@@ -193,13 +203,18 @@ class ModelResearchTest {
       }
       val done=PublicPage("网页",alpha.text,listOf(hit(1,"Aurora 1.4 发布于 2026-12-20。新增地图。")))
       val a=ModelResearch(alpha,engine,budget,{true}){_,_->}.run(done)
-      val b=ModelResearch(beta,engine,budget,{true}){_,p->assertTrue(p.verified && p.hits.size==1)}.run(releasePage)
+      val b=ModelResearch(beta,engine,budget,{true}){_,p->
+        assertFalse(p.selectedByModel || p.verified)
+        assertTrue(p.hits.any{it.body==releasePage.hits.first().body})
+      }.run(releasePage)
       assertEquals(1,reads)
       assertEquals(1,engine.packets.count{it.optString("originalQuery")==alpha.text})
       assertTrue(engine.requests.isEmpty())
       assertEquals(initial-1,budget.remaining())
       val coverage=GoalCoverage.public(alpha.objective!!,listOf(a,b))
-      assertEquals(if(decision.contains("use"))6 else 5,coverage.confirmed)
+      assertEquals(if(decision=="both")6 else 5,coverage.confirmed)
+      assertEquals(if(decision=="both")2 else 1,b.hits.size)
+      assertTrue(b.verified && b.selectedByModel)
       assertEquals(a.hits.single().url,done.hits.single().url)
     }
   }
@@ -209,7 +224,17 @@ class ModelResearchTest {
     for(mode in listOf("wrong","duplicate","network","cancel","declined","noBody")){
       val q=if(mode=="noBody")beta.copy(requireBody=false) else beta
       val budget=ModelResearch.Budget(listOf(alpha,q))
-      val engine=Engine{"""{"use":[1]}"""}
+      var live=true
+      val engine=Engine{packet->
+        if(mode=="cancel")live=false
+        val history=packet.getJSONArray("attempts")
+        if(mode in listOf("network","cancel") && history.length()==1)
+          """{"tool":"read_source","source_id":2}"""
+        else{
+          if(mode=="network")assertEquals("NO_RESPONSE",history.getJSONObject(1).getString("issue"))
+          """{"use":[1]}"""
+        }
+      }
       var reads=0
       engine.read={reads++;null}
       val page=when(mode){
@@ -218,16 +243,15 @@ class ModelResearchTest {
         "declined"->releasePage.copy(hits=listOf(releasePage.hits.first(),source.copy(snippet="Aurora 2.4 发布于 2026-12-20。",label="Aurora")))
         else->releasePage
       }
-      var live=true
       val run=ModelResearch(q,engine,budget,{live}){_,p->
-        assertEquals(releasePage.hits.first().body,p.hits.single().body)
-        if(mode=="cancel")live=false
+        assertEquals(releasePage.hits.first().body,p.hits.single{it.body.isNotBlank()}.body)
+        assertFalse(p.verified)
       }
       if(mode=="cancel")assertThrows(CancellationException::class.java){run.run(page)}
       else assertEquals(releasePage.hits.first().body,run.run(page).hits.single().body)
       assertEquals(mode,if(mode=="network")1 else 0,reads)
       assertTrue(engine.requests.isEmpty())
-      assertEquals(1,engine.packets.size)
+      assertEquals(if(mode=="network")2 else 1,engine.packets.size)
     }
   }
 
@@ -352,14 +376,18 @@ class ModelResearchTest {
     val sentence="The opening figure was 23.75 units."
     val doc=hit(1,"Background. ".repeat(100)+sentence+" Other data. ".repeat(100)).copy(
       remainingText="Unreviewed material".padEnd(2500,'x')+"Last paragraph.")
-    val e=Engine{packet->when{
-      packet.optBoolean("selectionOnly")->{
-        assertTrue(sentence in packet.getJSONArray("sources").getJSONObject(0).getString("body"))
-        """{"use":[{"id":1,"quote":"23.75 units"}]}"""
+    val e=Engine{packet->
+      val row=packet.getJSONArray("sources").getJSONObject(0)
+      if(row.getInt("passage")==1){
+        assertTrue(sentence in row.getString("body"))
+        """{"tool":"read_source","source_id":1,"passage":3,"keep":"23.75 units"}"""
+      }else{
+        assertEquals(3,row.getInt("passage"))
+        assertEquals("23.75 units",row.getJSONArray("kept").getString(0))
+        assertFalse("Unreviewed" in packet.toString())
+        """{"use":[1]}"""
       }
-      packet.getJSONArray("attempts").length()==1->"""{"readMore":{"id":1,"passage":3}}"""
-      else->"{}"
-    }}
+    }
     val result=TaskResearch.reviewAll(listOf(q),listOf(page(doc)),e,5000,null).single()
     assertTrue(result.verified)
     assertEquals(listOf("23.75 units"),result.hits.single().passages?.saved)
@@ -409,7 +437,8 @@ class ModelResearchTest {
       when(++turn){
         1->"""{"readMore":{"id":1,"find":"wrong term"}}"""
         2->{
-          assertTrue("未读段落" in p.getString("feedback"))
+          assertRejected(p)
+          assertFalse("wrong term" in p.toString() || "Skipped material" in p.toString())
           """{"readMore":{"id":1,"find":"practical LIMITATIONS"}}"""
         }
         else->{
@@ -476,6 +505,14 @@ class ModelResearchTest {
   private val q=PublicSearch.planned(GoalStep("search","网页","USD CNY","今天 175 美元能换多少人民币？"),"帮我查今天的兑换比例")
   private fun hit(n:Int,text:String="",snippet:String="")=PublicHit("source$n","https://publisher.dev/doc/$n",snippet,text)
   private fun page(vararg hits:PublicHit)=PublicPage(q.source,q.text,hits.toList())
+  private fun assertRejected(packet:JSONObject){
+    assertFalse(packet.optBoolean("selectionOnly"))
+    assertTrue(packet.getString("feedback").isNotBlank())
+    val history=packet.getJSONArray("attempts")
+    val last=history.getJSONObject(history.length()-1)
+    assertEquals("rejected",last.getString("tool"))
+    assertTrue(last.getString("issue").isNotBlank())
+  }
   private class Engine(val decide:(JSONObject)->String):TaskResearch.Engine{
     val requests=mutableListOf<PublicLookup.Query>()
     val packets=mutableListOf<JSONObject>()
@@ -544,7 +581,7 @@ class ModelResearchTest {
     val unrelated=hit(2,snippet="unrelated").copy(label="海湾剧院")
     for(interrupted in listOf(true,false)){
       val engine=Engine{input->
-        assertTrue(input.getBoolean("inferName"))
+        assertTrue(input.getBoolean("identify"))
         assertEquals(listOf(related.evidenceTitle),input.getJSONArray("possibleTitles").let{List(it.length(),it::getString)})
         assertEquals(0,input.getJSONArray("sources").length())
         assertFalse(listOf("Parallel",unrelated.label,related.snippet,related.url).any{it in input.toString()})
@@ -560,7 +597,8 @@ class ModelResearchTest {
       val result=ModelResearch(query,engine,ModelResearch.Budget(listOf(query)),{true}){_,_->}
         .run(PublicPage(query.source,query.text,listOf(related,unrelated)))
       assertEquals(if(interrupted)0 else 1,engine.requests.size)
-      assertEquals(if(interrupted)1 else 2,engine.packets.size)
+      assertEquals(2,engine.packets.size)
+      if(interrupted)assertTrue(engine.packets.all{it.getJSONArray("attempts").length()==1})
       assertTrue(result.hits.isEmpty() && result.reviewClosed && result.unresolvedIdentity(goal))
       assertFalse(result.verified || result.answerSupported || related.evidenceTitle in result.render(3000))
       var delivered=false
@@ -615,7 +653,7 @@ class ModelResearchTest {
   @Test fun aMatchingTitleReturnsToTheReviewerWhoMayDeclineItWithoutCreatingAReceipt(){
     val query=PublicSearch.planned(GoalStep("search","网页","Voyagr","Identify Voyagr"),"What is Voyagr?")
     val engine=Engine{p->
-      if(p.optBoolean("inferName"))"""{"tool":"search_web","query":"Voyager"}"""
+      if(p.getJSONArray("sources").length()==0)"""{"tool":"search_web","query":"Voyager"}"""
       else{
         assertTrue("read_source" in ModelResearch.ruleFor(p))
         assertEquals("Voyager",p.getString("candidate"))
@@ -692,7 +730,9 @@ class ModelResearchTest {
     val target=hit(2,snippet="Jardin de Monet in France")
     val engine=Engine{p->
       when{
-        p.optBoolean("inferName")->{
+        p.getJSONArray("attempts").length()==1->{
+          assertTrue(p.getBoolean("identify"))
+          assertEquals(0,p.getJSONArray("sources").length())
           assertFalse("unrelated" in p.toString())
           assertTrue(p.getBoolean("requireBody"))
           """{"tool":"search_web","query":"Jardin de Monet"}"""
@@ -700,7 +740,9 @@ class ModelResearchTest {
         p.getJSONArray("attempts").length()==3->"""{"use":[2]}"""
         else->{
           assertEquals("Jardin de Monet",p.getString("candidate"))
-          assertFalse(p.getBoolean("canQuery"))
+          assertEquals(1,p.getJSONArray("sources").length())
+          assertEquals(2,p.getJSONArray("sources").getJSONObject(0).getInt("id"))
+          assertFalse("unrelated" in p.toString())
           """{"tool":"read_source","source_id":2}"""
         }
       }
@@ -721,12 +763,17 @@ class ModelResearchTest {
 
   @Test fun aMissAndAnUnrelatedSecondIndexDoNotTriggerAnotherPassOrAnUnrelatedRead(){
     val query=PublicSearch.planned(GoalStep("search","网页","Monstone","Identify Monstone",requireBody=true),"What is Monstone?")
-    val engine=Engine{"""{"tool":"search_web","query":"Moonstone"}"""}
+    val engine=Engine{packet->
+      assertEquals(0,packet.getJSONArray("sources").length())
+      assertFalse("Something else" in packet.toString())
+      if(packet.getJSONArray("attempts").length()==1)"""{"tool":"search_web","query":"Moonstone"}""" else "{}"
+    }
     engine.fetch={PublicPage(it.source,it.text,listOf(hit(1,snippet="Something else")))}
     engine.read={error("No matching subject")}
     val result=ModelResearch(query,engine,ModelResearch.Budget(listOf(query)),{true}){_,_->}
       .run(PublicPage(query.source,query.text))
-    assertEquals(1,engine.packets.size)
+    assertEquals(2,engine.packets.size)
+    assertEquals(listOf("Moonstone"),engine.requests.map{it.text})
     assertTrue(result.hits.isEmpty() && result.reviewClosed && !result.verified && !result.answerSupported)
     assertNull(SourceReview.revised(query,result){error("Do not start a new search loop")})
   }
@@ -753,17 +800,23 @@ class ModelResearchTest {
       when(p.getJSONArray("attempts").length()){
         1->"""{"query":"today exchange market"}"""
         2->"""{"query":"current exchange data"}"""
-        else->{
+        3->{
           assertFalse(p.getBoolean("canQuery"))
           assertTrue(p.getJSONArray("sources").getJSONObject(0).getBoolean("canRead"))
-          """{"query":"another new spelling"}"""
+          """{"tool":"search_web","query":"another new spelling"}"""
+        }
+        else->{
+          assertRejected(p)
+          assertFalse(p.getBoolean("canQuery"))
+          assertTrue(p.getJSONArray("sources").getJSONObject(0).getBoolean("canRead"))
+          "{}"
         }
       }
     }
     engine.fetch={PublicPage(it.source,it.text,listOf(doc))}
     val data=ModelResearch(q,engine,ModelResearch.Budget(listOf(q)),{true}){_,_->}.run(page(doc))
     assertEquals(2,engine.requests.size)
-    assertEquals(3,engine.packets.size)
+    assertEquals(4,engine.packets.size)
     assertTrue(data.reviewClosed && !data.verified)
     assertNull(SourceReview.revised(q,data){error("Evidence has stopped changing")})
   }
@@ -782,7 +835,9 @@ class ModelResearchTest {
     }
     engine.fetch={PublicPage(it.source,it.text,listOf(hit(1,snippet=if(engine.requests.size==2)"Complete quote" else "Old")))}
     val data=ModelResearch(q,engine,ModelResearch.Budget(listOf(q)),{true}){_,_->}.run(page(hit(1,snippet="Old")))
-    assertTrue(data.answerSupported && !data.reviewClosed)
+    assertTrue(data.answerSupported && data.reviewClosed)
+    assertEquals("Complete quote",data.hits.single().snippet)
+    assertEquals(2,engine.requests.size)
   }
 
   @Test fun inferAnAlternateNameBeforeSelectingAmongUnrelatedHits(){
@@ -797,7 +852,9 @@ class ModelResearchTest {
         assertFalse("read_source" in ModelResearch.ruleFor(p))
         """{"tool":"search_web","query":"Moonstone"}"""
       }else{
-        assertEquals(3,p.getJSONArray("sources").length())
+        assertEquals(1,p.getJSONArray("sources").length())
+        assertEquals(3,p.getJSONArray("sources").getJSONObject(0).getInt("id"))
+        assertFalse("unrelated" in p.toString())
         """{"excerpts":[{"id":3,"quote":"Moonstone profile"}]}"""
       }
     }
@@ -837,7 +894,10 @@ class ModelResearchTest {
     assertTrue(result.answerSupported)
     assertFalse(result.unresolvedIdentity("你知道夜航博物馆吗？"))
     assertTrue(engine.requests.isEmpty())
-    assertEquals(2,engine.packets.single().getJSONArray("sources").length())
+    val rows=engine.packets.single().getJSONArray("sources")
+    assertEquals(1,rows.length())
+    assertEquals(1,rows.getJSONObject(0).getInt("id"))
+    assertFalse("其他场馆" in rows.toString())
   }
 
   @Test fun aFullInitialIndexCannotCrowdOutRefinementsOrChangeASelection(){
@@ -897,18 +957,21 @@ class ModelResearchTest {
     assertEquals("independent document",out.hits.single().body)
     assertEquals(2,log.snapshot().getJSONObject(0).getJSONArray("queries").length())
   }
-  @Test fun stoppingAfterAReadCanRecoverByChoosingTheBodyWithoutMoreNetworkCalls(){
+  @Test fun theModelCanSelectOrStopImmediatelyAfterALocalRead(){
     val doc=hit(1,"First paragraph. "+"word ".repeat(500)).copy(
       remainingText="Next section. "+"text ".repeat(250)+"Closing fact. "+"more ".repeat(150))
     val source=page(doc,hit(2,snippet="Unselected preview."))
     fun run(select:Boolean):PublicPage{
-      val e=Engine{p->when{
-        p.has("feedback")->if(select)"""{"use":[1]}""" else "{}"
-        p.getJSONArray("attempts").length()==1->"""{"readMore":1}"""
-        else->"{}"
-      }}
+      val e=Engine{p->
+        if(p.getJSONArray("attempts").length()==1)"""{"tool":"read_source","source_id":1}"""
+        else{
+          assertFalse(p.optBoolean("selectionOnly"))
+          assertTrue("Closing fact." in p.getJSONArray("sources").toString())
+          if(select)"""{"use":[1]}""" else "{}"
+        }
+      }
       val result=TaskResearch.reviewAll(listOf(q),listOf(source),e,5000,null).single()
-      assertEquals(3,e.packets.size)
+      assertEquals(2,e.packets.size)
       assertTrue(e.requests.isEmpty())
       return result
     }
@@ -919,13 +982,18 @@ class ModelResearchTest {
     val body=partial.forAnswer().render(7000)
     assertTrue("Closing fact." in body && "Unselected preview" !in body)
   }
-  @Test fun anEmptyReceiptUsesAnUntriedPublicChannelBeforeAskingForARewrite(){
+  @Test fun anEmptyReceiptAllowsTheModelToChooseAnUntriedPublicChannel(){
     val route=SearchRoute.global()
     route.note(q.text,SearchRoute.Engine.EXA)
     val query=q.copy(requireBody=true)
     val e=Engine{packet->
-      assertTrue(packet.getJSONArray("sources").length()>0)
-      """{"use":[1]}"""
+      if(packet.getJSONArray("sources").length()==0){
+        assertTrue(packet.getBoolean("canSwitchIndex"))
+        """{"tool":"search_web","fallback":true}"""
+      }else{
+        assertTrue("Published observation" in packet.getJSONArray("sources").toString())
+        """{"use":[1]}"""
+      }
     }
     e.fetch={request->
       assertEquals(query.text,request.text)
@@ -936,17 +1004,26 @@ class ModelResearchTest {
     val budget=ModelResearch.Budget(listOf(query))
     val answer=ModelResearch(query,e,budget,{true},route){_,_->}.run(page())
     assertTrue(answer.verified)
+    assertEquals(2,e.packets.size)
+    assertEquals("Published observation",answer.hits.single().body)
     assertEquals(1,e.requests.size)
     assertEquals(AgentContext.MAX_REPLANS-1,budget.remaining())
   }
 
-  @Test fun aFruitlessRewordingReadsAnAvailableOriginalInsteadOfAskingAgain(){
+  @Test fun afterAFruitlessRewordingTheModelCanStillReadTheOriginalCandidate(){
     val query=q.copy(requireBody=true)
     val e=Engine{packet->
-      if(packet.getJSONArray("attempts").length()==1)"""{"tool":"search_web","query":"USD CNY rate"}"""
-      else{
-        assertTrue(packet.getJSONArray("sources").getJSONObject(0).has("body"))
-        """{"use":[1]}"""
+      when(packet.getJSONArray("attempts").length()){
+        1->"""{"tool":"search_web","query":"USD CNY rate"}"""
+        2->{
+          val row=packet.getJSONArray("sources").getJSONObject(0)
+          assertTrue(row.getInt("id")==1 && row.getBoolean("canRead") && !row.has("body"))
+          """{"tool":"read_source","source_id":1}"""
+        }
+        else->{
+          assertTrue(packet.getJSONArray("sources").getJSONObject(0).has("body"))
+          """{"use":[1]}"""
+        }
       }
     }
     val doc=hit(1,snippet="Publisher figures")
@@ -954,7 +1031,8 @@ class ModelResearchTest {
     val answer=ModelResearch(query,e,ModelResearch.Budget(listOf(query)),{true}){_,_->}.run(page(doc))
     assertTrue(answer.verified)
     assertEquals(1,e.requests.size)
-    assertEquals(2,e.packets.size)
+    assertEquals(3,e.packets.size)
+    assertEquals("Published observation",answer.hits.single().body)
   }
 
   @Test fun ordinaryFailedReadsCanLeadToAModelChosenIndexChange(){
@@ -967,14 +1045,14 @@ class ModelResearchTest {
     val e=Engine{packet->when(++step){
       1->"""{"read":[1]}"""
       2->"""{"read":[2]}"""
-      3->"{}"
-      4->{
-        assertTrue(packet.has("feedback") && packet.getBoolean("canSwitchIndex"))
+      3->{
+        assertTrue(packet.getBoolean("canSwitchIndex"))
+        assertFalse(packet.optBoolean("selectionOnly"))
         assertFalse(packet.getBoolean("requireBody"))
         val attempts=packet.getJSONArray("attempts")
         assertEquals(3,attempts.length())
         for(i in 1..2)assertEquals("DOCUMENT_UNVERIFIED",attempts.getJSONObject(i).getString("issue"))
-        """{"otherIndex":true}"""
+        """{"tool":"search_web","fallback":true}"""
       }
       else->"""{"use":[3]}"""
     }}
@@ -986,7 +1064,7 @@ class ModelResearchTest {
     e.fetch={page(hit(3,"Published observation"))}
     val budget=ModelResearch.Budget(listOf(q))
     val answer=ModelResearch(q,e,budget,{true},route){_,_->}.run(first)
-    assertEquals(5,step)
+    assertEquals(4,step)
     assertEquals(first.hits.map{it.url},reads)
     assertTrue(e.requests.single().otherIndex && !e.requests.single().allowService)
     assertEquals(AgentContext.MAX_REPLANS-3,budget.remaining())
@@ -1002,7 +1080,8 @@ class ModelResearchTest {
       var reads=0
       val e=Engine{packet->
         if(!packet.has("feedback"))action else{
-          assertTrue("excerpts" in packet.getString("feedback"))
+          assertRejected(packet)
+          assertTrue("excerpts" in ModelResearch.ruleFor(packet))
           assertEquals(goal,packet.getString("goal"))
           """{"excerpts":[{"id":1,"quote":"周三下午开放"}]}"""
         }
@@ -1024,8 +1103,11 @@ class ModelResearchTest {
         1->"""{"read":[1]}"""
         2->action
         else->{
-          assertTrue(packet.getBoolean("selectionOnly"))
-          assertEquals(1,packet.getJSONArray("sources").length())
+          assertRejected(packet)
+          val rows=packet.getJSONArray("sources")
+          val bodies=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{it.has("body")}
+          assertEquals(1,bodies.single().getInt("id"))
+          assertEquals("Actual source text",bodies.single().getString("body"))
           """{"use":[1]}"""
         }
       }}
@@ -1039,20 +1121,17 @@ class ModelResearchTest {
       assertTrue(e.requests.isEmpty())
     }
   }
-  @Test fun decliningAnIrrelevantBodyReopensOrdinarySearchOnlyOnce(){
+  @Test fun anIrrelevantBodyAllowsAnExplicitSearchOrAnImmediateStop(){
     val first=page(hit(1,snippet="Old report"),hit(2,snippet="Another possible source"))
     for(retry in listOf(true,false)){
       var step=0
       val e=Engine{packet->when(++step){
         1->"""{"read":[1]}"""
-        2->"{}"
-        3->{
-          assertTrue(packet.getBoolean("selectionOnly"))
-          if(retry)"""{"use":[2]}""" else "{}"
-        }
-        4->{
-          assertTrue(packet.has("feedback") && !packet.optBoolean("selectionOnly"))
-          if(retry)"""{"query":"updated report"}""" else "{}"
+        2->{
+          assertFalse(packet.optBoolean("selectionOnly"))
+          assertTrue(packet.getBoolean("canQuery"))
+          assertTrue("Out of date" in packet.getJSONArray("sources").toString())
+          if(retry)"""{"tool":"search_web","query":"updated report"}""" else "{}"
         }
         else->"""{"use":[3]}"""
       }}
@@ -1060,8 +1139,11 @@ class ModelResearchTest {
       e.fetch={PublicPage(it.source,it.text,listOf(hit(3,"Current publication")))}
       val out=TaskResearch.reviewAll(listOf(q),listOf(first),e,5000,null).single()
       assertEquals(retry,out.verified)
-      assertEquals(if(retry)5 else 4,step)
-      if(retry)assertEquals("updated report",e.requests.single().text)
+      assertEquals(if(retry)3 else 2,step)
+      if(retry){
+        assertEquals("updated report",e.requests.single().text)
+        assertEquals("Current publication",out.hits.single().body)
+      }
       else{
         assertTrue(e.requests.isEmpty())
         assertFalse(out.answerSupported || out.selectedByModel)
@@ -1077,7 +1159,9 @@ class ModelResearchTest {
       e.read={reads++;page().copy(unavailable=reason.description)}
       val first=page(hit(1,snippet="Preview"),hit(2,snippet="Do not fetch automatically"))
       val out=TaskResearch.reviewAll(listOf(q),listOf(first),e,5000,null).single()
-      assertEquals(if(reason.blocksAlternatives)2 else 3,e.packets.size)
+      assertEquals(if(reason.blocksAlternatives)1 else 2,e.packets.size)
+      if(!reason.blocksAlternatives)
+        assertEquals(reason.name,e.packets.last().getJSONArray("attempts").getJSONObject(1).getString("issue"))
       assertEquals(1,reads)
       assertTrue(e.requests.isEmpty())
       assertFalse(out.verified || out.selectedByModel || out.answerSupported)
@@ -1143,8 +1227,9 @@ class ModelResearchTest {
       "{}"
     }
     val partial=TaskResearch.reviewAll(listOf(query),listOf(initial),e,5000,null).single()
-    assertTrue(e.packets.any{it.optBoolean("selectionOnly")})
-    assertTrue(e.packets.last().has("feedback") && !e.packets.last().optBoolean("selectionOnly"))
+    assertFalse(e.packets.single().optBoolean("selectionOnly"))
+    assertTrue(e.packets.single().getBoolean("canQuery"))
+    assertTrue(e.requests.isEmpty())
     for(p in listOf(partial,initial.copy(requiredSite="forum.dev",selectedByModel=true))){
       assertFalse(p.answerSupported || p.verified)
       assertTrue(p.forAnswer().hits.isEmpty())
@@ -1155,25 +1240,27 @@ class ModelResearchTest {
     }
   }
 
-  @Test fun aStopWithAllToolsRestoredDoesNotStartAnotherSelectionCycle(){
+  @Test fun anExplicitStopWithAvailableToolsDoesNotStartAnotherSelectionCycle(){
     val step=GoalStep("search","网页","Atlas guide","核实开放时间",requiredSite="forum.dev")
     val lookup=PublicSearch.planned(step,"请查 forum.dev 核实开放时间")
     val doc=PublicHit("Introduction","https://forum.dev/intro",body="Atlas project overview")
     val first=PublicPage(lookup.source,lookup.text,listOf(doc))
-    var declined=false
     var stopped=false
     val reader=Engine{packet->
       assertFalse("an explicit stop must be terminal",stopped)
-      if(packet.optBoolean("selectionOnly"))declined=true else if(declined)stopped=true
+      assertFalse(packet.optBoolean("selectionOnly"))
+      assertTrue(packet.getBoolean("canQuery"))
+      stopped=true
       "{}"
     }
     val out=TaskResearch.reviewAll(listOf(lookup),listOf(first),reader,5000,null).single()
     assertTrue(stopped)
+    assertEquals(1,reader.packets.size)
     assertFalse(out.verified)
     assertTrue(reader.requests.isEmpty())
   }
 
-  @Test fun refusingAnIntroductionRestoresTheSearchToolsWithinTheSameSource(){
+  @Test fun aModelCanSkipAnIntroductionAndSearchWithinTheSameSource(){
     val step=GoalStep("search","网页","Atlas views","核实用户评价",requiredSite="forum.dev")
     val query=PublicSearch.planned(step,"请在 forum.dev 核实用户对 Atlas 的评价")
     val intro=PublicHit("Introduction","https://forum.dev/intro",body="Atlas project overview")
@@ -1182,14 +1269,17 @@ class ModelResearchTest {
     val reader=Engine{packet->
       when{
         packet.getJSONArray("attempts").length()==2->"""{"use":[2]}"""
-        packet.optBoolean("selectionOnly")->"{}"
-        packet.has("feedback")->"""{"query":"Atlas 体验"}"""
-        else->"{}"
+        else->{
+          assertTrue(packet.getBoolean("canQuery"))
+          assertEquals("forum.dev",packet.getString("site"))
+          """{"tool":"search_web","query":"Atlas 体验"}"""
+        }
       }
     }
     reader.fetch={next->PublicPage(next.source,next.text,listOf(review))}
     val out=TaskResearch.reviewAll(listOf(query),listOf(first),reader,5000,null).single()
-    assertTrue(reader.packets.any{it.optBoolean("selectionOnly")})
+    assertEquals(2,reader.packets.size)
+    assertTrue(reader.packets.none{it.optBoolean("selectionOnly")})
     assertEquals("site:forum.dev Atlas 体验",reader.requests.single().text)
     assertEquals(review,out.hits.single())
     assertTrue(out.verified && out.selectedByModel)
@@ -1247,7 +1337,7 @@ class ModelResearchTest {
     assertFalse(answer.getBoolean("completed") || "Project overview" in answer.toString())
   }
 
-  @Test fun needsSourceKeepsAlreadyReadBodyForTheBoundedParentRetry(){
+  @Test fun needsSourceReturnsTheExistingBodyToTheCallerWithoutAnotherDecision(){
     val step=GoalStep("search","网页","Atlas","核实指定社区中真实体验")
     val target=PublicSearch.planned(step,"核实社区对 Atlas 的评价")
     val first=PublicPage(target.source,target.text,listOf(hit(1,snippet="Atlas preview")))
@@ -1256,12 +1346,11 @@ class ModelResearchTest {
       reviews++
       when(reviews){
         1->"""{"read":[1]}"""
-        2->"""{"needsSource":true}"""
-        3->{
-          assertTrue(packet.getBoolean("selectionOnly"))
+        2->{
+          assertFalse(packet.optBoolean("selectionOnly"))
           assertEquals("Already read Atlas body",packet.getJSONArray("sources").getJSONObject(0).getString("body"))
-          assertEquals(0,packet.getInt("remaining"))
-          "{}"
+          assertEquals(AgentContext.MAX_REPLANS-1,packet.getInt("remaining"))
+          """{"needsSource":true}"""
         }
         else->error("Unbounded source retry")
       }
@@ -1270,7 +1359,8 @@ class ModelResearchTest {
     val gap=ModelResearch(target,reader,ModelResearch.Budget(listOf(target)),{true}){_,_->}.run(first)
     assertTrue(gap.needsSource)
     assertEquals("Already read Atlas body",gap.hits.single().body)
-    assertEquals(3,reviews)
+    assertEquals(2,reviews)
+    assertTrue(reader.requests.isEmpty())
     assertTrue(gap.forAnswer().hits.isEmpty())
     val output=GoalEvidence().apply{add(gap)}.render(2000)
     assertFalse("Already read Atlas body" in output || "publisher.dev/doc/1" in output)
@@ -1312,23 +1402,35 @@ class ModelResearchTest {
     assertEquals(0,repaired.remaining)
     assertFalse(repaired.inspect(raw.replace("Place","Third")){error("over budget")})
   }
-  @Test fun anEarlyStopAndTransientReviewErrorCanBothRecoverWithoutRepeatingSearches(){
-    for(answer in listOf("{}","""{"use":[1]}""")){
+  @Test fun aTransientReviewErrorAllowsOneRetryAndTheModelCanStopOrRecover(){
+    val revised="""{"tool":"search_web","query":"美元 人民币 汇率"}"""
+    for(answer in listOf("{}",revised,"""{"use":[1]}""")){
       var calls=0
       val e=Engine{packet->when(++calls){
         1->throw PlanFailure("network")
-        2->answer
-        3->{
-          assertTrue(packet.has("feedback"))
-          """{"query":"美元 人民币 汇率"}"""
+        2->{
+          assertEquals(q.objective,packet.getString("goal"))
+          assertEquals(1,packet.getJSONArray("attempts").length())
+          answer
+        }
+        3->if(answer==revised)"""{"use":[2]}""" else{
+          assertRejected(packet)
+          revised
         }
         else->"""{"use":[2]}"""
       }}
       e.fetch={PublicPage(it.source,it.text,listOf(hit(2,"1 USD = 7.12 CNY")))}
       val result=TaskResearch.reviewAll(listOf(q),listOf(page(hit(1,snippet="Game"))),e,5000,null).single()
-      assertTrue(result.verified)
-      assertEquals(1,e.requests.size)
-      assertEquals(4,calls)
+      if(answer=="{}"){
+        assertFalse(result.verified || result.selectedByModel || result.answerSupported)
+        assertEquals(2,calls)
+        assertTrue(e.requests.isEmpty())
+      }else{
+        assertTrue(result.verified)
+        assertEquals("1 USD = 7.12 CNY",result.hits.single().body)
+        assertEquals("美元 人民币 汇率",e.requests.single().text)
+        assertEquals(if(answer==revised)3 else 4,calls)
+      }
     }
     val denied=Engine{throw PlanFailure("auth")}
     TaskResearch.reviewAll(listOf(q),listOf(page()),denied,5000,null)

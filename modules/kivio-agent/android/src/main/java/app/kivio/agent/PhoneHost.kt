@@ -37,6 +37,9 @@ internal object NativeAgent {
   external fun prepareResearch():Long
   external fun research(id:Long,request:String):String
   external fun stopResearch(id:Long)
+  external fun prepareWebSession():Long
+  external fun webResearch(id:Long,request:String):String
+  external fun stopWebSession(id:Long)
 }
 
 // Keep the JNI method names stable. All provider-bearing requests take
@@ -44,6 +47,9 @@ internal object NativeAgent {
 internal object PhoneInference {
   fun run(raw:String)=AgentTiming.ANSWER.measure{PhoneHost.infer(DecisionRoute.chatRequest(raw),NativeAgent::run)}
   fun plan(id:Long,raw:String)=PhoneHost.infer(raw){NativeAgent.plan(id,it)}
+  fun webResearch(id:Long,raw:String)=AgentTiming.RESEARCH.measure{
+    PhoneHost.infer(DecisionRoute.chatRequest(raw)){NativeAgent.webResearch(id,it)}
+  }
   fun research(id:Long,raw:String)=AgentTiming.RESEARCH.measure{PhoneHost.infer(raw){NativeAgent.research(id,it)}}
   fun decide(id:Long,raw:String)=PhoneHost.infer(raw){NativeAgent.decide(id,it)}
   fun reviewSkill(raw:String)=PhoneHost.infer(raw,NativeAgent::reviewSkill)
@@ -2786,8 +2792,10 @@ internal class PhoneHost private constructor(private val context: Context) {
     agent?.allowRecovery=standalone && !detached && !local && artInput==null && update==null
     if((standalone || sameQuestion && readingSource!=null) && !detached && artInput==null && artProfile!=null)
       agent?.canResearchImage=true
+    val researchBinding=if(standalone && !local && researchSelector!=OFFLINE && chat.providerId==id && chat.bot==identity)
+      ResearchFollowUp.Binding(chat.id,provider,routing) else null
     if(standalone && artInput==null && !local && selector.getString("id")!=OFFLINE)agent?.research=recentResearch?.next(predecessor,researchScope,researchSelector,
-      android.os.SystemClock.elapsedRealtime(),planningPrompt)
+      android.os.SystemClock.elapsedRealtime(),planningPrompt,researchBinding)
     recentResearch=null
     val methodEligible=!detached && !skipRecall && (standalone || clarification!=null && clarification.message==null &&
       !fromWake && file.isBlank() && document.isBlank() && revision==null) &&
@@ -2831,6 +2839,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       var codes=emptyList<String>()
       var continuedMethod=emptyList<String>()
       var verified=true
+      var pendingSearchOutcome=false
       var reading:ReadingShortcut?=null
       var readMethod:ReadMethod?=null
       var applied=false
@@ -2853,6 +2862,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       var preparedResearch:TaskResearch.Prepared?=null
       var publicQuery:PublicLookup.Query?=null
       var batchLookup=false
+      var batchQueries=emptyList<PublicLookup.Query>()
       var sourceGap:String?=null
       var pendingGoal:WakeGoal?=null
       var plainVoice=false
@@ -3381,10 +3391,11 @@ internal class PhoneHost private constructor(private val context: Context) {
                 val searches=plan.steps.filter{it.tool=="search"}
                 val continuation=agent.research?.takeIf{standalone && plan.continues && agent.selected==id}
                 val (queries,pages)=agent.search(searches,devicePrompt,plan.steps.size==1,::currentSearch,
-                  prompt.takeIf{standalone && !plan.continues && pendingGoal==null &&
+                  prompt.takeIf{standalone && (!plan.continues || continuation?.answerQuestion()==prompt) && pendingGoal==null &&
                     plan.tail==null && plan.steps.size==searches.size && !request.has("originalPrompt")},continuation)
                 if(pendingGoal==null && standalone && !local && plan.steps.all{it.tool=="search" && it.target=="网页"} && plan.tail==null){
                   batchLookup=queries.size>1 && queries.none{it.siteDenied || it.posts==PublicLookup.PostAccess.REQUIRED_X}
+                  if(batchLookup)batchQueries=queries
                   // Do not bind a multi-target follow-up to the first term.
                   // The full visible question remains available to the owner.
                   val missing=pages.filterNot{it.verified || it.answerSupported}.singleOrNull()
@@ -3392,28 +3403,12 @@ internal class PhoneHost private constructor(private val context: Context) {
                     queries.singleOrNull{it.text==gap.term && it.source==gap.source}
                   }
                 }
-                pages.forEachIndexed{index,initial->
-                  var page=initial
-                  val supported=initial.verified || initial.answerSupported
+                pages.forEachIndexed{index,page->
+                  val supported=page.verified || page.answerSupported
                   val material=if(imageAfterSearch)GoalEvidence() else null
                   if(material!=null && supported){
-                    material.add(initial)
+                    material.add(page)
                     checkedImage=agent.researchedImage(prompt,material)
-                  }
-                  // A failed read and an incomplete delivery both deserve
-                  // a revised query. Never refresh the action/time budget.
-                  if(pendingGoal==null && standalone && !local && plan.steps.size==1 && plan.tail==null && step.target=="网页" &&
-                     (!supported || imageAfterSearch && checkedImage?.tool!=ArtPlan.TOOL)){
-                    val query=queries.single()
-                    val other=if(query.backgroundSearch && !imageAfterSearch)null
-                      else agent.reconsider(query,initial,::currentSearch)
-                    if(other!=null && (other.verified || other.answerSupported)){
-                      page=other
-                      if(material!=null){
-                        material.add(other)
-                        checkedImage=agent.researchedImage(prompt,material)?:checkedImage
-                      }
-                    }
                   }
                   if(!agent.searchRecorded)events.page(page,listOf(page.term),agent.searchRoute)
                   if(standalone && !local && plan.steps.size==1 && plan.tail==null &&
@@ -3431,7 +3426,14 @@ internal class PhoneHost private constructor(private val context: Context) {
                     }
                   }
                   if(agent.searchRecovered && page.verified)codes=MobileSkills.withSearchRecovery(codes)
-                  if(!page.verified && !page.answerSupported)verified=false
+                  if(!page.verified && !page.answerSupported){
+                    val defer=standalone && !local && !imageAfterSearch && plan.steps.size==1 && plan.tail==null &&
+                      publicQuery?.let{!it.postSite && !it.nameLookup && !it.backgroundSearch}==true &&
+                      continuation?.unresolved!=true && agent.searchRoute.mayReview(page)
+                    val alternatives=batchLookup && !plan.continues && !imageAfterSearch && continuation==null &&
+                      queries.none{it.requiredSite.isNotBlank() || it.postSite}
+                    if(defer || alternatives)pendingSearchOutcome=true else verified=false
+                  }
                   evidence.add(page,queries.getOrNull(index)?.objective?.takeIf{batchLookup})
                   if(!local && plan.steps.size==1)hostedSearch=HostedSearchReply(page,englishUi,devicePrompt,step.value,
                     continuation,
@@ -3634,9 +3636,31 @@ internal class PhoneHost private constructor(private val context: Context) {
             input.getJSONObject("context").optString("document").toByteArray().size<=32768
           if(publicBatch)input.put("public_evidence",true).put("text_only",true)
           val coverage=if(searched)evidence.coverage() else null
+          if((hostedSearch!=null || publicBatch) && !conversationalLookup && standalone && verified && agent!=null &&
+              !detached && !input.has("recalled") && tail==null && chosen==null && memoryRequest==MemoryReceipt.Request.NONE &&
+              hints.isEmpty() && notes.isEmpty() && update==null && artInput==null && sameTurn()){
+            val pages=evidence.pages()
+            if(pages.any{it.verified && it.selectedByModel}){
+              val urls=SourceCitations.prepare(JSONObject(input.toString()),events.snapshot(),pages)
+              agent.searchRoute.takeDelivery(prompt,pages,urls)?.let{delivery->
+                // A cited partial reply can end this turn without confirming
+                // the whole task or recording a successful procedure.
+                if(!delivery.complete){
+                  verified=false
+                  AgentTiming.SEARCH_OUTCOME_PARTIAL.mark()
+                  return@runCatching answer(delivery.text).put("completed",false)
+                }
+                // publish() bound each objective to a cited body. A missed
+                // alternate may remain in the trace, not veto that verdict.
+                pendingSearchOutcome=false
+                AgentTiming.SEARCH_ALREADY_ANSWERED.mark()
+                return@runCatching answer(delivery.text).put("completed",true).put("publicAnswer",true)
+              }
+            }
+          }
           val sharedPage=hostedSearch!=null && agent!=null && !input.has("recalled") &&
             evidence.pages().size==1 && evidence.assessmentPages().size>1
-          if((publicBatch || sharedPage) && standalone && verified && !detached && coverage!=null &&
+          if(!pendingSearchOutcome && (publicBatch || sharedPage) && standalone && verified && !detached && coverage!=null &&
               tail==null && chosen==null && memoryRequest==MemoryReceipt.Request.NONE &&
               hints.isEmpty() && notes.isEmpty() && update==null && artInput==null){
             val pages=evidence.assessmentPages()
@@ -3671,8 +3695,31 @@ internal class PhoneHost private constructor(private val context: Context) {
             val reply=JSONObject(PhoneInference.run(request.toString()))
             answeredByOwner=request.optJSONObject("provider")?.optString("id")==id
             if(delivery!=null && !reply.has("error") && reply.opt("text") is String){
-              val (visible,claims)=delivery.finish(reply.getString("text"))
+              val delivered=delivery.answer(reply.getString("text"))
+              val (visible,claims,addressed)=delivered
               reply.put("text",visible)
+              if(SourceCitations.checkAnswer(evidence.pages())){
+                when{
+                  claims.rejected->AgentTiming.SEARCH_CITATION_REJECTED
+                  urls.isEmpty() || !claims.cited->AgentTiming.SEARCH_NO_RECEIPT
+                  addressed->AgentTiming.SEARCH_OUTCOME_CONFIRMED
+                  delivered.complete==false->AgentTiming.SEARCH_OUTCOME_PARTIAL
+                  else->AgentTiming.SEARCH_OUTCOME_MISSING
+                }.mark()
+                if(!addressed){
+                  verified=false
+                  reply.put("answerIncomplete",true)
+                }else if(pendingSearchOutcome && delivered.complete==true && reply.opt("publicEvidenceRead")==true &&
+                    reply.optJSONArray("calls")?.length()==0 && sameTurn()){
+                  val single=hostedSearch!=null && comparisonClaims==null && coverage?.checks?.isEmpty()==true &&
+                    evidence.pages().singleOrNull()?.let{agent?.searchRoute?.mayReview(it)}==true
+                  if(single || publicBatch && evidence.mayRecoverSearch()){
+                    pendingSearchOutcome=false
+                    if(single)reply.put("bodyAnswerAccepted",true)
+                    AgentTiming.SEARCH_RECOVERED_RESULT.mark()
+                  }
+                }
+              }
               reply.put("citationAccepted",claims.cited && !claims.rejected)
               // A model that intentionally ignored optional excerpts did not
               // attribute its answer to a source. Don't add that claim later.
@@ -3750,6 +3797,7 @@ internal class PhoneHost private constructor(private val context: Context) {
         JSONObject().put("error",if(englishUi)"Processing stopped. Check any completed steps before retrying."
           else "处理意外中断，请先核对已完成的步骤再重试。")
       }
+      if(pendingSearchOutcome)verified=false
       // A conversational answer did not consume the snippets held by the
       // trace. Do not append a blanket source label or a missing-fields list.
       if(!stopping && !conversationalLookup && evidence.pages().isNotEmpty() && result.opt("text") is String &&
@@ -3869,11 +3917,14 @@ internal class PhoneHost private constructor(private val context: Context) {
               val progress=if(!verified && (batchLookup || publicQuery!=null))evidence.publicProgress() else emptyList()
               recentResearch=if(!verified && evidence.onlyBlockedSearch)
                 ResearchFollowUp.unsent(turn,researchScope,researchSelector,now,evidence,agent.research)
+              else if(verified && batchQueries.isNotEmpty())
+                ResearchFollowUp.rememberBatch(turn,researchScope,researchSelector,now,batchQueries,evidence.pages(),
+                  agent.searchRoute,agent.research,viaChat,researchBinding)
               else (if(progress.isNotEmpty())
                 ResearchFollowUp.batch(turn,researchScope,researchSelector,now,progress,evidence.coverage(),agent.research,
                   agent.searchRoute) else null)
                 ?:publicQuery?.let{ResearchFollowUp.remember(turn,researchScope,researchSelector,now,
-                it,agent.searchRoute,agent.research,viaChat,evidence.pages().singleOrNull())}
+                it,agent.searchRoute,agent.research,viaChat,evidence.pages().singleOrNull(),researchBinding)}
                 ?:agent.research?.takeIf{result.has("devicePlan")}?.rebind(turn,researchScope,researchSelector,now,viaChat)
               if(recentResearch!=null && !verified)AgentTiming.SEARCH_INTENT_SAVED.mark()
             }

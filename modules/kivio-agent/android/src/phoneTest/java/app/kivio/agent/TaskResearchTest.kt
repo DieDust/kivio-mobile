@@ -91,6 +91,63 @@ class TaskResearchTest {
     }
   }
 
+  @Test fun closedObjectivesKeepTheirEvidenceAndFailureWithoutAnotherPlanner(){
+    val q=PublicSearch.planned(web,"Check Acme's public release notes")
+    val other=PublicSearch.planned(web.copy(value="Beacon manual"),"Check the Beacon manual")
+    val done=PublicPage(q.source,q.text,listOf(PublicHit("Acme",link,body=first)),
+      selectedByModel=true,reviewClosed=true)
+    val failure=PublicLookup.Failure.DOCUMENT_TIMEOUT
+    val missing=PublicPage(other.source,other.text,unavailable=failure.description,
+      readIssues=mapOf("https://beacon.org/docs" to failure),reviewClosed=true)
+    val engine=Fake()
+    val pages=listOf(done,missing)
+    val result=TaskResearch.reviewAll(listOf(q,other),pages,engine,5000,null)
+    assertEquals(pages,result)
+    assertEquals(0,engine.calls.get())
+    assertTrue(engine.searches.isEmpty())
+    assertEquals(1,engine.cancelled.get())
+  }
+
+  @Test fun exhaustedDeadlineNeverStartsDiscoveryOrReviewsAnUnselectedDocument(){
+    val q=PublicSearch.planned(web,"Check Acme's public release notes")
+    val page=PublicPage(q.source,q.text,listOf(PublicHit("Acme",link,body=first)))
+    val engine=Fake()
+    val result=TaskResearch.reviewAll(listOf(q),listOf(page),engine,0,null).single()
+    assertFalse(result.verified)
+    assertEquals(page.hits,result.hits)
+    assertEquals(0,engine.calls.get())
+    assertEquals(1,engine.cancelled.get())
+
+    val driver=Driver()
+    val empty=Fake()
+    val task=TaskResearch(listOf(q),false,empty,driver::post,0)
+    task.start()
+    driver.runUntil{!task.pending}
+    assertTrue(empty.searches.isEmpty())
+    assertEquals(0,empty.calls.get())
+    assertFalse(task.current.verified)
+  }
+
+  @Test fun theParallelReaderRequestsAnInlineAnswerWithoutASecondPassagePlanner(){
+    val q=PublicSearch.planned(web,"Check Acme's public release notes")
+    val driver=Driver()
+    val engine=object:Fake(){
+      val requests=mutableListOf<JSONObject>()
+      override fun planResearch(input:String):String{
+        requests.add(JSONObject(input))
+        return """{"use":[1]}"""
+      }
+    }
+    val task=TaskResearch(listOf(q),false,engine,driver::post,5000,inlineAnswer=true)
+    task.start()
+    driver.runUntil{!task.pending}
+    assertTrue(task.current.verified)
+    assertTrue(engine.requests.single().getBoolean("inlineAnswer"))
+    assertEquals(0,engine.calls.get())
+    assertEquals(listOf(q.text),engine.searches)
+    assertFalse(task.searchRecovered)
+  }
+
   @Test fun standaloneWebRecoveryReusesTheFirstFetchAndNeverCreatesADeviceTask(){
     val query=queries.single()
     val initial=PublicPage(query.source,query.text,listOf(PublicHit("Acme",link,"new release")))

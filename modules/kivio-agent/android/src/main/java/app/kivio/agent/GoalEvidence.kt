@@ -21,8 +21,15 @@ internal data class PublicHit @JvmOverloads constructor(
   val remainingText:String="",
   val passages:ReadPassages?=null,
   val sourceTruncated:Boolean=false,
-  val publication:ReleaseDates.Heading?=null
+  val publication:ReleaseDates.Heading?=null,
+  // Request-local search previews. Never article text, a receipt or a continuation.
+  @Transient val indexExcerpts:List<String> = emptyList(),
+  // Actual loss at the index or during filtering, independent of display
+  // length and the separate sourceTruncated flag on fetched article text.
+  @Transient val indexTruncated:Boolean=false
 ) {
+  // Kotlin's generated data-class string would include the entire local cache.
+  override fun toString()="PublicHit(label=$label, url=$url)"
   // Keep the transport label intact for the matching extraction adapter.
   // Strip exactly one provider tag. The article itself can have the same
   // word in its title, or contain a middle dot in the original text.
@@ -249,6 +256,13 @@ internal data class PublicPage @JvmOverloads constructor(
   // Structured providers return the requested fields through their APIs.
   val hasReadableContent get()=hits.isNotEmpty() && (source!="网页" || hits.any{it.body.isNotBlank()})
   val verified get()=inScope && unavailable.isBlank() && hasReadableContent
+  // The reader has observations, but the tool loop made no selection.
+  // These remain unverified even after a reply uses them. Only the answer
+  // for the current question can be accepted, never a new persistent fact.
+  val awaitingSelection get()=source=="网页" && reviewClosed && !selectedByModel && inScope &&
+    requiredSite.isBlank() && !publicationSet && candidateName==null && nameHints.isEmpty() &&
+    disputedFields.isEmpty() && hasReadableContent &&
+    PublicLookup.Failure.from(this)==PublicLookup.Failure.DOCUMENT_UNVERIFIED
   // Keep the network diagnosis in the trace. The answer needs to know
   // which evidence exists and whether it supports all of the claims.
   fun forAnswer():PublicPage{
@@ -340,12 +354,26 @@ private fun clipEvidence(text: String, limit: Int): String {
 internal class GoalEvidence(private val goal:String="") {
   private val sections = mutableListOf<(Int) -> String>()
   private val publicPages = mutableListOf<PublicPage>()
+  private val publicGoals = mutableMapOf<PublicPage,String>()
   private val other = mutableListOf<String>()
   fun pages() = publicPages.toList()
   fun assessmentPages()=ReleaseTargets.assessment(goal,publicPages)
   private var checked:GoalCoverage?=null
   fun coverage()=checked?:GoalCoverage.public(goal,assessmentPages()).also{checked=it}
   val multiplePublicOnly get()=publicPages.size>1 && other.isEmpty() && publicPages.all{it.source=="网页"}
+  // Searches are attempts, not a checklist invented by the planner.
+  // An unsuccessful alternative may be superseded only by an explicit
+  // final judgement backed by this turn's verified public material.
+  fun mayRecoverSearch()=multiplePublicOnly && publicPages.any{it.verified && it.selectedByModel} &&
+    publicPages.all{it.requiredSite.isBlank() && !it.publicationSet && it.disputedFields.isEmpty()} &&
+    publicPages.filterNot{it.verified || it.answerSupported}.let{failed->
+      failed.isNotEmpty() && failed.all{miss->
+        miss.hits.isEmpty() && publicPages.any{source->
+          source.verified && source.selectedByModel && publicGoals[source]==publicGoals[miss]
+        }
+      }
+    } && coverage().checks.isEmpty()
+
   val onlyBlockedSearch get()=other.isEmpty() && publicPages.isNotEmpty() &&
     publicPages.all{it.source=="网页" && it.requestBlocked && it.hits.isEmpty()}
   // Selection and wire IDs always belong to the real document. Only the
@@ -371,8 +399,10 @@ internal class GoalEvidence(private val goal:String="") {
   fun add(page:PublicPage)=add(page,null)
   fun add(page: PublicPage,objective:String?) {
     checked=null
+    if(!objective.isNullOrBlank())publicGoals[page]=objective
     if(page.sourceGap(false)!=null){
       val missing=page.forAnswer()
+      if(!objective.isNullOrBlank())publicGoals[missing]=objective
       publicPages.add(missing)
       sections.add(missing::render)
       failures.add(missing)

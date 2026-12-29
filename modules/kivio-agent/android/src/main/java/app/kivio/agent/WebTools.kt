@@ -7,12 +7,14 @@ import org.json.JSONObject
  * packet. A model cannot supply a URL, provider, offset or cached body. */
 internal object WebTools {
   const val SEARCH="search_web"
+  const val SEARCH_WORDS="query 用资料原语言写简短关键词，保留关键标识符，站点单独填写。可用你推断的专业名称或实现方法找原文，候选答案须有资料支持。另用 purpose 写一句可公开的检索目标，说明要区分的条件，不复述关键词或对话，不含个人、设备或账号信息。objective 供本轮核对，按用户语言写清完整问题、限制和交付格式。"
+
   const val READ="read_source"
 
   // Offer the same typed proposal with a smaller catalogue. A task beyond
   // this menu can request the ordinary planner in the existing second slot.
   const val HANDOFF="""{"tool":"request_current_task"}"""
-  private const val PLAN=ResolutionPolicy.SEARCH_PURPOSE+"""按 goal 提议查阅方式。只返回 JSON {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。query 填独立公开关键词，objective 写明对象与待核实的事实。优先一手来源。同页多项合在一步，不同查法可并列。只需摘要时 requireBody 为 false。需实际制图时顶层加 "deliverable":"image"。"""
+  private const val PLAN=ResolutionPolicy.SEARCH_PURPOSE+"""按 goal 提议查阅方式。只返回 JSON {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。${WebTools.SEARCH_WORDS}优先一手来源。同一问题先用一种查法，缺证据再换。并列步骤仅用于独立目标。只需摘要时 requireBody 为 false。需实际制图时顶层加 "deliverable":"image"。"""
   private const val OPTIONS="""查官网或指定网站时用 site 填域名，query 只写公开关键词。需要其他能力时返回 """+HANDOFF
   private const val DOCUMENT="""用户指定了原文。选这份原文回答 goal 时原样返回 {"tool":"read_source","source_id":1}。如需其他操作或不应读取，返回 """+HANDOFF
 
@@ -133,6 +135,33 @@ internal object WebTools {
     return raw
   }
 
+  // Some providers submit the host's canonical search step, or spell out
+  // the default continues=false. Accept only a complete public-read plan.
+  // Never discard an unrecognised option or infer an omitted destination.
+  fun equivalentSearch(plan:JSONObject):Boolean{
+    if(plan.keys().asSequence().any{it!="steps" && it!="continues"} ||
+        plan.has("continues") && plan.opt("continues")!=false)return false
+    val steps=plan.optJSONArray("steps")?:return false
+    if(steps.length() !in 1..32)return false
+    for(i in 0 until steps.length()){
+      val item=steps.optJSONObject(i)?:return false
+      val fields=when(item.opt("tool")){
+        SEARCH->setOf("tool","query","site")
+        "search"->{
+          if(item.opt("target")!="网页" || item.opt("value") !is String)return false
+          setOf("tool","target","value","requiredSite")
+        }
+        else->return false
+      }
+      if(item.keys().asSequence().any{key->
+          if(key=="requireBody")item.opt(key) !is Boolean
+          else (key !in fields && key!="objective" && key!="purpose" && key!="ifEmpty") || item.opt(key) !is String
+        })return false
+    }
+    val decoded=runCatching{GoalPlan.decode(plan.toString())}.getOrNull()?:return false
+    return decoded==GoalPlan(decoded.steps) && decoded.steps.all{it.tool=="search" && it.target=="网页"}
+  }
+
   // Canonical form keeps persisted plans, approvals and phone/PC clients
   // compatible. There are no document handles before initial discovery.
   fun initial(step:JSONObject){
@@ -168,6 +197,11 @@ internal object WebTools {
     for(i in 0 until attempts.length()){
       val past=attempts.optJSONObject(i)?:continue
       val action=JSONObject()
+      if(past.opt("tool") in setOf("rejected","selected","readMore","findSnippet","partial")){
+        // Local, typed receipts contain no model-provided arguments.
+        history.put(past)
+        continue
+      }
       if(past.opt("tool")=="search"){
         action.put("searched",past.opt("query"))
         for(key in listOf("engines","sameUrlsOnly","noNewEvidence"))action.put(key,past.opt(key))
@@ -179,6 +213,8 @@ internal object WebTools {
           val status=record.opt("outcome")?:continue
           val id=record.opt("id") as? Int
           if(status=="PASSAGE" && id!=null && id in bodies)outcomes.put(JSONObject().put("id",id).put("outcome",status))
+          else if(id!=null && status!="PASSAGE")
+            outcomes.put(JSONObject().put("attemptedSource",id).put("outcome",status))
           else outcomes.put(status)
         }
         action.put("read",outcomes)
@@ -190,7 +226,7 @@ internal object WebTools {
       val available=JSONArray()
       for(i in 0 until rows.length()){
         val row=rows.getJSONObject(i)
-        if(row.optString("body").isNotBlank() || row.optBoolean("canSearchSite") ||
+        if(row.optString("body").isNotBlank() || row.optBoolean("canSearchSite") || row.optBoolean("canFindSnippet") ||
             readModes.keys.any{row.optBoolean(it)})available.put(row)
       }
       packet.put("sources",available)
@@ -208,32 +244,25 @@ internal object WebTools {
     FIELDS(AgentTiming.SEARCH_TOOL_FIELDS,"参数缺失、多余或互斥"),
     SOURCE(AgentTiming.SEARCH_TOOL_SOURCE,"来源编号应为当前列表内的整数"),
     CAPABILITY(AgentTiming.SEARCH_TOOL_CAPABILITY,"所选操作已不可用"),
-    QUERY(AgentTiming.SEARCH_TOOL_QUERY,"只填新的公开关键词，站点范围由本机保留")
+    QUERY(AgentTiming.SEARCH_TOOL_QUERY,"站点范围由本机保留。只写检索词，缩小范围可选已开放的 site_source"),
+    LENGTH(AgentTiming.SEARCH_TERM_LENGTH,"query 需要 1 至 ${PublicWeb.MAX_QUERY_CHARS} 字，请只保留主体和缺项"),
+    PRIVATE(AgentTiming.SEARCH_TERM_PRIVATE,"该输入不适合公开检索。改用已公开的主题词或已有来源"),
+    FORMAT(AgentTiming.SEARCH_TERM_FORMAT,"query 含不支持的符号。请改用公开检索词"),
+    ADDRESS(AgentTiming.SEARCH_TERM_ADDRESS,"query 含疑似地址。查网页可用已有来源编号")
   }
 
-  // A model can repeat the current site filter while narrowing its
-  // terms. Strip exactly the authorized scope before the usual refinement
-  // checks. Pinned version keys still require the original product.
-  private fun withinScope(raw:String,packet:JSONObject):String?{
-    val site=packet.optString("site").takeIf{it.isNotBlank()}?:return null
-    val initial=packet.optString("originalQuery")
-    val first=PublicWeb.scopedWords(initial)?.takeIf{it.first==site}?.second?:return null
-    if(initial==raw)return first
-    val approved=ReleaseEvidence.versions(first)
-    val terms=PublicWeb.scopedWords(raw)?.takeIf{it.first==site}?.second?:return null
-    if(approved.isEmpty()){
-      val topic=PublicWeb.Topic(first)
-      return terms.takeIf{topic.hasTerms && topic.matches(it) && ReleaseEvidence.versions(it).isEmpty()}
+  // Shared documents can still be read from the session cache when
+  // another objective has used the last network slot.
+  fun hasAction(packet:JSONObject):Boolean{
+    if(packet.optBoolean("selectionOnly"))return false
+    val credit=packet.optInt("remaining")>0
+    if(credit && packet.optBoolean("canQuery"))return true
+    val rows=packet.optJSONArray("sources")?:return false
+    return (0 until rows.length()).any{i->
+      val row=rows.getJSONObject(i)
+      row.optBoolean("canRead") || row.optBoolean("canExtract") ||
+        credit && (row.optBoolean("canReadMore") || row.optBoolean("canFindSnippet") || row.optBoolean("canReadRelease"))
     }
-    val brand=PublicDocument.url("https://$site/")?.topPrivateDomain()?.substringBefore('.')?:return null
-    val keys=ReleaseEvidence.versions(terms)
-    if(keys.isEmpty() || !approved.containsAll(keys))return null
-    // A request for just an already mentioned key is a subset of the
-    // original public query. It need not repeat a name inside a site filter.
-    if(terms.split(' ').all{ReleaseGap.literal(it) in approved})return terms
-    if(brand.length<3 || PublicWeb.genericWord(brand) || !ReleaseTargets.matches(first,brand) ||
-        !ReleaseTargets.matches(terms,brand))return null
-    return terms
   }
 
   // Advertise only operations that this same packet can actually execute.
@@ -249,53 +278,29 @@ internal object WebTools {
     }
     return offers
   }
-  // Repair a malformed refinement after a partial selection with the
-  // remaining user objectives alone. No prior argument or web text is
-  // carried over. A decline is final. The original query budget still applies.
-  fun targetChoice(packet:JSONObject):String?{
-    if(targets(packet).isEmpty())return null
-    return JSONObject().put("goal",packet.opt("goal")).put("chooseTarget",true)
-      .put("openObjectives",packet.getJSONArray("openObjectives")).put("sources",JSONArray())
-      .put("canQuery",true).put("remaining",packet.getInt("remaining")).toString()
-  }
-  fun correction(packet:JSONObject,issue:Rejection):String?{
-    if(packet.optBoolean("selectionOnly") || packet.optInt("remaining")<=0)return null
-    val rows=packet.getJSONArray("sources")
-    val options=JSONArray()
-    fun offer(action:JSONObject){
-      if(decode(action,packet)!=null)options.put(action)
+  // Strict schemas may fill unused alternatives with null. Keep unknown
+  // fields, even null ones, for the ordinary per-action shape checks.
+  private fun supplied(action:JSONObject):JSONObject{
+    val optional=when(action.opt("tool")){
+      SEARCH->setOf("query","site_source","fallback","target_id")
+      READ->setOf("source_id","source_ids","mode","find","passage","keep")
+      else->return action
     }
-    for((flag,mode) in readModes){
-      val row=(0 until rows.length()).map{rows.getJSONObject(it)}.firstOrNull{it.optBoolean(flag)}?:continue
-      offer(JSONObject().put("tool",READ).put("source_id",row.getInt("id")).put("mode",mode))
+    val query=action.opt("query") as? String
+    val out=JSONObject()
+    for(key in action.keys()){
+      if(key in optional && action.isNull(key))continue
+      if(key=="fallback" && key in optional && action.opt(key)==false && !query.isNullOrBlank())continue
+      out.put(key,action.get(key))
     }
-    if(packet.optBoolean("canSwitchIndex"))offer(JSONObject().put("tool",SEARCH).put("fallback",true))
-    val query=packet.optBoolean("canQuery")
-    if(options.length()==0 && !query)return null
-    // There is nothing left to pick from. Old terms and inaccessible
-    // snippets anchor small models to the same failed search. Keep the
-    // host's immutable scope, deduplication and budget outside this prompt.
-    if(options.length()==0 && packet.optBoolean("requireBody") && !packet.optBoolean("identify") &&
-        !packet.optBoolean("inferName") && packet.optString("goal").isNotBlank() &&
-        (0 until rows.length()).none{rows.getJSONObject(it).optBoolean("canSearchSite")}){
-      return JSONObject().put("goal",packet.getString("goal")).put("rephrase",true)
-        .put("canQuery",true).put("remaining",packet.getInt("remaining")).put("sources",JSONArray()).toString()
-    }
-    val note=buildString{
-      append("未执行，").append(issue.reason).append("。")
-      if(options.length()>0)append("可用动作示例 ").append(options).append("。")
-      if(query)append("换词时用 search_web，以用户问题中的缺项改写 query，不重复 attempts。")
-      append("无合适操作用 {} 结束。")
-    }
-    return JSONObject(packet.toString()).put("feedback",note).toString()
+    return out
   }
 
-  fun decode(action:JSONObject,packet:JSONObject,rejected:(Rejection)->Unit={}):JSONObject?{
+  fun decode(proposal:JSONObject,packet:JSONObject,intent:SearchIntent?=null,rejected:(Rejection)->Unit={}):JSONObject?{
+    val action=supplied(proposal)
     fun refuse(reason:Rejection):JSONObject?{rejected(reason);return null}
-    if(!action.has("tool"))return if(packet.optBoolean("chooseTarget"))refuse(Rejection.SHAPE) else action
+    if(!action.has("tool"))return action
     if(packet.optBoolean("selectionOnly"))return refuse(Rejection.CAPABILITY)
-    if(packet.optBoolean("chooseTarget") && (action.opt("tool")!=SEARCH || !action.has("target_id")))
-      return refuse(Rejection.CAPABILITY)
     val rows=packet.getJSONArray("sources")
     fun lookup(id:Any?):JSONObject?{
       if(id !is Int || id<1)return null
@@ -315,16 +320,39 @@ internal object WebTools {
           packet.optBoolean("canSwitchIndex"))out.put("otherIndex",true) else refuse(Rejection.CAPABILITY)
         if(!only("query","site_source"))return refuse(Rejection.FIELDS)
         val raw=(action.opt("query") as? String)?.trim()?:return refuse(Rejection.FIELDS)
-        // Some models echo the displayed site filter. Strip only an
-        // already-authorized scope, never import a site from an action.
-        val text=if(PublicWeb.indexTerm(raw))raw else {
-          if(action.has("site_source"))return refuse(Rejection.QUERY)
-          withinScope(raw,packet)?:return refuse(Rejection.QUERY)
+        // The site is a capability, not a topic constraint. The same
+        // query with or without an echoed site must have the same effect.
+        val host=packet.optString("site")
+        if(host.isNotBlank() && !action.has("site_source")){
+          PublicSearch.scopedTerms(raw,host,intent)?.let{return out.put("query",it)}
         }
-        if(!action.has("site_source"))return out.put("query",text)
+        val issue=PublicWeb.termIssue(raw,intent)
+        if(issue==null && host.isNotBlank() && !action.has("site_source"))return refuse(Rejection.QUERY)
+        if(issue!=null){
+          // A site operator is another spelling of an offered capability,
+          // never a grant. Use a current, visible host and recheck its ID
+          // in the session before dispatch. A pinned scope stays pinned.
+          if(host.isBlank() && !action.has("site_source")){
+            val filter=PublicWeb.scopedWords(raw,intent)
+            if(filter!=null){
+              val row=(0 until rows.length()).map{rows.getJSONObject(it)}.firstOrNull{
+                it.optBoolean("canSearchSite") && it.optString("host")==filter.first
+              }
+              if(row!=null)return out.put("searchSite",JSONObject().put("id",row.getInt("id")).put("query",filter.second))
+            }
+          }
+          return refuse(when(issue){
+            PublicWeb.TermIssue.LENGTH->Rejection.LENGTH
+            PublicWeb.TermIssue.FORMAT->Rejection.FORMAT
+            PublicWeb.TermIssue.PRIVATE->Rejection.PRIVATE
+            PublicWeb.TermIssue.ADDRESS->Rejection.ADDRESS
+            PublicWeb.TermIssue.SCOPE->Rejection.QUERY
+          })
+        }
+        if(!action.has("site_source"))return out.put("query",raw)
         val row=lookup(action.opt("site_source"))?:return refuse(Rejection.SOURCE)
         if(!row.optBoolean("canSearchSite"))return refuse(Rejection.CAPABILITY)
-        return out.put("searchSite",JSONObject().put("id",row.getInt("id")).put("query",text))
+        return out.put("searchSite",JSONObject().put("id",row.getInt("id")).put("query",raw))
       }
       READ->{
         if(action.has("source_ids")){
@@ -340,9 +368,19 @@ internal object WebTools {
         val id=action.opt("source_id") as? Int?:return refuse(Rejection.SOURCE)
         val row=lookup(id)?:return refuse(Rejection.SOURCE)
         val mode=if(action.has("mode"))action.opt("mode") else "auto"
+        // A first read may include a local find. A find on a cached
+        // snippet must stay offline unless a document read is explicit.
+        if(action.has("find") && only("source_id","mode","find") &&
+            !row.optBoolean("canReadMore") && (!row.optBoolean("canFindSnippet") || mode!="auto")){
+          val phrase=(action.opt("find") as? String)?.trim()?:return refuse(Rejection.FIELDS)
+          if(phrase.length !in 2..100 || phrase.none(Char::isLetterOrDigit))return refuse(Rejection.FIELDS)
+          if(packet.optInt("remaining")<=0 || mode=="release")return refuse(Rejection.CAPABILITY)
+          return decode(JSONObject(action.toString()).apply{remove("find")},packet,intent,rejected)
+        }
         val more=action.has("find") || action.has("passage") || action.has("keep")
         if(more || mode=="auto" && row.optBoolean("canReadMore")){
-          if(mode!="auto" || packet.optInt("remaining")<=0 || !row.optBoolean("canReadMore") ||
+          val findCached=row.optBoolean("canFindSnippet") && action.has("find") && !action.has("keep")
+          if(mode!="auto" || packet.optInt("remaining")<=0 || !row.optBoolean("canReadMore") && !findCached ||
               action.has("find") && action.has("passage"))return refuse(Rejection.CAPABILITY)
           val next=JSONObject().put("id",id)
           for(key in listOf("find","keep"))if(action.has(key)){

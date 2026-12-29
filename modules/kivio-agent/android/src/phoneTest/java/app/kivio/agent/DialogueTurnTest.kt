@@ -96,6 +96,41 @@ class DialogueTurnTest {
     }
   }
 
+  @Test fun equivalentPublicReadsKeepTheOwnersDecisionAndSiteBoundary(){
+    val q=input("Find opening hours on museum.dev").put("provider",JSONObject().put("id","owner"))
+    for(proposal in listOf(
+      """{"steps":[{"tool":"search","target":"网页","value":"Aurora hours","requiredSite":"museum.dev","requireBody":true}]}""",
+      """{"steps":[{"tool":"search_web","query":"Aurora hours","site":"museum.dev","requireBody":true}],"continues":false}""")){
+      val turn=DialogueTurn(q)
+      var calls=0
+      val plan=GoalPlan.decide("owner","owner",{false}){_,repair->
+        assertNull(repair)
+        turn.first(data(q),"",ReplyMeter(),owner=true){calls++;JSONObject().put("proposal",proposal).toString()}
+          ?:error("unexpected second planner")
+      }
+      assertTrue(turn.proposedTextSearch)
+      assertEquals(1,calls)
+      val step=plan.steps.single()
+      assertEquals("museum.dev",step.requiredSite)
+      assertTrue(step.requireBody)
+      assertEquals("Aurora hours",step.value)
+    }
+  }
+
+  @Test fun equivalentReadNeverDropsADeviceActionOrExtraInstructions(){
+    val q=input("Find opening hours").put("provider",JSONObject().put("id","owner"))
+    for(proposal in listOf(
+      """{"steps":[{"tool":"search","target":"notes","value":"hours"}]}""",
+      """{"steps":[{"tool":"search","target":"网页","value":"hours","url":"https://museum.dev"}]}""",
+      """{"steps":[{"tool":"search_web","query":"hours"}],"continues":true}""",
+      """{"steps":[{"tool":"search_web","query":"hours"}],"continues":false,"remember":[]}""",
+      """{"steps":[{"tool":"search","target":"网页","value":"hours"},{"tool":"phone","value":"inspect"}]}""")){
+      val turn=DialogueTurn(q)
+      assertNull(turn.first(data(q),"",ReplyMeter(),owner=true){JSONObject().put("proposal",proposal).toString()})
+      assertFalse(turn.proposedTextSearch)
+    }
+  }
+
   @Test fun compactOwnerSelectsTextDeliveryOnlyForPureWebProposals(){
     val q=input("Tell me about the observatory").put("provider",JSONObject().put("id","owner"))
     val web=JSONObject().put("tool","search_web").put("query","Observatory").put("objective","Overview")

@@ -8,6 +8,10 @@ mod chatgpt_plan;
 mod context;
 mod dialogue;
 mod mobile;
+#[cfg(not(target_os = "ios"))]
+mod research_tools;
+#[cfg(not(target_os = "ios"))]
+mod web_session;
 mod stats;
 #[cfg(not(target_os = "ios"))]
 mod terminal;
@@ -53,7 +57,7 @@ struct DeviceContext {
     native_planned: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Provider {
     endpoint: String,
     model: String,
