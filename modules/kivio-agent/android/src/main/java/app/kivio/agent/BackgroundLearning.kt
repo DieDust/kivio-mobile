@@ -15,19 +15,35 @@ internal class BackgroundLearning(private val host:Any,private val capacity:Int=
     private set
 
   private val deferred=ArrayDeque<Runnable>()
+  @Volatile private var resumeRequested=false
 
   // Host transitions and the defer decision use the same monitor. A busy
   // reply must not silently discard a valid hint, or publish it over an edit.
   fun resume()=synchronized(host){
-    while(deferred.isNotEmpty()){
-      try{worker.execute(deferred.removeFirst())}catch(_:RejectedExecutionException){break}
+    if(!resumeRequested && deferred.isNotEmpty()){
+      resumeRequested=true
+      try{worker.execute(::publishDeferred)}catch(_:RejectedExecutionException){
+        // The queue is full. Its worker checks the same signal on exit.
+      }
     }
+  }
+
+  private fun publishDeferred(){
+    if(!resumeRequested)return
+    val ready=synchronized(host){
+      resumeRequested=false
+      deferred.toList().also{deferred.clear()}
+    }
+    // Recheck each ticket and the host between writes. A new busy period
+    // can defer an entry again without spinning on that same entry.
+    ready.forEach{it.run()}
   }
 
   fun invalidate()=synchronized(host){
     stamp++
     worker.queue.clear()
     deferred.clear()
+    resumeRequested=false
   }
 
   // Take the snapshot at dequeue time. Two completed workflows can be
@@ -58,7 +74,7 @@ internal class BackgroundLearning(private val host:Any,private val capacity:Int=
         }catch(_:Exception){
           // A failed optional observation must not affect the saved answer
           // or prevent subsequent observations from being processed.
-        }
+        }finally{publishDeferred()}
       }
       true
     }catch(_:RejectedExecutionException){false}

@@ -40,7 +40,8 @@ internal data class Control(
   val bounds:String,val kind:String,val context:String="",val fileZone:String="",
   val inCollection:Boolean=false,val imeSearch:String="",
   val title:String="", val detail:String="", val section:String="",val clockTab:Boolean=false,
-  val clockTitle:String="",val granular:Boolean=false,val shortSwipe:Boolean=false
+  val clockTitle:String="",val granular:Boolean=false,val shortSwipe:Boolean=false,
+  val listSlop:Int?=null
 ) {
   fun matches(name:String)=clockTab && clockTitle.isNotBlank() && clockTitle==name ||
     label.equals(name,true)||key.replace('_',' ').equals(name,true)||

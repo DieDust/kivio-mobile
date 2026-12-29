@@ -125,7 +125,8 @@ internal class VisibleReader(
     staleBeforeDispatch=0
     treeAction=false
     settle.reset(d.type)
-    nextReadMs=if(d.smallScroll && page.nodes.any{it.id==d.id && it.shortSwipe})StripSwipe.settleFor(d.amount)
+    nextReadMs=if(d.type=="scroll" && page.nodes.any{it.id==d.id && it.listSwipe})ListSwipe.settle
+      else if(d.smallScroll && page.nodes.any{it.id==d.id && it.shortSwipe})StripSwipe.settleFor(d.amount)
       else if(post(page))when(d.type){"type"->100L;"tap"->110L;"scroll"->140L;else->240L} else 240L
     val scroll=readScroll(page,d)
     watch.accept(VisibleNavigation.routeState(page,d,request,query,scroll),d,scroll,page)
@@ -349,6 +350,8 @@ internal class VisibleReader(
         last=null
         return Outcome.Wait
       }
+      if(!recheck && named==null && proof.awaitingPost(app))
+        pageProgress.observeResults(reply.page,page,request,service.englishUi(),events)
       val turn=reply.turn
       fun recover(reason:LookupProgress.GapReason):Outcome?{
         val owned=turn!=null && named==null && !recheck && goal.inspect && permit() &&
@@ -436,10 +439,6 @@ internal class VisibleReader(
         return Outcome.Wait
       }
       stale=0
-      if(named==null && proof.awaitingPost(app) && page.window==before.window){
-        pageProgress.searches.observe(page,request,service.englishUi(),before)
-        events.postPage(before,page)
-      }
       if(named!=null && d.type=="done")proof.acceptLookup(app,before,page,d,reply.visual)
       else if(named==null && (d.checks.isNotEmpty() || proof.surveyPending || pageProgress.points.active()))
         proof.acceptDecision(app,before,page,d,memory.read(scope,before),if(verbatim==null)reply.visual else "",pageProgress.points)
@@ -641,7 +640,7 @@ internal class VisibleReader(
           val d=client.decide(profile,request,scope,app,exposed,trace,canLook && !frameView.nativeOnly,
             image,prior,
             mapOf(app to goal.objective),requirements,references,foreground=true,reading=reading,trail=trail,
-            readHint=host.readHint(report,app.packageId,exposed.nodes.navigationAnchors()),subject=subject,bound=boundTarget,observed=page){withImage->
+            readHint={host.readHint(report,app.packageId,exposed.nodes.navigationAnchors())},subject=subject,bound=boundTarget,observed=page){withImage->
             check(planner===client && (!withImage || validNow(client,page)))
             main.post{if(planner===client)receipt=TaskRead(events,app.title,withImage)}
           }

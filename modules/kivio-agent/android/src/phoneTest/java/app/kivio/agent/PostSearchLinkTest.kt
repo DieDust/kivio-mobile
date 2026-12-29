@@ -225,6 +225,89 @@ class PostSearchLinkTest {
     }
   }
 
+  @Test fun lateStaticResultHeadersRetireTheSameSearchReceiptAsAnImmediateResult(){
+    val first=Control(3,"Top","Tab","",true,"0 82 140 156","tap")
+    val second=first.copy(id=4,label="Latest",selected=false,bounds="140 82 280 156")
+    val title=ScreenLine(query,20,12,330,70)
+    val content=blank.copy(nodes=listOf(first,second),positions=listOf(title),viewport=listOf(0,0,360,780))
+    val input=content.copy(positions=listOf(title.copy(text="Another search")))
+    val field=Control(6,"Search X","EditText","search_src_text",false,"0 0 280 74","search",query)
+    for(late in listOf(true,false)){
+      val trail=PageProgress()
+      val link=trail.appSearch
+      link.prepare(blank,goal){true}
+      assertNotNull(link.take(blank,goal,query))
+      link.started()
+      if(late){
+        link.missed()
+        val seen=mutableListOf<String>()
+        for(page in listOf(input,content.copy(hasDraft=true),content.copy(window=92),
+          content.copy(nodes=listOf(field)),content.copy(searchFeedback=SearchFeedback.LOADING),
+          content.copy(positions=listOf(title.copy(top=190,bottom=230))))){
+          trail.searches.observe(content,goal,false,page,link){seen.add(it)}
+        }
+        assertTrue(seen.isEmpty())
+        assertEquals(listOf(query),link.unconfirmed(goal))
+        // A changing feed and an inert text title do not invalidate the same verified search.
+        repeat(2){trail.searches.observe(content,goal,false,content.copy(text=listOf("6 likes")),link){seen.add(it)}}
+        assertEquals(listOf(query),seen)
+      }else{
+        repeat(2){trail.searches.observeLink(link,content,goal)}
+      }
+      assertEquals(listOf(query),trail.searches.observedTerms)
+      assertEquals(0,trail.searches.submittedCount)
+      assertTrue(link.unconfirmed(goal).isEmpty())
+      assertNull(link.status(goal,false))
+      assertTrue(link.attempted(query))
+      assertNull(PostResultPage.reopen(content,goal))
+      assertTrue(trail.searches.report(false).contains("尚未核实到符合要求的帖文"))
+    }
+  }
+
+  @Test fun aRejectedNextChoiceCannotEraseAResultOrCauseAReplay(){
+    val trace=RunTrace()
+    val trail=PageProgress()
+    val link=trail.appSearch
+    link.prepare(blank,goal){true}
+    assertNotNull(link.take(blank,goal,query))
+    link.started()
+    link.missed()
+    val results=result(query)
+    val rejected=runCatching{decide(trail,"""{"type":"tap","id":400}""",results)}.exceptionOrNull()
+    assertTrue(rejected is PageProgress.Rejected)
+    for(changed in listOf(results.copy(hasDraft=true),results.copy(window=91),
+      results.copy(headings=setOf("Direct messages")),results.copy(app="other.app"))){
+      trail.observeResults(results,changed,goal,false,trace)
+    }
+    assertEquals(0,trace.live().length())
+    trail.observeResults(results,results,goal,false,trace)
+    assertTrue(trail.repair(rejected))
+    trail.observeResults(results,results,goal,false,trace)
+    assertEquals(1,trace.live().length())
+    assertEquals("empty",trace.live().getJSONObject(0).getString("state"))
+    assertEquals(listOf(query),trail.searches.observedTerms)
+    assertTrue(link.unconfirmed(goal).isEmpty())
+    assertTrue(link.attempted(query))
+    assertFalse(link.checking)
+  }
+
+  @Test fun lateReceiptIsScopedAndSurvivesPauseWithoutReplayingTheRequest(){
+    val link=PostSearchLink()
+    link.prepare(blank,goal){true}
+    assertNotNull(link.take(blank,goal,query))
+    link.started()
+    val resumed=link.receipts()
+    val search=PostAttempts()
+    val page=result(query)
+    search.observe(page,goal+"，换一个任务",false,page,resumed)
+    assertTrue(search.observedTerms.isEmpty())
+    search.observe(page,goal,false,page,resumed)
+    assertEquals(listOf(query),search.observedTerms)
+    assertTrue(resumed.unconfirmed(goal).isEmpty())
+    assertTrue(resumed.receipts().unconfirmed(goal).isEmpty())
+    assertTrue(link.checking)
+  }
+
   @Test fun aNonClickableTitleMustBeAboveTwoAlignedResultTabs(){
     val top=Control(3,"热门","Tab","top",true,"0 72 120 124","tap")
     val latest=Control(4,"最新","Tab","latest",false,"120 72 240 124","tap")

@@ -11,7 +11,7 @@ class LocalReadCoverageTest {
     val proof=TaskEvidence()
     proof.start(listOf(TaskEvidence.Item(app,goal)))
     proof.observe(app,shown)
-    val d=LocalPageRead.decide(goal,app,shown,1,proof.references(app,shown,prior),prior,false,choose)
+    val d=LocalPageRead.decide(goal,app,shown,1,proof.references(app,shown,prior),prior,false,choose=choose)
     if(d.type=="done"){
       assertFalse(proof.acceptExcerpt(app,shown,shown.copy(text=emptyList()),d))
       assertTrue(proof.acceptExcerpt(app,shown,shown,d))

@@ -3,6 +3,13 @@ package app.kivio.agent
 /** Derive display state from independent visible controls. This never interprets
  * the user's task or chooses a button. A single action label is not a receipt. */
 internal object PageFacts {
+  // A child clipped to the top of a scrolling viewport can be any row.
+  // Reserve the legacy top-bar hint for fixed content. An explicit heading
+  // keeps its semantics when a section is inside the moving container.
+  fun isHeading(action:Boolean,declared:Boolean,key:String,role:String,top:Int,moving:Boolean)=
+    !action && (declared || key=="breadcrumb_text" || key=="header_title" ||
+      !moving && role=="TextView" && top<164)
+
   /** One read-only observation, never an action target or an inferred
    * conclusion. Keep original labels and repeated values in screen order. */
   data class Observation(val values:List<String>,val selected:List<String>,val actions:List<String>)

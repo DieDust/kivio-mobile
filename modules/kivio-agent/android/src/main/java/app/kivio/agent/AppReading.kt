@@ -19,7 +19,10 @@ internal class AppReading private constructor(
   // Match navigation anchors locally. Persist only per-scope tags, never
   // raw labels, query values, row contents or coordinates.
   private val anchors=mutableListOf<String>()
-  private var offered=false
+  private var proposal=0L
+  private var expected:String?=null
+  @Volatile var followed=false
+    private set
   private var consumed=false
 
   // Called only after a verified transition. A repeated swipe depends on
@@ -29,6 +32,8 @@ internal class AppReading private constructor(
     if(consumed || moves.size>=MAX_MOVES)return
     val action=move.removePrefix("scroll_")
     val key=if(action=="tap" && !anchor.isNullOrBlank())tags.of("entry",anchor) else ""
+    if(expected==action+key)followed=true
+    expected=null
     if(action !in actions || moves.lastOrNull()==action && anchors.lastOrNull()==key)return
     moves.add(action)
     anchors.add(key)
@@ -41,7 +46,6 @@ internal class AppReading private constructor(
     if(!row.ready || !matches(row) || "|:" in recipe && recipe.substringAfter("|:")!=row.format)return null
     val method=row.data.getJSONArray("moves")
     if(method.length()==0 && row.format.isBlank())return null
-    offered=true
     return JSONObject().put("moves",JSONArray(method.toString())).apply {
       if(row.format.isNotBlank())put("format",row.format)
       val learned=row.data.optJSONArray("anchors")?:return@apply
@@ -58,6 +62,31 @@ internal class AppReading private constructor(
     }
   }
 
+  // Preparing a hint does not mean the planner saw it or followed it.
+  // Match a validated selection to this packet and a later verified move.
+  class Offer(val content:JSONObject,val selected:(String,Int)->Unit)
+  @Synchronized fun offer(book:JSONObject,available:Map<Int,String>,now:Long=System.currentTimeMillis()):Offer? {
+    val ticket=++proposal
+    expected=null
+    val content=hint(book,now,available)?:return null
+    val index=moves.size
+    val action=content.getJSONArray("moves").optString(index)
+    return Offer(content){kind,id->
+      synchronized(this){
+        if(!consumed && proposal==ticket && moves.size==index && kind.removePrefix("scroll_")==action){
+          if(action!="tap")expected=action
+          else {
+            // The planner can filter hidden controls after preparing the hint.
+            val visible=content.optJSONArray("visibleSteps")
+            if(visible!=null && (0 until visible.length()).any{
+                visible.getJSONObject(it).let{step->step.optInt("move")==index+1 && step.optInt("id")==id}
+              })expected=available[id]?.let{"tap"+tags.of("entry",it)}
+          }
+        }
+      }
+    }
+  }
+
   private fun matches(row:Row)=row.data.optString("app")==app && row.data.optLong("v")==version &&
     row.data.optString("kind")==kind
 
@@ -69,7 +98,7 @@ internal class AppReading private constructor(
     val rows=rows(learned,now)
     val previous=rows.singleOrNull{it.data.optString("topic")==topic}
     if(!completed){
-      if(!offered || previous==null || !matches(previous))return false
+      if(!followed || previous==null || !matches(previous) || previous.moves.take(moves.size)!=moves)return false
       previous.owner.optJSONObject(FIELD)?.remove(topic)
       return true
     }
@@ -79,7 +108,9 @@ internal class AppReading private constructor(
     if(receipt.isBlank() || receipt.length>160 || !eligible(learned,owner))return false
     val id=tags.of("turn",receipt)
     if(rows.any{id in it.receipts})return false
-    val consistent=previous?.takeIf{matches(it) && it.key==key && it.moves==moves}
+    // Independent searches can change strategy or disappear. Only their
+    // own workflow needs separate evidence, not the unchanged phone leg.
+    val consistent=previous?.takeIf{matches(it) && it.format==key.substringAfter("|:","") && it.moves==moves}
     // Changing the route or source invalidates the old association. It
     // takes two independent successes again before suggesting either one.
     for(row in rows.filter{it.data.optString("topic")==topic}+
@@ -103,7 +134,7 @@ internal class AppReading private constructor(
   private class Row(val owner:JSONObject,val data:JSONObject,val receipts:List<String>,val moves:List<String>){
     val key=owner.optString("key")
     val format=key.substringAfter("|:","")
-    val ready get()=receipts.size==2 && owner.optInt("count")>=2
+    val ready get()=receipts.size==2 && owner.optInt("count")>0
   }
 
   // One Keystore operation per lookup, even with hundreds of launcher

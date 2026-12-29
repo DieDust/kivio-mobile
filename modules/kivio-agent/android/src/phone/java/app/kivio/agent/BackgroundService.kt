@@ -290,7 +290,7 @@ class BackgroundService : Service() {
     runCatching{PhoneHost.get(this).finishTask(key,outcome,done,events.snapshot(),
       checklist,retryable,SystemClock.elapsedRealtime()-serviceStart,timings.values("actions"),
       if(abort)null else blockedStep,if(messaging)"" else if(proof.size<=1 || !::app.isInitialized)task else proof.readGoal(app,objectives[app].orEmpty()),profile,notifyResult=!handoff,
-      mainOffer=mainOffer,research=child,messageOutcome=ContactDelivery.status(transfer),readProof=events.reading)}
+      mainOffer=mainOffer,research=child,messageOutcome=ContactDelivery.status(transfer),readProof=events.reading,readCancelled=cancel)}
     mainOffer=null
   }
   private var retryable=false
@@ -2652,7 +2652,7 @@ class BackgroundService : Service() {
         val visual=if(visualScope && pixels!=null && reading?.width==spec.width && reading.height==spec.height)
           VisualNavigation.offer(state,reading,purpose) else null
         val next=client.decide(provider,purpose,approved,target,view,trace,allowImage,pixels,prior,plan,requirements,references,reading=reading,trail=trail,
-          readHint=PhoneHost.get(this).readHint(report,target.packageId,view.nodes.navigationAnchors()),visual=visual,subject=subject,bound=targetScope,observed=state,
+          readHint={PhoneHost.get(this).readHint(report,target.packageId,view.nodes.navigationAnchors())},visual=visual,subject=subject,bound=targetScope,observed=state,
           initialSearch=targetScope!=null && trail.lookup.offer(state) && !protectedPage && !messaging && binding==null){withImage->
           check(epoch==generation && access.text(profile) && (source==null || access.automatic()) &&
             (!withImage || vision && !revoked() && PhoneHost.get(this).executionConfiguration(profile)?.optString("id")==profile))
@@ -2728,6 +2728,8 @@ class BackgroundService : Service() {
         val sameTurn=ordinary && screen==display && task==purpose && pageProgress===trail &&
           activeTarget===targetScope && !uncertainAction && !userGesture && !handoff &&
           !revoked() && PhoneHost.get(this).ownsLookup(report)
+        if(sameTurn && proof.awaitingPost(target))
+          trail.observeResults(state,now,purpose,english,events)
         if(turn!=null && d!=null && d.type in setOf("tap","type","scroll","search","back","visualTap")){
           val validChoice=sameTurn && trail.lookup.claim(turn,activeTarget,task,state,now,d)
           if(!validChoice || d.type=="search" &&
@@ -2797,12 +2799,6 @@ class BackgroundService : Service() {
         if(reply.exceptionOrNull() is PageProgress.Rejected)
           return retryLimit(now,trail.rejectionMessage(english))
         if(d==null)return pause((reply.exceptionOrNull() as? DecisionError)?.message?:"模型未返回有效操作，请检查服务或补充指令")
-        if(binding==null && !messaging && proof.awaitingPost(target) && now.window==state.window){
-          trail.searches.observe(now,purpose,english,state,trail.appSearch){
-            events.postLinkResults(it,now.searchFeedback==SearchFeedback.EMPTY)
-          }
-          events.postPage(state,now)
-        }
         if(binding!=null && d.type in setOf("type","tap","open"))return pause("只允许查看已核对的条目")
         proof.playback?.takeIf{d.type=="done"}?.let{media->
           if(recover(LookupProgress.GapReason.MISSING_EVIDENCE))return
@@ -3212,6 +3208,11 @@ class BackgroundService : Service() {
     }
   }
 
+  internal fun allowsScroll(display:Int,page:ObservedPage)=display>0 && screen==display && live===this &&
+    !ended && !finished && !paused && !handoff && !userGesture && !protectedPage && !messaging &&
+    !revoked() && valid() && access.text(profile) && access.automatic() && app.packageId==page.app &&
+    app in scope && proof.inspecting(app)
+
   internal fun playbackAllowed(display:Int,media:MediaPlayback)=screen==display && display>0 &&
     proof.playback===media && subject===media.subject &&
     !finished && !paused && !handoff && !userGesture && !protectedPage && !revoked() &&
@@ -3392,6 +3393,7 @@ class BackgroundService : Service() {
     else if(d.reason=="equals")progress(if(english)"Verifying result" else "正在核对计算结果")
     schedule(when {
       calculator!=null->checkNotNull(CalculatorProgress.acknowledgement(0))
+      d.type=="scroll" && node?.listSwipe==true->ListSwipe.settle
       d.smallScroll && node?.shortSwipe==true->StripSwipe.settleFor(d.amount)
       post && d.type=="type"->165L
       post->290L

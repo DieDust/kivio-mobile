@@ -738,8 +738,9 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       if(items[i].survey){
         if(origin==app && PostSurvey.readable(page)){
           val live=PostSurvey.samples(i+1,items[i].objective,page)
-          val offers=surveys[i]?.offer(live)?:live
-          out.addAll(offers.filterNot{(origin to normal(it.quote)) in cited}.take(24-out.size))
+          val offers=surveys[i]?.candidates(live)?:live
+          val eligible=offers.filterNot{(origin to normal(it.quote)) in cited}
+          out.addAll(PostSurvey.select(eligible,minOf(16,24-out.size)))
         }
         continue
       }

@@ -17,6 +17,14 @@ internal object MobileSkills {
   private fun clean(s:String,n:Int)=s.trim().also{ require(it.length<=n && !it.contains('\u0000')) }
   fun empty()=JSONObject().put("revision",0).put("remember",true).put("auto",true)
     .put("disabled",JSONArray()).put("custom",JSONArray()).put("patterns",JSONArray())
+  // The storage key owns the scope. It is removed before writing the book,
+  // so background observations must restore it from their checked owner.
+  fun learningBook(raw:String?,scope:String):JSONObject? {
+    if(scope.isBlank() || scope==DETACHED)return null
+    val book=raw?.let{JSONObject(it)}?:empty()
+    if(book.has("scope") && book.opt("scope")!=scope)return null
+    return book.put("scope",scope)
+  }
   // A removed project inherits disabled built-ins only. In particular,
   // neither an explicit skill id nor a manual save can adopt a personal book.
   fun detached(source:JSONObject)=empty().put("scope",DETACHED)
@@ -154,7 +162,10 @@ internal object MobileSkills {
   @JvmOverloads fun menu(book:JSONObject,manual:String,automatic:Boolean=true):JSONArray {
     // The selector receives this short catalog through Index. Personal
     // instructions remain exclusive to the answering model after selection.
-    val choices=all(book).filter{automatic || manual.isNotBlank() || !it.optString("id").startsWith("learn-")}
+    val choices=all(book).filter{
+      manual.isNotBlank() || !it.getString("id").startsWith("learn-") ||
+        automatic && reusable(book,it.optString("from").split('|'))===it
+    }
     val chosen=choices.filter{it.optString("id")==manual}
     require(manual.isBlank() || chosen.size==1)
     return JSONArray((if(manual.isBlank())choices else chosen).map{

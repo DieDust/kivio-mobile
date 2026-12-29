@@ -610,9 +610,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     val owner:LearningOwner,val method:ReadMethod?=null){
     val learningEpoch get()=owner.epoch
   }
-  private class ReadMethod(val app:String,val version:Long,val receipt:String,val route:AppReading,val hint:JSONObject?){
-    var offered=false
-  }
+  private class ReadMethod(val app:String,val version:Long,val receipt:String,val route:AppReading)
   @Suppress("DEPRECATION")
   private fun appVersion(app:String):Long=runCatching{
     val item=context.packageManager.getPackageInfo(app,0)
@@ -626,11 +624,11 @@ internal class PhoneHost private constructor(private val context: Context) {
         filing.detached(key.chatId) || obs.scope!=currentScope() || !unlocked())return null
     return method
   }
-  @Synchronized internal fun readHint(key:TaskTurn?,app:String,available:Map<Int,String> = emptyMap()):JSONObject?{
-    val method=readMethod(key,app)?.takeIf{it.hint!=null}?:return null
+  @Synchronized internal fun readHint(key:TaskTurn?,app:String,available:Map<Int,String>):AppReading.Offer?{
+    val method=readMethod(key,app)?:return null
     if(appVersion(app)!=method.version || key==null)return null
     val obs=observations[key.id]?:return null
-    return method.route.hint(readBook(obs.scope),available=available)?.also{method.offered=true}
+    return method.route.offer(readBook(obs.scope),available)
   }
   @Synchronized internal fun readMove(key:TaskTurn?,app:String,move:String,anchor:String?=null){
     readMethod(key,app)?.route?.step(move,anchor)
@@ -696,7 +694,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       })
   }
   private fun learnSkill(obs:Observation,raw:String?,completed:Boolean):SkillUpdate?{
-    val book=raw?.let{JSONObject(it)}?:MobileSkills.empty()
+    val book=MobileSkills.learningBook(raw,obs.scope)?:return null
     MobileSkills.prune(book)
     if(book.optInt("revision")<obs.revision || !book.optBoolean("remember"))return null
     val next=if(completed) {
@@ -1490,7 +1488,8 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized fun finishTask(key:TaskTurn,report:String,completed:Boolean=false,events:JSONArray=JSONArray(),checklist:JSONArray?=null,retryable:Boolean=false,elapsed:Long=0L,performance:JSONObject?=null,
     help:TaskHelp?=null,remainingGoal:String="",source:String="",notifyResult:Boolean=false,mainOffer:MessageRequest?=null,
-    research:TaskResearch?=null,reviewBody:String?=null,messageOutcome:String?=null,searchRecovered:Boolean=false,readProof:RunTrace.ReadEvidence?=null){
+    research:TaskResearch?=null,reviewBody:String?=null,messageOutcome:String?=null,searchRecovered:Boolean=false,readProof:RunTrace.ReadEvidence?=null,
+    readCancelled:Boolean=false){
     // The first call may only publish a partial phone result. The final,
     // joined call consumes this proposal even if chat persistence fails.
     val choice=if(research==null)choiceFor(key)?.also{discardChoice(key)} else null
@@ -1538,7 +1537,7 @@ internal class PhoneHost private constructor(private val context: Context) {
             notifyResult && !stopped,mainOffer?.takeUnless{stopped},
             reviewBody=question?.takeUnless{it.retry}?.let{ready.reviewBody(report,it.detail,englishUi)},
             messageOutcome=messageOutcome,searchRecovered=verified && research.searchRecovered,
-              readProof=evidence)
+              readProof=evidence,readCancelled=readCancelled || stopped || completed && !ready.verified)
           // A partial answer still belongs to the voice turn. Keep it
           // visible without learning from it or sending a success alert.
           if(!verified && turn.optBoolean("reported"))pendingWake.complete(turn,android.os.SystemClock.elapsedRealtime())
@@ -1548,7 +1547,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       return
     }
     val obs=observations.remove(key.id)
-    if(obs?.method?.offered==true && !turn.optBoolean("privateResult"))
+    if(obs?.method?.route?.followed==true && !turn.optBoolean("privateResult"))
       turn.put("memoryUse",JSONObject().put("method",true))
     val receipt=messageOutcome?.takeIf{!completed && it in setOf("failed","unverified")}
     val canOffer=receipt==null && mainOffer!=null && !completed && !active && ownsMessage(key)
@@ -1610,7 +1609,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       }
     }
     PhoneActions.reportedInChat=true
-    if(!completed)remember(obs,false)
+    if(!completed && !readCancelled && !stopping)remember(obs,false)
     if(completed && job!=null){
       handOff(chat,turn,job,report)
     }else if(completed){
@@ -3530,7 +3529,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                 val route=AppReading.prepare(book,devicePlan,devicePlan.readTopic,app,version,planningPrompt){
                   recall.appReadingTag(researchScope,it)
                 }?:return@runCatching null
-                ReadMethod(app,version,turn.getString("recordId"),route,route.hint(book))
+                ReadMethod(app,version,turn.getString("recordId"),route)
               }.onFailure{AgentTiming.READ_METHOD_ERROR.mark()}.getOrNull()
               if(readMethod!=null)AgentTiming.READ_METHOD_BOUND.mark() else AgentTiming.READ_METHOD_SKIPPED.mark()
             }

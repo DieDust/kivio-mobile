@@ -174,6 +174,31 @@ class AppReadingTest {
     assertNull(prepare(saved,a.copy(readTopicDeclined=true)))
   }
 
+  @Test fun independentWebRefinementDoesNotResetTheVerifiedPhoneLegOrGrantAWebPlan(){
+    val query=GoalStep("search","网页","tidal station west")
+    val mixed=GoalPlan(listOf(query,first.copy(objective="核对西侧观测站的潮位读数")))
+    val next=GoalPlan(listOf(first.copy(objective="核对东侧观测站的潮位读数"),query.copy(value="tidal station east")))
+    val subject="series.tidal_height"
+    val normal=MobileSkills.recipe(mixed)
+    val refined=MobileSkills.withSearchRecovery(MobileSkills.recipe(next))
+    val once=verified(empty(),"west",mixed,subject)
+    val route=prepare(once,next,subject)!!
+    assertNull(route.hint(once,now))
+    path.forEach(route::step)
+    val twice=MobileSkills.learn(once,refined)!!
+    assertTrue(route.record(twice,"east",true,now))
+    assertNull(MobileSkills.reusable(twice,normal))
+    assertNull(MobileSkills.reusable(twice,refined))
+    assertNotNull(hints(twice))
+    val phoneOnly=next.copy(steps=next.steps.take(1))
+    val hint=checkNotNull(prepare(twice,phoneOnly,subject)!!.hint(twice,now))
+    assertEquals("""["tap","left"]""",hint.getJSONArray("moves").toString())
+    assertEquals(listOf("inspect"),MobileSkills.recipe(phoneOnly))
+    assertFalse("tidal station" in twice.toString() || "观测站" in twice.toString())
+    assertNull(prepare(twice,phoneOnly,"series.tidal_period")!!.hint(twice,now))
+    assertNull(prepare(twice,phoneOnly,subject,v=5L)!!.hint(twice,now))
+  }
+
   @Test fun onlyTheSameVerifiedTaskCanReinforceAMethod(){
     val one=verified(empty(),"first")
     val secondPlan=MobileSkills.learn(one,MobileSkills.recipe(plan))!!
@@ -286,10 +311,91 @@ class AppReadingTest {
     assertNull(hints(one))
     val two=repeated()
     val exposed=prepare(two)!!
-    assertNotNull(exposed.hint(two,now))
+    exposed.step("tap")
+    val offer=checkNotNull(exposed.offer(two,emptyMap(),now))
+    offer.selected("scroll_left",3)
+    assertFalse(exposed.followed)
+    exposed.step("scroll_left")
+    assertTrue(exposed.followed)
     assertTrue(exposed.record(two,"third",false,now))
     assertNull(hints(two))
     assertNull(prepare(two)!!.hint(two,now))
+    val again=verified(two,"retry")
+    assertNull(hints(again))
+    assertNotNull(hints(verified(again,"confirmed")))
+  }
+
+  @Test fun aMissingUnusedOrUnverifiedSuggestionCannotInvalidateThePreviousPath(){
+    for(scenario in listOf("not delivered","ignored","stale","no change","other tap","filtered")){
+      val book=repeated()
+      val route=checkNotNull(prepare(book))
+      route.step("tap")
+      val offer=checkNotNull(route.offer(book,emptyMap(),now))
+      when(scenario){
+        "not delivered"->route.step("scroll_left")
+        "ignored"->{offer.selected("scroll_right",5);route.step("scroll_right")}
+        "stale"->{route.offer(book,emptyMap(),now);offer.selected("scroll_left",3);route.step("scroll_left")}
+        "no change"->offer.selected("scroll_left",3)
+        "other tap"->{offer.selected("tap",8);route.step("tap","other")}
+        "filtered"->assertNull(route.offer(JSONObject(book.toString()).put("auto",false),emptyMap(),now))
+      }
+      assertFalse(scenario,route.followed)
+      assertFalse(scenario,route.record(book,"incomplete",false,now))
+      assertNotNull(scenario,hints(book))
+    }
+  }
+
+  @Test fun backgroundStorageRestoresTheOwnerAndRebindsOnlyCurrentVisibleControls(){
+    val current=GoalPlan(listOf(GoalStep("search","网页","gallery schedule"),first.copy(objective="核对当天展览场次")))
+    val method=MobileSkills.recipe(current)
+    val subject="lookup.gallery_schedule"
+    val entry="Daily programme"
+    var raw:String?=null
+    fun load()=checkNotNull(MobileSkills.learningBook(raw,scope))
+    fun save(book:JSONObject){
+      book.remove("scope")
+      raw=book.toString()
+      for(value in listOf(scope,app,entry,subject,"gallery schedule","当天展览"))assertFalse(value in raw!!)
+    }
+    fun rehearse(id:String,v:Long){
+      val route=checkNotNull(prepare(load(),current,subject,v=v))
+      route.step("tap",entry)
+      val next=checkNotNull(MobileSkills.learn(load(),method))
+      assertTrue(route.record(next,id,true,now))
+      save(next)
+    }
+    assertNull(MobileSkills.learningBook(null,MobileSkills.DETACHED))
+    assertNull(MobileSkills.learningBook(empty().toString(),"different-owner"))
+    rehearse("one",4)
+    assertNull(hints(load()))
+    rehearse("two",4)
+    val book=load()
+    assertNotNull(hints(book))
+    val id=checkNotNull(MobileSkills.reusable(book,method)).getString("id")
+    val guided=MobileSkills.Index(MobileSkills.menu(book,""),"").selectedGuide(id)!!
+    val task=current.copy(steps=listOf(first.copy(objective="查下周公开演出"),current.steps.first().copy(value="concert timetable")))
+    assertEquals(method,MobileSkills.recipe(task))
+    val packet=JSONObject(SourceReview.withGuide("""{"goal":"concert timetable"}""",guided))
+    assertEquals(task.steps.last().value,packet.getString("goal"))
+    assertFalse("gallery schedule" in packet.toString() || "当天展览" in packet.toString())
+    for(kind in listOf("removed","unrelated","moved","confirmed")){
+      val route=checkNotNull(prepare(book,task,subject))
+      val offer=checkNotNull(route.offer(book,mapOf(85 to entry),now))
+      assertEquals(85,offer.content.getJSONArray("visibleSteps").getJSONObject(0).getInt("id"))
+      if(kind=="removed")offer.content.remove("visibleSteps")
+      offer.selected("tap",if(kind=="unrelated")2 else 85)
+      assertFalse(route.followed)
+      route.step("tap",if(kind=="moved")"Changed" else entry)
+      assertEquals(kind,kind=="confirmed",route.followed)
+      assertEquals(kind,kind=="confirmed",route.record(book,"failed",false,now))
+    }
+    save(book)
+    assertNull(hints(load()))
+    rehearse("new-version",5)
+    assertNull(AppReading.suggestions(load(),apps,{5L},now,::sign))
+    rehearse("confirmed-version",5)
+    assertNotNull(AppReading.suggestions(load(),apps,{5L},now,::sign))
+    assertNull(hints(load()))
   }
 
   @Test fun privateGoalsNamedLookupsAndUntrustedInputNeverReachTheSigner(){

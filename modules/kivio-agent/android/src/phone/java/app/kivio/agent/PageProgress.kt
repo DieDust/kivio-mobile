@@ -193,6 +193,15 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   }
   private var lastImage:ByteArray?=null
   private var emptyRead:ByteArray?=null
+  // Only a negative observation may survive a failed move. Keep one
+  // fingerprint, never any page text, positive answer or proposed action.
+  private var insufficient:ByteArray?=null
+  @Synchronized fun justDeclined(key:ByteArray):Boolean {
+    val same=insufficient?.contentEquals(key)==true
+    if(!same)insufficient=null
+    return same
+  }
+  @Synchronized fun declinedRead(key:ByteArray){insufficient=key.copyOf()}
   // Only suppress a second no-control decision. There is no stored answer,
   // coordinate, action or user question to replay. Capture identity alone
   // is insufficient: a fresh native tree can still provide a new route.
@@ -435,6 +444,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     canReview=false
     imageAvailable=false
     lastImage=null
+    insufficient=null
     emptyRead=null
     publicEdit=false
     reviewed=null
