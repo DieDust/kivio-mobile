@@ -37,6 +37,14 @@ import * as work from './work'
 import { readCache } from './cache'
 
 type Timer = ReturnType<typeof setTimeout>
+type WindowRead = {
+  buffer: ChatProtocolEvent[]
+  busy: Promise<void>
+  viewing: boolean
+  retry: boolean
+  catchUp?: boolean
+  deleted?: boolean
+}
 const drop = () => {}
 const failure = (code: string) => Object.assign(new Error(code), { code })
 const snapshotKey = (key: string) => 'mobile.1.' + key + '.cache'
@@ -273,7 +281,7 @@ export class Session {
   private reloadForce = new Set<string>()
   private windows = new Map<string, Window>()
   private projections = new WeakMap<Window, symbol>()
-  private opening = new Map<string, { buffer: ChatProtocolEvent[]; busy: Promise<void>; retry: boolean; viewing: boolean }>()
+  private opening = new Map<string, WindowRead>()
   private paging = new Map<string, Promise<void>>()
   private preview?: {
     cid: string
@@ -777,7 +785,12 @@ export class Session {
         // A healthy socket need not have delivered the last chat event. Use
         // the window cursor, and query receipts rather than replaying writes.
         if (this.focus) void this.resumeFocused(g, this.focus)
-        if (this.journal.entries.some(e => e.state === 'unknown')) void this.reconcile().catch(drop)
+        if (this.state.tasks.some(t => t.runId || t.status === 'running')) this.scheduleTasks()
+        const unknown = this.journal.entries.filter(e => e.state === 'unknown')
+        // A status lookup started before the handoff may itself be the last
+        // timed attempt. Keep one check behind it, on this authorization.
+        for (const e of unknown) if (this.lookups.has(e.id)) this.scheduleReceipt(e.id)
+        if (unknown.length) void this.reconcile().catch(drop)
       }).catch((err) => {
         if (!this.live(g)) return
         if (probe.changedAgain && errorCode(err) === 'NETWORK') return
@@ -1044,6 +1057,11 @@ export class Session {
   private async resumeFocused(g: string, cid: string, attempt = 0): Promise<void> {
     if (!this.live(g) || this.focus !== cid || this.state.status !== 'online') return
     const window = this.windows.get(cid)
+    // Joining an older read handles its errors but cannot cover a gap that
+    // opened after the server took its snapshot. Coalesce signals on the read.
+    const pending = this.opening.get(cid)
+    if (pending?.catchUp) return
+    if (pending) pending.catchUp = true
     try {
       await this.open(cid)
     } catch (error) {
@@ -1218,7 +1236,7 @@ export class Session {
       if (entry.state !== 'unknown' || entry.command !== 'chat_send_message') continue
       const cid = entry.conversationId
       if (prevThreads.get(cid)?.status === 'running' && nextThreads.get(cid)?.status === 'idle')
-        this.lookupAfterRun(entry.id)
+        this.scheduleReceipt(entry.id)
     }
     let nextChats: Record<string, Chat> | undefined
     for (const [cid, chat] of Object.entries(this.state.chats)) {
@@ -1235,7 +1253,7 @@ export class Session {
         } else {
           this.timer('reconcile-chat:' + cid, 250, () => {
             const curThread = this.directory?.threads.find((t) => t.id === cid)
-            if (curThread?.status === 'running' || this.opening.has(cid)) return
+            if (curThread?.status === 'running') return
             const curChat = this.state.chats[cid]
             const w = this.windows.get(cid)
             const stillActive =
@@ -1260,8 +1278,7 @@ export class Session {
         this.focus === cid &&
         prevThread?.status !== 'running' &&
         nextThread?.status === 'running' &&
-        !chat.runId &&
-        !this.opening.has(cid)
+        !chat.runId
       ) {
         this.timer('reconcile-chat:' + cid, 250, () => {
           const curThread = this.directory?.threads.find((t) => t.id === cid)
@@ -1270,8 +1287,7 @@ export class Session {
             this.state.status === 'online' &&
             curThread?.status === 'running' &&
             !this.windows.get(cid)?.chat.runId &&
-            !this.state.chats[cid]?.runId &&
-            !this.opening.has(cid)
+            !this.state.chats[cid]?.runId
           ) {
             this.reload(cid, false)
           }
@@ -1409,6 +1425,16 @@ export class Session {
     let nextChats: Record<string, Chat> | undefined
     for (const cid of deletedIds) {
       this.windows.delete(cid)
+      const load = this.opening.get(cid)
+      if (load) load.deleted = true
+      this.opening.delete(cid)
+      if (this.viewing === cid) this.setViewing(null)
+      if (this.focus === cid) this.focus = undefined
+      this.reloadForce.delete(cid)
+      for (const name of ['load:', 'reconcile-chat:', 'irc:', 'subagents:', 'batch:']) {
+        clearTimeout(this.timers.get(name + cid))
+        this.timers.delete(name + cid)
+      }
       if (this.preview?.cid === cid) this.preview = undefined
       if (cid in this.state.chats) {
         nextChats ??= { ...this.state.chats }
@@ -1557,7 +1583,7 @@ export class Session {
         this.timer('bots', 300, () => void this.resync())
       }
       if (['scheduled-tasks-changed', 'automation-run', 'automation-changed'].includes(String(frame.event)))
-        this.timer('tasks', 200, () => void this.tasks().catch(drop))
+        this.scheduleTasks()
       if (frame.event === 'subagent-irc') {
         const cid = record(frame.payload) ? str(frame.payload.conversationId ?? frame.payload.conversation_id) : undefined
         const target = cid && cid in this.state.chats ? cid : this.focus
@@ -1747,6 +1773,9 @@ export class Session {
       'STALE',
     )
   }
+  private scheduleTasks() {
+    this.timer('tasks', 200, () => void this.tasks().catch(drop))
+  }
   async tasks() {
     const seq = ++this.taskSeq
     const rpc = this.request()
@@ -1796,7 +1825,8 @@ export class Session {
       () => {
         const useForce = force || this.reloadForce.has(cid)
         this.reloadForce.delete(cid)
-        void this.open(cid, undefined, useForce, false).catch(drop)
+        if (!useForce && this.focus === cid) void this.resumeFocused(this.generation, cid)
+        else void this.open(cid, undefined, useForce, false).catch(drop)
       },
       replace,
     )
@@ -1811,7 +1841,7 @@ export class Session {
           entry.command === 'chat_send_message' &&
           entry.conversationId === cid
         )
-          this.lookupAfterRun(entry.id)
+          this.scheduleReceipt(entry.id)
     }
     if (
       event.scope === 'run' &&
@@ -1917,7 +1947,7 @@ export class Session {
     if (current) {
       if (anchor || force) {
         await current.busy.catch(drop)
-        check(this.live(g), 'STALE')
+        check(this.live(g) && !current.deleted, 'STALE')
         return this.open(cid, anchor, true, show && this.viewing === cid && this.focus === cid)
       }
       // A foreground open can join a reload already started by a stream
@@ -1926,7 +1956,8 @@ export class Session {
       return current.busy
     }
     const rpc = this.request()
-    const load = { buffer: [] as ChatProtocolEvent[], retry: false, busy: Promise.resolve(), viewing: show }
+    const load: WindowRead = { buffer: [], retry: false, busy: Promise.resolve(), viewing: show }
+    let committed = false
     this.opening.set(cid, load)
     load.busy = (async () => {
       let w: Window | undefined
@@ -1955,29 +1986,31 @@ export class Session {
       // Older hosts support markViewed on a window read but do not implement
       // the separate chat_mark_conversation_viewed RPC for cached windows.
       const refreshUnread = unreadThread && this.state.capabilities.reportView !== true
-      if (old && !anchor && !force && !refreshUnread) {
-        const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, old)), cid)
-        // Paging may have committed a prefix during this sync. Only this
-        // open can replace the source, and incoming events are buffered.
-        const latest = this.windows.get(cid) ?? old
-        const copy = { ...latest }
-        if (recover(copy, result)) w = copy
-        if (w && this.live(g)) this.enrich(requests(result))
+      const sync = async (source: Window) => {
+        check(!load.deleted, 'STALE')
+        // A sync issued after a gap already covers it, including the sync
+        // following a fallback window read. Only later signals need a pass.
+        load.catchUp = false
+        const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, source)), cid)
+        check(!load.deleted && this.live(g), 'STALE')
+        // Paging may have committed a prefix while syncing the old window.
+        const candidate = source === old ? { ...(this.windows.get(cid) ?? source) } : source
+        if (!recover(candidate, result)) return
+        this.enrich(requests(result))
+        return candidate
       }
+      if (old && !anchor && !force && !refreshUnread) w = await sync(old)
       let markedOnServer = false
       // A concurrent write may invalidate a window before sync. Retry the
       // read once, never show a partially applied recovery or loop forever.
       for (let attempt = 0; !w && attempt < 2; attempt++) {
+        check(!load.deleted, 'STALE')
         const mark = isVisible()
         const candidate = await this.readWindow(rpc, cid, anchor, mark)
         if (mark) markedOnServer = true
-        const result = syncValue(await rpc('chat_sync_state', syncRequest(cid, candidate)), cid)
-        if (recover(candidate, result)) {
-          w = candidate
-          if (this.live(g)) this.enrich(requests(result))
-        }
+        w = await sync(candidate)
       }
-      check(w && this.live(g), 'STALE')
+      check(w && !load.deleted && this.live(g), 'STALE')
       const priorChat = old?.chat ?? this.state.chats[cid]
       const priorSubagents = priorChat?.subagents
       if (!w.chat.subagents.length && priorSubagents?.length) {
@@ -2009,6 +2042,7 @@ export class Session {
       }
       this.windows.delete(cid)
       this.windows.set(cid, w)
+      committed = true
       if (this.windows.size > 8) {
         const victim = [...this.windows.keys()].find((k) => k !== this.focus)
         if (victim) this.windows.delete(victim)
@@ -2021,6 +2055,10 @@ export class Session {
       if (!this.live(g)) return
       if (load.retry) this.reload(cid)
       else for (const e of load.buffer) this.receive(e)
+      // A forced reload already covers the gap. Failed reads go through
+      // resumeFocused's bounded retry instead of an immediate second try.
+      if (committed && load.catchUp && this.focus === cid && !this.timers.has('load:' + cid))
+        void this.resumeFocused(g, cid)
       this.notifyFollowUp(cid)
     })
     return load.busy
@@ -2272,10 +2310,10 @@ export class Session {
   // A long wait for user input can outlast all scheduled lookups. Completion
   // can precede the receipt commit, so coalesce signals and allow it to land.
   // Only the original command receipt can confirm this particular message.
-  private lookupAfterRun(commandId: string) {
+  private scheduleReceipt(commandId: string) {
     if (!this.state.writable) return
     this.timer('settled:' + commandId, 1000, () => {
-      if (this.lookups.has(commandId)) this.lookupAfterRun(commandId)
+      if (this.lookups.has(commandId)) this.scheduleReceipt(commandId)
       else void this.reconcile(commandId).catch(drop)
     })
   }

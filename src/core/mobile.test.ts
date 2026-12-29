@@ -560,6 +560,153 @@ test('rapid network handoffs join probes and catch up only the focused chat on t
   assert.equal(calls.slice(before).some(c => c.commandId), false)
 })
 
+for (const signal of ['handoff', 'reset', 'directory', 'blur', 'delete'] as const) {
+  test(`Link catch-up during a pending sync handles ${signal} without replay or cross-device reads`, async (t) => {
+    const { mobile, host, native, frame, calls } = environment()
+    const held = gate()
+    t.after(() => { held.open(); mobile.stop() })
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const advance = async (ms = 0) => {
+      t.mock.timers.tick(ms)
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    mobile.setActive(true, true, 'wifi')
+    await mobile.start()
+    await advance()
+    mobile.setViewing!('A', 'conv')
+    await mobile.open('A', 'conv')
+    const before = calls.length
+    native.checkConnection = async () => {}
+    const rpc = native.rpc!
+    let syncs = 0
+    native.rpc = async (...p) => {
+      const value = await rpc(...p)
+      if (p[0] !== 'A' || p[2] !== 'chat_sync_state') return value
+      if (++syncs === 1) {
+        // The host captured the old state before the route or stream changed.
+        await held.wait
+        return value
+      }
+      const event = {
+        protocolVersion: 1, scope: 'run', conversationId: 'conv', messageId: 'reply',
+        runId: 'job', baseRevision: 2, type: 'run_started', seq: 1, recovery: null,
+      }
+      return { protocolVersion: 1, conversationRevision: 2, missingRunIds: [],
+        runs: [{ kind: 'events', runId: 'job', fromSeq: 1, throughSeq: 1, events: [event] }] }
+    }
+    const reading = mobile.open('A', 'conv')
+    await advance()
+    assert.equal(syncs, 1)
+    if (signal === 'directory') {
+      frame('A', { ...initial, snapshot: { ...initial.snapshot, snapshotSequence: 11,
+        threads: [{ ...initial.snapshot.threads[0], isRunning: true }] } })
+    } else if (signal === 'reset') {
+      frame('A', { type: 'tauri_event', event: 'chat-protocol-channel-reset', payload: null })
+    } else {
+      for (const route of ['cellular', 'wifi', 'cellular']) {
+        mobile.setActive(true, true, route)
+        await advance()
+      }
+      if (signal === 'blur') mobile.setViewing!('A', null)
+      if (signal === 'delete') frame('A', { type: 'shell_event', event: {
+        sequence: 11, aggregateKind: 'conversation', aggregateId: 'conv',
+        eventType: 'conversation.deleted', payload: null,
+      } })
+    }
+    await advance(250)
+    await advance(120)
+    assert.equal(syncs, 1)
+    held.open()
+    if (signal === 'delete') await assert.rejects(reading, /STALE/)
+    else await reading
+    await advance(250)
+    await advance(120)
+    const visible = signal !== 'blur' && signal !== 'delete'
+    assert.equal(syncs, visible ? 2 : 1)
+    if (visible) assert.equal(host('A').chats.conv.runId, 'job')
+    if (signal === 'delete') assert.equal(host('A').chats.conv, undefined)
+    const trace = calls.slice(before)
+    assert.equal(trace.some(c => c.commandId || c.cmd === 'chat_get_conversation_window'), false)
+    assert.equal(trace.some(c => c.key === 'B' && c.cmd === 'chat_sync_state'), false)
+  })
+}
+
+test('Link catch-up refreshes active scheduled work after missed progress, leaving idle hosts alone', async (t) => {
+  const { mobile, native, host, calls } = environment()
+  t.after(() => mobile.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const rpc = native.rpc!
+  let running = true
+  native.checkConnection = async () => {}
+  native.rpc = async (...p) => {
+    const value = await rpc(...p)
+    if (p[0] !== 'A' || p[2] !== 'scheduled_tasks_snapshot') return value
+    return {
+      tasks: [{ id: 'task', name: 'Check', schedule: { kind: 'interval', minutes: 5 },
+        conversationId: 'conv', lastRunStatus: running ? 'running' : 'completed' }],
+      liveRuns: running ? [{ id: 'run', taskId: 'task', status: 'running' }] : [],
+    }
+  }
+  mobile.setActive(true, true, 'wifi')
+  await mobile.start()
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+  await flush()
+  assert.equal(host('A').tasks[0].runId, 'run')
+  running = false
+  const before = calls.length
+  for (const route of ['cellular', 'wifi']) {
+    mobile.setActive(true, true, route)
+    await flush()
+  }
+  t.mock.timers.tick(500)
+  await flush()
+  assert.equal(host('A').tasks[0].lastRunStatus, 'completed')
+  assert.equal(host('A').tasks[0].runId, undefined)
+  assert.deepEqual(calls.slice(before).filter(c => c.cmd === 'scheduled_tasks_snapshot').map(c => c.key), ['A'])
+  assert.equal(calls.slice(before).some(c => c.commandId), false)
+})
+
+test('Link catch-up after a stale final receipt checks the original command once on the new network', async (t) => {
+  const { mobile, native, host, calls, drop } = environment()
+  const held = gate()
+  t.after(() => { held.open(); mobile.stop() })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  mobile.setActive(true, true, 'wifi')
+  await mobile.start()
+  await advance(0)
+  drop()
+  await assert.rejects(mobile.send('A', 'conv', 'one task'))
+  const original = calls.find(c => c.cmd === 'chat_send_message')!
+  const rpc = native.rpc!
+  const checks: unknown[] = []
+  native.checkConnection = async () => {}
+  native.rpc = async (...p) => {
+    if (p[2] === 'kivio_command_status') {
+      checks.push([p[0], p[3].commandId])
+      if (checks.length === 4) await held.wait
+      if (checks.length <= 4) throw Object.assign(new Error(), { code: 'NETWORK' })
+    }
+    return rpc(...p)
+  }
+  for (const ms of [1600, 4000, 12000, 30000]) await advance(ms)
+  assert.equal(checks.length, 4)
+  for (const route of ['cellular', 'wifi']) {
+    mobile.setActive(true, true, route)
+    await advance(0)
+  }
+  assert.equal(checks.length, 4)
+  held.open()
+  await advance(0)
+  await advance(1500)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.deepEqual(checks, Array(5).fill(['A', original.commandId]))
+  assert.equal(calls.filter(c => c.cmd === 'chat_send_message').length, 1)
+})
+
 test('Link retries a transient resume read with the server delay, never an original send', async (t) => {
   const { mobile, native, start, calls } = environment()
   t.after(() => mobile.stop())
