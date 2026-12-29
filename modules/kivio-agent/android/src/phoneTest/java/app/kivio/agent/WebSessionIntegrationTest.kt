@@ -672,6 +672,50 @@ class WebSessionIntegrationTest {
     assertTrue(page.selectedByModel && page.verified)
   }
 
+  @Test fun aBatchOfLocatorsShowsEveryReadPassageToTheNextDecisionFromOneSnapshot(){
+    val goal="Compare the ferry and bus stops from this guide"
+    val query=PublicSearch.planned(GoalStep("search","网页","Estuary visitor guide",goal,requireBody=true),goal)
+    val hit=PublicHit("Estuary guide","https://estuary.dev/transit","Outdated preview at Pier 99.")
+    val ferry="Ferry shuttle departs from Pier 12."
+    val bus="Bus pickup moves to Gate 31."
+    val skipped="This paragraph was not requested."
+    val padding="Forecast. ".repeat(1850)
+    val text=padding+ferry+padding+skipped+padding+bus+padding
+    for(terms in listOf(listOf("Ferry shuttle","Bus pickup"),listOf("Bus pickup","Ferry shuttle"))){
+      val replay=Replay()
+      replay.load={request,rows->
+        PublicPage(request.source,request.text,rows.map{it.copy(body=text.take(3200),remainingText=text.drop(3200))})
+      }
+      val wire=mutableListOf<JSONObject>()
+      val session=WebResearchSession({11L},{_,raw->
+        val request=JSONObject(raw)
+        wire.add(request)
+        val row=checkNotNull(JSONObject(request.getString("input")).row(hit))
+        if(wire.size==1){
+          val calls=org.json.JSONArray(terms.map{term->JSONObject(read(row)).put("find",term)})
+          JSONObject().put("nativeAction",true).put("nativeCalls",calls).put("content","actions").toString()
+        }else JSONObject().put("content",use(row)).toString()
+      },{},ToolPause())
+      val profile=JSONObject().put("id","fixture").put("model","test")
+      replay.decide={packet->session.decide(profile,packet,{},{}){error("Unexpected fallback")}}
+      val page=try{replay.run(query,hit)}finally{session.close()}
+      assertEquals(listOf(hit.url),replay.reads)
+      assertTrue(replay.searches.isEmpty())
+      assertEquals(2,wire.size)
+      val receipts=wire.last().getJSONArray("receipts")
+      assertEquals(2,receipts.length())
+      for(i in 0..1)assertEquals("returned",receipts.getJSONObject(i).getString("status"))
+      assertEquals(receipts.getJSONObject(0).getInt("until"),receipts.getJSONObject(1).getInt("from"))
+      val observed=JSONObject(wire.last().getString("input"))
+      assertTrue(observed.getInt("remaining")>0)
+      val body=observed.row(hit)!!.getString("body")
+      assertTrue("Missing ferry stop in $terms",ferry in body)
+      assertTrue("Missing bus stop in $terms",bus in body)
+      assertFalse(skipped in body || "Pier 99" in body)
+      assertEquals(listOf(hit.url),page.hits.map{it.url})
+    }
+  }
+
   @Test fun firstReadAndFinalAnswerShareALatePassageWithoutAnExtraModelRound(){
     val goal="核对渡口夜间接驳车的上车地点"
     val query=PublicSearch.planned(GoalStep("search","网页","Estuary night shuttle",goal,requireBody=true),goal)

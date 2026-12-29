@@ -206,6 +206,142 @@ class WebResearchSessionTest{
     }finally{s.close()}
   }
 
+  @Test fun differentLocatorsOnOneDocumentUseTheDownloadedTextAndKeepSeparateReceipts(){
+    val wire=mutableListOf<JSONObject>()
+    val read=JSONObject("""{"tool":"read_source","source_id":2,"find":"Monday"}""")
+    val again=JSONObject(read.toString()).put("find","  Monday  ")
+    val next=JSONObject(read.toString()).put("find","Admission")
+    val session=batch(wire,read,again,next)
+    try{
+      assertEquals("Monday",JSONObject(invoke(session,input=observation())).getString("find"))
+      val opened=observation(read=true)
+      val row=opened.getJSONArray("sources").getJSONObject(0)
+      val pages=ArticleWindows(PublicHit("Visitor guide","https://museum.dev/visit",
+        body=row.getString("body"),remainingText="Admission requires a ticket."))
+      pages.describe(row)
+      val locate=invoke(session,input=opened)
+      assertEquals("no extra model decision for a local find",1,wire.size)
+      val local=checkNotNull(WebTools.decode(JSONObject(locate),opened)).getJSONObject("readMore")
+      val page=checkNotNull(pages.next(local))
+      assertEquals(2,page)
+      row.put("body",pages.show(page).body).remove("canReadMore")
+      opened.getJSONArray("attempts").put(JSONObject().put("tool","readMore").put("source",2).put("passage",page))
+      assertEquals("done",invoke(session,input=opened))
+      assertEquals(listOf("returned","returned","returned"),statuses(wire,3))
+      val receipts=wire.last().getJSONArray("receipts")
+      assertEquals(receipts[0].toString(),receipts[1].toString())
+      assertEquals(2,receipts.getJSONObject(2).getInt("from"))
+      assertTrue("Admission requires a ticket." in wire.last().getString("input"))
+    }finally{session.close()}
+  }
+
+  @Test fun originalOnlyCannotBorrowAnAutomaticCopyAfterTheOriginFails(){
+    val wire=mutableListOf<JSONObject>()
+    val auto=JSONObject("""{"tool":"read_source","source_id":2}""")
+    val original=JSONObject(auto.toString()).put("mode","original")
+    val session=batch(wire,auto,original)
+    try{
+      assertFalse(JSONObject(invoke(session,input=observation())).has("mode"))
+      val copy=WebTools.present(JSONObject("""{"remaining":2,"sources":[{"id":2,"body":"Copy","extracted":true}],
+        "attempts":[{"tool":"search"},{"tool":"read","results":[{"id":2,"outcome":"DOCUMENT_TIMEOUT"}]},
+          {"tool":"extract","results":[{"id":2,"outcome":"PASSAGE"}]}]}"""))
+      assertEquals("done",invoke(session,input=copy))
+      assertEquals(listOf("returned","rejected"),statuses(wire,2))
+    }finally{session.close()}
+  }
+
+  @Test fun aQueuedDocumentLocatorCannotUseASnippetOrSpendADepletedBudget(){
+    val first=JSONObject("""{"tool":"read_source","source_id":2,"find":"Monday"}""")
+    val next=JSONObject(first.toString()).put("find","Admission")
+    for(snippet in listOf(true,false)){
+      val wire=mutableListOf<JSONObject>()
+      val session=batch(wire,first,next)
+      try{
+        invoke(session,input=observation())
+        val current=observation(read=true)
+        val row=current.getJSONArray("sources").getJSONObject(0)
+        if(snippet){
+          row.remove("body")
+          row.put("snippet","Admission").put("canFindSnippet",true)
+          assertTrue(WebTools.decode(next,current)!!.has("readMore"))
+        }else{
+          row.put("canReadMore",true)
+          current.put("remaining",0)
+        }
+        assertEquals("done",invoke(session,input=current))
+        assertEquals(listOf("returned","rejected"),statuses(wire,2))
+      }finally{session.close()}
+    }
+  }
+
+  @Test fun aJoinedReadOnlyReturnsTheMatchingSourceOutcomeToEachCall(){
+    val ok=JSONObject("""{"tool":"read_source","source_id":7}""")
+    val miss=JSONObject("""{"tool":"read_source","source_id":3}""")
+    for(calls in listOf(listOf(ok,miss,miss),listOf(miss,ok,miss))){
+      val wire=mutableListOf<JSONObject>()
+      val session=batch(wire,*calls.toTypedArray())
+      try{
+        val offered=JSONObject("""{"remaining":3,"sources":[{"id":3,"canRead":true},{"id":7,"canRead":true}]}""")
+        val pair=JSONObject(invoke(session,input=offered)).getJSONArray("source_ids")
+        assertEquals(2,pair.length())
+        val result=WebTools.present(JSONObject("""{"remaining":2,"sources":[{"id":7,"body":"Verified text"}],
+          "attempts":[{"tool":"read","results":[{"id":3,"outcome":"DOCUMENT_TIMEOUT"},{"id":7,"outcome":"PASSAGE"}]}]}"""))
+        assertEquals("done",invoke(session,input=result))
+        assertEquals(calls.map{if(it===ok)"returned" else "rejected"},statuses(wire,3))
+        val receipts=wire.last().getJSONArray("receipts")
+        for((i,call) in calls.withIndex()){
+          val receipt=receipts.getJSONObject(i)
+          if(call===miss)assertEquals("DOCUMENT_TIMEOUT",receipt.getString("issue"))
+          else assertFalse(receipt.has("issue"))
+          assertFalse("Verified text" in receipt.toString())
+        }
+      }finally{session.close()}
+    }
+  }
+
+  @Test fun aJoinedReadWithNoAttributableOutcomeRemainsUnconfirmed(){
+    val wire=mutableListOf<JSONObject>()
+    val session=batch(wire,JSONObject("""{"tool":"read_source","source_id":3}"""),
+      JSONObject("""{"tool":"read_source","source_id":7}"""))
+    try{
+      val offered=JSONObject("""{"remaining":3,"sources":[{"id":3,"canRead":true},{"id":7,"canRead":true}]}""")
+      assertEquals(2,JSONObject(invoke(session,input=offered)).getJSONArray("source_ids").length())
+      val result=WebTools.present(JSONObject("""{"remaining":2,"sources":[{"id":7,"body":"Visible"}],
+        "attempts":[{"tool":"read","results":[{"id":3,"outcome":"PASSAGE"},{"id":7,"outcome":"PASSAGE"}]}]}"""))
+      assertEquals("done",invoke(session,input=result))
+      assertEquals(listOf("unconfirmed","returned"),statuses(wire,2))
+    }finally{session.close()}
+  }
+
+  @Test fun queuedCallsCannotCrossAConfigurationChangeBehindTheSameProfileId(){
+    for(key in listOf("model","endpoint","key")){
+      val wire=mutableListOf<JSONObject>()
+      val session=batch(wire,JSONObject("""{"tool":"search_web","query":"Cedar museum opening hours"}"""),
+        JSONObject("""{"tool":"read_source","source_id":2}"""))
+      try{
+        val account=JSONObject(profile.toString())
+        invoke(session,account,observation())
+        account.put(key,"changed")
+        assertThrows(CancellationException::class.java){invoke(session,account,observation(searched=true))}
+        assertEquals(1,wire.size)
+      }finally{session.close()}
+    }
+  }
+
+  @Test fun cancellationDuringRevalidationDoesNotReturnTheQueuedAction(){
+    val wire=mutableListOf<JSONObject>()
+    val session=batch(wire,JSONObject("""{"tool":"search_web","query":"Cedar museum opening hours"}"""),
+      JSONObject("""{"tool":"read_source","source_id":2}"""))
+    try{
+      invoke(session,input=observation())
+      var checks=0
+      assertThrows(CancellationException::class.java){
+        session.decide(profile,observation(searched=true),{},{if(++checks==2)session.close()}){error("fallback")}
+      }
+      assertEquals(1,wire.size)
+    }finally{session.close()}
+  }
+
   @Test fun aQueuedActionCannotSurviveAChangedOwnerOrClosedHandle(){
     val wire=mutableListOf<JSONObject>()
     val s=batch(wire,JSONObject("""{"tool":"search_web","query":"Cedar museum opening hours"}"""),

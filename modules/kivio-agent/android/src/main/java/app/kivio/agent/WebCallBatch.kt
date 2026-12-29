@@ -9,7 +9,10 @@ import org.json.JSONObject
 internal class WebCallBatch(
   calls:JSONArray,packet:JSONObject,private val intent:(Int)->SearchIntent?
 ){
-  private class Entry(val index:Int,val slot:Int,val action:JSONObject,val operation:String){
+  // First reads decode to page IDs. The reader also honors a locator
+  // and whether an unavailable original can fall back to a copy.
+  private data class Operation(val decoded:String,val find:String?,val originalOnly:Boolean)
+  private class Entry(val index:Int,val slot:Int,val action:JSONObject,val operation:Operation){
     val copies=mutableListOf<Int>()
   }
   private val parallel=packet.has("observations")
@@ -27,7 +30,7 @@ internal class WebCallBatch(
 
   init{
     val offered=slots(packet)
-    val unique=mutableMapOf<Pair<Int,String>,Entry>()
+    val unique=mutableMapOf<Pair<Int,Operation>,Entry>()
     for(i in 0 until calls.length()){
       receipts.put(JSONObject.NULL)
       val action=calls.optJSONObject(i)
@@ -42,7 +45,10 @@ internal class WebCallBatch(
       // parameter never gets the receipt of a similar, valid sibling.
       val allowed=offered.mapNotNull{(s,view)->
         if(explicit!=null && explicit!=s)null else
-          WebTools.decode(args,view,intent(s)){issue=it}?.let{s to it.toString()}
+          WebTools.decode(args,view,intent(s)){issue=it}?.let{decoded->
+            val find=if(decoded.has("read") || decoded.has("extract"))(args.opt("find") as? String)?.trim() else null
+            s to Operation(decoded.toString(),find,args.opt("mode")=="original")
+          }
       }
       val key=allowed.singleOrNull()
       if(key==null){
@@ -61,6 +67,19 @@ internal class WebCallBatch(
     }
   }
 
+  // A joined read may have succeeded for only one source. A later copy
+  // attempt can change the result of that source alone.
+  private fun outcome(steps:JSONArray,start:Int,id:Int):String?{
+    for(i in steps.length()-1 downTo start){
+      val reads=steps.optJSONObject(i)?.optJSONArray("read")?:continue
+      for(j in 0 until reads.length()){
+        val read=reads.optJSONObject(j)?:continue
+        if(read.opt("id")==id || read.opt("attemptedSource")==id)return read.opt("outcome") as? String
+      }
+    }
+    return null
+  }
+
   fun next(packet:JSONObject):String?{
     val current=slots(packet)
     for((item,start) in issued){
@@ -71,9 +90,17 @@ internal class WebCallBatch(
       if(end>start){
         // Index into the current public attempts, never duplicate sources.
         val last=steps?.optJSONObject(end-1)
-        val failed=last?.optString("tool")=="rejected" || last?.has("issue")==true
-        note.put("status",if(failed)"rejected" else "returned").put("from",start).put("until",end)
-        if(failed)note.put("issue",last?.opt("issue"))
+        val joined=issued.keys.count{it.slot==item.slot}>1
+        val result=if(joined)outcome(checkNotNull(steps),start,item.action.getInt("source_id")) else null
+        val issue=if(joined && last?.opt("tool")!="rejected")result else last?.opt("issue")
+        val status=when{
+          result=="PASSAGE"->"returned"
+          issue!=null || last?.opt("tool")=="rejected"->"rejected"
+          joined->"unconfirmed"
+          else->"returned"
+        }
+        note.put("status",status).put("from",start).put("until",end)
+        if(status=="rejected")note.put("issue",issue)
       }else note.put("status","unconfirmed")
       receipts.put(item.index,note)
       for(copy in item.copies)receipts.put(copy,note)
@@ -86,9 +113,18 @@ internal class WebCallBatch(
       val slot=entry.slot
       val view=current[slot]
       var issue=WebTools.Rejection.CAPABILITY
-      // A search may already have read a queued source. Do not silently
-      // convert that read into a new request for another passage.
-      if(view==null || WebTools.decode(entry.action,view,intent(slot)){reason->issue=reason}?.toString()!=entry.operation){
+      // Only an explicit locator can continue locally after another
+      // call opened the page. A plain read cannot turn into pagination.
+      val decoded=view?.let{WebTools.decode(entry.action,it,intent(slot)){reason->issue=reason}}
+      val find=entry.operation.find
+      val local=find!=null && decoded?.optJSONObject("readMore")?.opt("find")==find &&
+        view.getJSONArray("sources").let{rows->
+          (0 until rows.length()).any{i->
+            val row=rows.getJSONObject(i)
+            row.opt("id")==entry.action.opt("source_id") && row.optBoolean("canReadMore")
+          }
+        }
+      if(view==null || !local && decoded?.toString()!=entry.operation.decoded){
         reject(entry.index,issue)
         for(copy in entry.copies)receipts.put(copy,receipts.get(entry.index))
         it.remove()

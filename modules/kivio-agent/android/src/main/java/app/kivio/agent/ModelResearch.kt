@@ -1306,7 +1306,10 @@ internal class ModelResearch(
       val passage=reader?.next(requestMore)
       if(more!=null && reader!=null && passage!=null && budget.claim()){
         reader.keep(requestMore?.opt("keep"),visible[moreId]?.optString("body").orEmpty())
-        hits[more.url]=reader.show(passage)
+        val current=reader.show(passage)
+        // Several locators can run before the next model observation.
+        // Share this download's read passages under the usual packet limits.
+        hits[more.url]=if(requestMore?.has("find")==true)reader.receipt() else current
         revision++
         recent=listOf(more.url)
         attempts.put(JSONObject().put("tool","readMore").put("source",moreId).put("passage",passage))

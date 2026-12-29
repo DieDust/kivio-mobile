@@ -1,6 +1,8 @@
 package app.kivio.agent
 
+import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** One public investigation. The owner still authorizes tools and validates
@@ -15,7 +17,7 @@ internal class WebResearchSession(
   private var handle=0L
   private var closed=false
   private var requested=false
-  private var owner:String?=null
+  private var owner:ByteArray?=null
   private var legacy=false
   private var batch:WebCallBatch?=null
 
@@ -31,9 +33,14 @@ internal class WebResearchSession(
              active:()->Unit,compatible:()->String):String{
     active()
     val id=profile.optString("id")
+    // A queued call runs before the next native provider check. Bind it
+    // to the same configuration without retaining credentials here.
+    val fields=JSONArray()
+    for(key in profile.keys().asSequence().sorted())fields.put(key).put(profile.get(key))
+    val stamp=MessageDigest.getInstance("SHA-256").digest(fields.toString().toByteArray())
     val token=synchronized(this){
-      if(closed || owner!=null && owner!=id)throw CancellationException()
-      owner=id
+      if(closed || owner?.contentEquals(stamp)==false)throw CancellationException()
+      owner=stamp
       if(legacy || handle==0L && unsupported.active(id))0L else{
         if(handle==0L){
           handle=begin()
@@ -44,8 +51,14 @@ internal class WebResearchSession(
       }
     }
     if(token==0L)return compatible()
-    batch?.next(packet)?.let{action->
+    fun checkSession(){
       active()
+      synchronized(this){
+        if(closed || handle!=token)throw CancellationException()
+      }
+    }
+    batch?.next(packet)?.let{action->
+      checkSession()
       AgentTiming.SEARCH_QUEUED_ACTION.mark()
       return action
     }
@@ -55,10 +68,7 @@ internal class WebResearchSession(
     if(requested)AgentTiming.SEARCH_SESSION_RESUME.mark()
     requested=true
     val reply=JSONObject(step(token,request.toString()))
-    active()
-    synchronized(this){
-      if(closed || handle!=token)throw CancellationException()
-    }
+    checkSession()
     record(reply.optJSONObject("performance"))
     if(reply.has("error") || !reply.isNull("errorKind")){
       val kind=reply.optString("errorKind").ifBlank{PlanWire.failure(reply)}
