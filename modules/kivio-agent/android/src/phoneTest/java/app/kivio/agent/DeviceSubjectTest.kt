@@ -22,7 +22,7 @@ class DeviceSubjectTest {
       .put("links",JSONArray(listOf("a.example","b.example","c.example")))))
   private fun phone(term:String=name,play:Boolean=true)=JSONObject().put("tool","phone")
     .put("target",app.title).put("value","inspect").put("objective","model-generated-action")
-    .put("subject",term).put("playback",play)
+    .put("subject",term).put("playback",play).put("request",goal.takeIf{play})
   @Test fun anUnverifiedPublicNameIsNotAnAppSearchOrPlaybackTarget(){
     val rows=JSONArray().put(pair("知道蓝彗星这个乐队吗",RecentDialogue.PUBLIC_INCOMPLETE+"候选名称为「$name」"))
     val raw=phone().toString()
@@ -133,7 +133,7 @@ class DeviceSubjectTest {
     assertEquals(name,plan.subject?.name)
     assertFalse(plan.subject!!.playback)
     for(cancel in listOf("取消，不要搜索 tunebox","取消在 tunebox 搜索他们的歌","Stop the search in tunebox")){
-      assertThrows(PlanFailure::class.java){planning(history,cancel,phone(play=false))}
+      assertThrows(PlanFailure::class.java){planning(history,cancel,phone(play=false).put("request",command))}
     }
     val subject=checkNotNull(planning(history).subject)
     for(term in listOf("他们","tunebox")){

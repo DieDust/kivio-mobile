@@ -77,8 +77,9 @@ internal object SourceCitations {
     }
     if(urls.isNotEmpty()){
       context.put("document",labeled)
+      val scope=if(request.optBoolean("public_background"))"取自摘要的事实" else "每项事实"
       request.put("instructions",request.optString("instructions")+
-        "\n按用户要求的长度和格式直接作答。每项事实紧跟直接支持它的 [[S数字]]，用网址行前的代号。不同对象分别标注，摘要注明依据。未核实的缺项没有引文。来源列表由界面展示。"+
+        "\n按用户要求的长度和格式直接作答。"+scope+"紧跟直接支持它的 [[S数字]]，用网址行前的代号。不同对象分别标注，摘要注明依据。未核实的缺项没有引文。来源列表由界面展示。"+
         (coverage?.let{VerifiedFields.hints(it,urls)}?:""))
     }
     return urls
@@ -91,10 +92,95 @@ internal object SourceCitations {
 
   // Leave examples alone. Store normal Markdown autolinks for existing
   // copy/export, history and overlay readers. A plain [1] is never resolved.
+  /** One immutable set of IDs for the current inference. Preview checks
+   * never grant a final receipt and never carry over to the next turn. */
+  class Delivery(private val urls:List<String>,private val pages:List<PublicPage>,
+                 private val english:Boolean,private val prompt:String){
+    private var prefix=""
+    private var shown=""
+    fun finish(text:String):Pair<String,ClaimSources>{
+      val claims=ClaimSources(pages,english,prompt)
+      val rendered=resolve(text,urls,false,claims,editRejected=true)
+      if(!claims.rejected || rendered.any(Char::isLetterOrDigit))return rendered to claims
+      return (if(english)"The cited sources do not support that conclusion."
+        else "所引资料无法支持这项结论。") to claims
+    }
+
+    // Buffer only material waiting for its inline source. Never show an
+    // unchecked numeric claim and then retract it on the completed frame.
+    fun preview(raw:String):String{
+      if(urls.isEmpty())return resolve(raw,emptyList(),preview=true)
+      val end=marker.findAll(raw).take(64).lastOrNull()?.range?.last?:return ""
+      val complete=raw.substring(0,end+1)
+      if(complete!=prefix){
+        val (text,claims)=finish(complete)
+        shown=if(!claims.cited)"" else inline.replace(text,"").trim()
+        prefix=complete
+      }
+      return shown
+    }
+  }
+
   fun resolve(text:String,urls:List<String>,preview:Boolean=false):String{
     return resolve(text,urls,preview,null)
   }
-  fun resolve(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?):String{
+  // Evidence checks may normalize or shorten a clause. Display original
+  // Markdown slices, never the text that was extracted for verification.
+  private data class Mark(val at:Int,val end:Int,val replacement:String)
+  private val sentence=Regex("""[。！？；!?;]|\.(?=\s)""")
+  // Boundaries belong to the original document, not to abbreviations
+  // or punctuation in a quotation. Never leave an opening quote behind.
+  private val quotedSpan=Regex("""“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’""")
+  private fun cut(before:String):Int {
+    val quotes=quotedSpan.findAll(before).map{it.range}.iterator()
+    var quote=if(quotes.hasNext())quotes.next() else null
+    var last=0
+    for(boundary in sentence.findAll(before)){
+      val at=boundary.range.first
+      while(quote!=null && quote.last<at)quote=if(quotes.hasNext())quotes.next() else null
+      if(quote?.contains(at)==true)continue
+      if(before[at]=='.' && before.take(at).takeLastWhile(Char::isLetter).length in 1..4 &&
+        before.substring(at+1).trimStart().firstOrNull()?.let{it.isDigit() || it.isUpperCase()}==true)continue
+      last=at+1
+    }
+    return last
+  }
+  private fun edited(line:String,marks:List<Mark>):String {
+    val out=StringBuilder()
+    var previous=0
+    var i=0
+    while(i<marks.size){
+      val first=marks[i]
+      var end:Int
+      val links=mutableListOf<String>()
+      do {
+        val mark=marks[i++]
+        if(mark.replacement.startsWith('<'))links.add(mark.replacement)
+        end=mark.end
+      }while(i<marks.size && line.substring(end,marks[i].at).isBlank())
+      val span=line.substring(previous,first.at)
+      if(links.isNotEmpty()){
+        out.append(span).append(links.joinToString(""))
+      }else{
+        val pipe=span.lastIndexOf('|')
+        if(pipe>=0 && (line.trimStart().startsWith('|') || line.indexOf('|',end)>=0)){
+          out.append(span.take(pipe+1))
+          out.append(span.drop(pipe+1).takeWhile(Char::isWhitespace)).append('—')
+        }else{
+          // Punctuation following a previous citation belongs to it.
+          val before=span.trimEnd().trimEnd{it in ".。!?！？;；"}
+          val split=cut(before)
+          out.append(span.take(split).trimEnd())
+          while(end<line.length && line[end] in ".。!?！？;；，,")end++
+          if(out.isEmpty())while(end<line.length && line[end].isWhitespace())end++
+        }
+      }
+      previous=end
+    }
+    return out.append(line.substring(previous)).toString()
+  }
+
+  fun resolve(text:String,urls:List<String>,preview:Boolean,claims:ClaimSources?,editRejected:Boolean=false):String{
     if("[[" !in text)return text
     var block=""
     var count=0
@@ -110,11 +196,12 @@ internal object SourceCitations {
         val skip=examples.findAll(line).map{it.range}.iterator()
         var next=if(skip.hasNext())skip.next() else null
         var rejectedEnd=-1
-        marker.replace(line){match->
+        val edits=if(editRejected)mutableListOf<Mark>() else null
+        val rendered=marker.replace(line){match->
           while(next!=null && next!!.last<match.range.first)next=if(skip.hasNext())skip.next() else null
           val number=match.groupValues[1]
-          when{
-            next?.contains(match.range.first)==true->match.value
+          if(next?.contains(match.range.first)==true)return@replace match.value
+          val replacement=when{
             preview->""
             number.startsWith('0') || count++>=64->claims?.invalid().orEmpty()
             else->urls.getOrNull(number.toInt()-1)?.let{url->
@@ -132,7 +219,10 @@ internal object SourceCitations {
               }
             }?:claims?.invalid().orEmpty()
           }
+          edits?.add(Mark(match.range.first,match.range.last+1,replacement))
+          replacement
         }
+        if(edits!=null && edits.any{!it.replacement.startsWith('<')})edited(line,edits) else rendered
       }
     }
     return if(preview)body.replace(incomplete,"") else body
@@ -196,19 +286,155 @@ internal object SourceCitations {
   // A partial answer can identify a topic without proving any of its claims.
   // Match a short name in the visible reply AND a cited native result. Never
   // return a query, URL, snippet, uncited title or the model's surrounding prose.
-  private val titleBreak=Regex("""\s+[-–—|·]\s+|[（(｜：]""")
+  // Prefer a whole shared phrase over the first fragment of a heading.
+  // Use complete words, never shortening an ambiguous substring to force a match.
+  private val word=Regex("""[\p{L}\p{M}\p{N}]+(?:[.’'+-][\p{L}\p{M}\p{N}]+)*""")
+  fun namesInQuestion(prompt:String,answer:String):List<String>{
+    val question=prompt.take(128)
+    // The answer can delimit a name that is joined to neighbouring text
+    // in the question. Both directions still require exact visible spans.
+    val both=sharedNames(question,answer.take(3000))+sharedNames(answer.take(128),question)
+    return completeNames(both.mapNotNull{DeviceSubject.literal(question,it)}).take(6)
+  }
+
+  // A public answer can be incomplete because some other field is
+  // missing. Keep the displayed wording separately from the evidence used
+  // to support facts. Never lift query strings or snippets from the trace.
+  fun discovery(turn:JSONObject):String {
+    val text=turn.opt("text") as? String?:return ""
+    if(turn.optBoolean("privateResult") || turn.has("error") || turn.has("skill") ||
+       turn.has("procedure") || turn.has("webResult"))return ""
+    // Preserve the order of the displayed rows, including the end of a
+    // long answer. The conversation window accounts for their size.
+    return text.lineSequence().mapNotNull{raw->
+      val line=inline.replace(raw," ").trim()
+      if(line.length !in 1..8000 || hidden.containsMatchIn(line))return@mapNotNull null
+      RecentDialogue.safeQuestion(ResearchReview.publicExtract(line,line.length))
+    }.joinToString("\n")
+  }
+
+  // Independent public titles can corroborate a spelling even if the
+  // answer did not cite a particular fact. This is a lookup candidate only.
+  fun commonNames(turn:JSONObject,visible:String):List<String>{
+    if(visible.isBlank())return emptyList()
+    val links=recorded(turn.optJSONArray("activity")?:return emptyList())?:return emptyList()
+    val found=linkedMapOf<String,MutableSet<String>>()
+    for((url,link) in links.entries.take(12)){
+      if(link.optString("kind")=="unknown")continue
+      val site=PublicDocument.url(url)?.host?.removePrefix("www.")?:continue
+      for(match in sharedNames(link.optString("title"),visible)){
+        val name=DeviceSubject.literal(visible,match)?:continue
+        found.getOrPut(name){mutableSetOf()}.add(site)
+      }
+    }
+    return found.filterValues{it.size>=2}.keys.take(6)
+  }
+
+  // Only the labels shown by this reply's native source drawer. Never
+  // reconstruct a name from a domain, a snippet or a search query.
+  fun citedTitles(turn:JSONObject):List<String>{
+    val activity=turn.optJSONArray("activity")?:return emptyList()
+    val references=inline.findAll(turn.optString("text")).map{it.value.removeSurrounding("<",">")}.toSet()
+    return recorded(activity).orEmpty().values.mapNotNull{link->
+      if(link.optString("kind")!="body" || link.optString("url") !in references)return@mapNotNull null
+      RecentDialogue.safeQuestion(link.optString("title"))
+    }.distinct().take(6)
+  }
+
+  private fun sharedNames(title:String,prose:String):List<String> {
+    val words=word.findAll(title).map{it.range}.toList()
+    val matches=mutableListOf<String>()
+    for(i in words.indices){
+      for(j in words.lastIndex downTo i){
+        val phrase=title.substring(words[i].first,words[j].last+1)
+        if(phrase.length !in 2..64 || !prose.contains(phrase,true))continue
+        if(i==j && words.size>1 && phrase.length<4)continue
+        if(DeviceSubject.publicName(phrase) && prose.lineSequence().any{
+            it.contains(phrase,true) && DeviceSubject.literal(it,phrase)!=null}){
+          matches+=phrase
+          break
+        }
+      }
+    }
+    return completeNames(matches)
+  }
+
+  // A contained word is part of the longer phrase, not another candidate.
+  private fun completeNames(matches:List<String>)=
+    matches.distinctBy{it.lowercase()}.filter{candidate->
+      matches.none{it.length>candidate.length && it.contains(candidate,true)}
+    }
+
+  // Reuse what was shown to the user, never the fetched page or tool output.
+  // A quoted row is not an independently checked fact or an action parameter.
+  private val inline=Regex("""<https://[^<>\s]+>""")
+  fun visibleRows(turn:JSONObject):List<String>{
+    val links=recorded(turn.optJSONArray("activity")?:return emptyList())?:return emptyList()
+    val body=links.filterValues{it.optString("kind")=="body"}.keys
+    if(body.isEmpty())return emptyList()
+    val lines=turn.optString("text").lineSequence().take(160).toList()
+    fun table(line:String)=line.length<=640 && line.trim().let{it.startsWith('|') && it.endsWith('|') && it.count{ch->ch=='|'}>=3}
+    // Retain a contiguous displayed table as a quotation. A link in a
+    // neighbour does not verify this cell or turn it into tool evidence.
+    val quoted=BooleanArray(lines.size)
+    for((i,line) in lines.withIndex()){
+      if(line.length>640 || inline.findAll(line).none{it.value.removeSurrounding("<",">") in body})continue
+      val seen=quoted[i]
+      quoted[i]=true
+      if(!seen && table(line))for(direction in listOf(-1,1)){
+        var j=i+direction
+        while(j in lines.indices && table(lines[j])){
+          quoted[j]=true
+          j+=direction
+        }
+      }
+    }
+    return lines.mapIndexedNotNull{i,line->
+      if(!quoted[i])return@mapIndexedNotNull null
+      val text=inline.replace(line," ").trim().trim('|').trim()
+      if(text.isEmpty() || text.length>320 || hidden.containsMatchIn(text))return@mapIndexedNotNull null
+      // Redact addresses inside the citation column first. Rejecting the
+      // entire row would also drop the visible subject and every value.
+      RecentDialogue.safeQuestion(ResearchReview.publicExtract(text,text.length))?.takeIf{it.any(Char::isLetterOrDigit)}
+    }.distinct().take(12)
+  }
   data class Lead(val name:String,val fromBody:Boolean)
-  fun publicLead(turn:JSONObject):Lead? {
-    val answer=turn.opt("text") as? String?:return null
-    val links=recorded(turn.optJSONArray("activity")?:return null)?:return null
-    val prose=answer.replace(Regex("""https?://[^\s<>]+""")," ")
+  fun publicNames(turn:JSONObject):List<Lead> {
+    val answer=turn.opt("text") as? String?:return emptyList()
+    val links=recorded(turn.optJSONArray("activity")?:return emptyList())?:return emptyList()
+    val prose=inline.replace(answer," ").replace(Regex("""https?://[^\s<>]+""")," ")
     val nearby=mutableListOf<Lead>()
     val mentions=mutableListOf<Lead>()
+    val grouped=mutableListOf<List<Lead>>()
+    // Titles often contain several names. The user sees the introductory
+    // sentence once, followed by a table with links in other rows. Preserve
+    // a common name only when independent titles corroborate that sentence
+    // and at least one cited page was read. Never pick a winner by rank.
+    val opening=prose.lineSequence().firstOrNull{it.isNotBlank()}?.take(320).orEmpty()
+    val support=mutableMapOf<String,MutableSet<String>>()
+    val attributed=mutableSetOf<String>()
     for(link in links.values){
       val url=link.getString("url")
-      if(link.optString("kind") !in setOf("snippet","body") || url !in answer)continue
-      val label=link.optString("title").split(titleBreak,limit=2).first().trim()
-      if(!prose.contains(label,true) || !DeviceSubject.publicName(label))continue
+      if(link.optString("kind") !in setOf("snippet","body"))continue
+      val labels=sharedNames(link.optString("title"),prose)
+      val cited="<$url>" in answer
+      val site=PublicDocument.url(url)?.host?.removePrefix("www.")?:continue
+      for(phrase in labels){
+        val name=DeviceSubject.literal(opening,phrase)?:continue
+        support.getOrPut(name){mutableSetOf()}.add(site)
+        if(cited && link.optString("kind")=="body")attributed.add(name)
+      }
+      if(!cited)continue
+      // A heading may name both a work and its creator. All the literal
+      // matches in one cited sentence can be offered to the owner, without
+      // choosing one or merging unrelated links on different rows.
+      if(labels.size>1 && link.optString("kind")=="body"){
+        for(line in answer.lineSequence().filter{"<$url>" in it}){
+          val matches=labels.mapNotNull{DeviceSubject.literal(line,it)}.distinctBy{it.lowercase()}
+          if(matches.size in 2..6)grouped+=matches.map{Lead(it,true)}
+        }
+      }
+      val label=labels.singleOrNull()?:continue
       // A title from a snippet can clarify conversation, but only a
       // matching inline reference to a read page can ground a new lookup.
       val visible=answer.lineSequence().filter{"<$url>" in it}.firstNotNullOfOrNull{DeviceSubject.literal(it,label)}
@@ -217,9 +443,15 @@ internal object SourceCitations {
     }
     // A coincidental heading elsewhere in a long answer must not compete
     // with an inline attribution. Equally grounded alternatives stay ambiguous.
+    val common=attributed.filter{support.getValue(it).size>=2}
+    // Several names can share the same cited introduction (e.g. publisher
+    // and publication). Offer them together, never make the first a default.
+    if(common.size in 1..4 && nearby.none{it.fromBody && it.name !in common})
+      return common.map{Lead(it,true)}
+    if(nearby.none{it.fromBody})grouped.singleOrNull()?.let{return it}
     val names=nearby.ifEmpty{mentions}
-    if(names.distinctBy{it.name.lowercase()}.size!=1)return null
-    return names.firstOrNull{it.fromBody}?:names.first()
+    if(names.distinctBy{it.name.lowercase()}.size!=1)return emptyList()
+    return listOf(names.firstOrNull{it.fromBody}?:names.first())
   }
 
   fun shortcuts(turn:JSONObject):Map<String,String> {

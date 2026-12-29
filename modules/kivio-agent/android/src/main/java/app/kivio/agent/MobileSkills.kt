@@ -135,6 +135,10 @@ internal object MobileSkills {
       explicit=ids.entries.firstOrNull{it.value==manual}?.key
     }
     fun resolve(value:String)=ids[value].orEmpty()
+    fun selectedGuide(localId:String):JSONObject? {
+      val token=ids.entries.singleOrNull{it.value==localId}?.key?:return null
+      return guide(token)
+    }
     fun guide(token:String):JSONObject?{
       if(explicit!=null && explicit!=token)return null
       val body=guides[token]?.invoke()?:return null
@@ -206,15 +210,21 @@ internal object MobileSkills {
   // requests, observations, search terms, addresses, app labels, filenames or results.
   private val steps by lazy{table.getJSONObject("steps")}
   val names by lazy{steps.keys().asSequence().associateWith{steps.getJSONArray(it).getString(0)}}
-  fun recipe(plan:GoalPlan)=plan.steps.flatMap { step->
-    if(step.tool=="status")return@flatMap DeviceReadings.fields(step.value)?:listOf("status")
-    listOfNotNull(when(step.tool){
-      "phone" -> listOf(step.target+"."+step.value,step.value,"phone").first{it in names &&
-        (it=="phone" || it=="inspect" || '.' in it)}
-      "calculate","open","search","screen_text","screen_image" -> step.tool
-      else -> null
-    })
-  }.fold(mutableListOf<String>()){out,item->out.apply{if(lastOrNull()!=item)add(item)}}.takeIf{it.size<=8}.orEmpty().let{SkillRecipes.withFormat(it,plan.format)}
+  // The order of independent reads is scheduling, not a different method.
+  // Keep all dependent and mutating steps in their original order.
+  fun recipe(plan:GoalPlan):List<String> {
+    val steps=if(plan.tail==null && AppReading.branch(plan.steps)!=null && plan.steps.size>1)
+      plan.steps.sortedBy{it.tool!="search"} else plan.steps
+    return steps.flatMap { step->
+      if(step.tool=="status")return@flatMap DeviceReadings.fields(step.value)?:listOf("status")
+      listOfNotNull(when(step.tool){
+        "phone" -> listOf(step.target+"."+step.value,step.value,"phone").first{it in names &&
+          (it=="phone" || it=="inspect" || '.' in it)}
+        "calculate","open","search","screen_text","screen_image" -> step.tool
+        else -> null
+      })
+    }.fold(mutableListOf<String>()){out,item->out.apply{if(lastOrNull()!=item)add(item)}}.takeIf{it.size<=8}.orEmpty().let{SkillRecipes.withFormat(it,plan.format)}
+  }
   // Called only after a changed search strategy produced a verified result.
   // Record the method once, never the failed calls or their arguments. Keep
   // every other verified step, including the optional final presentation.

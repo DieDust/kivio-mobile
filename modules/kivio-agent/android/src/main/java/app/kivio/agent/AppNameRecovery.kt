@@ -17,18 +17,22 @@ internal class AppNameRecovery {
 
   fun resolve(prompt:String,plan:GoalPlan,alreadyBound:(String)->Boolean,confirmed:(String)->String?,
               candidates:(List<String>)->Map<String,List<String>>,suggest:(String)->List<String>):GoalPlan{
-    if(plan.tail!=null || plan.continues || plan.steps.isEmpty() || plan.steps.any{
-        it.tool!="phone" || it.value!="inspect" || it.lookup!=null || it.objective.isBlank()
-      })return plan
+    val reads=plan.independentReads
+    if(plan.continues || reads.isEmpty() || reads.any{it.objective.isBlank()})return plan
+    fun replaceReads(replacements:List<GoalStep>):GoalPlan{
+      if(replacements==reads)return plan
+      val next=replacements.iterator()
+      return plan.copy(steps=plan.steps.map{if(it.tool=="phone")next.next() else it})
+    }
     // Restore a user-supplied qualifier before asking whether the shorter
     // label already resolves. A matching suffix alone proves no identity.
-    val named=plan.steps.map{step->
+    val named=reads.map{step->
       val full=AgentContext.qualifiedApps(prompt,step.target).singleOrNull()
       if(full==null)step else step.copy(target=full)
     }
     if(named.distinct().size!=named.size ||
-       named.map{it.target.lowercase()}.distinct().size!=plan.steps.map{it.target.lowercase()}.distinct().size)return plan
-    val requested=if(named==plan.steps)plan else plan.copy(steps=named)
+       named.map{it.target.lowercase()}.distinct().size!=reads.map{it.target.lowercase()}.distinct().size)return plan
+    val requested=replaceReads(named)
     val missing=named.map{it.target}.distinct().filterNot(alreadyBound)
     if(missing.isEmpty() || missing.size>5 || missing.any{
         !AgentContext.namedApp(prompt,it) || !MessageChannel.validLabel(it) || !LookupTarget.accepts(it) ||
@@ -44,10 +48,10 @@ internal class AppNameRecovery {
     }
     val steps=named.map{step->local[step.target]?.let{step.copy(target=it)}?:step}
     if(steps==named)return requested
-    if(steps.map{it.target.lowercase()}.distinct().size!=plan.steps.map{it.target.lowercase()}.distinct().size ||
+    if(steps.map{it.target.lowercase()}.distinct().size!=reads.map{it.target.lowercase()}.distinct().size ||
        steps.distinct().size!=steps.size){alternatives=emptyList();return plan}
     labels=local.values.filterNotNull().distinct()
-    return plan.copy(steps=steps).also{recovered=it}
+    return replaceReads(steps).also{recovered=it}
   }
 
   fun question(gap:TaskHelp,english:Boolean):TaskHelp{

@@ -20,6 +20,10 @@ internal object PublicDocument {
   private val placeholders=setOf("example.com","example.net","example.org")
   private val privatePath=Regex("""(?:^|/)(?:login|log-in|logout|sign[-_]?in|sign[-_]?out|session|auth|oauth2?|profile|accounts?|admin|settings|api|callback|verify|reset|invites?|payment|checkout|subscribe|unsubscribe|redirect|token|password|secret|api[-_]?key|access[-_]?token)(?:[/.;_-]|$)|[\\@\p{Cc}]|(?:^|/)[a-z0-9_]{40,}(?:/|$)""",RegexOption.IGNORE_CASE)
   private val binaries=Regex("""\.(?:apk|zip|exe|dmg|tar|gz|bin|deb|rpm|iso|jpg|png|gif|mp4|pdf|css|js)/?$""",RegexOption.IGNORE_CASE)
+  // Public catalogue keys are not arbitrary query data. Preserve the exact
+  // object (and locale) in discovery, the GET and the citation alike.
+  private val catalogueId=Regex("""[a-zA-Z][a-zA-Z0-9_]{0,30}(?:\.[a-zA-Z][a-zA-Z0-9_]{0,30}){1,7}""")
+  private val locale=Regex("""[a-z]{2,3}(?:[-_][A-Za-z]{2,4}){0,2}""")
   private val tracking=Regex("""utm_[a-z_]+|gclid|fbclid""",RegexOption.IGNORE_CASE)
   private val release=Regex("""^/([^/]+)/([^/]+)/releases(?:/latest|/tag/[a-z0-9._+-]{1,100})?/?$""",RegexOption.IGNORE_CASE)
   private val releasePath=Regex("""(?:^|/)(?:changelog|change-log|releases?|release[-_]?notes|updates?|versions?|whats-new)(?:[./_-]|$)""",RegexOption.IGNORE_CASE)
@@ -91,8 +95,22 @@ internal object PublicDocument {
         u.pathSegments.any{it.any{c->c=='/' || c=='?' || c=='#' || c==';' || c=='='}})return null
     val path=u.pathSegments.joinToString("/")
     if(privatePath.containsMatchIn(path) || binaries.containsMatchIn(path))return null
-    if(u.queryParameterNames.any{it!="page" && !tracking.matches(it)})return null
     val clean=u.newBuilder().fragment(null).query(null)
+    val keys=u.queryParameterNames.filterNot(tracking::matches)
+    if("id" in keys){
+      if(path.isBlank() || keys.any{it !in setOf("id","lang","hl","gl")})return null
+      for(key in keys){
+        val value=u.queryParameterValues(key).singleOrNull()?:return null
+        if(when(key){
+          "id" -> value.length>120 || !catalogueId.matches(value)
+          "gl" -> value.length!=2 || value.any{it !in 'A'..'Z' && it !in 'a'..'z'}
+          else -> !locale.matches(value)
+        })return null
+        clean.addQueryParameter(key,value)
+      }
+      return clean.build()
+    }
+    if(keys.any{it!="page"})return null
     if("page" in u.queryParameterNames){
       val page=u.queryParameterValues("page").singleOrNull()?:return null
       if(page.length !in 1..4 || page.any{it !in '0'..'9'})return null

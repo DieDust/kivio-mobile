@@ -7,6 +7,148 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModelResearchTest {
+  @Test fun aLongerWordCannotDisplaceAnIndependentNameOrCloseTheReviewEarly(){
+    for((name,other) in listOf("Elm" to "Elmwood","Atlas" to "Atlassian")){
+      val goal="What is $name?"
+      val query=PublicSearch.planned(GoalStep("search","网页",name,goal),goal)
+      val noise=(1..4).map{hit(it,snippet="$other hosts a design retrospective in gallery $it.")}
+      val exact=hit(5,snippet="$name is a public garden with a glass conservatory.")
+      val engine=Engine{"""{"action":"stop"}"""}
+      fun review(hits:List<PublicHit>):PublicPage {
+        val budget=ModelResearch.Budget(listOf(query),goal,answerReview=true)
+        return ModelResearch(query,engine,budget,{true}){_,_->}.run(PublicPage("网页",name,hits))
+      }
+      for(order in listOf(noise+exact,listOf(exact)+noise))assertEquals(listOf(exact),review(order).hits)
+      assertTrue(engine.packets.isEmpty())
+      assertFalse(review(noise).reviewSnippets)
+      assertTrue(engine.packets.isNotEmpty())
+    }
+  }
+
+  @Test fun shortTextQuestionCarriesMatchingSnippetsDirectlyToTheAnswerWithLocalSourceIds(){
+    val goal="What is Elmwood?"
+    val query=PublicSearch.planned(GoalStep("search","网页","Elmwood",goal),goal)
+    val other=hit(1,snippet="Pine Hill is a sculpture collection.").copy(label="Elmwood")
+    val entry=hit(2,snippet="Elmwood is a public garden with a glass conservatory.")
+    val first=PublicPage("网页",query.text,listOf(other,entry))
+    val engine=Engine{error("no additional reviewer")}
+    val budget=ModelResearch.Budget(listOf(query),goal,answerReview=true)
+    val result=ModelResearch(query,engine,budget,{true}){_,_->}.run(first)
+    assertTrue(result.reviewSnippets)
+    assertEquals(listOf(entry),result.hits)
+    assertFalse(result.verified || result.answerSupported || result.selectedByModel)
+    assertTrue(engine.requests.isEmpty() && engine.packets.isEmpty())
+    val trace=RunTrace().apply{page(first)}
+    val host=HostedSearchReply(result,true,goal)
+    val input=JSONObject().put("provider",JSONObject()).put("prompt",goal)
+    val answer=host.resolvePublic(input,{true}){req->
+      assertTrue(req.optBoolean("public_evidence"))
+      val urls=SourceCitations.prepare(req,trace.snapshot(),listOf(result))
+      assertEquals(listOf(entry.url),urls)
+      val doc=req.getJSONObject("context").getString("document")
+      assertTrue(entry.snippet in doc && "[[S1]]" in doc)
+      assertFalse(other.snippet in doc || other.url in doc)
+      val claims=ClaimSources(listOf(result),true,goal)
+      val text=SourceCitations.resolve("Elmwood is a public garden. [[S1]]",urls,false,claims)
+      JSONObject().put("text",text).put("snapshot","discard").put("calls",org.json.JSONArray())
+        .put("citationAccepted",claims.cited).put("publicEvidenceRead",true)
+    }
+    assertTrue(entry.url in answer.getString("text"))
+    assertFalse(answer.optBoolean("completed") || answer.has("snapshot"))
+    assertFalse(ModelResearch.Budget(listOf(query,query.copy(text="Other")),goal,answerReview=true).reviewInAnswer)
+    assertFalse(ModelResearch.Budget(listOf(query),"What is Elmwood's latest version?",answerReview=true).reviewInAnswer)
+  }
+
+  @Test fun aNewlyProposedAliasNeedsNoAdditionalSelectionBeforeAnswering(){
+    val goal="你听说过云杉塔吗？"
+    val query=PublicSearch.planned(GoalStep("search","网页","云杉塔",goal),goal)
+    val engine=Engine{"""{"tool":"search_web","query":"Spruce Tower"}"""}
+    val other=hit(1,snippet="Old newspaper about an unrelated local museum.")
+    val alias=hit(2,snippet="Spruce Tower houses an astronomical observatory.")
+    val second=hit(3,snippet="Spruce Tower offers telescope making workshops.")
+    engine.fetch={q->PublicPage("网页",q.text,listOf(alias,second))}
+    val result=ModelResearch(query,engine,ModelResearch.Budget(listOf(query),goal,answerReview=true),
+      {true}){_,_->}.run(PublicPage("网页",query.text,listOf(other)))
+    assertEquals(1,engine.packets.size)
+    assertEquals(1,engine.requests.size)
+    assertEquals("Spruce Tower",result.candidateName)
+    assertEquals(listOf(alias,second),result.hits)
+    val host=HostedSearchReply(result,false,goal)
+    assertFalse(host.conversational)
+    host.resolvePublic(JSONObject().put("provider",JSONObject()),{true}){req->
+      val doc=req.getJSONObject("context").getString("document")
+      assertTrue("hypothesis" in doc && alias.snippet in doc && second.snippet in doc && other.url !in doc)
+      assertTrue(req.optBoolean("public_evidence"))
+      JSONObject().put("error","timeout")
+    }
+  }
+
+  @Test fun optionalDiscoveryDoesNotStartASecondReviewOrSpendAnotherSearch(){
+    val goal="聊聊 Aurora 的设计理念"
+    val raw="""{"tool":"search_web","query":"Aurora","objective":"Aurora design","searchPriority":"optional"}"""
+    val step=GoalPlan.decode(raw).steps.single()
+    assertTrue(step.backgroundSearch)
+    assertEquals(step,GoalPlan.decode(step.json().toString()).steps.single())
+    val query=PublicSearch.planned(step,goal)
+    assertTrue(query.backgroundSearch)
+    val engine=Engine{error("optional discovery must not schedule a second planner")}
+    val budget=ModelResearch.Budget(listOf(query),goal)
+    val before=budget.remaining()
+    val result=ModelResearch(query,engine,budget,{true}){_,_->}.run(PublicPage("网页",query.text,
+      listOf(PublicHit("Aurora Studio","https://example.org/a",snippet="Aurora design"))))
+    assertEquals(0,engine.packets.size)
+    assertEquals(before,budget.remaining())
+    assertFalse(result.verified || result.answerSupported)
+    for(request in listOf("请联网核实 Aurora 的设计理念","Aurora 最新版本是多少？","Read the original article for Aurora")){
+      assertFalse(PublicSearch.planned(step,request).backgroundSearch)
+    }
+    assertFalse(PublicSearch.planned(step.copy(requireBody=true),goal).backgroundSearch)
+    assertFalse(GoalPlan.decode(raw.replace("optional","required")).steps.single().backgroundSearch)
+  }
+
+  @Test fun optionalQueryWordsAreNotAnEntityOrAnExactQuote(){
+    val goal="聊聊 Aurora 的设计理念"
+    val term="Aurora design philosophy"
+    val query=PublicSearch.planned(GoalStep("search","网页",term,goal,backgroundSearch=true),goal)
+    assertTrue(query.backgroundSearch && !query.nameLookup)
+    val title="A heading without additional information"
+    val noise=hit(1,snippet="An unrelated collection of classical sculpture.")
+    val source=hit(2,snippet="Design at Aurora focuses on legibility and accessible contrast.")
+    val first=PublicPage("网页",term,listOf(hit(3,snippet=title).copy(label=title),noise,
+      hit(4,snippet=noise.snippet),source))
+    val engine=Engine{error("background needs no separate review")}
+    fun preview(page:PublicPage,allow:Boolean=true):PublicPage{
+      val budget=ModelResearch.Budget(listOf(query),goal,answerReview=allow)
+      return ModelResearch(query,engine,budget,{true}){_,_->}.run(page)
+    }
+    val result=preview(first)
+    assertTrue(result.reviewSnippets && result.reviewClosed)
+    assertFalse(result.verified || result.selectedByModel || result.answerSupported)
+    assertEquals(listOf(noise,source),result.hits)
+    val search=HostedSearchReply(result,false,goal,term,backgroundSearch=true)
+    assertTrue(search.supplementary && !search.conversational)
+    val trace=RunTrace().apply{page(first)}
+    val reply=search.resolvePublic(JSONObject().put("provider",JSONObject()).put("prompt",goal),{true}){req->
+      assertTrue(req.getBoolean("public_background") && req.getBoolean("public_evidence"))
+      val urls=SourceCitations.prepare(req,trace.snapshot(),listOf(result))
+      assertEquals(listOf(noise.url,source.url),urls)
+      val document=req.getJSONObject("context").getString("document")
+      assertTrue(source.snippet in document && title !in document && "[[S2]]" in document)
+      val claims=ClaimSources(listOf(result),false,goal)
+      val text=SourceCitations.resolve("Aurora 重视易读性和对比度。[[S2]]",urls,false,claims)
+      JSONObject().put("text",text).put("snapshot","discard").put("calls",org.json.JSONArray())
+        .put("publicEvidenceRead",true).put("citationAccepted",claims.cited)
+    }
+    assertTrue(source.url in reply.getString("text") && noise.url !in reply.getString("text"))
+    assertFalse(reply.has("snapshot") || reply.optBoolean("completed"))
+    assertFalse(preview(first,false).reviewSnippets)
+    assertFalse(preview(first.copy(hits=first.hits.take(1))).reviewSnippets)
+    assertFalse(preview(first.copy(hits=emptyList())).reviewSnippets)
+    assertFalse(HostedSearchReply(result,false,goal,term).supplementary)
+    assertFalse(HostedSearchReply(result,false,"Aurora 最新版本是多少？",term,backgroundSearch=true).supplementary)
+    assertTrue(engine.requests.isEmpty() && engine.packets.isEmpty())
+  }
+
   private fun release(name:String)=PublicLookup.Query("网页",name,objective="$name 的版本号、发布日期和更新内容",requireBody=true)
   private val alpha=release("Aurora")
   private val beta=release("Borealis")
@@ -777,6 +919,44 @@ class ModelResearchTest {
     val body=partial.forAnswer().render(7000)
     assertTrue("Closing fact." in body && "Unselected preview" !in body)
   }
+  @Test fun anEmptyReceiptUsesAnUntriedPublicChannelBeforeAskingForARewrite(){
+    val route=SearchRoute.global()
+    route.note(q.text,SearchRoute.Engine.EXA)
+    val query=q.copy(requireBody=true)
+    val e=Engine{packet->
+      assertTrue(packet.getJSONArray("sources").length()>0)
+      """{"use":[1]}"""
+    }
+    e.fetch={request->
+      assertEquals(query.text,request.text)
+      assertEquals(query.objective,request.objective)
+      assertTrue(request.otherIndex && !request.allowService)
+      page(hit(1,"Published observation"))
+    }
+    val budget=ModelResearch.Budget(listOf(query))
+    val answer=ModelResearch(query,e,budget,{true},route){_,_->}.run(page())
+    assertTrue(answer.verified)
+    assertEquals(1,e.requests.size)
+    assertEquals(AgentContext.MAX_REPLANS-1,budget.remaining())
+  }
+
+  @Test fun aFruitlessRewordingReadsAnAvailableOriginalInsteadOfAskingAgain(){
+    val query=q.copy(requireBody=true)
+    val e=Engine{packet->
+      if(packet.getJSONArray("attempts").length()==1)"""{"tool":"search_web","query":"USD CNY rate"}"""
+      else{
+        assertTrue(packet.getJSONArray("sources").getJSONObject(0).has("body"))
+        """{"use":[1]}"""
+      }
+    }
+    val doc=hit(1,snippet="Publisher figures")
+    e.read={page(it.single().copy(body="Published observation")).copy(term=e.requests.single().text)}
+    val answer=ModelResearch(query,e,ModelResearch.Budget(listOf(query)),{true}){_,_->}.run(page(doc))
+    assertTrue(answer.verified)
+    assertEquals(1,e.requests.size)
+    assertEquals(2,e.packets.size)
+  }
+
   @Test fun ordinaryFailedReadsCanLeadToAModelChosenIndexChange(){
     val first=page(hit(1,snippet="Preview one"),hit(2,snippet="Preview two"))
     val route=SearchRoute.global().apply{

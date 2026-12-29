@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PublicSearchTest {
+  @Test fun publisherOfANamedProductDoesNotSelectAnIndex(){
+    for(name in listOf("Google Cloud","Bing Maps")){
+      val prompt="请查 $name 的更新公告"
+      val step=GoalStep("search","网页","$name releases",prompt)
+      assertTrue(PublicSearch.planned(step,prompt).canSwitchIndex)
+      assertFalse(PublicSearch.planned(step,"请用 "+name.substringBefore(" ")+" 搜索").canSwitchIndex)
+    }
+  }
+
   @Test fun aRequestToReadTheOfficialSiteSurvivesAShortenedProposal(){
     val step=GoalStep("search","网页","Verdant Hall","介绍")
     assertTrue(PublicSearch.planned(step,"请读官网介绍，告诉我这个场馆有什么用途。").requireBody)

@@ -18,6 +18,26 @@ class BackgroundLearningTest {
     done.awaitWork()
   }
 
+  @Test fun aBusyTurnDefersPublicationButRevocationAndExplicitEditsStillWin(){
+    for(scenario in listOf("idle","revoked","edited")){
+      val published=AtomicInteger()
+      var busy=true
+      var current=true
+      assertTrue(queue.submitWhenIdle(queue.stamp,{current},{busy},{1},{it},{_,_->published.incrementAndGet()}))
+      drain()
+      assertEquals(0,published.get())
+      synchronized(host){
+        if(scenario=="revoked")queue.invalidate()
+        if(scenario=="edited")current=false
+        busy=false
+        queue.resume()
+        queue.resume()
+      }
+      drain()
+      assertEquals(scenario,if(scenario=="idle")1 else 0,published.get())
+    }
+  }
+
   @Test fun delayedWorkHoldsNeitherTheHostMonitorNorTheReplyThread(){
     val started=CountDownLatch(1)
     val release=CountDownLatch(1)

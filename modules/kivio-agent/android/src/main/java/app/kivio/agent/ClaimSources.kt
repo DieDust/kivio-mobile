@@ -10,6 +10,17 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     val versions=ReleaseEvidence.versions(content)
     val names=listOfNotNull(hit.evidenceTitle,page.term.takeIf{page.hits.size==1})
       .filter{it.length in 2..88 && it.any(Char::isLetter)}
+    // A title may contain the name plus a description, without spaces.
+    // Repeated spans in title AND body identify competing documents.
+    val anchors by lazy {
+      han.findAll(hit.evidenceTitle.take(160)).flatMap{match->
+        val title=match.value
+        title.indices.asSequence().mapNotNull{start->
+          if(start+2>title.length)null else (minOf(12,title.length-start) downTo 2)
+            .firstOrNull{title.substring(start,start+it) in content}?.let{title.substring(start,start+it)}
+        }
+      }.toSet()
+    }
     val identifiers=names.flatMap{words.findAll(it).map{m->m.value.lowercase()}}.toSet()
   }
   // One displayed URL can have several independently selected windows.
@@ -39,6 +50,8 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     if(rows.any{other->other!==source && other.names.any{name->
         name.length in 2..48 && name.any{it.code>127} && text.contains(name) && !source.text.contains(name)
       }})return false
+    if(rows.any{other->other!==source && other.hit.url!=source.hit.url &&
+        other.anchors.any{it in text && it !in source.text}})return false
     // A heading is not evidence for the version or date in its body.
     if(source.page.source=="网页" && source.content.isBlank())return false
     val versions=ReleaseEvidence.versions(text)
@@ -51,6 +64,13 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
       (source.versions.size>1 || days.isNotEmpty() && requested!=null)
     val term=if(scoped)ReleaseTargets.evidenceTerm(source.page.term,source.page.requiredSite,goal) else source.page.term
     val evidence=if(scoped)ReleaseDates.section(source.content,term,target) else source.content
+    // Release dates and versions have their own normalized comparisons.
+    // For ordinary quantitative claims require the value in the same
+    // passage, never in the URL, another result, or a longer number.
+    if(versions.isEmpty() && days.isEmpty()){
+      val values=quantities(text)
+      if(values.isNotEmpty() && !quantities(evidence).containsAll(values))return false
+    }
     val dimensions=ReleaseEvidence.dimensions(text)
     if(dimensions.isNotEmpty() && !ReleaseEvidence.dimensions(evidence).containsAll(dimensions))return false
     if(days.isNotEmpty()){
@@ -122,6 +142,18 @@ internal class ClaimSources(pages:List<PublicPage>,private val english:Boolean,p
     }
   }
   companion object {
+    private val han=Regex("""\p{IsHan}{2,}""")
+    private val number=Regex("""(?<![\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*%)?(?!\d)""")
+    private val listPrefix=Regex("""^\s*\d+[.)、]\s+""")
+    private fun quantities(text:String):Set<String>{
+      val normalized=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceFirst(listPrefix,"")
+      return number.findAll(normalized).map{m->
+        val raw=m.value.filterNot{it==',' || it.isWhitespace()}
+        val value=raw.removeSuffix("%")
+        val decimal=if('.' in value)value.trimEnd('0').trimEnd('.') else value
+        if(raw.endsWith('%'))"$decimal%" else decimal
+      }.toSet()
+    }
     private val afterClaim=Regex("""\[\[S\d+\]\]\s*(?:[，,。;；|、]|\.\s)\s*""")
     private fun clause(prefix:String)=afterClaim.split(prefix).last().replace(markers,"").trimEnd()
       .trimEnd('。','!','！','；',';').substringAfterLast('。').substringAfterLast('；')

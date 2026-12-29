@@ -136,7 +136,8 @@ internal class PublicLookup(
                                              val requiredSite:String="",val siteDenied:Boolean=false,
                                              val ifEmpty:String?=null,
                                              val nameKey:String?=null,
-                                             val alternativeQueries:List<String> = emptyList()) {
+                                             val alternativeQueries:List<String> = emptyList(),
+                                             val backgroundSearch:Boolean=false) {
     // Local comparison only. The original subject is never a new public query.
     val nameLookup get()=nameKey!=null
     val postSite get()=requiredSite.isNotEmpty() && posts==PostAccess.REQUIRED_X &&

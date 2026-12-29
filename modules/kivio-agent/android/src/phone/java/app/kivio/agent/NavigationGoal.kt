@@ -1,6 +1,6 @@
 package app.kivio.agent
 
-data class TargetApp(val packageId:String,val title:String,val defaultCalculator:Boolean=false)
+data class TargetApp(val packageId:String,val title:String,val defaultCalculator:Boolean=false,val defaultMusic:Boolean=false)
 
 /** Resolve a literal app alias only after model selection. Exact package names
  * prevent unrelated apps from claiming a well-known app's alias. */
@@ -15,7 +15,7 @@ internal object NavigationGoal {
     "com.google.android.documentsui" to listOf("文件管理器","文件","Files")
   )
   fun alias(packageId:String,name:String)=aliases[packageId]?.any{it.equals(name,true)}==true
-  fun alias(app:TargetApp,name:String)=alias(app.packageId,name)
+  fun alias(app:TargetApp,name:String)=alias(app.packageId,name) || AppNames.qualified(app,name)
   private val groups=listOf(
     listOf("秒表","Stopwatch"),listOf("计时器","倒计时","Timer","Timers"),
     listOf("闹钟","Alarm","Alarms"),listOf("时钟","Clock","世界时钟"),
@@ -60,7 +60,15 @@ internal data class ObservedPage(
   val nativeStrips:List<ScrollRegion.Strip> = emptyList(),
   val switches:List<SwitchReading> = emptyList(),
   // Local vetoes only. Omitted or disabled controls still occupy pixels.
-  val excludedHits:List<ScreenLine> = emptyList()
+  val excludedHits:List<ScreenLine> = emptyList(),
+  // Exact match to a search this live task issued. Never arbitrary editor text.
+  val lookupEcho:String?=null,
+  // Local provenance only. A native detail label may also occur in a
+  // search control. Do not infer this distinction from deduplicated text.
+  val detailLabels:Set<String> = emptySet(),
+  // Local observation for a system search intent only. It does not
+  // remove the editor/draft veto for typing, navigation or completion.
+  val passiveSearchResults:Boolean=false
 ) {
   // Ignore clocks, animation and bounds for progress. Use full controls for action validation.
   val structure get()=listOf(app,window,selectedTabs,nodes.map{listOf(it.kind,it.key,it.label,it.selected,it.fileZone,it.inCollection,it.clockTab,it.clockTitle)}).hashCode()

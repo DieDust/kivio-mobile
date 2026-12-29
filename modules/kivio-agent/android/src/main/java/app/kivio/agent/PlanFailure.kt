@@ -98,6 +98,20 @@ internal object PlanWire {
       return (response.opt("content") as? String)?.takeIf{it.isNotBlank()}?:throw PlanFailure("empty")
     }
 
+    // Count the wire shape only. Never log raw model output or attempt to
+    // extract an executable object from surrounding prose.
+    fun modelObject(raw:String):JSONObject? {
+      val obj=try{envelope(raw) as? JSONObject}
+        catch(_:org.json.JSONException){null}
+        catch(_:IllegalArgumentException){null}
+      if(obj==null)when(raw.firstOrNull{!it.isWhitespace()}){
+        '<','\u0060'->AgentTiming.WIRE_MARKUP
+        '{','['->AgentTiming.WIRE_JSON
+        else->AgentTiming.WIRE_TEXT
+      }.mark()
+      return obj
+    }
+
     // Parse one envelope only. JSONObject(String) alone accepts a second
     // object or unrelated instructions after the first object on Android.
     fun envelope(raw:String):Any {

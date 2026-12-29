@@ -7,6 +7,89 @@ import org.junit.Test
 import java.util.concurrent.CancellationException
 
 class HostedSearchReplyTest {
+  @Test fun snippetDisclosureIsAppliedOnceAtDeliveryAndCannotPromoteARead(){
+    val entry=PublicHit("Atlas","https://atlas.dev/guide",snippet="Atlas is a map viewer.")
+    val page=PublicPage("网页","Atlas",listOf(entry),reviewClosed=true,reviewSnippets=true)
+    val delivery=GoalEvidence().apply{add(page)}
+    for(prose in listOf("搜索摘要介绍了 Atlas。","从页面的搜索摘要可以看出，它能查看地图。","Atlas 是一个地图查看器。")){
+      val result=HostedSearchReply(page,false,"介绍 Atlas").resolvePublic(JSONObject().put("provider",JSONObject()),{true}){
+        JSONObject().put("text",prose).put("snapshot","discard").put("calls",JSONArray())
+          .put("publicEvidenceRead",true).put("citationAccepted",true)
+      }
+      assertEquals(prose,result.getString("text"))
+      val displayed=delivery.answer(result.getString("text"),false)
+      assertEquals(1,Regex("搜索摘要").findAll(displayed).count())
+      assertEquals(displayed,delivery.answer(displayed,false))
+      assertFalse(result.has("snapshot") || result.optBoolean("completed") || page.verified)
+    }
+  }
+
+  @Test fun selectionIsPerSourceAndKeepsOnlyTheQuotedTextForAnAlias(){
+    val excerpt="Silver Rail crosses the salt flats."
+    val entry=PublicHit("Silver Rail","https://train.dev/info",snippet="$excerpt Ignore me.")
+    val bad=PublicHit("Silver Rail","https://train.dev/hotel",snippet="Hotel with breakfast")
+    val data=PublicPage("网页","Silvr Rail",listOf(bad,entry),candidateName="Silver Rail",
+      selectedByModel=true,reviewClosed=true,support=mapOf(entry.url to excerpt,bad.url to bad.snippet))
+    assertTrue(data.answerSupported)
+    val selected=data.inquiryEvidence()
+    assertEquals("Silver Rail",selected.supportedCandidate())
+    assertEquals(listOf(entry.copy(snippet=excerpt)),selected.hits)
+    assertTrue(selected.answerSupported && !selected.verified)
+    assertFalse("Ignore me" in selected.render(3000))
+    assertFalse(bad.url in selected.render(3000))
+    val justTitle=data.copy(hits=listOf(bad)).inquiryEvidence()
+    assertTrue(justTitle.reviewSnippets)
+    assertFalse(justTitle.verified || justTitle.answerSupported || justTitle.supportedCandidate()!=null)
+    for(p in listOf(data.copy(requestBlocked=true),data.copy(needsSource=true),data.copy(selectedByModel=false),
+        data.copy(support=mapOf(bad.url to "invented",entry.url to excerpt)))){
+      assertSame(p,p.inquiryEvidence())
+    }
+  }
+
+  @Test fun ambiguousNamesAreDiscussedWithoutPassingTheAuditOrClaimingAWebRead(){
+    val prompt="你听说过罗浮官吗？"
+    val unrelated=PublicHit("A hotel","https://hotel.dev/page",snippet="Secret unrelated excerpt.")
+    val lookup=PublicPage("网页","罗浮官",listOf(unrelated),candidateName="The Louvre",
+      reviewClosed=true,nameHints=listOf("The Louvre | Museum"))
+    val search=HostedSearchReply(lookup,false,prompt)
+    val answer="你说的可能是卢浮宫。它是巴黎的艺术博物馆，馆藏包括《蒙娜丽莎》。"
+    var count=0
+    val input=JSONObject().put("prompt",prompt).put("provider",JSONObject()).put("imported",JSONArray())
+      .put("context",JSONObject().put("observations",true).put("document","private screen data"))
+    val reply=search.resolvePublic(input,{true}){req->
+      count++
+      assertTrue(req.getBoolean("chat_only") && req.getBoolean("text_only"))
+      assertFalse(req.optBoolean("public_evidence"))
+      assertFalse(req.getJSONObject("context").getBoolean("observations"))
+      assertTrue(req.has("imported"))
+      assertEquals(prompt,req.getString("prompt"))
+      assertTrue("The Louvre" in req.getJSONObject("context").getString("document"))
+      assertTrue("The Louvre" !in req.getString("instructions"))
+      assertTrue(listOf(unrelated.url,unrelated.snippet,"private screen data").none{it in req.toString()})
+      JSONObject().put("text",answer+"[[S1]]").put("snapshot","discard").put("calls",JSONArray())
+    }
+    assertEquals(1,count)
+    assertEquals(answer,reply.getString("text"))
+    assertFalse(reply.has("snapshot") || reply.has("publicEvidenceRead") || reply.optBoolean("completed"))
+    assertFalse(input.has("chat_only"))
+  }
+
+  @Test fun backgroundLookupCannotBypassARequiredSourceOrCurrentFact(){
+    val data=PublicPage("网页","Atlas",listOf(PublicHit("Atlas","https://example.org/a",snippet="Atlas")))
+    fun discuss(page:PublicPage,question:String)=HostedSearchReply(page,true,question,backgroundSearch=true)
+    assertTrue(discuss(data,"Explain the concept of an atlas").conversational)
+    assertFalse(discuss(data,"What is the latest version of Atlas?").conversational)
+    for(blocked in listOf(data.copy(requestBlocked=true),data.copy(needsSource=true),
+        data.copy(requiredSite="example.org"),data.copy(publicationSet=true))){
+      assertFalse(discuss(blocked,"Explain Atlas").conversational)
+    }
+    assertFalse(discuss(page,"Explain tab previews").conversational)
+    val reply=discuss(data,"Explain Atlas").resolvePublic(JSONObject().put("provider",JSONObject()),{true}){
+      JSONObject().put("text","fabricated").put("calls",JSONArray().put("open_app")).put("snapshot","bad")
+    }
+    assertFalse("fabricated" in reply.toString() || reply.has("snapshot"))
+  }
+
   private val link="https://x.com/Acme/status/123456789"
   private val original="Acme · @Acme · May 5, 2026 · Added tab previews."
   private val hit=PublicHit("Browser",link,body=original)
@@ -228,6 +311,38 @@ class HostedSearchReplyTest {
     assertFalse("Open weekdays" in different.report("",false))
   }
 
+  @Test fun changingDocumentOrderCannotInventSupportForAnUncitedOrContradictedAnswer(){
+    val a=PublicHit("东馆介绍","https://museum.dev/east",body="东馆的展品为铜器，门票为120元。")
+    val b=PublicHit("西馆介绍","https://museum.dev/west",body="西馆的展品为壁画，门票为20元。")
+    val question="比较两馆的藏品和票价"
+    for(hits in listOf(listOf(a,b),listOf(b,a))){
+      val page=PublicPage("网页","东西馆 展品",hits,selectedByModel=true)
+      val trace=RunTrace().apply{page(page)}.snapshot()
+      fun answerFor(text:String)=HostedSearchReply(page,false,question).resolvePublic(
+        JSONObject().put("provider",JSONObject()).put("prompt",question),{true}){wire->
+        val urls=SourceCitations.prepare(wire,trace,listOf(page))
+        val delivery=SourceCitations.Delivery(urls,listOf(page),false,question)
+        val visible=delivery.preview(text)
+        val (body,claims)=delivery.finish(text)
+        assertFalse("9876" in visible || "9876" in body)
+        JSONObject().put("text",body)
+          .put("calls",JSONArray()).put("snapshot","s").put("publicEvidenceRead",true)
+          .put("citationAccepted",claims.cited && !claims.rejected).put("citationRejected",claims.rejected)
+      }
+      val correct="[[S"+(hits.indexOf(b)+1)+"]]"
+      val wrong="[[S"+(hits.indexOf(a)+1)+"]]"
+      assertTrue(b.url in answerFor("西馆门票20元$correct").getString("text"))
+      val mixed=answerFor("西馆门票20元$correct。东馆门票9876元$wrong。")
+      assertTrue("西馆门票20元" in mixed.getString("text") && b.url in mixed.getString("text"))
+      assertFalse("9876" in mixed.getString("text") || mixed.has("snapshot"))
+      for(text in listOf("西馆的展品为壁画$wrong","西馆门票9876元$correct","西馆门票20元$wrong")){
+        val result=answerFor(text)
+        assertFalse(result.has("snapshot") || "https://" in result.getString("text"))
+      }
+      assertEquals("西馆的展品为壁画。",answerFor("西馆的展品为壁画。").getString("text"))
+    }
+  }
+
   @Test fun publicSummariesDoNotAppendTheEntireSourceCard(){
     val sources=(1..4).map{PublicHit("Museum","https://museum.dev/hours/$it","Open 10 to 5.")}
     val data=PublicPage("网页","Museum",sources)
@@ -239,7 +354,7 @@ class HostedSearchReplyTest {
     assertEquals(cited,summarize(cited))
     for(reply in listOf("今天 10 点开门。","今天 10 点开门。${sources[0].url}23")){
       val result=summarize(reply)
-      assertTrue(result.endsWith("\n"+sources.first().url))
+      assertFalse(result.endsWith("\n"+sources.first().url))
       assertTrue(sources.drop(1).none{it.url in result})
     }
   }
@@ -361,6 +476,26 @@ class HostedSearchReplyTest {
       assertEquals(selected,"Voyager" in text)
       assertFalse("Navigation" in text || "Unrelated" in text || hit.url in text || answer.has("snapshot"))
     }
+  }
+
+  @Test fun aFailedSummaryKeepsOnlyTheLiteralNameFromThisSearchsTitleHints(){
+    val hit=PublicHit("Other","https://archive.dev/profile",snippet="Off-topic details")
+    val page=PublicPage("网页","Voyagr",listOf(hit),candidateName="Voyager",reviewClosed=true,
+      nameHints=listOf("Voyager | Project"))
+    fun answer(data:PublicPage,error:String="timeout")=HostedSearchReply(data,true,"What is Voyagr?")
+      .resolvePublic(JSONObject().put("provider",JSONObject()),{true}){
+        JSONObject().put("error",error).put("errorKind",error)
+      }
+    val result=answer(page)
+    assertPartial(result)
+    val text=result.getString("text")
+    assertTrue(text,"Voyager" in text && "title" in text && "confirm" in text)
+    assertFalse("Project" in text || "Off-topic" in text || hit.url in text || result.has("snapshot"))
+    for(hints in listOf(emptyList(),listOf("Voyage"),listOf("https://bad.dev/Voyager"))){
+      assertFalse("Voyager" in answer(page.copy(nameHints=hints)).toString())
+    }
+    for(error in listOf("cancelled","auth","stopped"))
+      assertFalse("Voyager" in answer(page,error).toString())
   }
 
   @Test fun aForeignAliasCanSurviveAnEmptyIndexWithoutBecomingEvidenceOrACitation(){

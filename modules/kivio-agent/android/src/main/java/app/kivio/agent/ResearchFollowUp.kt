@@ -85,6 +85,12 @@ internal class ResearchFollowUp private constructor(
     fun reference(recent:RecentDialogue?=null,profile:String="")=JSONObject().put("request",subject).put("unresolved",unresolved)
       .put("unanswered",unanswered)
       .apply{if(unresolved)put("candidate",recent?.clue(profile)?:recent?.lead(profile))}
+      .apply{
+        if(unresolved && recent!=null && recent.belongsTo(profile)){
+          val names=recent.suggestions(profile)
+          if(names.isNotEmpty())put("publicNames",org.json.JSONArray(names))
+        }
+      }
       .apply{if(unresolved && progress!=null)put("targets",progress.menu())}
       .withRows()
       .apply{if(facts.isNotEmpty())put("checkedDates",org.json.JSONArray(facts.map{(v,day)->

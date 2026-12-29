@@ -48,6 +48,28 @@ internal object PublicName {
   private val clause=Regex("""(?i)和|以及|还是|怎么|如何|什么|哪里|多少|为什么|是否|的(?:时间|价格|天气)|\b(?:and|or|vs|how|why|when|where|which|the|of|to)\b""")
   fun key(text:String)=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC)
     .lowercase().filter(Char::isLetterOrDigit)
+  // Match a normalized multiword name in the original token boundaries.
+  // Do not treat the middle of a longer word as an independent subject.
+  fun mentions(content:String,normalized:String):Boolean {
+    if(normalized.isBlank())return false
+    val source=java.text.Normalizer.normalize(content,java.text.Normalizer.Form.NFKC).lowercase()
+    val clean=StringBuilder()
+    val boundaries=mutableSetOf(0)
+    var previous:Character.UnicodeScript?=null
+    for(c in source){
+      val script=Character.UnicodeScript.of(c.code)
+      if(!c.isLetterOrDigit() || script!=previous || Character.isIdeographic(c.code))boundaries.add(clean.length)
+      if(c.isLetterOrDigit())clean.append(c)
+      previous=script
+    }
+    boundaries.add(clean.length)
+    var i=clean.indexOf(normalized)
+    while(i>=0){
+      if(i in boundaries && i+normalized.length in boundaries)return true
+      i=clean.indexOf(normalized,i+1)
+    }
+    return false
+  }
   fun subject(prompt:String):String? {
     if(prompt.length>64 || GoalCoverage.fields(prompt).isNotEmpty())return null
     val name=question.matchEntire(prompt.trim())?.groupValues?.get(1)?:return null
@@ -146,7 +168,9 @@ internal data class PublicPage @JvmOverloads constructor(
   val nameHints:List<String> = emptyList(),
   // Negative field diagnostics only. These carry neither a value nor a
   // source, and cannot grant verification, a citation or future access.
-  val disputedFields:Set<GoalCoverage.Field> = emptySet()
+  val disputedFields:Set<GoalCoverage.Field> = emptySet(),
+  // Read-only candidates for a joint selection and answer, never receipts.
+  val reviewSnippets:Boolean=false
 ) {
   private val inScope get()=!requestBlocked && !needsSource && (requiredSite.isEmpty() ||
     selectedByModel && hits.all{PublicSearch.matchesSite(requiredSite,it.url)})
@@ -156,11 +180,26 @@ internal data class PublicPage @JvmOverloads constructor(
   fun unresolvedIdentity(prompt:String,originalTerm:String=term):Boolean {
     if(source!="网页" || !inScope || requiredSite.isNotEmpty() || publicationSet)return false
     val name=PublicName.subject(prompt)?:return false
-    if(reviewClosed && (candidateName!=null || hits.isEmpty()))return hits.none{name in PublicName.key(it.subjectText)}
+    if(reviewClosed && (candidateName!=null || hits.isEmpty()))return hits.none{PublicName.mentions(it.subjectText,name)}
     if(hits.isEmpty())return false
     if(!PublicName.closeTitle(name,originalTerm))return false
-    return hits.none{name in PublicName.key(it.subjectText)}
+    return hits.none{PublicName.mentions(it.subjectText,name)}
   }
+  // Reduce an identification to the actual selected excerpts. An unrelated
+  // source cannot invalidate another source's support. A title-only match
+  // remains provisional even if the reviewer selected a verbatim quote.
+  fun inquiryEvidence():PublicPage{
+    if(!reviewClosed || !answerSupported || requiredSite.isNotBlank() || publicationSet)return this
+    val name=candidateName?.takeIf{it.length in 2..64 && PublicWeb.indexTerm(it)}?:return this
+    val key=PublicName.key(name).takeIf{it.length>=2}?:return this
+    val quotes=hits.map{hit->hit.copy(snippet=support.getValue(hit.url))}
+    val anchored=quotes.filter{key in PublicName.key(it.evidenceSnippet)}
+    if(anchored.isNotEmpty())return copy(hits=anchored,support=support.filterKeys{url->anchored.any{it.url==url}})
+    val paired=quotes.filter{key in PublicName.key(it.evidenceTitle)}
+    if(paired.isEmpty())return this
+    return copy(hits=paired,selectedByModel=false,support=emptyMap(),reviewSnippets=true)
+  }
+
   // A selected passage can describe a candidate without proving the
   // user's intent. A heading, URL or unselected snippet cannot do this.
   fun supportedCandidate():String? {
@@ -329,7 +368,8 @@ internal class GoalEvidence(private val goal:String="") {
     sections.add { limit -> clipEvidence(value, limit) }
     hasFacts = true
   }
-  fun add(page: PublicPage) {
+  fun add(page:PublicPage)=add(page,null)
+  fun add(page: PublicPage,objective:String?) {
     checked=null
     if(page.sourceGap(false)!=null){
       val missing=page.forAnswer()
@@ -339,7 +379,15 @@ internal class GoalEvidence(private val goal:String="") {
       return
     }
     publicPages.add(page)
-    sections.add(page.forAnswer()::render)
+    val material=page.forAnswer()
+    if(objective.isNullOrBlank() || page.source!="网页")sections.add(material::render)
+    else sections.add{limit->
+      // Keep the question in the observations, next to its own URL(s).
+      // Never turn an objective into a claim or put it in system instructions.
+      val heading="待核对问题 · "+objective.take(160)+"\n"
+      if(limit<heading.length+256)material.render(limit)
+      else heading+material.render(limit-heading.length)
+    }
     if(page.hits.any{it.snippet.isNotBlank()} || page.hasReadableContent && !page.verified)hasExcerpts=true
     if(page.hasReadableContent)hasFacts=true
     if (page.answerSupported)return
@@ -378,10 +426,13 @@ internal class GoalEvidence(private val goal:String="") {
 
   companion object {
     private val previewLabel=Regex("""(?:仅|只)?(?:依据|根据|据|来自|见|有|参考|基于|取自|以下均据)(?:搜索|检索|网页)?(?:摘要|片段)|(?:搜索|检索|网页)摘要(?:显示|提到|指出|中|所示|为|，|[：:])|(?:based on|from|according to|only|in) (?:the |a )?(?:search )?(?:snippets?|previews?)\b|(?:search )?snippets? (?:only|show|say)""",RegexOption.IGNORE_CASE)
-    private val explicitPreview=Regex("""(?:仅|只|依据|来自|参考)?(?:搜索|检索|网页)摘要(?=[）)】\s。；，、]|$)""")
+    private val snippetLabel=Regex("""(?:搜索|检索|网页)摘要""")
+    private val explicitPreview=Regex(snippetLabel.pattern+"""(?=[）)】\s。；，、]|$)""")
     fun disclosed(text:String)=previewLabel.containsMatchIn(text) || explicitPreview.containsMatchIn(text)
+    // For a snippet-only answer the source label is sufficient for display,
+    // regardless of the verb that follows it. This is not a coverage receipt.
     fun snippetAnswer(text:String,english:Boolean):String{
-      if(text.isBlank() || disclosed(text))return text
+      if(text.isBlank() || disclosed(text) || snippetLabel.containsMatchIn(text))return text
       return (if(english)"Based on search snippets, " else "依据搜索摘要，")+text
     }
     private val news = Regex("""https://news\.ycombinator\.com/item\?id=[1-9][0-9]*""")

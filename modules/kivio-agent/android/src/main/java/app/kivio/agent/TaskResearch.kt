@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal class TaskResearch(
   private val queries:List<PublicLookup.Query>,private val requestVersion:Boolean,
   private val engine:Engine,private val dispatch:(()->Unit)->Unit,
-  private val budgetMs:Long=35_000L
+  private val budgetMs:Long=35_000L,private val inlineAnswer:Boolean=false
 ){
   interface Engine {
     fun search(queries:List<PublicLookup.Query>):List<PublicPage>
@@ -450,7 +450,12 @@ internal class TaskResearch(
           throw PlanFailure("timeout")
         }
       }
-      return ModelResearch(query,engine,budget,{webPending && !stopped},plan=::plan){term,partial->
+      val reviewed=ModelResearch(query,engine,budget,{webPending && !stopped},plan={input,phase->
+        // Ask for the supporting span during the existing selection. A
+        // batch still has one final writer, not a second call per page.
+        val request=if(inlineAnswer || queries.size>1)JSONObject(input).put("inlineAnswer",true).toString() else input
+        plan(request,phase)
+      }){term,partial->
         if(term.isNotBlank())attempted(index,term)
         dispatch{
           if(webPending){
@@ -461,6 +466,18 @@ internal class TaskResearch(
           }
         }
       }.run(first)
+      if(!inlineAnswer || outstanding!=null || stopped || !webPending)return reviewed
+      // Only the web child knows its own objective and read windows. No
+      // device observations, conversation or new network tools in this call.
+      val delivered=try{
+        PassageDelivery.complete(reviewed,query.objective){packet->
+          packet.put("query",query.publicWords).put("site",query.requiredSite)
+          plan(packet.toString(),ModelResearch.ReviewPhase.SELECT_ONLY)
+        }
+      }catch(e:CancellationException){throw e}catch(_:Exception){AgentTiming.PASSAGE_UNAVAILABLE.mark();reviewed}
+      if(delivered.verified && delivered.hits.none{!it.passages?.selected(it).isNullOrEmpty()})
+        AgentTiming.SEARCH_NO_QUOTE.mark()
+      return delivered
     }
     var term=query
     var material=first
@@ -670,6 +687,25 @@ internal class TaskResearch(
     if(webPending)finish("已停止网页核对") else deliver()
   }
 
+  // A live, single-use hand-off. The Android result can describe a
+  // pending search, but deserializing that result cannot authorize one.
+  class Prepared private constructor(private val encoded:String,private val goal:String,
+    private val batch:List<PublicLookup.Query>){
+    val waiting=TaskSources.waiting(batch)
+    private var consumed=false
+    @Synchronized fun claim(plan:GoalPlan,prompt:String):List<PublicLookup.Query>?{
+      if(consumed)return null
+      consumed=true
+      return batch.takeIf{prompt==goal && plan.tail==null && plan.encode()==encoded}
+    }
+    companion object {
+      fun create(plan:GoalPlan,prompt:String):Prepared?{
+        val batch=queries(plan,prompt,planned=true)
+        return if(batch.isEmpty())null else Prepared(plan.encode(),prompt,batch)
+      }
+    }
+  }
+
   companion object {
     // Exact repositories can be coalesced case-insensitively. Keep them,
     // offline and scheduled lookups on the existing batch path.
@@ -734,11 +770,10 @@ internal class TaskResearch(
     // The plan, not the order of the Android callbacks, determines the
     // fan-out. An independent public read never queues behind a display.
     fun queries(plan:GoalPlan,prompt:String,planned:Boolean=false):List<PublicLookup.Query>{
-      if(plan.device.isEmpty() || plan.tail!=null ||
-          plan.device.any{it.tool!="phone" || it.value!="inspect" || it.lookup!=null} ||
-          plan.steps.any{it.tool!="search" && it.tool!="phone"})return emptyList()
+      val reads=plan.independentReads
+      if(reads.isEmpty())return emptyList()
       return plan.steps.filter{it.tool=="search"}.map{
-        if(planned)PublicSearch.planned(it,prompt) else PublicSearch.query(it,prompt,false)
+        if(planned)PublicSearch.planned(it,prompt,reads) else PublicSearch.query(it,prompt,false)
       }.distinct()
     }
   }

@@ -291,6 +291,14 @@ class WebToolsTest {
     }
   }
 
+  @Test fun aRefinementCanEchoOnlyTheAlreadyAuthorizedSite(){
+    val packet=JSONObject("""{"canQuery":true,"remaining":2,"sources":[],"site":"catalogue.dev","originalQuery":"site:catalogue.dev museum"}""")
+    fun choose(text:String)=WebTools.decode(JSONObject().put("tool","search_web").put("query",text),packet)
+    assertEquals("museum hours",choose("site:catalogue.dev museum hours")?.opt("query"))
+    for(text in listOf("site:outside.dev museum hours","site:catalogue.dev unrelated","site:catalogue.dev site:outside.dev museum",
+      "site:catalogue.dev private messages","site:catalogue.dev https://example.org"))assertNull(text,choose(text))
+  }
+
   @Test fun malformedToolAfterReadCanOnlySelectFromTheCompletedBodyOnce(){
     val read="""{"tool":"read_source","source_id":1}"""
     val invalid="""{"tool":"read_source","source_ids":[1,99]}"""
@@ -403,5 +411,26 @@ class WebToolsTest {
     assertEquals(1,f.searches.size)
     f.searchFor={f.cancel();listOf(site)}
     assertThrows(CancellationException::class.java){run(f,doc)}
+  }
+
+  @Test fun openingTheToolMenuDoesNotSpendTheOnlySchemaCorrection(){
+    for(menu in listOf(DeviceSubject.EXPAND,WebTools.HANDOFF)){
+      val calls=mutableListOf<PlanRepair?>()
+      val plan=GoalPlan.decide("owner","owner",{false}){_,repair->
+        calls+=repair
+        when(calls.size){
+          1->menu
+          2->"""{"tool":"made_up"}"""
+          else->"""{"tool":"chat"}"""
+        }
+      }
+      assertTrue(ProposalReview.plain(plan))
+      assertEquals(listOf(null,PlanRepair.FALLBACK,PlanRepair.TOOL),calls)
+      var failures=0
+      assertThrows(PlanFailure::class.java){
+        GoalPlan.decide("owner","owner",{false}){_,_->if(++failures==1)menu else """{"tool":"made_up"}"""}
+      }
+      assertEquals(3,failures)
+    }
   }
 }

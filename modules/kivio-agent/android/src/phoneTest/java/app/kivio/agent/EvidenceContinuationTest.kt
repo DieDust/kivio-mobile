@@ -82,7 +82,9 @@ class EvidenceContinuationTest {
       assertFalse(ModelResearch.ruleFor(p).contains("77"))
       JSONObject().put("quote",sentence).toString()
     }
-    assertEquals(course.url,reader.run(q,course).hits.single().url)
+    val hit=reader.run(q,course).hits.single()
+    assertEquals(course.url,hit.url)
+    assertEquals(listOf(sentence),hit.passages?.selected(hit))
     assertEquals(listOf(course.url),reader.reads)
     assertTrue(reader.searches.isEmpty())
   }

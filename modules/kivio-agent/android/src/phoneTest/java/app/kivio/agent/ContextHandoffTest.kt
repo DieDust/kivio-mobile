@@ -25,7 +25,7 @@ class ContextHandoffTest {
   }
   private fun proposal(app:String="WaveBox",subject:String=name,play:Boolean=true)=JSONObject()
     .put("tool","phone").put("value","inspect").put("objective","discarded objective")
-    .put("target",app).put("subject",subject).put("playback",play)
+    .put("target",app).put("subject",subject).put("playback",play).put("request",goal.takeIf{play})
   private fun failure()=JSONObject().put("prompt",goal).put("error","local diagnostic")
     .put("file","").put("planningFailureOwner",owner).put("activity",JSONArray())
 
@@ -142,6 +142,33 @@ class ContextHandoffTest {
     assertEquals(before,history.toString())
   }
 
+  @Test fun interruptedOpeningTurnsRetainTheUsersWordsButNotDiagnosticsOrAuthority(){
+    val initial="比较 Lighthouse 和 North Canyon"
+    val update="把第二个换成 $name"
+    val history=JSONArray().put(failure().put("prompt",initial)).put(failure().put("prompt",initial))
+      .put(failure().put("prompt",update))
+    val request=input().put("snapshot","stale")
+    val recent=checkNotNull(RecentDialogue.project(request,history,false))
+    val rows=checkNotNull(recent.read(owner))
+    assertTrue(request.has("imported"))
+    assertFalse(request.has("snapshot"))
+    assertEquals(rows.toString(),request.getJSONArray("imported").toString())
+    assertEquals(2,rows.length())
+    assertEquals(initial,rows.getJSONObject(0).getString("prompt"))
+    assertEquals(update,rows.getJSONObject(1).getString("prompt"))
+    assertFalse("diagnostic" in rows.toString())
+    assertFalse(recent.completeProse || recent.editable)
+    assertNull(recent.read("other"))
+    assertNull(recent.bodyName(owner))
+    fun resolve(prompt:String):GoalPlan=GoalPlan.decide(owner,owner,{false},{false},null,null,recent,prompt){_,_,_->
+      proposal().toString()
+    }
+    assertEquals(name,resolve(goal).subject?.name)
+    assertThrows(PlanFailure::class.java){resolve("在 WaveBox 只查刚才第二项，不要播放")}
+    assertNull(RecentDialogue.capture(JSONArray().put(failure().put("prompt",42)),owner))
+    assertNull(RecentDialogue.capture(JSONArray().put(failure().put("prompt",url)),owner))
+  }
+
   @Test fun onlyTheOwningHostCanSkipAnUnstartedAttempt(){
     val failures=listOf(failure().apply{remove("planningFailureOwner")},failure().put("planningFailureOwner","chat-b"),
       failure().put("device",true),failure().put("contextRestricted",true),failure().put("privateResult",true),
@@ -149,6 +176,7 @@ class ContextHandoffTest {
       failure().put("activity",JSONArray().put(JSONObject().put("kind","search"))),
       failure().put("task",JSONObject()),failure().put("text","other answer"),failure().put("file","photo"))
     for(row in failures){
+      assertNull(RecentDialogue.project(input(),JSONArray().put(row),false))
       assertNull(RecentDialogue.project(input(),JSONArray().put(report()).put(row).put(failure()),false))
     }
   }

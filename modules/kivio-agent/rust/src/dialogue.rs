@@ -12,7 +12,7 @@ use kivio_agent_sdk::{
         session::{ToolsRejected, TurnDecision},
         types::{AgentRunResult, AgentRunStatus},
     },
-    model::{ModelArtifact, ModelRole},
+    model::{ModelArtifact, ModelError, ModelErrorKind, ModelRole},
     tools::{StaticTool, ToolFuture, ToolOutput},
 };
 use schemars::JsonSchema;
@@ -26,7 +26,7 @@ use std::{
     },
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Dialogue {
     system: String,
@@ -41,6 +41,37 @@ pub(super) struct Dialogue {
     // never come from a prompt, a saved snapshot or the caller's JSON.
     #[serde(skip)]
     pub(super) rejected: Arc<AtomicBool>,
+}
+
+/// Only an explicit remedy in the provider's HTTP error can change the next
+/// proposal. Never inspect assistant prose, a prompt, or a stream fragment.
+/// Nothing from the diagnostic is forwarded to the Android host.
+pub(super) fn requires_plain_tools(error: &ModelError) -> bool {
+    if error.kind != ModelErrorKind::InvalidRequest || !matches!(error.status, Some(400 | 422)) {
+        return false;
+    }
+    let Some((_, body)) = error.message.split_once(": ") else {
+        return false;
+    };
+    let Ok(envelope) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let Some(message) = envelope["error"]["message"].as_str() else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.contains(&"tools")
+        && words.windows(4).any(|part| {
+            matches!(
+                part,
+                ["set", "reasoning_effort", "to", "none"]
+                    | ["reasoning_effort", "must", "be", "none"]
+            )
+        })
 }
 
 impl Dialogue {

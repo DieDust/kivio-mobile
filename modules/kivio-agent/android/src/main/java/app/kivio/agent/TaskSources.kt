@@ -114,6 +114,30 @@ internal data class TaskSources private constructor(
     return (rows+listOf(supplement,device,note)).filter{it.isNotBlank()}.distinct().joinToString("\n\n")
   }
 
+  // Keep the live proof through the join. Only material actually shown in
+  // this answer can be re-used. Never re-import the search packet or URLs.
+  class JoinedRead(val displayed:String,val answer:String,val sourceCount:Int)
+  fun joinRead(proof:RunTrace.VerifiedRead?,device:String,english:Boolean):RunTrace.VerifiedRead?{
+    if(proof==null || proof.joined!=null || !verified || deferred || gap.isNotBlank() ||
+       pages.isEmpty() || pages.any{!it.done} || device.isBlank())return null
+    // Check each complete displayed part before excerpting. A long local
+    // report must never evict the public results, or hide a private field.
+    val public=pages.map{row->
+      val excerpt=row.summary(english).lineSequence()
+        .filterNot{it==row.url || it.trim().startsWith("https://")}.joinToString("\n")
+      RecentDialogue.safeQuestion(excerpt)?:return null
+    }.distinct()
+    val parts=public+ (RecentDialogue.safeQuestion(MobilePresentation.present(device).body)?:return null)
+    var room=RecentDialogue.SAFE_TEXT_LIMIT-2*(parts.size-1)
+    if(room<parts.size)return null
+    val answer=if(parts.sumOf{it.length}<=room)parts.joinToString("\n\n") else parts.mapIndexed{i,part->
+      val excerpt=RecentDialogue.excerpt(part,room/(parts.size-i))
+      room-=excerpt.length
+      excerpt
+    }.joinToString("\n\n")
+    return RunTrace.VerifiedRead(false,"",JoinedRead(report(device,english),answer,pages.size))
+  }
+
   // For an already synthesized answer, never append the same evidence twice.
   fun finish(device:String,english:Boolean)=if(verified)device else report(device,english)
 
@@ -186,6 +210,21 @@ internal data class TaskSources private constructor(
         }
         if(candidate!=null)return Row(page.source,page.term,false,compact(page.reason),
           ResearchReview.excerpt(candidate.snippet.removePrefix("Exa 摘要 · "),220),candidate.url)
+      }
+      // Retain the actual decision from the review. A page can have several
+      // hits, and the selected passage need not be in the first window.
+      if(page.verified && page.selectedByModel && !versionOnly){
+        val selected=page.hits.mapNotNull{hit->
+          val link=SourceCitations.link(page.source,hit)?.getString("url")?:return@mapNotNull null
+          val read=hit.passages?:return@mapNotNull null
+          val quotes=read.selected(hit)
+          if(quotes.isEmpty())null else quotes.joinToString(" … ") to link
+        }.distinct()
+        if(selected.isNotEmpty()){
+          val (last,link)=selected.last()
+          val brief=(selected.dropLast(1).map{(text,url)->"$text\n$url"}+last).joinToString("\n")
+          return Row(page.source,page.term,true,"",brief,link)
+        }
       }
       val hit=page.hits.firstOrNull{it.currentVersion!=null && it.currentVersion in ReleaseEvidence.versions(it.body)}
         ?:page.hits.firstOrNull{it.body.isNotBlank()}?:page.hits.firstOrNull()

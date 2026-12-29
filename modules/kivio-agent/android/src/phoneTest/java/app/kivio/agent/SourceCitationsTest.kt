@@ -148,4 +148,33 @@ class SourceCitationsTest {
     assertEquals("snippet",turn.getJSONArray("citations").getJSONObject(0).getString("kind"))
     assertEquals(note,SourceCitations.shortcuts(turn).keys.single())
   }
+
+  @Test fun mixedEvidencePreservesTheOriginalSpansIncludingMarkupAndAbbreviations(){
+    val hit=PublicHit("Record",note,body="Dr. River founded A. B. Studio. The venue opens at 10.")
+    val page=PublicPage("网页","Studio",listOf(hit),selectedByModel=true)
+    val view=SourceCitations.Delivery(listOf(note),listOf(page),true,"Tell me about the studio")
+    val good="**Dr. River** founded *A. B. Studio*[[S1]]."
+    val bad="Admission costs 9876[[S1]]."
+    val input="# Venue\n\n$good $bad\n\nEnd of note."
+    val (text,claims)=view.finish(input)
+    assertTrue(claims.cited && claims.rejected)
+    assertEquals("# Venue\n\n**Dr. River** founded *A. B. Studio*<$note>.\n\nEnd of note.",text)
+    assertFalse(view.preview(input).contains("9876"))
+    val quote="This page claims “No. 5 was issued in 9876”[[S1]]."
+    assertEquals(view.finish(good).first,view.finish("$good $quote").first)
+    assertEquals(view.finish(good).first,view.finish("$quote $good").first)
+    assertTrue(view.preview(input).contains("**Dr. River**"))
+    assertEquals(view.finish(good).first,view.finish("$bad $good").first)
+    assertEquals(view.finish(good).first,view.finish(good.replace("[[S1]]","[[S9]][[S1]]")).first)
+  }
+
+  @Test fun aRejectedCellDoesNotRebuildTheTableOrRewriteLiteralExamples(){
+    val page=PublicPage("网页","Hall",listOf(PublicHit("Hall",note,body="Hall opens at 10.")),selectedByModel=true)
+    val view=SourceCitations.Delivery(listOf(note),listOf(page),false,"Compare")
+    val md="| Hall | Time | Fee |\n|---|---|---|\n| North | 10[[S1]] | 9876[[S1]] |\n\n`[[S2]]`"
+    val (visible,claims)=view.finish(md)
+    assertTrue(claims.rejected && claims.cited)
+    assertEquals(md.replace("9876[[S1]]","—").replace("[[S1]]","<$note>"),visible)
+    assertFalse(view.preview(md).contains("9876"))
+  }
 }

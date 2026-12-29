@@ -199,7 +199,9 @@ internal object PublicSearch {
 
   /** These are the planner's public arguments, separate from the prompt.
    * The host checks disclosure, never guesses a topic or a desired answer. */
-  fun planned(step:GoalStep,prompt:String):PublicLookup.Query{
+  fun planned(step:GoalStep,prompt:String)=planned(step,prompt,emptyList())
+
+  fun planned(step:GoalStep,prompt:String,inspections:List<GoalStep>):PublicLookup.Query{
     require(step.tool=="search" && PublicLookup.valid(step.target,step.value))
     if(step.target!="网页")return PublicLookup.Query(step.target,step.value)
     val inline=inlineSite(step.value)
@@ -216,7 +218,7 @@ internal object PublicSearch {
       ?.let{ResearchReview.publicExtract(ReleaseTargets.publicLabel(it,required,prompt),320)}.orEmpty().ifBlank{term}
     // Parse negatives on the normalized wording. In 分别查 and 分别阅读,
     // 别 belongs to 分别. Disclosure checks still see the unmodified prompt.
-    val scope=constraints(prompt)
+    val scope=lookupScope(prompt,inspections)
     val posts=scoped && PublicWeb.isPlatformLink("https://$required/")
     // A malformed or dropped explicit filter must not become an
     // unrestricted query. Do not copy the user's wording to fix it.
@@ -232,9 +234,9 @@ internal object PublicSearch {
         objective=objective,allowService=false,requiredSite=required.takeIf(::validSite).orEmpty(),siteDenied=true)
     }
     val site=PublicWeb.scopedWords(term)?.first
-    val share=(PublicWeb.indexTerm(term) || site!=null) && !namedEngine.containsMatchIn(prompt) &&
+    val share=(PublicWeb.indexTerm(term) || site!=null) && !engineConstraint(prompt) &&
       !siteOrUrl.containsMatchIn(publicPrompt) && !PublicWeb.privateScope(prompt) &&
-      !appOnlyOrPrivate.containsMatchIn(prompt) && !privateTask.containsMatchIn(prompt) && !declined.containsMatchIn(scope)
+      !appOnlyOrPrivate.containsMatchIn(scope) && !privateTask.containsMatchIn(prompt) && !declined.containsMatchIn(scope)
     // The configured service can be used for the initial public query only.
     return PublicLookup.Query("网页",term,posts=if(posts)PublicLookup.PostAccess.REQUIRED_X else PublicLookup.PostAccess.DENIED,
       backupTerms=term.takeIf{share && PublicWeb.backupTerm(it)},catalog=PublicLookup.Catalog.EXCLUDED,
@@ -244,6 +246,12 @@ internal object PublicSearch {
           scoped && !posts && GoalCoverage.Field.DATE in GoalCoverage.fields(scope)),
       allowService=share && !scoped && (web.containsMatchIn(prompt) || broad.containsMatchIn(prompt)),requiredSite=required,
       ifEmpty=if(share && !scoped)shorter(term,step.ifEmpty) else null,
+      // This can reduce optional work only. A request for current, scoped
+      // or specifically verified material keeps the ordinary evidence path.
+      backgroundSearch=step.backgroundSearch && share && !scoped && site==null &&
+        !step.requireBody && !explicitRead.containsMatchIn(scope) && !verifySite.containsMatchIn(scope) &&
+        !checking.containsMatchIn(scope) && !web.containsMatchIn(scope) && !broad.containsMatchIn(scope) &&
+        !PublicWeb.requiresCurrent(prompt) && GoalCoverage.fields(prompt).isEmpty(),
       alternativeQueries=if(share && !scoped)step.alternativeQueries else emptyList(),
       nameKey=if(share && !scoped && site==null && !explicitRead.containsMatchIn(scope) &&
           !noRead.containsMatchIn(scope))PublicName.inquiry(prompt,term) else null)
@@ -270,6 +278,59 @@ internal object PublicSearch {
   fun mayClarify(words:String)=RecentDialogue.safeQuestion(words)!=null &&
     !declined.containsMatchIn(constraints(words)) && !privateTask.containsMatchIn(words) &&
     !appOnlyOrPrivate.containsMatchIn(words)
+
+  // Only a fan-out of independent, read-only tasks can have separate
+  // constraints. Never remove a privacy or source boundary. Only project
+  // the ambiguous operators in a device clause, never the outbound words.
+  private val sentences=Regex("""[。！？；!?;\n]+|(?<=\.)\s+""")
+  private val sourceReference=Regex("""源|网站|官网|站点|链接|联网|搜索|检索|原文|摘要|\b(?:sources?|sites?|websites?|links?|internet|search|browse)\b""",RegexOption.IGNORE_CASE)
+  private data class ReadClause(val text:String,val linked:Boolean){
+    fun binds(step:GoalStep):Boolean{
+      if(linked)return false
+      if(step.target.isNotBlank() && text.contains(step.target,true))return true
+      // A display name may be localized. The objective can instead quote
+      // a complete, independent clause from the user's own request.
+      val quotes=step.objective.split(boundary).map{it.trim().trimEnd('.')}.filter{
+        it.isNotEmpty() && !prohibition.containsMatchIn(it) && !exclusion.containsMatchIn(it)
+      }
+      return quotes.isNotEmpty() && text.split(boundary).any{part->
+        quotes.any{it.equals(part.trim().trimEnd('.'),true)}
+      }
+    }
+  }
+
+  private fun readClauses(full:String):List<ReadClause>?{
+    if(declined.containsMatchIn(full) || privateTask.containsMatchIn(full) ||
+      PublicWeb.privateScope(full) || appOrPrivate.containsMatchIn(full) || nativeOnly.containsMatchIn(full))return null
+    val parts=full.split(sentences)
+    if(parts.size<2 || parts.none{web.containsMatchIn(it) && !exclusion.containsMatchIn(it)})return null
+    return parts.map{part->
+      ReadClause(part,web.containsMatchIn(part) || sourceReference.containsMatchIn(part) ||
+        siteOrUrl.containsMatchIn(part) || siteMarker.containsMatchIn(part) || namedEngine.containsMatchIn(part) ||
+        noRead.containsMatchIn(part) || platforms.any{it.named(part)!=null})
+    }
+  }
+
+  // Missing ownership is a reason to expand the planner, never permission
+  // to remove a restriction. No tool has been dispatched at this point.
+  fun needsReadBinding(prompt:String):Boolean{
+    if(!prohibition.containsMatchIn(prompt) && !exclusion.containsMatchIn(prompt))return false
+    return readClauses(constraints(prompt))?.any{!it.linked &&
+      (prohibition.containsMatchIn(it.text) || exclusion.containsMatchIn(it.text))}==true
+  }
+
+  private fun lookupScope(prompt:String,inspections:List<GoalStep>):String{
+    val full=constraints(prompt)
+    if(inspections.isEmpty())return full
+    val parts=readClauses(full)?:return full
+    var device=false
+    return parts.joinToString("。"){part->
+      val local=inspections.any(part::binds)
+      val applies=local || device && !part.linked && exclusion.matchesAt(part.text.trimStart(),0)
+      device=local
+      if(applies)part.text.replace(prohibition," ").replace(exclusion," ") else part.text
+    }
+  }
 
   private fun permittedSite(prompt:String,host:String,post:Boolean):Boolean{
     // An exclusive source is still a public source. Keep actual app-only
@@ -318,9 +379,15 @@ internal object PublicSearch {
   private val broad=Regex("""全网|全平台|不限来源|所有公开来源|\b(?:all public sources|across the web)\b""",RegexOption.IGNORE_CASE)
   // “别上网查” mentions the web and a lookup verb but rules that source
   // out. Do not turn a correct single-app proposal into a missing task.
-  private val declined=Regex("""(?:不[要用]?|勿|别|无需|无须|禁止|不必)\s*(?:再|另外|另外再|去|允许|使用|通过)?\s*(?:上网|联网|互联网|网络|网上|网页|全网|查|看|搜|找|打开)|""" +
+  private val declined=Regex("""(?:不[要用]?|勿|别|无需|无须|禁止|不必)\s*(?:再|再次|重新|重复|另外|另外再|去|允许|使用|通过)?\s*(?:上网|联网|互联网|网络|网上|网页|全网|查|看|搜|找|打开)|""" +
     """\b(?:(?:no|without|skip|avoid)\s+(?:the\s+)?(?:web|online)|no\s+(?:(?:more|further)\s+)?searches|(?:without|avoid|skip)\s+(?:searching|browsing)|(?:do not|don['’]t)\s+(?:search|browse|look up))\b""",RegexOption.IGNORE_CASE)
   fun declinesLookup(prompt:String)=declined.containsMatchIn(constraints(prompt))
+
+  // A general plan may be malformed even when the user only needs public
+  // information. Permit the owner to try the read-only contract first in
+  // that repair slot. No query or tool is selected by this hint.
+  fun canRecoverRead(prompt:String)=checking.containsMatchIn(prompt) && !needsPlanner(prompt) &&
+    ResolutionPolicy.eligible(prompt) && !declinesLookup(prompt) && !PublicWeb.privateScope(prompt)
 
   // A source check only. Do not create a search term or infer an app from
   // a product, a link, an alternative or a conditional fallback.
@@ -416,7 +483,9 @@ internal object PublicSearch {
   // A public website cannot satisfy an app-only request or obtain anything
   // tied to an account. Only a separately authorized, public update lookup
   // may be supplemented. Never use observed UI text as an outbound term.
-  private val appOnlyOrPrivate=Regex("""应用内|应用里|客户端|仅限|只在|必须|不要|不得|不准|别在|不许|私信|登录|登入|权限|授权|关注列表|账号|账户|密码|验证码|密钥|联系人|聊天记录|通讯录|隐私|手机号|身份证|个人资料|收藏夹|我的|[@＠]|[0-9]{7}|\b(?:app[- ]only|in[- ]app|native app|must|private|my|login|sign in|log in|account|contacts?|inbox|dm|direct messages?|password|passcode|token|secret|authorization|otp|cookie|credentials?)\b|(?:推特|\b(?:x|twitter)\b)\s*(?:应用|软件|app\b)""",RegexOption.IGNORE_CASE)
+  private val appOrPrivate=Regex("""应用内|应用里|客户端|仅限|只在|必须|私信|登录|登入|权限|授权|关注列表|账号|账户|密码|验证码|密钥|联系人|聊天记录|通讯录|隐私|手机号|身份证|个人资料|收藏夹|我的|[@＠]|[0-9]{7}|\b(?:app[- ]only|in[- ]app|native app|must|private|my|login|sign in|log in|account|contacts?|inbox|dm|direct messages?|password|passcode|token|secret|authorization|otp|cookie|credentials?)\b|(?:推特|\b(?:x|twitter)\b)\s*(?:应用|软件|app\b)""",RegexOption.IGNORE_CASE)
+  private val prohibition=Regex("""不要|不得|不准|别在|不许""")
+  private val appOnlyOrPrivate=Regex(appOrPrivate.pattern+"|"+prohibition.pattern,RegexOption.IGNORE_CASE)
   private val publicTerm=Regex("""[\p{L}\p{M}\p{N}_+ -]{2,72}""")
   private val updateTerms=Regex("""(?:latest|newest|current|recent|official|stable|version|update|release|change|note|browser|changelog)s?""",RegexOption.IGNORE_CASE)
   // Match complete descriptors only. Leave every other character for
@@ -623,6 +692,15 @@ internal object PublicSearch {
        platforms.any{it.named(prompt)!=null} && sources==null ||
        namedEngine.containsMatchIn(scope))return false
     return PublicWeb.backupTerm(term)
+  }
+  // A word shared by a service and the title of a source is not by
+  // itself a request to use that service. Keep isolated provider names,
+  // quoted commands and explicit search instructions conservative.
+  private val namePart=Regex("""^\s+\p{Lu}[\p{L}\p{N}_-]{1,38}(?![\p{L}\p{N}_-])""")
+  internal fun engineConstraint(text:String)=namedEngine.findAll(text).any{match->
+    val tail=text.substring(match.range.last+1)
+    val part=namePart.find(tail)?.value?.trim()
+    part==null || part.equals("Search",true) || !match.value.first().isUpperCase()
   }
   private val namedEngine=Regex("""(?i)必应|必應|百度|谷歌|(?<![a-z0-9])(?:bing|duckduckgo|ddg|google|baidu|exa)(?![a-z0-9])""")
 

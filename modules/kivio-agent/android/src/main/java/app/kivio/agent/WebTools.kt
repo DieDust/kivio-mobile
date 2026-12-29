@@ -12,7 +12,7 @@ internal object WebTools {
   // Offer the same typed proposal with a smaller catalogue. A task beyond
   // this menu can request the ordinary planner in the existing second slot.
   const val HANDOFF="""{"tool":"request_current_task"}"""
-  private const val PLAN="""按 goal 提议查阅方式。只返回 JSON {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。query 填独立公开关键词，objective 写明对象与待核实的事实。优先一手来源。同页多项合在一步，不同查法可并列。只需摘要时 requireBody 为 false。需实际制图时顶层加 "deliverable":"image"。"""
+  private const val PLAN=ResolutionPolicy.SEARCH_PURPOSE+"""按 goal 提议查阅方式。只返回 JSON {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。query 填独立公开关键词，objective 写明对象与待核实的事实。优先一手来源。同页多项合在一步，不同查法可并列。只需摘要时 requireBody 为 false。需实际制图时顶层加 "deliverable":"image"。"""
   private const val OPTIONS="""查官网或指定网站时用 site 填域名，query 只写公开关键词。需要其他能力时返回 """+HANDOFF
   private const val DOCUMENT="""用户指定了原文。选这份原文回答 goal 时原样返回 {"tool":"read_source","source_id":1}。如需其他操作或不应读取，返回 """+HANDOFF
 
@@ -212,16 +212,19 @@ internal object WebTools {
   }
 
   // A model can repeat the current site filter while narrowing its
-  // terms. Keep the host immutable. Only an already accepted product
-  // spelling and explicit keys can justify normalizing such a revision.
+  // terms. Strip exactly the authorized scope before the usual refinement
+  // checks. Pinned version keys still require the original product.
   private fun withinScope(raw:String,packet:JSONObject):String?{
     val site=packet.optString("site").takeIf{it.isNotBlank()}?:return null
     val initial=packet.optString("originalQuery")
     val first=PublicWeb.scopedWords(initial)?.takeIf{it.first==site}?.second?:return null
     if(initial==raw)return first
     val approved=ReleaseEvidence.versions(first)
-    if(approved.isEmpty())return null
     val terms=PublicWeb.scopedWords(raw)?.takeIf{it.first==site}?.second?:return null
+    if(approved.isEmpty()){
+      val topic=PublicWeb.Topic(first)
+      return terms.takeIf{topic.hasTerms && topic.matches(it) && ReleaseEvidence.versions(it).isEmpty()}
+    }
     val brand=PublicDocument.url("https://$site/")?.topPrivateDomain()?.substringBefore('.')?:return null
     val keys=ReleaseEvidence.versions(terms)
     if(keys.isEmpty() || !approved.containsAll(keys))return null

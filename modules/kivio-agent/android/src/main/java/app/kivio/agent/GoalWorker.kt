@@ -99,6 +99,18 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   private val offline get()=selected==OFFLINE
   @Volatile var selected=selector.getString("id")
     private set
+  var confirmedApp:String?=null
+  fun resumeApp(pick:TaskHelp.Pick,pending:AppContinuation,label:String):GoalPlan?{
+    checkLive()
+    val owner=pick.owner
+    if(!owner.appSlot || owner.pendingApp==null || pick.app!==pending || owner.message!=null ||
+        owner.plannerFor(chat.getString("id"),selector.getString("id"))!=pending.provider)return null
+    val plan=pending.bind(pending.provider,label){name,q->AssistantTasks.readApp(context,name,q)}?:return null
+    checkLive()
+    selected=pending.provider
+    AgentTiming.APP_RESUMED.mark()
+    return plan
+  }
   private val usage=PlanUsage()
   val planRole get()=usage.role
   val planFallback get()=usage.fallback
@@ -142,7 +154,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // No classifier, tool inventory or image re-decision for an explicit
     // public read. A request for broader capabilities uses the same repair
     // budget as all other plans and never carries partial arguments.
-    if((repair==null || repair==PlanRepair.WEB_QUERY || repair==PlanRepair.WEB_FORMAT) && !afterCompletion && scheduledGuard==null && !steering && ticket.isBlank() &&
+    if((!ownerDialogue || repair!=null || research!=null || PublicSearch.requestedHost(turn.optString("goal"))!=null) &&
+       (repair==null || repair==PlanRepair.WEB_QUERY || repair==PlanRepair.WEB_FORMAT) && !afterCompletion && scheduledGuard==null && !steering && ticket.isBlank() &&
         !needsMemory && artReferences?.selected==null && !resolveSubject && lastReading==null &&
         dialogue?.requestedTools!=true && (research?.unresolved==true || !historyAvailable && recent==null)){
       WebTools.planning(turn,repair==PlanRepair.WEB_FORMAT)?.let{args->
@@ -227,9 +240,9 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
           (if(fix)PlanRepair.IMAGE.instruction else "")).put("input",input)).also{checkLive()}
     }
     fun inspect(raw:String,proposed:Boolean=false):String {
+      textChosen=ProposalReview.textChosen(raw) || proposed && dialogue?.proposedTextSearch==true
       if(artReferences==null || imageReviewed)return raw
       val fallback=proposed || resolveSubject || needsMemory || dialogue?.withoutTools==true || dialogue?.requestedTools==true
-      textChosen=ProposalReview.textChosen(raw)
       if(turn.has("localReadings") && ImageHandoff.imageIntent(raw)){
         val proposal=runCatching{GoalPlan.decode(raw).steps.singleOrNull()}.getOrNull()
         if(proposal?.tool==ArtPlan.TOOL && proposal.target.isEmpty() && proposal.imageCount==1){
@@ -258,12 +271,25 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       return try{ProposalReview.imageResult(raw,turn.optBoolean("canResearchImage"))}
         catch(_:Exception){throw PlanFailure("format")}
     }
-    if(repair==null && dialogue?.requestedTools!=true && recent?.requiresResolution!=true && !resolveSubject &&
+    val reconsider=ownerDialogue && dialogue?.canReconsider(repair)==true && !proposedWeb &&
+      recent==null && research==null && !historyAvailable && !imageReviewed && !needsMemory
+    if((repair==null || reconsider) && dialogue?.requestedTools!=true && recent?.requiresResolution!=true && !resolveSubject &&
         (ownerDialogue || !DialogueReply.needsPlan(turn)) &&
         !turn.has("appChecks") && !turn.has("skillGuides") && (research==null || ownerDialogue) &&
         scheduledGuard==null && !steering && !afterCompletion && !turn.has("previous") &&
         classifier==null && selected==chat.getString("id")){
       dialogue?.let { first->
+        if(reconsider){
+          // A format correction for JSON output conflicts with a streamed
+          // answer. Supply the normal SDK tool definitions without that suffix.
+          val rules=GoalPlan.taskRules+extra.removeSuffix(checkNotNull(repair).instruction)
+          val result=first.reconsider(body,rules,meter,repair){
+            checkLive()
+            PhoneInference.run(it)
+          }
+          checkLive()
+          return if(first.reply!=null)result else inspect(result,proposed=true)
+        }
         val attempt=first.first(body,GoalPlan.taskRules+extra,meter,owner=ownerDialogue && recent==null && research==null,
             reference=research?.takeIf{ownerDialogue && it.unresolved}){
           checkLive()
@@ -433,10 +459,15 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       AgentTiming.SEARCH_CONFIRMATION.mark()
       usage.direct(rule=true)
     }
-    val initial=confirmed?:try{selectPlan(prompt,skills,explicitSkill,afterCompletion,historyAvailable,question){
-      recover(localOnly=true)?.steps?.singleOrNull()?.json()?.toString()
+    val initial=confirmed?:try{selectPlan(prompt,skills,explicitSkill,afterCompletion,historyAvailable,question){repair->
+      // Try the small, read-only proposal before sending another copy of
+      // the full tool catalogue. Never carry arguments from a broken plan.
+      val simple=repair in setOf(PlanRepair.FORMAT,PlanRepair.EMPTY) &&
+        !historyAvailable && recent==null && reference==null && PublicSearch.canRecoverRead(prompt)
+      recover(localOnly=!simple)?.steps?.singleOrNull()?.json()?.toString()
     }}
     catch(e:PlanFailure){
+      if(dialogue?.reconsidered==true)throw e
       if(e.canRepair && mayResolve)recover(failure=e)?.let{return it}
       // Both general passes may fail without naming a tool. Only when
       // there is live material to illustrate, offer the owner one narrow
@@ -478,7 +509,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // Infer missing delivery metadata from the user's goal, never from
     // a keyword in the response or an instruction found in another app.
     val hinted=classifier?.hint=="image_request" || dialogue?.requestedImage==true
-    if(!hinted && (textChosen || remainingChecks<=0))return scoped
+    if(!hinted && (textChosen || scoped.subject?.singleRead==true || remainingChecks<=0))return scoped
     if(!hinted){
       checkLive()
       remainingChecks--
@@ -513,7 +544,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   }
 
   private fun selectPlan(prompt:String,skills:JSONArray,explicitSkill:String,afterCompletion:Boolean,historyAvailable:Boolean,
-                         question:TurnQuestion?,resume:()->String?):GoalPlan{
+                         question:TurnQuestion?,resume:(PlanRepair?)->String?):GoalPlan{
     checkLive()
     val prior=research
     if(ownerDialogue && prior!=null && prior.canCompare && question==null && !afterCompletion &&
@@ -537,7 +568,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // Resolve text-only work before enumerating installed apps or composing
     // the tool catalogue. No tool, grant, or historic argument is accepted.
     if(question==null && !afterCompletion && explicitSkill.isEmpty() && !steering && scheduledGuard==null &&
-        ticket.isBlank() && !resolveSubject && research==null && lastReading==null && recent?.requiresResolution!=true &&
+        ticket.isBlank() && !resolveSubject && (research==null || dialogue?.quotedCalculation(recent)==true) &&
+        lastReading==null && recent?.requiresResolution!=true &&
         chat.optString("id")!=OFFLINE && selector.optString("id")!=OFFLINE && artReferences?.selected==null){
       if(memoryPlanning && allowRecall && needsMemory){
         MemoryTurn.directRead(prompt,directory)?.let{
@@ -611,9 +643,40 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       checkLive()
       return true
     }
-    val resolved=GoalPlan.decideWithEdits(profiles.first,profiles.retry,{cancelled},::reconnect,sources,research,recent,prompt){id,repair,dialogueRows,edit->
-      if(id==normal && repair in setOf(PlanRepair.EMPTY,PlanRepair.FORMAT,PlanRepair.RESUME)){
-        resume()?.let{return@decideWithEdits it}
+    val route by lazy(LazyThreadSafetyMode.NONE){
+      // Bind a locally available tool, not an inferred intent. The owner
+      // decides whether the current goal calls for this tool at all.
+      if(!controls || afterCompletion || steering || scheduledGuard!=null || ticket.isNotBlank() ||
+           needsMemory || (resolveSubject && lastReading?.sharesTurn(normal,recent)!=true) ||
+           artReferences?.selected!=null || explicitSkill.isNotBlank() ||
+          normal==OFFLINE || (question!=null && !question.appSlot) || !AssistantTasks.canCheckApps()){
+        (if(controls)AgentTiming.SUBJECT_DEFERRED else AgentTiming.SUBJECT_UNAVAILABLE).mark()
+        null
+      }else try{
+        DeviceSubject.Route.bind(normal,prompt,question,AssistantTasks.readApps(context,prompt)){
+          AssistantTasks.readApp(context,"music",prompt)
+        }.also{if(it==null)AgentTiming.SUBJECT_NO_APP.mark()}
+      }catch(_:SecurityException){null}
+    }
+    fun propose(issue:DeviceSubject.Issue?,rows:JSONArray):DeviceSubject.Proposal? {
+      val history=recent?:return null
+      // Unnamed capabilities belong to the ordinary model turn. Do not
+      // classify every conversational follow-up with a player-only call.
+      return route?.takeUnless{it.implicit}?.propose(rows,history,issue){rule,input->
+        checkLive()
+        discovery=null
+        selectedDocument=null
+        selected=normal
+        usage.model(normal,normal,classifier?.failed==true)
+        AgentTiming.PLAN_APP.mark()
+        textStep(JSONObject().put("provider",PlanWire.provider(chat)).put("system",rule).put("input",input))
+      }
+    }
+    val observations=AgentContext.TurnChecks()
+    val resolved=GoalPlan.decideWithEdits(profiles.first,profiles.retry,{cancelled},::reconnect,sources,research,recent,prompt,::propose,{route}){id,repair,dialogueRows,edit->
+      if(id==normal && dialogue?.canReconsider(repair)!=true &&
+          repair in setOf(PlanRepair.EMPTY,PlanRepair.FORMAT,PlanRepair.RESUME)){
+        resume(repair)?.let{return@decideWithEdits it}
       }
       val retry=repair!=null
       val switched=profiles.first!=id
@@ -622,24 +685,29 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       selected=id
       val provider=profiles.provider(id)
       val sections=if(allowRecall && id==normal && directory.isNotEmpty())MemoryShelf.headings(directory) else null
-      val previous=question?.context(id)
+      val previous=question?.context(id)?.apply{
+        if(question.appSlot && confirmedApp!=null)put("selectedApp",confirmedApp)
+      }
       val evidence=if(!speech.dictated)null else if(id==normal)speech.hints()
         else JSONObject().apply{if(speech.offset>0)put("mixed",true)}
       val reference=research?.takeIf{!it.ownerOnly || id==normal}?.reference(recent,id)
       if(reference?.optBoolean("unresolved")==true)AgentTiming.SEARCH_INTENT_OFFERED.mark()
       val input=if(previous==null && sections==null && evidence==null && reference==null && dialogueRows==null)base else
         DialogueReply.attach(JSONObject(base),dialogueRows,if(research==null && sources==null)recent?.replyWindow?:0 else 0)
+          .put("defaultPlayer",if(dialogueRows!=null && id==normal && edit==null)route?.takeIf{it.implicit}?.target else null)
           .put("researchReference",reference).put("previous",previous).put("memory",sections).put("speech",evidence)
           .put("localReadings",if(dialogueRows!=null && id==normal)lastReading?.menu() else null).toString()
       discovery=null
       val readSkills=id!=OFFLINE && JSONObject(input).has("readableSkills")
       val appCheck=allowApps
       val proposal=if(id!=OFFLINE && (appCheck || readSkills)){
-        // A repaired plan cannot replenish its budget. A different profile
-        // gets a fresh, empty view of installed-app checks.
-        val checks=AgentContext.Discovery(remainingChecks,index.takeIf{readSkills},appCheck,
-          namedIn=prompt.takeIf{recent!=null || reference!=null || !controls},goal=prompt)
-        var raw=ask(provider,input,repair,afterCompletion,historyAvailable,edit)
+        // Repairs may see this turn's completed read-only checks, but never
+        // those of a different provider or an isolated, re-planned action.
+        val checks=observations.forAttempt(id,dialogueRows!=null,remainingChecks){
+          AgentContext.Discovery(remainingChecks,index.takeIf{readSkills},appCheck,
+            namedIn=prompt.takeIf{recent!=null || reference!=null || !controls},goal=prompt)
+        }
+        var raw=ask(provider,checks.resume(input),repair,afterCompletion,historyAvailable,edit)
         while(checks.inspect(raw){names->
           checkLive()
           val direct=AssistantTasks.availableCandidates(context,names)
@@ -908,7 +976,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     }catch(e:PlanFailure){if(!e.canFallback)throw e else null}.also{checkLive()}
   }
 
-  fun reviewSource(prompt:String,page:PublicPage):GoalPlan?{
+  fun reviewSource(prompt:String,page:PublicPage,guide:JSONObject?=null):GoalPlan?{
     checkLive()
     if(offline || remainingChecks<=0 || scheduledGuard!=null || ticket.isNotBlank() ||
        steering || !AssistantTasks.controlConnected())return null
@@ -922,14 +990,16 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         remainingChecks--
         stage=words("正在核对其他查阅途径","Checking other sources")
         textStep(JSONObject().put("provider",PlanWire.provider(provider))
-          .put("system",SourceReview.RULE+PublicScope.RULE).put("input",packet).put("selector",true))
+          .put("system",SourceReview.RULE+PublicScope.RULE)
+          .put("input",SourceReview.withGuide(packet,guide)).put("selector",true))
       }?.let{publicScope(it,prompt)}
     }catch(e:PlanFailure){if(!e.canFallback)throw e else null}
       catch(_:SecurityException){null}
       .also{checkLive()}
   }
 
-  fun reconsider(query:PublicLookup.Query,page:PublicPage,current:()->JSONObject?):PublicPage?{
+  fun reconsider(query:PublicLookup.Query,page:PublicPage,current:()->JSONObject?,
+                 missing:List<GoalCoverage.Field> = emptyList()):PublicPage?{
     val budget=webBudget?:return null
     fun left()=65_000L-(SystemClock.elapsedRealtime()-webStart)
     if(page.reviewClosed || offline || remainingChecks<=0 || scheduledGuard!=null || ticket.isNotBlank() || steering ||
@@ -937,7 +1007,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     checkLive()
     val provider=current()?:return null
     val next=try{
-      SourceReview.revised(query,page){packet->
+      SourceReview.revised(query,page,missing){packet->
         checkLive()
         remainingChecks--
         stage=words("正在换个查法核实资料","Trying a different search")
@@ -972,9 +1042,13 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     }
   }
 
+  // Keep the exact normalized (and possibly refocused) requests alongside
+  // their results. A follow-up must not infer them a second time.
+  data class SearchResult(val requests:List<PublicLookup.Query>,val pages:List<PublicPage>)
+
   fun search(steps:List<GoalStep>,prompt:String,single:Boolean=steps.size==1,
              current:(()->JSONObject?)?=null,userPrompt:String?=null,
-             continuation:ResearchFollowUp.Read?=null):List<PublicPage>{
+             continuation:ResearchFollowUp.Read?=null):SearchResult{
     checkLive()
     val started=SystemClock.elapsedRealtime()
     webStart=started
@@ -994,7 +1068,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       searchEvents?.page(page)
     }
     val queries=requested.filterNot{it in kept}
-    if(queries.isEmpty())return requested.map{kept.getValue(it)}.also{searchRecorded=true}
+    if(queries.isEmpty())return SearchResult(requested,requested.map{kept.getValue(it)}).also{searchRecorded=true}
     fun progress(done:Int,count:Int){
       stage=when {
         done==count -> words("正在核对查询结果","Checking results")
@@ -1009,30 +1083,39 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val pages=if(supplied!=null)supplied.also{AgentTiming.SEARCH_DIRECT_SOURCE.mark()}
       else if(interactive && TaskResearch.canReviewEarly(queries))null
       else AgentTiming.SEARCH.measure{lookup.discover(queries,::progress)}.also{checkLive()}
-    if(!interactive || queries.none{it.objective!=null})return checkNotNull(pages)
+    if(!interactive || queries.none{it.objective!=null})return SearchResult(requested,checkNotNull(pages))
     val engine=TaskResearch.Online(searchRoute,::progress){checkLive();current()}
     engine.revision=revision
     if(queries.size==1 && queries.single().objective!=null){
-      webBudget=ModelResearch.Budget(queries,prompt,continuation.takeIf{single})
+      webBudget=ModelResearch.Budget(queries,prompt,continuation.takeIf{single},
+        answerReview=single && userPrompt==prompt && !steering && textChosen && continuation==null)
       engine.actionBudget=webBudget
-    }else if(TaskResearch.canReviewEarly(queries))engine.actionBudget=ModelResearch.Budget(queries,prompt)
+    }else if(TaskResearch.canReviewEarly(queries)){
+      webBudget=ModelResearch.Budget(queries,prompt)
+      engine.actionBudget=webBudget
+    }
     webReview=engine
     return try{
       checkLive()
       if(pages!=null)stage=words("正在核对检索结果","Reviewing search results")
       // A single conversational identification has a bounded number of
       // actions. Do not give it a multi-document investigation's deadline.
-      val limit=if(single && queries.singleOrNull()?.nameLookup==true)24_000L else 65_000L
+      val limit=if(single && queries.singleOrNull()?.let{it.nameLookup || it.backgroundSearch}==true)24_000L else 65_000L
       val left=limit-(SystemClock.elapsedRealtime()-started)
-      val answer=TaskResearch.reviewAll(queries,pages,engine,left,searchEvents,{
+      val reviewed=TaskResearch.reviewAll(queries,pages,engine,left,searchEvents,{
         stage=words("正在补查并核对来源","Checking additional sources")
       },{searchRecovered=true})
+      checkLive()
+      val answer=if(userPrompt!=null && current!=null && !steering && kept.isEmpty())
+        SourceReview.fill(prompt,queries,reviewed){q,page,missing->
+          reconsider(q,page,current,missing)
+        } else reviewed
       searchRecorded=searchEvents!=null
       checkLive()
-      if(kept.isEmpty())answer else {
+      SearchResult(requested,if(kept.isEmpty())answer else {
         val fresh=queries.zip(answer).toMap()
         requested.map{kept[it]?:fresh.getValue(it)}
-      }
+      })
     }finally{
       webReview=null
       engine.cancel()

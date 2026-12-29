@@ -222,7 +222,7 @@ class ClickService:AccessibilityService(){
       return null
     }
     val spec=BackgroundService.live?.takeIf{it.displayId==display}?.spec?:return null
-    return inspectTree(window,app,android.graphics.Rect(0,0,spec.width,spec.height),gap,focus)
+    return inspectTree(window,app,android.graphics.Rect(0,0,spec.width,spec.height),gap,focus,display)
   }
 
   /**
@@ -580,7 +580,8 @@ class ClickService:AccessibilityService(){
   }
 
   private fun inspectTree(window:AccessibilityWindowInfo,app:String,viewport:android.graphics.Rect,
-                          gap:(DisplayArrival.Gap)->Unit={},focus:SearchEdit.Focus<AccessibilityNodeInfo>?=null):Inspection?{
+                          gap:(DisplayArrival.Gap)->Unit={},focus:SearchEdit.Focus<AccessibilityNodeInfo>?=null,
+                          display:Int=0):Inspection?{
     // Fetch a small keypad as a single bounded batch, including descendants.
     // A fresh window and a fresh tree are still required for every press.
     val root = (if (Build.VERSION.SDK_INT >= 33 && app in CalculatorGoal.packages)
@@ -617,10 +618,14 @@ class ClickService:AccessibilityService(){
     val excludedHits=mutableListOf<ScreenLine>()
     val reading=ReadingRows()
     val headings=linkedSetOf<String>()
+    val detailLabels=linkedSetOf<String>()
     var fileMessage=""
     var otherEditor=false
     var hasDraft=false
+    var lookupEcho:String?=null
     var editableCount=0
+    val results=LookupProgress.Results()
+    val path=IntArray(41)
     var recoveredEditor:AccessibilityNodeInfo?=null
     var idleReply=false
     var section=""
@@ -633,10 +638,12 @@ class ClickService:AccessibilityService(){
     fun walk(node:AccessibilityNodeInfo,depth:Int,selection:Boolean,interactive:Boolean,
              inList:Boolean=false,inRow:Boolean=false,entry:PageFacts.Rows.Item?=null,inRoots:Boolean=false,parent:Int=0,
              parentControl:AccessibilityNodeInfo?=null,inClockTabs:Boolean=false,lastItem:Boolean=false,
-              searchContainer:String?=null,parentGeometry:ScrollGeometry?=null,nativeSearch:Boolean=false):List<String>{
-      if(blocked||depth>40||++count>1500){blocked=true;return emptyList()}
+              searchContainer:String?=null,parentGeometry:ScrollGeometry?=null,nativeSearch:Boolean=false,
+               parentDetail:PageFacts.Detail=PageFacts.Detail(),searchRoot:Int=0):List<String>{
+      if(blocked||depth>=path.size||++count>1500){blocked=true;return emptyList()}
       if(!node.isVisibleToUser || node.packageName?.toString()!=app || node.windowId!=window.id)return emptyList()
       val nodeId=count
+      path[depth]=nodeId
       val role=node.className?.toString()?.substringAfterLast('.').orEmpty()
       val key=node.viewIdResourceName.orEmpty().substringAfterLast('/').take(70)
       val field=if(node.isEditable)listOfNotNull(key,node.hintText,node.contentDescription).joinToString(" ") else ""
@@ -652,7 +659,13 @@ class ClickService:AccessibilityService(){
       val search=identified || recovered!=null
       if(recovered!=null)recoveredEditor=node
       if(node.isEditable)editableCount++
-      if(node.isEditable && !search && node.isEnabled){
+      // A system search may land on a non-focused editor containing the
+      // exact query we supplied. It is evidence only, never a typing grant.
+      val echo=if(display>0 && node.isEditable && !node.isFocused && node.isEnabled &&
+        !node.isShowingHintText && !inList && !inRow && safeSearchEditor(node))
+        BackgroundService.live?.lookupEcho(display,app,node.text?.toString().orEmpty()) else null
+      if(echo!=null)lookupEcho=echo
+      if(node.isEditable && !search && echo==null && node.isEnabled){
         otherEditor=true
         hasDraft=hasDraft || !node.isShowingHintText && !node.text.isNullOrEmpty()
         idleReply=PostNavigation.idleReply(role,key,node.isFocused,!hasDraft,
@@ -688,7 +701,7 @@ class ClickService:AccessibilityService(){
       @Suppress("DEPRECATION")
       val selected=node.isSelected||selection||filter&&node.isChecked
       val firstSwitch=switches.size
-      val firstControl=nodes.size
+      val firstPosition=positions.size
       val visibleBox=!bounds.isEmpty && viewport.contains(bounds)
       val priorClips=clippedLabels
       if(labels.isNotEmpty() && !visibleBox)clippedLabels++
@@ -722,6 +735,19 @@ class ClickService:AccessibilityService(){
         ScrollGeometry(bounds.left,bounds.top,bounds.right,bounds.bottom) else null
       val list=collection || inList || nativeList
       val row=inRow || rows.item(key,role,inList,node.collectionItemInfo!=null)
+      // Keep only structural evidence. The query stays out of the
+      // observation and this field remains protected as an unknown editor.
+      val containerId=if(searchRoot==0 && display>0 && !list && !row && !node.isEditable &&
+        node.childCount>0 && (role=="SearchView" || searchField.containsMatchIn(key)))nodeId else searchRoot
+      val searchList=display>0 && nativeList && node.childCount>0 && searchField.containsMatchIn(key)
+      if(display>0 && node.isEnabled && android.graphics.Rect.intersects(bounds,viewport)){
+        if(searchList && !inList && !inRow)results.list(containerId,bounds.top,parent)
+        if(node.isEditable && !search && echo==null && role=="EditText" && key.isBlank() &&
+            labels.isEmpty() && !node.isShowingHintText && !node.text.isNullOrEmpty() && safeSearchEditor(node))
+          results.editor(containerId,bounds.bottom,node.isFocused,list || row,node.inputType,path.copyOf(depth))
+      }
+      val detail=parentDetail.child(role,node.isClickable,node.isEditable || node.isCheckable ||
+        nativeSearch || row || nativeList || searchField.containsMatchIn(key) && (node.isClickable || node.isFocusable))
       if(conversations!=null && android.graphics.Rect.intersects(bounds,viewport)){
         conversations.add(nodeId,parent,node){index->
           with(ContactWindow){node.entryItem(viewport,index,list || row,bounds)}
@@ -745,18 +771,21 @@ class ClickService:AccessibilityService(){
           val raw=android.graphics.Rect().also(child::getBoundsInScreen)
           if(!raw.isEmpty)content=ScrollRegion.Content(raw.left,raw.top,raw.right,raw.bottom)
         }
-        val part=if(collection)PageFacts.Rows.Item() else entry
+        // A native results list may expose no CollectionInfo. Preserve
+        // separate cards so that a field echo cannot stand in for a row.
+        val part=if(collection || searchList)PageFacts.Rows.Item() else entry
         val footer=if(collection)!inList && i>0 && i==node.childCount-1 else lastItem
         val container=if(role=="SearchView" || role=="SearchBar")role else key
         val words=walk(child,depth+1,selected,action,list,row,part,roots,nodeId,owner,clockTabs,footer,container,geometry,
-          nativeSearch || role=="SearchView" || role=="SearchBar")
-        if(collection && part!=null)rows.finish(part)
+           nativeSearch || role=="SearchView" || role=="SearchBar",detail,containerId)
+        if((collection || searchList) && part!=null)rows.finish(part)
         if(descendants.size<6)descendants.addAll(words.take(6-descendants.size))
         if(blocked)break
       }
       val words=(labels+descendants).distinct()
       val wrapsSwitch=switches.wraps(nodeId,firstSwitch,words,
-        nodes.size==firstControl && !scrollable && !nativeList && visibleBox && clippedLabels==priorClips)
+        !scrollable && !nativeList && visibleBox && clippedLabels==priorClips,
+        positions,if(clippedLabels==priorClips)firstPosition else positions.size)
       if(paging!=null && !node.isEditable && (role=="ProgressBar" || role=="TextView") &&
           android.graphics.Rect.intersects(bounds,viewport))
         paging.observe(role,labels,lastItem,ScreenLine("",bounds.left,bounds.top,bounds.right,bounds.bottom),area,
@@ -778,6 +807,10 @@ class ClickService:AccessibilityService(){
       // A visible readout may be disabled for touch. It still belongs to
       // this frame, but must never become a target for an action.
       if(visible && !node.isEditable){
+        val static=detail.observe(role,labels.filter{it in texts},node.isClickable || node.isCheckable,
+          Build.VERSION.SDK_INT>=28 && node.isHeading,!interactive)
+        detailLabels.addAll(static)
+        if(detail!==parentDetail)detailLabels.addAll(detail.labels())
         clock.see(key,labels,node.isSelected)
         if(!list && !row)frame.see(labels,selected,action)
       }
@@ -874,7 +907,8 @@ class ClickService:AccessibilityService(){
         hasEditor=otherEditor,hasDraft=hasDraft,readingRows=reading.visible(texts),positions=positions,selectedTabs=clock.selectedTabs,
         viewport=area,observation=frame.snapshot(),idleReply=editableCount==1 && idleReply,nativeStrips=strips,
         searchFeedback=contactTree?.feedback?:SearchFeedback.UNKNOWN,switches=switches.readings(),
-        excludedHits=excludedHits).let{page->
+           excludedHits=excludedHits,lookupEcho=lookupEcho.takeIf{editableCount==1},detailLabels=detailLabels,
+           passiveSearchResults=results.passive(editableCount)).let{page->
           val feedback=paging?.feedback(page)?:page.searchFeedback
           if(feedback==page.searchFeedback)page else page.copy(searchFeedback=feedback)
         },targets,entryKey,scrolls,recoveredEditor)
@@ -1100,14 +1134,18 @@ class ClickService:AccessibilityService(){
       ?:return PageDispatch.BLOCKED
     val label=listOfNotNull(node.text,node.contentDescription).map{it.toString().trim()}
       .filter{it.isNotEmpty()}.distinct().singleOrNull()
-    if(!node.isClickable || node.isEditable || node.isCheckable || node.isSelected ||
-       node.isContextClickable || node.isLongClickable || node.rangeInfo!=null || node.childCount!=0 ||
-       label!=expected.label || node.className?.toString()?.substringAfterLast('.')!=expected.role ||
+    val row=media.track(fresh,expected)!=null
+    if(!node.isClickable || node.isEditable || node.isCheckable || node.isSelected!=expected.selected ||
+       node.isContextClickable || node.rangeInfo!=null ||
+       (if(row)node.childCount<2 || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank()
+        else node.isLongClickable || node.childCount!=0 || label!=expected.label) ||
+       node.className?.toString()?.substringAfterLast('.')!=expected.role ||
        node.viewIdResourceName.orEmpty().substringAfterLast('/')!=expected.key ||
        android.graphics.Rect().also(node::getBoundsInScreen).flattenToString()!=expected.bounds ||
        !action.label.isNullOrBlank() && action.label.toString() !in setOf("播放","Play","play") ||
        !authorized() || locked())return PageDispatch.BLOCKED
-    return media.dispatch(seen,fresh,expected,SystemClock.elapsedRealtime()){
+    val silent=runCatching{!getSystemService(android.media.AudioManager::class.java).isMusicActive}.getOrDefault(false)
+    return media.dispatch(seen,fresh,expected,SystemClock.elapsedRealtime(),silent){
       node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
   }

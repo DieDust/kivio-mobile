@@ -227,6 +227,41 @@ class RecentDialogueTest {
     assertFalse(prior(third,pair("换个话题","好的"))!!.requiresResolution)
   }
 
+  @Test fun anOwnerCanPlanAndSearchTheSameVisibleSnippetWithoutPromotingItToEvidence(){
+    val hit=PublicHit("参观指南","https://museum.dev/tour",snippet="西馆有蓝色穹顶，东馆适合下午参观。")
+    val page=PublicPage("网页","两个场馆",listOf(hit),reviewClosed=true,reviewSnippets=true)
+    val publicRow=pair("介绍场馆","建议先看蓝色穹顶。<"+hit.url+">\n访问密码 12345678")
+      .put("device",true).put("completed",false).put("receipt",true)
+      .put("activity",RunTrace().apply{page(page)}.snapshot())
+    val request=sdk().put("prompt","把上面的推荐改成一句话")
+    val recent=checkNotNull(RecentDialogue.project(request,JSONArray().put(publicRow),false))
+    val planner=checkNotNull(recent.read(chat))
+    assertTrue("蓝色穹顶" in planner.getJSONObject(0).getString("unverified"))
+    assertTrue("蓝色穹顶" in request.getJSONArray("imported").toString())
+    assertFalse(recent.answeredWeb || recent.completeProse || recent.quotedWeb)
+    assertNull(recent.read("other"))
+    fun find(word:String,owner:String=chat)=recent.search(owner,"查找原话「$word」",word,"assistant",false)
+    assertTrue("蓝色穹顶" in checkNotNull(find("蓝色穹顶")))
+    assertNull(find("蓝色穹顶","other"))
+    for(value in listOf("访问密码","12345678","下午参观","museum.dev","公开检索未完成"))assertNull(find(value))
+    assertNull(prior(publicRow.put("privateResult",true)))
+  }
+
+  @Test fun compactionHonoursTheSameTokenAndWireBudgetsForDifferentScripts(){
+    val tokens=32768
+    for(sample in listOf("日","é","я","a")){
+      val history=DialogueArchive((1..25).map{DialogueArchive.Entry("row $it",sample.repeat(1000))})
+      val rows=history.forModel(tokens,"")
+      val estimated=(0 until rows.length()).sumOf{i->
+        val row=rows.getJSONObject(i).toString()
+        (row.count{it.code<128}+3)/4+row.count{it.code>=128}+8
+      }
+      assertTrue("$sample $estimated",estimated<=DialogueArchive.budget(tokens)/3)
+      assertTrue(MemoryShelf.bytes(rows.toString())<=DialogueArchive.MAX_BYTES)
+      assertEquals("row 1",rows.getJSONObject(rows.length()-1).getString("prompt"))
+    }
+  }
+
   @Test fun incompletePublicSearchPreservesOnlyTheQuestionAcrossARefusalAndNeverAMixedTrace(){
     for(state in listOf("failed","partial","empty","done")){
       val row=publicGap(state).put("calls",JSONArray().put("read_observations"))
@@ -461,9 +496,12 @@ class RecentDialogueTest {
     RecentDialogue.restoreAnswer(input,history)
     assertFalse(input.has("snapshot"))
     assertEquals(prompt,input.getString("prompt"))
-    val text=input.getJSONArray("imported").getJSONObject(0).getString("text")
+    val restored=input.getJSONArray("imported")
+    assertEquals(2,restored.length())
+    assertEquals("之前的答复",restored.getJSONObject(0).getString("text"))
+    val text=restored.getJSONObject(1).getString("text")
     for(word in listOf("Ardia","Aside","结尾建议"))assertTrue(word in text)
-    assertTrue(text.length<=14400)
+    assertEquals(MobilePresentation.plain(answer,null,0),text)
     assertEquals(text,text.toByteArray().decodeToString())
     assertFalse(input.toString().contains("private trace"))
     val pending=pair("Which?","choose").put("receipt",true).put("completed",false)

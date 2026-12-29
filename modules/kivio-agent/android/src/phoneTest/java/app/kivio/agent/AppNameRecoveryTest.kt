@@ -96,4 +96,41 @@ class AppNameRecoveryTest {
     assertNull(question.supplement(5,null))
     assertEquals(prompt,recovery.bind(prompt,result))
   }
+
+  @Test fun aTypedLauncherCanFillAnEmptySlotButNeverAuthorizeAnUnrelatedInput(){
+    val help=TaskHelp.appChoice("which",emptyList(),false)
+    val pending=checkNotNull(AppContinuation.capture(plan,prompt,"owner",help){error("no options")})
+    assertNull(pending.bind("owner","Reader"){_,_->"p.reader"})
+    assertNull(pending.typed("unrelated"){null})
+    val typed=checkNotNull(pending.typed("Reader"){"p.reader"})
+    assertNull(typed.bind("owner","Reader"){_,_->"p.changed"})
+    val bound=checkNotNull(typed.bind("owner","Reader"){_,_->"p.reader"})
+    assertEquals(read.copy(target="Reader"),bound.steps.single())
+  }
+
+  @Test fun aLiveAppSelectionBindsTheMissingSlotWithoutPlanningAgain(){
+    val help=TaskHelp.appChoice("choose",listOf(local,"Cloud Reader"),false)
+    val ids=mapOf(local to "example.weather","Cloud Reader" to "example.books")
+    val pending=checkNotNull(AppContinuation.capture(plan,prompt,"provider",help,ids::get))
+    var checked=""
+    val result=checkNotNull(pending.bind("provider",local){label,q->checked=q;ids[label]})
+    assertEquals(guidedPrompt(prompt,local),checked)
+    assertEquals(listOf(read.copy(target=local)),result.steps)
+    assertEquals("table",result.format)
+    assertTrue(result.continues)
+    assertNull(pending.bind("other",local){_,_->error("foreign")})
+    assertNull(pending.bind("provider","Unknown"){_,_->error("unoffered")})
+    assertNull(pending.bind("provider",local){_,_->"swapped.package"})
+    assertNull(pending.bind("provider",local){_,_->null})
+  }
+
+  @Test fun aContinuationIsNotAnApprovalOrAWayToReplayOtherWork(){
+    val choice=TaskHelp.appChoice("pick",listOf("Library"),false)
+    for(other in listOf(plan.copy(tail=read),GoalPlan(listOf(read,read)),
+        plan.copy(steps=listOf(read.copy(tool="message"))),plan.copy(imageAfterRead=true),
+        plan.copy(steps=listOf(read.copy(value="tap"))),plan.copy(remember=org.json.JSONArray()))){
+      assertNull(AppContinuation.capture(other,prompt,"p",choice){error("must not resolve")})
+    }
+    assertNull(AppContinuation.capture(plan,prompt,"p",choice){null})
+  }
 }

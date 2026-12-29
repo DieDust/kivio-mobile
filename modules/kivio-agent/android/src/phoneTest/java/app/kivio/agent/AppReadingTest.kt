@@ -120,6 +120,60 @@ class AppReadingTest {
     }
   }
 
+  @Test fun twoSuccessfulReadsSuggestCurrentEntrancesNotAReplayOfOldOrders(){
+    val order=GoalPlan(listOf(first.copy(objective="核对昨天的订单")))
+    fun run(book:JSONObject,id:String):JSONObject{
+      val session=checkNotNull(prepare(book,order,"lookup.history"))
+      session.step("tap","Account")
+      session.step("tap","Orders")
+      session.step("scroll_down")
+      session.step("scroll_down")
+      val next=checkNotNull(MobileSkills.learn(book,MobileSkills.recipe(order)))
+      assertTrue(session.record(next,id,true,now))
+      return next
+    }
+    val one=run(empty(),"first")
+    assertNull(prepare(one,order,"lookup.history")!!.hint(one,now,mapOf(77 to "Orders")))
+    val book=run(one,"second")
+    assertFalse(book.toString().contains("Orders"))
+    val session=checkNotNull(prepare(book,order,"lookup.history"))
+    val hint=checkNotNull(session.hint(book,now,mapOf(77 to "Orders")))
+    assertEquals("""["tap","tap","down"]""",hint.getJSONArray("moves").toString())
+    val pick=hint.getJSONArray("visibleSteps").getJSONObject(0)
+    assertEquals(77,pick.getInt("id"))
+    assertEquals(2,pick.getInt("move"))
+    assertFalse(session.hint(book,now,mapOf(1 to "Changed"))!!.has("visibleSteps"))
+    assertFalse(session.hint(book,now,mapOf(1 to "Orders",2 to "Orders"))!!.has("visibleSteps"))
+    assertNull(prepare(book,order,"lookup.history",v=5L)!!.hint(book,now,mapOf(3 to "Orders")))
+    val clock=AgentContext.clock(java.time.ZonedDateTime.parse("2028-03-01T00:01:00+08:00"))
+    assertEquals("2028-02-29",clock.getString("yesterday"))
+  }
+
+  @Test fun parallelWebAndPhoneShareOneIndexedMethodRegardlessOfStepOrder(){
+    val web=GoalStep("search","网页","hourly temperature")
+    val a=GoalPlan.decode(JSONArray().put(web.json()).put(first.json().put("topic",topic)).toString())
+    val b=GoalPlan.decode(JSONArray().put(first.json().put("topic",topic)).put(web.json()).toString())
+    assertEquals(topic,a.readTopic)
+    assertEquals(topic,b.readTopic)
+    val method=listOf("search","inspect")
+    assertEquals(method,MobileSkills.recipe(a))
+    assertEquals(method,MobileSkills.recipe(b))
+    val one=verified(empty(),"one",a)
+    assertNull(prepare(one,b)!!.hint(one,now))
+    val saved=verified(one,"two",b)
+    assertNotNull(prepare(saved,a)!!.hint(saved,now))
+    assertNotNull(prepare(saved,plan)!!.hint(saved,now))
+    val skill=checkNotNull(MobileSkills.reusable(saved,method))
+    val guide=checkNotNull(MobileSkills.Index(MobileSkills.menu(saved,""),"").selectedGuide(skill.getString("id")))
+    val packet=JSONObject(SourceReview.withGuide("""{"goal":"fresh"}""",guide))
+    assertTrue(packet.has("skillGuides"))
+    assertFalse(packet.toString().contains(web.value))
+    assertFalse(packet.toString().contains(first.objective))
+    assertNull(prepare(saved,a.copy(steps=a.steps+first)))
+    assertNull(prepare(saved,a.copy(steps=a.steps+GoalStep("open","other"))))
+    assertNull(prepare(saved,a.copy(readTopicDeclined=true)))
+  }
+
   @Test fun onlyTheSameVerifiedTaskCanReinforceAMethod(){
     val one=verified(empty(),"first")
     val secondPlan=MobileSkills.learn(one,MobileSkills.recipe(plan))!!

@@ -13,7 +13,9 @@ internal object ResearchReview {
 依据不足或 canVerify 为假时，结合缺口和已有线索选更合适的工具、语言、来源类型或描述。允许换词时返回 {"retry":true,"query":"新检索词"}。首轮偏题或反复返回同一批材料时，检查是否关键词过长、歧义或语言不合适，优先缩短为核心对象和要核实的一项事实。保留原主题，不重复已试过的查法，不指定账号、其他社交平台、网址或猜测版本，不附原始请求和私人信息。访问受限或确无合理办法时返回 {}。"""
 
   private val restricted=Regex("""密码|验证码|密钥|身份证|手机号|私信|联系人|通讯录|聊天记录|账号|帐号|账户|用户名|设备号|微信号|QQ号|\b(?:api.?key|authorization|bearer|password|passcode|secret|token|otp|cookie|username|account|device.?id|private messages?|direct messages?|inbox)\b|\buser\s*[:=]|\d{7}|[\p{Cf}]""",RegexOption.IGNORE_CASE)
-  private val address=Regex("""(?:https?://|www\.)\S+|\S*[@＠]\S+|(?<![\w.])[\w.-]+/[\w.-]+|(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?""",RegexOption.IGNORE_CASE)
+  // Android's \w includes Unicode letters by default. Match the same
+  // international domain labels in desktop replays and Android builds.
+  private val address=Regex("""(?:https?://|www\.)\S+|\S*[@＠]\S+|(?<![\w.])[\w.-]+/[\w.-]+|(?:[\p{L}\p{M}\p{N}_-]+\.)+[a-z]{2,}(?:/\S*)?""",RegexOption.IGNORE_CASE)
   private val platform=Regex("""(?<![a-z0-9_])(?:x|twitter)(?![a-z0-9_])|推特|[\\/:：@＠\p{Cc}]""",RegexOption.IGNORE_CASE)
   private val space=Regex("""\s+""")
   private fun safe(value:String)=PublicLookup.valid("网页",value) && !restricted.containsMatchIn(value) &&

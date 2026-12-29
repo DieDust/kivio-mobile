@@ -348,7 +348,9 @@ class BodyRecoveryTest {
     }
     val result=TaskResearch.reviewAll(queries,pages,reader,6000,null)
     if(freshEvidence)assertEquals(AgentContext.MAX_REPLANS,searches.size+opened.size)
-    else queries.forEach{q->assertEquals(2,searches.count{it.startsWith(q.text)})}
+    // One empty revision per goal is enough to switch to the original.
+    // Further rewrites would consume budget without adding evidence.
+    else queries.forEach{q->assertEquals(1,searches.count{it.startsWith(q.text)})}
     assertEquals(pages.map{it.hits.single().url}.sorted(),opened.sorted())
     result.forEachIndexed{i,answer->
       assertTrue(answer.verified && answer.selectedByModel)

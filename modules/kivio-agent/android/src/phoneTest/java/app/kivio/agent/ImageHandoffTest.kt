@@ -171,6 +171,85 @@ class ImageHandoffTest {
     assertNull(anchor.read(rows,"group","planner","img",2030,false,day,true))
   }
 
+  @Test fun parallelSourcesKeepTheVerifiedReadForTheNextOwnerAnswerOnly(){
+    val inspect=GoalStep("phone","Workshop","inspect","查看两条生产线的产量")
+    val search=GoalStep("search","网页","展会","核实开幕日期")
+    val plan=GoalPlan(listOf(search,inspect))
+    assertTrue(ImageHandoff.eligible(plan,true))
+    assertTrue(ImageHandoff.eligible(GoalPlan(plan.steps.reversed()),true))
+    assertFalse(ImageHandoff.eligible(plan,false))
+    assertFalse(ImageHandoff.eligible(GoalPlan(listOf(search,inspect,inspect)),true))
+    assertFalse(ImageHandoff.eligible(GoalPlan(listOf(search,inspect.copy(value="open"))),true))
+    val url="https://example.org/news"
+    val page=JSONObject().put("source","网页").put("done",true).put("brief","本届展会于五月开幕。").put("url",url)
+    val sources=TaskSources.restore(JSONObject().put("sourcesVerified",true).put("sourceRows",JSONArray().put(page)))
+    val device="第一组 45 件，第二组 24 件"
+    val raw=RunTrace().apply{verifiedRead(false)}.reading
+    val joined=sources.joinRead(raw,device,true)
+    assertNotNull(joined)
+    assertNull(sources.joinRead(null,device,true))
+    val row=readRow().put("receipt",true).put("calls",JSONArray()).put("prompt","查展会官网开幕日期，同时看应用里两组产量。只读，不更改。")
+      .put("text",sources.report(device,true)).put("checklist",sources.steps(readRow().getJSONArray("checklist"),true))
+    row.getJSONArray("activity").put(JSONObject().put("kind","search").put("queries",JSONArray().put("not-in-history")))
+    val rows=JSONArray().put(row)
+    fun anchor(proof:RunTrace.VerifiedRead?)=ImageHandoff.Pending(row,"group","owner","",false,day,parallel=true)
+      .completed(row,"group","owner","",1,day,proof)
+    val live=checkNotNull(anchor(joined))
+    fun current()=live.read(rows,"group","owner","",2,false,day)
+    assertNull(anchor(raw)?.read(rows,"group","owner","",2,false,day))
+    val read=checkNotNull(current())
+    val dialogue=read.context("owner")
+    assertFalse(dialogue.read("owner").toString().contains("45 件"))
+    val next=JSONObject().put("provider",JSONObject().put("id","owner")).put("prompt","它们相差多少？")
+    read.supplyAnswer(next,dialogue)
+    val history=next.getJSONArray("imported").getJSONObject(0).getString("text")
+    assertTrue(history.contains("五月开幕") && history.contains("45 件") && history.contains("24 件"))
+    assertFalse(history.contains(url) || history.contains("not-in-history"))
+    assertTrue(next.getBoolean("text_only") && next.getBoolean("chat_only"))
+    assertNull(live.read(rows,"group","another","",2,false,day))
+    assertNull(live.read(rows,"group","owner","",1+SetupTicket.TTL,false,day))
+    row.getJSONArray("checklist").getJSONObject(1).put("state","pending")
+    assertNull(current())
+    row.getJSONArray("checklist").getJSONObject(1).put("state","done")
+    row.put("text","replacement")
+    assertNull(current())
+  }
+
+  @Test fun parallelReadPreservesBothSidesUntilTheModelWindowRequiresCompaction(){
+    val url="https://example.org/opening"
+    val page=JSONObject().put("source","网页").put("done",true)
+      .put("brief","展会于五月开幕。\nhttps://example.org/archive\n主馆周末开放。").put("url",url)
+    val sources=TaskSources.restore(JSONObject().put("sourcesVerified",true).put("sourceRows",JSONArray().put(page)))
+    val raw=RunTrace().apply{verifiedRead(false)}.reading
+    for(length in listOf(330,795)){
+      val device="第一组正常。".repeat(length)+"最后一组完成。"
+      val row=readRow().put("receipt",true).put("calls",JSONArray()).put("prompt","查展会的开幕时间，再看应用里各组进展。")
+        .put("text",sources.report(device,true)).put("checklist",sources.steps(readRow().getJSONArray("checklist"),true))
+      val proof=checkNotNull(sources.joinRead(raw,device,true))
+      val anchor=ImageHandoff.Pending(row,"group","owner","",false,day,parallel=true)
+        .completed(row,"group","owner","",1,day,proof)!!
+      val live=anchor.read(JSONArray().put(row),"group","owner","",2,false,day)!!
+      fun text(window:Int):String{
+        val next=JSONObject().put("provider",JSONObject().put("id","owner").put("contextWindowTokens",window))
+          .put("prompt","把两边对照一下").put("snapshot","old")
+        live.supplyAnswer(next,live.context("owner"))
+        assertFalse(next.has("snapshot"))
+        assertTrue(next.getBoolean("text_only") && next.getBoolean("chat_only"))
+        return next.getJSONArray("imported").getJSONObject(0).getString("text")
+      }
+      val full=text(32000)
+      assertTrue(full.contains("五月开幕") && full.contains("周末开放") && full.contains(device))
+      assertFalse("https:" in full)
+      val small=text(640)
+      assertTrue(small.length<full.length && "…" in small && "五月开幕" in small && "最后一组完成" in small)
+    }
+    assertNull(sources.joinRead(raw,"我的密码是 ABC",true))
+    page.put("done",false)
+    val partial=TaskSources.restore(JSONObject().put("sourcesVerified",false).put("sourceRows",JSONArray().put(page)))
+    assertNull(partial.joinRead(raw,"操作已核实",true))
+    assertTrue(partial.report("操作已核实",true).contains("操作已核实"))
+  }
+
   @Test fun searchProofCannotAuthorizeWritesOrReadPrivateData(){
     val proof=RunTrace().apply{verifiedRead(false)}.reading!!
     fun reading(row:JSONObject):ImageHandoff.Reading?{

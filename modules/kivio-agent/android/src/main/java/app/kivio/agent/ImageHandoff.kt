@@ -60,19 +60,29 @@ internal object ImageHandoff {
 
   fun eligible(plan:GoalPlan):Boolean{
     val step=plan.steps.singleOrNull()?:return false
-    return plan.tail==null && step.tool=="phone" && step.value=="inspect" && step.lookup==null &&
+    return plan.subject?.playback!=true && plan.tail==null && step.tool=="phone" && step.value=="inspect" && step.lookup==null &&
       step.objective.isNotBlank() && step.coverage in setOf("","single")
+  }
+
+  // The host has already separated independent web work. The device
+  // capability must still be exactly one ordinary inspection.
+  fun eligible(plan:GoalPlan,parallel:Boolean):Boolean{
+    if(!parallel)return eligible(plan)
+    val read=AppReading.branch(plan.steps)?:return false
+    return plan.steps.size>1 && plan.subject?.playback!=true && plan.tail==null &&
+      !plan.imageAfterRead && !plan.imageAfterSearch && read.objective.isNotBlank()
   }
 
   // The active host, not the model, binds this to an exact chat entry.
   // A setup card may delay launch, so the follow-up TTL starts at completion.
   class Pending(row:JSONObject,private val scope:String,private val model:String,
-                private val image:String,val requested:Boolean,private val day:LocalDate=LocalDate.now()){
+                private val image:String,val requested:Boolean,private val day:LocalDate=LocalDate.now(),
+                private val parallel:Boolean=false){
     private val owner=WeakReference(row)
     fun owns(row:JSONObject)=owner.get()===row
     fun completed(row:JSONObject,current:String,planner:String,profile:String,now:Long,
                   today:LocalDate=LocalDate.now(),proof:RunTrace.VerifiedRead?=null):Anchor?{
-      if(!owns(row) || current!=scope || planner!=model || profile!=image || day!=today ||
+      if(parallel!=(proof?.joined!=null) || !owns(row) || current!=scope || planner!=model || profile!=image || day!=today ||
           row.opt("completed")!=true || row.opt("reported")!=true)return null
       return Anchor(row,scope,model,image,now,day,proof)
     }
@@ -88,6 +98,7 @@ internal object ImageHandoff {
     private val record=row.opt("recordId")
     // Freeze the verified, user-visible report before rendering cards or
     // mutating presentation state. The proof is live and never serialized.
+    private val joined=proof?.joined
     private val captured=capture(row,proof)
     private var question:WeakReference<JSONObject>?=null
     private class Reply(val row:WeakReference<JSONObject>,val id:String,val prompt:String,val text:String)
@@ -157,7 +168,8 @@ internal object ImageHandoff {
         row.optString("task").isNotBlank() && !row.optBoolean("priorProvider") && !row.optBoolean("contextRestricted") &&
         !row.optBoolean("privateResult") && !row.optBoolean("chatOnly") && row.optString("file").isBlank() &&
         forbidden.none(row::has) && (!row.has("calls") || row.optJSONArray("calls")?.length()==0) &&
-        steps.length()==1 && steps.optJSONObject(0)?.opt("state")=="done"
+        steps.length()==1+(joined?.sourceCount?:0) && (0 until steps.length()).all{steps.optJSONObject(it)?.opt("state")=="done"} &&
+        (joined==null || row.opt("text")==joined.displayed)
     }
     private fun capture(row:JSONObject,proof:RunTrace.VerifiedRead?):Reading?{
       if(!usable(row))return null
@@ -176,9 +188,9 @@ internal object ImageHandoff {
       }
       if(!read && proof==null)return null
       val question=RecentDialogue.safeQuestion(row.optString("prompt"))?:return null
-      val raw=row.opt("text") as? String?:return null
+      val raw=joined?.answer?:row.opt("text") as? String?:return null
       val text=MobilePresentation.present(raw).body
-      if(text.length !in 1..1800)return null
+      if(joined==null && text.length>1800)return null
       val answer=RecentDialogue.safeQuestion(text)?:return null
       val points=ReadingPresentation.points(answer).takeIf{it.size<=8}.orEmpty()
       return Reading(RecentDialogue.excerpt(question,800),points,answer)
@@ -188,13 +200,33 @@ internal object ImageHandoff {
   class Reading internal constructor(private val question:String,private val points:List<List<String>>,
                                      private val answer:String,private val replies:List<Pair<String,String>> = emptyList()){
     fun followedBy(turns:List<Pair<String,String>>)=Reading(question,points,answer,turns)
-    fun context(owner:String)=RecentDialogue.readSubject(owner,question,replies.map{it.first})
+    fun sharesTurn(owner:String,dialogue:RecentDialogue?)=
+      replies.isEmpty() && dialogue?.anchorsRead(owner,question)==true
+
+    // The public transcript already contains an inert status for this
+    // request. Keep its preceding turns instead of replacing them with a
+    // single placeholder. Only the text answer path may see the report.
+    fun context(owner:String,dialogue:RecentDialogue?=null)=
+      dialogue?.takeIf{sharesTurn(owner,it)}?:RecentDialogue.readSubject(owner,question,replies.map{it.first})
     // Applied only after the same chat profile chooses a text-only follow-up.
     // Never give the independent selector a report or let it authorize work.
-    fun supplyAnswer(input:JSONObject){
+    fun supplyAnswer(input:JSONObject,dialogue:RecentDialogue?=null){
       input.remove("snapshot")
-      val history=JSONArray().put(JSONObject().put("prompt",question).put("text",answer))
-      for((prompt,text) in replies)history.put(JSONObject().put("prompt",prompt).put("text",text))
+      val owner=input.optJSONObject("provider")?.optString("id").orEmpty()
+      val prior=if(sharesTurn(owner,dialogue))checkNotNull(dialogue?.read(owner)) else JSONArray()
+      // Replace only the inert status of this read. Compact the resulting
+      // transcript once, with the same window and ordering as normal chat.
+      val entries=buildList{
+        for(i in 0 until prior.length()-1){
+          val row=prior.getJSONObject(i)
+          add(DialogueArchive.Entry(row.getString("prompt"),row.getString("text"),
+            unverified=row.opt("unverified") as? String))
+        }
+        add(DialogueArchive.Entry(question,answer))
+        for((prompt,text) in replies)add(DialogueArchive.Entry(prompt,text))
+      }
+      val history=DialogueArchive(entries.asReversed()).forModel(
+        DialogueArchive.tokens(input.optJSONObject("provider")),input.optString("prompt"))
       input.put("imported",history)
         .put("text_only",true).put("chat_only",true)
     }

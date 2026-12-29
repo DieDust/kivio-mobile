@@ -97,6 +97,25 @@ internal object PageFacts {
   val clockMenus=mapOf("menu_alarm" to "闹钟","menu_clock" to "时钟",
     "menu_timer" to "计时器","menu_stopwatch" to "秒表")
 
+  /** A clickable detail card can own several passive fields. Editors,
+   * buttons and list rows break the scope, including their descendants. */
+  class Detail private constructor(private val fields:Rows.Item?,private val excluded:Boolean){
+    constructor():this(null,false)
+    fun child(role:String,clickable:Boolean,skip:Boolean):Detail=when{
+      excluded->this
+      skip || role=="Button" || role=="ImageButton" || role=="SearchView" || role=="SearchBar" ||
+        role=="EditText" || role=="SearchAutoComplete"->Detail(null,true)
+      clickable->Detail(Rows.Item(),false)
+      else->this
+    }
+    fun observe(role:String,labels:List<String>,control:Boolean,heading:Boolean,passive:Boolean):List<String>{
+      if(excluded || control)return emptyList()
+      fields?.add(role,labels,false)
+      return if(heading || passive)labels else emptyList()
+    }
+    fun labels()=fields?.values().orEmpty()
+  }
+
   /** A clickable list item can still contain returned data. Keep the visible
    * body, never the button or tab used to open that list. No new action IDs. */
   class Rows(private val app:String) {

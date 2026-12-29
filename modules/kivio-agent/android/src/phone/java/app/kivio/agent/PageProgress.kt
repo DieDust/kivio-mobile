@@ -7,6 +7,8 @@ import java.security.MessageDigest
 /** A short, task-local record of observations and their outcomes. Never put
  * screenshots, credentials or executable tokens in a future model turn. */
 internal class PageProgress(private val readOwner:Any?=null,private var retries:Retries=Retries()) {
+  var lookup=LookupProgress()
+    private set
   /** One allowance per run, including failed observations, no-effect
    * navigation and rejected proposals. A normal action never spends it. */
   class Retries {
@@ -80,7 +82,44 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
   // The model proposes a handoff. Only the host knows whether a new
   // observation is authorized, an alternative exists or a reply was used.
   enum class Recovery { IMAGE, ALTERNATIVE, ANSWERED, UNVERIFIED, ASK }
+  // Both display modes spend the same per-run replan allowance. A new
+  // model proposal must be based on a tool result or different evidence.
+  fun lookupGap(d:Decision):LookupProgress.GapReason?=when{
+    d.type!="ask"->null
+    d.reason==LookupTurn.CLARIFY->LookupProgress.GapReason.CLARIFICATION
+    d.reason in setOf(NOT_FOUND,CONTROL_GAP,EXHAUSTED)->LookupProgress.GapReason.NOT_FOUND
+    else->null
+  }
+  @Synchronized fun resolveLookup(turn:LookupTurn,page:ObservedPage,goal:String,reason:LookupProgress.GapReason,
+                                  canLook:Boolean):Recovery {
+    val next=lookup.recover(turn,page,goal,reason,canLook,canReview)
+    if(next==LookupProgress.Recovery.EXHAUSTED || !retry())return if(reason==LookupProgress.GapReason.CLARIFICATION)
+      Recovery.ASK else Recovery.UNVERIFIED
+    return if(next==LookupProgress.Recovery.LOOK)Recovery.IMAGE else Recovery.ALTERNATIVE
+  }
+
+  /** One decision for both displays. Only the display adapter can attest
+   * ownership and image availability. Neither a new tool nor another
+   * display may replay an action from this recovery. */
+  data class ReadRecovery(val route:Recovery,val hint:String="")
+  fun recoverRead(turn:LookupTurn?,binding:SearchSubject?,goal:String,before:ObservedPage,now:ObservedPage,
+                  reason:LookupProgress.GapReason,proof:TaskEvidence,events:RunTrace,owned:Boolean,
+                  canLook:()->Boolean):ReadRecovery?{
+    if(!owned || turn==null || proof.remaining.isEmpty() || proof.playback?.attempted==true ||
+        !turn.current(binding,goal,before,now) || ScreenPrivacy.shouldHideImage(now))return null
+    val route=resolveLookup(turn,now,goal,reason,canLook())
+    if(route==Recovery.ASK)return null
+    if(route==Recovery.UNVERIFIED){
+      AgentTiming.APP_SEARCH_NO_PROGRESS.mark()
+      return ReadRecovery(route)
+    }
+    AgentTiming.LOOKUP_REVIEW.mark()
+    events.retry("unverified")
+    return ReadRecovery(route,proof.playback?.let{MediaPlayback.HINT}?:proof.targetGap().orEmpty())
+  }
+
   @Synchronized fun resolveAsk(d:Decision,canLook:Boolean):Recovery=when{
+    d.reason==LookupTurn.CLARIFY->Recovery.ASK
     canReview && !reconsidered && d.reason==NOT_FOUND && reconsider(d)->Recovery.ALTERNATIVE
     recoverWithImage(d,canLook)->Recovery.IMAGE
     reconsider(d)->Recovery.ALTERNATIVE
@@ -334,6 +373,8 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
       next.retries=retries
       next.searches=searches.receipts()
       next.appSearch=appSearch.receipts()
+      lookup.invalidateTurn()
+      next.lookup=lookup
       next.triedQueries.addAll(triedQueries)
     }
   }
@@ -453,7 +494,9 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     }
     return true
   }
-  @Synchronized fun progressed(before:ObservedPage,step:Decision,after:ObservedPage,confirmedRead:Boolean=false){
+  @Synchronized fun progressed(before:ObservedPage,step:Decision,after:ObservedPage,confirmedRead:Boolean=false,
+                                confirmedLookup:Boolean=confirmedRead){
+    lookup.moved(before,step,after,confirmedLookup)
     val next=confirmedRead && navigation.observed(before,step,after)
     progress(step,next)
     points.moved(before,step,after)
@@ -872,7 +915,7 @@ internal class PageProgress(private val readOwner:Any?=null,private var retries:
     private val entryRequest=Regex("""(?i)(?:请(?:你|您)?|麻烦)?提供(?:一个|对应的?|可(?:点击|操作)(?:该|此|这个)?(?:卡片|页面|条目|项目|选项)?的?)*?(?:入口|按钮|控件|搜索框|输入框)(?:位置|编号|信息)?(?:[。！？?!.]|$)|\b(?:please )?(?:provide|locate|show me) (?:the |a |an )?(?:clickable |corresponding |matching )?(?:entry point|control|button|search field)(?:[?!.]|$)""")
     private val directions=Regex("""(?i)(?:入口|控件|按钮|搜索框|输入框|搜索栏)(?:的?位置)?(?:在|位于|是)?(?:哪里|哪儿|哪[个一]?(?:位置|里)|什么位置)|\bwhere (?:is|are|can I find) (?:the |a |an )?(?:[\w-]+ ){0,3}(?:entry|controls?|buttons?|search (?:field|bar|box))\b""")
     private val location=Regex("""(?:在|位于)(?:哪里|哪儿|哪个位置|什么位置)""")
-    private fun protectedRequest(text:String)=protectedInput.containsMatchIn(text) ||
+    fun protectedRequest(text:String)=protectedInput.containsMatchIn(text) ||
       PublicWeb.looksRestricted(text) || ScreenPrivacy.sensitiveCaption.containsMatchIn(text)
     fun needsUser(text:String):Boolean{
       if(protectedRequest(text))return true
