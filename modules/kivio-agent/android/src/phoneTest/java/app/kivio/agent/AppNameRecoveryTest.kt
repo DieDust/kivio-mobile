@@ -102,6 +102,7 @@ class AppNameRecoveryTest {
     val pending=checkNotNull(AppContinuation.capture(plan,prompt,"owner",help){error("no options")})
     assertNull(pending.bind("owner","Reader"){_,_->"p.reader"})
     assertNull(pending.typed("unrelated"){null})
+    assertNull(pending.typed("Grant access"){error("unsafe selection reached lookup")})
     val typed=checkNotNull(pending.typed("Reader"){"p.reader"})
     assertNull(typed.bind("owner","Reader"){_,_->"p.changed"})
     val bound=checkNotNull(typed.bind("owner","Reader"){_,_->"p.reader"})

@@ -11,7 +11,7 @@ internal class AppContinuation private constructor(
 ){
   fun typed(label:String,lookup:(String)->String?):AppContinuation?{
     if(packages.isNotEmpty() || !MessageChannel.validLabel(label) || MessageChannel.from(label)!=null ||
-      !NavigationGoal.safe(label))return null
+      !NavigationSafety.safe(label))return null
     val id=lookup(label)?.takeIf{it.isNotBlank()}?:return null
     return AppContinuation(provider,request,step,subject,format,mapOf(label to id),web)
   }
