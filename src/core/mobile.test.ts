@@ -532,6 +532,90 @@ test('a Wi-Fi/cellular handoff checks live sockets, wakes one retry and preserve
   assert.deepEqual(keys, ['A'])
 })
 
+test('rapid network handoffs join probes and catch up only the focused chat on the last route', async (t) => {
+  const { mobile, native, start, generations, host, calls } = environment()
+  const first = gate()
+  t.after(() => { first.open(); mobile.stop() })
+  await start()
+  await mobile.open('A', 'conv')
+  const generation = generations.get('A')
+  const before = calls.length
+  let probes = 0
+  native.checkConnection = async key => {
+    if (key === 'A' && ++probes === 1) {
+      await first.wait
+      throw Object.assign(new Error(), { code: 'NETWORK' })
+    }
+  }
+  for (const network of ['wifi', 'cellular', 'wifi', 'cellular']) mobile.setActive(true, true, network)
+  mobile.probe?.()
+  assert.equal(probes, 1)
+  first.open()
+  await new Promise<void>(r => setImmediate(r))
+  assert.equal(probes, 2)
+  assert.equal(host('A').status, 'online')
+  assert.equal(generations.get('A'), generation)
+  const reads = calls.slice(before).filter(c => c.cmd === 'chat_sync_state')
+  assert.deepEqual(reads.map(c => c.key), ['A'])
+  assert.equal(calls.slice(before).some(c => c.commandId), false)
+})
+
+test('Link retries a transient resume read with the server delay, never an original send', async (t) => {
+  const { mobile, native, start, calls } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  await mobile.open('A', 'conv')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const flush = () => new Promise<void>(r => setImmediate(r))
+  const rpc = native.rpc!
+  let reads = 0
+  native.rpc = async (...p) => {
+    if (p[0] === 'A' && p[2] === 'chat_sync_state' && ++reads === 1)
+      throw Object.assign(new Error(), { code: 'RATE_LIMITED', retryAfter: 2 })
+    return rpc(...p)
+  }
+  await mobile.retry('A')
+  await flush()
+  t.mock.timers.tick(1999)
+  await flush()
+  assert.equal(reads, 1)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(reads, 2)
+  t.mock.timers.tick(4000)
+  await flush()
+  assert.equal(reads, 2)
+  assert.equal(calls.some(c => c.cmd === 'chat_send_message'), false)
+})
+
+test('a successful manual refresh and a suspended connection supersede scheduled Link recovery', async (t) => {
+  const { mobile, native, start } = environment()
+  t.after(() => mobile.stop())
+  await start()
+  await mobile.open('A', 'conv')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const flush = () => new Promise<void>(r => setImmediate(r))
+  const rpc = native.rpc!
+  let reads = 0
+  native.rpc = async (...p) => {
+    if (p[0] === 'A' && p[2] === 'chat_sync_state' && ++reads !== 2)
+      throw Object.assign(new Error(), { code: 'NETWORK' })
+    return rpc(...p)
+  }
+  await mobile.retry('A')
+  await flush()
+  await mobile.open('A', 'conv')
+  t.mock.timers.tick(700)
+  await flush()
+  assert.equal(reads, 2)
+  await mobile.retry('A')
+  await flush()
+  mobile.setActive(false)
+  t.mock.timers.tick(3000)
+  await flush()
+  assert.equal(reads, 3)
+})
+
 test('background launch stays idle and an old handoff error cannot disconnect the next session', async (t) => {
   const { mobile, native, generations, host } = environment()
   const waiting = gate()
@@ -1122,6 +1206,45 @@ test('M1 does not autoqueue while M2 queues only text and preserves order across
       stage === 1 ? [] : ['first', 'second'],
     )
   }
+})
+
+test('Link resumes an intent committed during the previous replay without another directory event', { timeout: 5000 }, async (t) => {
+  const { mobile, start, frame, native, calls, host } = environment(2)
+  const saving = gate(), commit = gate(), opened = gate(), resume = gate(), sent = gate()
+  t.after(() => { commit.open(); resume.open(); mobile.stop() })
+  await start()
+  await mobile.open('A', 'conv')
+  frame('A', { type: 'disconnected' })
+  await mobile.send('A', 'conv', 'first')
+  const write = native.write!, rpc = native.rpc!
+  native.write = async (key, value) => {
+    if (key === 'mobile.1.A.intent' && value.includes('second')) {
+      saving.open()
+      await commit.wait
+    }
+    await write(key, value)
+  }
+  native.rpc = async (...args) => {
+    if (args[0] === 'A' && args[2] === 'chat_get_conversation_window') {
+      opened.open()
+      await resume.wait
+    }
+    const result = await rpc(...args)
+    if (args[2] === 'chat_send_message' && args[3]?.content === 'second') sent.open()
+    return result
+  }
+  const second = mobile.send('A', 'conv', 'second')
+  await saving.wait
+  const reconnect = mobile.retry('A')
+  await opened.wait
+  commit.open()
+  await second
+  resume.open()
+  await reconnect
+  await sent.wait
+  await new Promise<void>((done) => setImmediate(done))
+  assert.deepEqual(calls.filter(c => c.cmd === 'chat_send_message').map(c => c.args.content), ['first', 'second'])
+  assert.ok(host('A').deliveries.every(d => d.state === 'accepted'))
 })
 
 test('M2 restart pauses a queued intent; credentials and signed URLs stay off disk', async (t) => {

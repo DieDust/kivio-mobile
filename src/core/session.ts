@@ -263,6 +263,7 @@ export class Session {
   private lastLanSearch = -Infinity
   private scanningLan = false
   private connecting?: Promise<void>
+  private routeProbe?: { changedAgain: boolean }
   private full = false
   private priorWrite = false
   private restricted?: 'login' | 'approval' | 'mismatch'
@@ -288,6 +289,7 @@ export class Session {
   private visibleLegacyWindow?: { cid: string; attempted: Set<string> }
   private storage = Promise.resolve()
   private jobs = new Set<string>()
+  private drainRequested = false
   private waitingFollowUps = new Set<string>()
   private lookups = new Map<string, Promise<void>>()
   private pendingReads = new Map<string, Promise<void>>()
@@ -660,6 +662,7 @@ export class Session {
     const prev = this.generation
     this.generation = ''
     this.connecting = undefined
+    this.routeProbe = undefined
     this.directorySequence = -1
     this.opening.clear()
     this.waitingFollowUps.clear()
@@ -756,16 +759,33 @@ export class Session {
   flushPendingCache() {
     if (!this.retired && this.timers.has('cache')) this.flushCache()
   }
-  checkRoute() {
+  checkRoute(changed = false) {
     if (this.retired || !this.foreground || !this.connected || this.connecting) return
     if (this.state.status === 'offline' && !this.restricted) {
       void this.connect()
-    } else if (this.state.status === 'online') {
-      // A Wi-Fi/cellular handoff can leave isConnected true. Probe the existing
-      // socket; do not interrupt its pending writes or create a second retry loop.
+    } else if (this.state.status === 'online' && this.native.checkConnection) {
+      // Wi-Fi / cellular changes can arrive in bursts without going offline.
+      // Join ordinary probes and retain one trailing check for the latest route.
+      if (this.routeProbe) {
+        this.routeProbe.changedAgain ||= changed
+        return
+      }
       const g = this.generation
-      void this.native.checkConnection?.(this.key, g).catch((err) => {
-        if (this.live(g)) this.lost(err)
+      const probe = this.routeProbe = { changedAgain: false }
+      void this.native.checkConnection(this.key, g).then(() => {
+        if (!this.live(g) || probe.changedAgain || !changed) return
+        // A healthy socket need not have delivered the last chat event. Use
+        // the window cursor, and query receipts rather than replaying writes.
+        if (this.focus) void this.resumeFocused(g, this.focus)
+        if (this.journal.entries.some(e => e.state === 'unknown')) void this.reconcile().catch(drop)
+      }).catch((err) => {
+        if (!this.live(g)) return
+        if (probe.changedAgain && errorCode(err) === 'NETWORK') return
+        this.lost(err)
+      }).finally(() => {
+        if (this.routeProbe !== probe) return
+        this.routeProbe = undefined
+        if (this.live(g) && probe.changedAgain) this.checkRoute(true)
       })
     }
   }
@@ -996,7 +1016,7 @@ export class Session {
       if (!this.live(g)) return
       if (this.viewing) this.sendViewingLease()
       this.lookupAttempt = 0
-      const resume = this.focus ? this.open(this.focus).catch(drop) : undefined
+      const resume = this.focus ? this.resumeFocused(g, this.focus) : undefined
       void this.inbox().catch(drop)
       void this.reconcile().catch(drop)
       void this.expire()
@@ -1016,6 +1036,23 @@ export class Session {
       if (!this.live(g)) return
       this.lost(error)
       if (dialing) void this.locatePairedComputer(error).catch(drop)
+    }
+  }
+  // A failed foreground read used to leave cached messages on screen until
+  // another event arrived. Retry just the read, within this connection and
+  // focus. A manual refresh, suspension or a replacement window supersedes it.
+  private async resumeFocused(g: string, cid: string, attempt = 0): Promise<void> {
+    if (!this.live(g) || this.focus !== cid || this.state.status !== 'online') return
+    const window = this.windows.get(cid)
+    try {
+      await this.open(cid)
+    } catch (error) {
+      const delay = [600, 2000][attempt]
+      if (delay === undefined || !this.live(g) || this.focus !== cid ||
+          !['NETWORK', 'TIMEOUT', 'RATE_LIMITED'].includes(errorCode(error) ?? '')) return
+      this.timer('resumeFocus', Math.max(delay, (retryAfterSeconds(error) ?? 0) * 1000), () => {
+        if (window === this.windows.get(cid) && !this.opening.has(cid)) void this.resumeFocused(g, cid, attempt + 1)
+      }, true)
     }
   }
   private periodic = () => {
@@ -2347,80 +2384,93 @@ export class Session {
       this.timer('expire', Math.max(100, next.createdAt + 60001 - Date.now()), () => void this.expire())
   }
   private async drain() {
-    if (this.jobs.has('drain') || !this.state.writable) return
-    const g = this.generation
-    await this.exclusive('drain', async () => {
-      const rpc = this.request(true)
-      const safe = new Map<string, { previous: string; next: string }>()
-      for (const e of this.journal.entries) {
-        if (e.state !== 'queued' || !this.live(g)) continue
-        const cid = e.conversationId
-        const earlier = this.journal.entries.slice(0, this.journal.entries.indexOf(e))
+    if (!this.state.writable) return
+    // Journal commits replace the entries array. A write that finishes
+    // during replay wakes the current consumer, even across reconnection.
+    this.drainRequested = true
+    if (this.jobs.has('drain')) return
+    let g = this.generation
+    const safe = new Map<string, { previous: string; next: string }>()
+    while (this.drainRequested && this.state.writable && !this.jobs.has('drain')) {
+      this.drainRequested = false
+      if (this.generation !== g) {
+        safe.clear()
+        g = this.generation
+      }
+      if (!this.live(g)) return
+      await this.exclusive('drain', () => this.drainPass(g, safe))
+    }
+  }
+  private async drainPass(g: string, safe: Map<string, { previous: string; next: string }>) {
+    const rpc = this.request(true)
+    for (const e of this.journal.entries) {
+      if (e.state !== 'queued' || !this.live(g)) continue
+      const cid = e.conversationId
+      const earlier = this.journal.entries.slice(0, this.journal.entries.indexOf(e))
+      if (
+        this.otherRouteBusy('send:' + cid) ||
+        earlier.some(
+          (d) => d.command === 'chat_send_message' && d.conversationId === cid && d.state !== 'accepted',
+        )
+      ) {
+        await this.journal.transition(e, 'paused')
+        continue
+      }
+      try {
+        const [, requests] = await Promise.all([
+          this.open(cid, undefined, true, false),
+          rpc('device_pending_interactions'),
+        ])
+        const hasQuestion = pendingRows(
+          requests,
+          this.state.pending,
+          Date.now(),
+          this.state.environmentId,
+        ).some((p) => p.conversationId === cid)
+        const chat = this.state.chats[cid]
+        const previous = safe.get(cid)
+        const eligible =
+          previous?.previous === e.baseline && previous ? { ...e, baseline: previous.next } : e
         if (
-          this.otherRouteBusy('send:' + cid) ||
-          earlier.some(
-            (d) => d.command === 'chat_send_message' && d.conversationId === cid && d.state !== 'accepted',
+          !chat ||
+          !this.state.threads.some((t) => t.id === cid) ||
+          !canResume(
+            eligible,
+            chat,
+            hasQuestion || this.state.pending.some((p) => p.conversationId === cid),
+            Date.now(),
           )
         ) {
           await this.journal.transition(e, 'paused')
           continue
         }
-        try {
-          const [, requests] = await Promise.all([
-            this.open(cid, undefined, true, false),
-            rpc('device_pending_interactions'),
-          ])
-          const hasQuestion = pendingRows(
-            requests,
-            this.state.pending,
+        check(this.live(g))
+        const started = await this.journal.transition(e, 'sending')
+        // A foreground transition, approval or remote write can race the durable intent flush.
+        const latest = this.windows.get(cid)?.chat
+        if (
+          !this.live(g) ||
+          !latest ||
+          !canResume(
+            eligible,
+            latest,
+            this.state.pending.some((p) => p.conversationId === cid),
             Date.now(),
-            this.state.environmentId,
-          ).some((p) => p.conversationId === cid)
-          const chat = this.state.chats[cid]
-          const previous = safe.get(cid)
-          const eligible =
-            previous?.previous === e.baseline && previous ? { ...e, baseline: previous.next } : e
-          if (
-            !chat ||
-            !this.state.threads.some((t) => t.id === cid) ||
-            !canResume(
-              eligible,
-              chat,
-              hasQuestion || this.state.pending.some((p) => p.conversationId === cid),
-              Date.now(),
-            )
-          ) {
-            await this.journal.transition(e, 'paused')
-            continue
-          }
-          check(this.live(g))
-          const started = await this.journal.transition(e, 'sending')
-          // A foreground transition, approval or remote write can race the durable intent flush.
-          const latest = this.windows.get(cid)?.chat
-          if (
-            !this.live(g) ||
-            !latest ||
-            !canResume(
-              eligible,
-              latest,
-              this.state.pending.some((p) => p.conversationId === cid),
-              Date.now(),
-            )
-          ) {
-            await this.journal.transition(started, 'paused')
-            continue
-          }
-          const { value } = await this.dispatch(started, rpc)
-          const result = object(object(value).conversation)
-          await this.open(cid, undefined, true, false)
-          const next = this.state.chats[cid]
-          const users = next.messages.filter((m) => m.role === 'user')
-          if (result.revision === next.revision && users.at(-1)?.id === e.messageId)
-            safe.set(cid, { previous: e.baseline!, next: baseline(next) })
-        } catch {
-          if (this.journal.entries.includes(e)) await this.journal.transition(e, 'paused').catch(drop)
+          )
+        ) {
+          await this.journal.transition(started, 'paused')
+          continue
         }
+        const { value } = await this.dispatch(started, rpc)
+        const result = object(object(value).conversation)
+        await this.open(cid, undefined, true, false)
+        const next = this.state.chats[cid]
+        const users = next.messages.filter((m) => m.role === 'user')
+        if (result.revision === next.revision && users.at(-1)?.id === e.messageId)
+          safe.set(cid, { previous: e.baseline!, next: baseline(next) })
+      } catch {
+        if (this.journal.entries.includes(e)) await this.journal.transition(e, 'paused').catch(drop)
       }
-    })
+    }
   }
 }
