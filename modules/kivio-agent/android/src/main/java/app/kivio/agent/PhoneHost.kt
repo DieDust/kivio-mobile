@@ -1451,16 +1451,19 @@ internal class PhoneHost private constructor(private val context: Context) {
       (turn.has("art") || turn.optBoolean("deliveryMissing"))
   }
 
+  private fun readImageProfile(scope:String)=imageProfile()?.takeIf{
+    MobileSkills.find(readBook(scope),ArtPlan.SKILL)!=null
+  }
   private fun finishReading(chat:Chat,turn:JSONObject,proof:RunTrace.ReadEvidence?):Boolean{
     val live=pendingRead?.takeIf{it.owns(turn)}?:return false
     pendingRead=null
     if(stopping || chat.last()!==turn || !chat.canSend() ||
        turn.has("messagePolicy") || turn.has("guidance"))return false
     val now=android.os.SystemClock.elapsedRealtime()
-    val profile=imageProfile()
     val scope=currentScope(chat.providerId)
     val planner=decisionConfiguration().getString("id")
-    val image=profile?.takeIf{MobileSkills.find(readBook(scope),ArtPlan.SKILL)!=null}?.getString("id").orEmpty()
+    val profile=readImageProfile(scope)
+    val image=profile?.getString("id").orEmpty()
     if(proof!=null)AgentTiming.READ_PROOF.mark()
     val anchor=if(filing.detached(chat.id) || !unlocked())null else
       live.completed(turn,scope,planner,image,now,proof=proof)
@@ -2794,6 +2797,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     // picked.owner has already passed the live chat, profile and expiry checks.
     val inherited=picked?.app?.web?.move(predecessor,turn,research)
     if(inherited?.research!==research)cancelResearch()
+    if(inherited!=null)research=inherited.research
     pendingPhone=null
     pendingTail=null
     question=null
@@ -3805,7 +3809,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       try {
         finish(chat,turn,result,evidence.shortcuts(),obs,revision,learningOwner,learned,hints,notes,boundMessage,picked?.limit(prompt),
           help,ancestor,devicePrompt,questionOwner,agent?.selected,tail,planningFailureOwner,
-          agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp,pendingGoal,deviceSubject,pendingApp,fromWake,preparedResearch,inherited){
+          agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp,pendingGoal,deviceSubject,pendingApp,fromWake,preparedResearch,inherited,picked?.app){
           if(wakeWindow!=null && selected===chat && chat.last()===turn && unlocked() &&
              researchScope==currentScope(id) && researchSelector==routeProfile().optString("id"))
             wakeConversation.answered(wakeWindow,wakeOwner,lastRecord,turn.getString("recordId"),voiceAnswer)
@@ -3886,7 +3890,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     learningOwner:LearningOwner,learned:PhoneRecall.Window?,hints:List<Recall.Hint>,notes:List<MemoryShelf.Edit>,boundMessage:MessageRequest?,limit:TaskHelp.Limit?,
     assistance:TaskHelp?,parent:TurnQuestion?,devicePrompt:String,configured:String,source:String?,tail:PlanSequence.Pending?,planningFailureOwner:String?,spoken:String,
     memoryRequest:MemoryReceipt.Request,wakeApp:WakeAppLaunch?,pendingGoal:WakeGoal?,deviceSubject:DeviceSubject?,pendingApp:AppContinuation?,fromWake:Boolean,
-    preparedResearch:TaskResearch.Prepared?,inherited:TaskSources?,onSaved:()->Unit) {
+    preparedResearch:TaskResearch.Prepared?,inherited:TaskSources?,resumedApp:AppContinuation?,onSaved:()->Unit) {
     var help:TaskHelp?=null
     try {
       if(stopping){
@@ -3900,12 +3904,17 @@ internal class PhoneHost private constructor(private val context: Context) {
         .put("memoryUse",result.optJSONObject("memoryUse"))
         .put("procedure",result.optJSONArray("procedure"))
       fun pendingReadFor(plan:GoalPlan):ImageHandoff.Pending?{
-        val image=result.opt("readingProfile") as? String?:return null
         val parallel=result.optBoolean("researchPending")
-        if(!ImageHandoff.eligible(plan,parallel))return null
+        val scope=scope(chat.providerId,chat.bot,filing.group(chat.id))
+        val request=resumedApp?.readRequest(chat.providerId,turn.optString("prompt"),plan)
+        val image=if(request!=null && source==chat.providerId && !fromWake && tail==null && !filing.detached(chat.id))
+          readImageProfile(scope)?.getString("id").orEmpty()
+        else result.opt("readingProfile") as? String?:return null
+        // An inherited public child is not repeated in the resumed plan.
+        if(!ImageHandoff.eligible(plan,parallel && inherited==null))return null
         AgentTiming.READ_PENDING.mark()
-        return ImageHandoff.Pending(turn,scope(chat.providerId,chat.bot,filing.group(chat.id)),configured,image,
-          result.optBoolean("imageAfterRead"),parallel=parallel)
+        return ImageHandoff.Pending(turn,scope,configured,image,result.optBoolean("imageAfterRead"),
+          parallel=parallel,resumedRequest=request)
       }
       if(result.optBoolean("privateResult"))turn.put("privateResult",true)
       if(result.opt("contextLookupOwner")==chat.providerId && result.optBoolean("privateResult"))

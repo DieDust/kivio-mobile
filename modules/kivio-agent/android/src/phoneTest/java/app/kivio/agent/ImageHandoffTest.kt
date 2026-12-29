@@ -293,6 +293,52 @@ class ImageHandoffTest {
     }
   }
 
+  @Test fun confirmationPreservesTheOriginalQuestionAcrossTheWireWithOrWithoutPublicWork(){
+    val goal="查看仪表盘的两条产线，列出各自产量。"
+    val step=GoalStep("phone","仪表盘","inspect","列出各自产量",surface="background")
+    val web=GoalStep("search","网页","Exhibition dates","展会在几月开幕")
+    val label="Dashboard"
+    val help=TaskHelp.appChoice("choose",listOf(label),false)
+    val device="一线 25 件，二线 14 件。"
+    val raw=checkNotNull(RunTrace().apply{verifiedRead(false)}.reading)
+    for(parallel in listOf(false,true)){
+      val plan=GoalPlan(if(parallel)listOf(web,step) else listOf(step))
+      val request=if(parallel)goal+"同时查展会日期。" else goal
+      val slot=checkNotNull(AppContinuation.capture(plan,request,"owner",help){"org.example.app"})
+      val bound=checkNotNull(slot.bind("owner",label){_,_->"org.example.app"})
+      val decoded=GoalPlan.decode(bound.encode())
+      val subject=checkNotNull(slot.readRequest("owner",label,decoded))
+      assertEquals(request,subject)
+      assertNull(slot.readRequest("other",label,decoded))
+      assertNull(slot.readRequest("owner","Elsewhere",decoded))
+      assertNull(slot.readRequest("owner",label,GoalPlan(listOf(step.copy(target=label,objective="changed")))))
+      val row=readRow().put("prompt",label).put("text",device)
+      val proof=if(!parallel)raw else{
+        val page=JSONObject().put("source","网页").put("done",false).put("brief","unverified fragment")
+          .put("url","https://example.org/news")
+        val sources=TaskSources.restore(JSONObject().put("sourcesVerified",false).put("sourceRows",JSONArray().put(page)))
+        val checks=row.getJSONArray("checklist")
+        row.put("completed",false).put("text",sources.report(device,false)).put("checklist",sources.steps(checks,false))
+        checkNotNull(sources.joinRead(raw,device,false,true,checks))
+      }
+      val pending=ImageHandoff.Pending(row,"group","owner","img",false,day,parallel,subject)
+      assertNull(pending.completed(row,"group","owner","img",1,day))
+      val live=checkNotNull(pending.completed(row,"group","owner","img",1,day,proof))
+      val rows=JSONArray().put(row)
+      val reading=checkNotNull(live.read(rows,"group","owner","img",2,false,day))
+      val input=JSONObject().put("provider",JSONObject().put("id","owner")).put("prompt","第二条呢？")
+      reading.supplyAnswer(input,reading.context("owner"))
+      val history=input.getJSONArray("imported").getJSONObject(0)
+      assertEquals(request,history.getString("prompt"))
+      assertTrue("14 件" in history.getString("text"))
+      assertFalse("unverified fragment" in history.getString("text"))
+      assertTrue(reading.textOnly)
+      assertNull(reading.bind(GoalStep(ArtPlan.TOOL,target=ImageHandoff.WHOLE,objective="chart")))
+      row.put("prompt","Another app")
+      assertNull(live.read(rows,"group","owner","img",2,false,day))
+    }
+  }
+
   @Test fun parallelReadPreservesBothSidesUntilTheModelWindowRequiresCompaction(){
     val url="https://example.org/opening"
     val page=JSONObject().put("source","网页").put("done",true)

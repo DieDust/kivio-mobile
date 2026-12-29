@@ -77,7 +77,7 @@ internal object ImageHandoff {
   // A setup card may delay launch, so the follow-up TTL starts at completion.
   class Pending(row:JSONObject,private val scope:String,private val model:String,
                 private val image:String,val requested:Boolean,private val day:LocalDate=LocalDate.now(),
-                private val parallel:Boolean=false){
+                private val parallel:Boolean=false,private val resumedRequest:String?=null){
     private val owner=WeakReference(row)
     fun owns(row:JSONObject)=owner.get()===row
     fun completed(row:JSONObject,current:String,planner:String,profile:String,now:Long,
@@ -86,18 +86,20 @@ internal object ImageHandoff {
       if(!owns(row) || current!=scope || planner!=model || profile!=image || day!=today ||
           row.opt("reported")!=true || parallel!=(joined!=null) ||
           row.opt("completed")!=(joined?.complete?:true) || requested && joined!=null)return null
-      return Anchor(row,scope,model,image,now,day,proof)
+      if(resumedRequest!=null && (requested || proof==null))return null
+      return Anchor(row,scope,model,image,now,day,proof,resumedRequest)
     }
   }
 
-  // Minted only for a live, standalone read. Neither reloading a transcript
+  // Minted only for a live read. Neither reloading a transcript
   // nor copying one into a new chat restores this reference.
   class Anchor @JvmOverloads constructor(row:JSONObject,private val scope:String,private val planner:String,
                private val profile:String,private val at:Long,private val day:LocalDate=LocalDate.now(),
-               proof:RunTrace.ReadEvidence?=null){
+               proof:RunTrace.ReadEvidence?=null,private val resumedRequest:String?=null){
     private val owner=WeakReference(row)
     private val task=row.opt("task")
     private val record=row.opt("recordId")
+    private val prompt=row.opt("prompt")
     // Freeze the verified, user-visible report before rendering cards or
     // mutating presentation state. The proof is live and never serialized.
     private val joined=proof as? TaskSources.JoinedRead
@@ -154,7 +156,7 @@ internal object ImageHandoff {
            row.opt("prompt")!=reply.prompt || row.opt("text")!=reply.text)return null
       }
       val row=rows.optJSONObject(at)?:return null
-      if(row!==owner.get() || row.opt("recordId")!=record || row.opt("task")!=task ||
+      if(row!==owner.get() || row.opt("recordId")!=record || row.opt("task")!=task || row.opt("prompt")!=prompt ||
          row.optBoolean("priorProvider") || row.optBoolean("contextRestricted"))return null
       // A restatement while reviewing may request a new draft, never
       // submit or reuse the previous authorization ticket.
@@ -175,11 +177,11 @@ internal object ImageHandoff {
     }
     private fun capture(row:JSONObject,proof:RunTrace.ReadEvidence?):Reading?{
       if(!usable(row))return null
+      val question=RecentDialogue.safeQuestion(resumedRequest?:row.optString("prompt"))?:return null
       // Without a verified phone read only the independently checked
       // public excerpts are available. Ignore the entire failed trace.
       if(joined?.usesDevice==false){
-        val prompt=RecentDialogue.safeQuestion(row.optString("prompt"))?:return null
-        return Reading(RecentDialogue.excerpt(prompt,800),emptyList(),joined.answer,partial=true)
+        return Reading(RecentDialogue.excerpt(question,800),emptyList(),joined.answer,partial=true)
       }
       // Inspect can include typing in an app's search field, or follow
       // a failed public lookup. Neither receipt is itself evidence. Only
@@ -195,20 +197,21 @@ internal object ImageHandoff {
         if((kind=="nodes" || kind=="vision") && item.opt("state")=="done")read=true
       }
       if(!read && proof==null)return null
-      val question=RecentDialogue.safeQuestion(row.optString("prompt"))?:return null
       val raw=joined?.answer?:row.opt("text") as? String?:return null
       val text=MobilePresentation.present(raw).body
       if(joined==null && text.length>1800)return null
       val answer=RecentDialogue.safeQuestion(text)?:return null
-      if(joined?.complete==false)return Reading(RecentDialogue.excerpt(question,800),emptyList(),answer,partial=true)
+      if(joined?.complete==false || resumedRequest!=null)
+        return Reading(RecentDialogue.excerpt(question,800),emptyList(),answer,partial=joined?.complete==false,textOnly=true)
       val points=ReadingPresentation.points(answer).takeIf{it.size<=8}.orEmpty()
       return Reading(RecentDialogue.excerpt(question,800),points,answer)
     }
   }
 
   class Reading internal constructor(private val question:String,private val points:List<List<String>>,
-                                     private val answer:String,private val replies:List<Pair<String,String>> = emptyList(),val partial:Boolean=false){
-    fun followedBy(turns:List<Pair<String,String>>)=Reading(question,points,answer,turns,partial)
+                                     private val answer:String,private val replies:List<Pair<String,String>> = emptyList(),val partial:Boolean=false,
+                                     val textOnly:Boolean=partial){
+    fun followedBy(turns:List<Pair<String,String>>)=Reading(question,points,answer,turns,partial,textOnly)
     fun sharesTurn(owner:String,dialogue:RecentDialogue?)=
       replies.isEmpty() && dialogue?.anchorsRead(owner,question)==true
 
@@ -250,7 +253,7 @@ internal object ImageHandoff {
       JSONObject().put("id",i+1).put("at",p[0].trim()).put("unit",p[2])
     })
     fun bind(step:GoalStep):GoalStep?{
-      if(partial || !isSelection(step.target) || !ArtPlan.valid(step))return null
+      if(textOnly || !isSelection(step.target) || !ArtPlan.valid(step))return null
       val subject=step.objective.takeUnless{it.trim()==question}?:DEFAULT_BRIEF
       if(step.target==WHOLE){
         // The reviewed, visible report stays local until explicit approval.

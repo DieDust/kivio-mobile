@@ -26,6 +26,14 @@ internal class AppContinuation private constructor(
     return GoalPlan(listOf(step.copy(target=label)),format=format,continues=true,subject=bound)
   }
 
+  // The selected label fills a slot. It does not replace the subject of
+  // the read. Only the bound, still read-only step can claim this request.
+  fun readRequest(owner:String,choice:String,plan:GoalPlan):String?{
+    if(owner!=provider || choice !in packages || !ImageHandoff.eligible(plan) ||
+       plan.steps.single()!=step.copy(target=choice))return null
+    return request
+  }
+
   // Owned by the live question, never decoded from the transcript. PhoneHost
   // serializes transfer and publication. A selection can move only the
   // already-started public read, not create another search or edit its terms.
@@ -50,7 +58,10 @@ internal class AppContinuation private constructor(
       moved=true
       owner=to
       record=to.getString("recordId")
-      return if(child.pending)waiting else child.current
+      // Transfer the live handle even when the HTTP result won the race.
+    // observe() immediately delivers its snapshot and detach() joins it
+    // once, without another search or a second source of truth.
+    return waiting
     }
   }
 
