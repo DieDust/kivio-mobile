@@ -48,22 +48,7 @@ internal class DialogueArchive(private val entries:List<Entry>){
 
   // Match the SDK text estimate (4 ASCII characters or 1 non-ASCII
   // character per token). Never confuse a byte ceiling with model usage.
-  // A compacted view still has a separate transport ceiling.
-  fun forModel(tokens:Int,query:String):JSONArray {
-    val limit=budget(tokens)
-    var estimated=0L
-    var bytes=2L
-    val full=JSONArray()
-    for(entry in entries.asReversed()){
-      val row=entry.json()
-      val data=row.toString()
-      bytes+=MemoryShelf.bytes(data)+1
-      estimated+=estimate(data)
-      if(bytes>MAX_BYTES || estimated*3>limit)return window(limit,query,model=true)
-      full.put(row)
-    }
-    return full
-  }
+  fun forModel(tokens:Int,query:String)=window(budget(tokens),query,model=true)
 
   private fun estimate(data:String):Long {
     var ascii=0L
@@ -73,29 +58,30 @@ internal class DialogueArchive(private val entries:List<Entry>){
   }
 
   fun window(bytes:Int,query:String="",model:Boolean=false):JSONArray{
-    // During compaction charge both the wire size and the SDK estimate.
-    // Using the larger cost keeps both ceilings even for two-byte scripts.
-    fun charge(row:JSONObject):Int {
+    // Charge each row against both independent ceilings, including when
+    // an older row overflows. A transport-only retry has no model estimate.
+    val limit=bytes.coerceIn(1024,MAX_BYTES)
+    val wireLimit=if(model)MAX_BYTES else limit
+    var wireLeft=wireLimit-2
+    var tokensLeft=if(model)limit/3L else Long.MAX_VALUE
+    fun room()=if(model)minOf(wireLeft,(tokensLeft*3).toInt()) else wireLeft
+    fun charge(row:JSONObject,share:Int=MAX_BYTES,refund:Boolean=false):Boolean{
       val data=row.toString()
       val wire=MemoryShelf.bytes(data)+1
-      return if(model)maxOf(wire, (estimate(data)*3).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) else wire
+      val tokens=if(model)estimate(data) else 0L
+      if(!refund && (wire>minOf(wireLeft,share) || tokens>minOf(tokensLeft,share/3L)))return false
+      wireLeft+=if(refund)wire else -wire
+      tokensLeft+=if(refund)tokens else -tokens
+      return true
     }
-    val limit=bytes.coerceIn(1024,MAX_BYTES)
     val rows=ArrayList<JSONObject>()
-    var left=limit-2
-    // Keep every complete pair while it fits. Reserve a little space for
-    // older evidence only after the first pair would actually overflow.
     for(entry in entries){
       val row=entry.json()
-      val cost=charge(row)
-      if(cost>left)break
+      if(!charge(row))break
       rows.add(row)
-      left-=cost
     }
     if(rows.size==entries.size)return JSONArray(rows.asReversed())
-    while(rows.size>1 && left<limit/6){
-      left+=charge(rows.removeAt(rows.lastIndex))
-    }
+    while(rows.size>1 && room()<limit/6)charge(rows.removeAt(rows.lastIndex),refund=true)
     val start=rows.size
     val old=entries.subList(start,entries.size)
     val selected=linkedSetOf<Int>()
@@ -114,21 +100,20 @@ internal class DialogueArchive(private val entries:List<Entry>){
       var n=minOf(budget,old[index].prompt.length+old[index].text.length)
       while(n>=1 && budget>48){
         val row=old[index].excerpt(n)
-        val cost=charge(row)
-        if(cost<=budget){
+        if(charge(row,budget)){
           excerpts[index]=row
-          left-=cost
           break
         }
         n=n*3/4
       }
     }
     for((pos,index) in selected.withIndex()){
+      val left=room()
       append(index,if(pos==0 && rows.isEmpty())left*2/3 else left/(selected.size-pos))
     }
     for(i in old.indices){
-      if(left<96)break
-      if(i !in selected)append(i,minOf(left,1024))
+      if(room()<96)break
+      if(i !in selected)append(i,minOf(room(),1024))
     }
     excerpts.toSortedMap().values.forEach{rows.add(it)}
     return JSONArray(rows.asReversed())
@@ -140,25 +125,41 @@ internal class DialogueArchive(private val entries:List<Entry>){
     if(keyword.length !in 2..128 || keyword.none(Char::isLetterOrDigit) ||
        keyword!=keyword.trim() || !request.contains(keyword,true) ||
        role !in setOf("","user","assistant"))return null
-    val hits=ArrayList<String>()
-    for((i,entry) in entries.withIndex()){
+    val limit=5
+    val messages=ArrayList<List<String>>()
+    // Scan newest first, including the answer after a long question.
+    turns@for((i,entry) in entries.withIndex()){
       val answer=if(entry.searchable)entry.text else entry.unverified?:continue
-      for((speaker,original) in listOf("user" to entry.prompt,"assistant" to answer)){
+      for((speaker,original) in listOf("assistant" to answer,"user" to entry.prompt)){
         if(role.isNotEmpty() && role!=speaker)continue
-        val at=original.indexOf(keyword,ignoreCase=true)
-        if(at<0)continue
-        var from=maxOf(0,at-180)
-        var to=minOf(original.length,at+keyword.length+240)
-        if(from>0 && original[from].isLowSurrogate())from--
-        if(to<original.length && original[to].isLowSurrogate())to++
-        val label=if(speaker=="user")if(english)"You" else "你" else "Kivio"
-        val order=if(english)"Turn ${entries.size-i}" else "第 ${entries.size-i} 轮"
-        val qualifier=if(entry.searchable || speaker=="user")"" else if(english)" (unverified quote)" else "（上轮原话，未核实）"
-        hits+=order+" · "+label+qualifier+"\n"+(if(from>0)"…" else "")+original.substring(from,to)+
-          (if(to<original.length)"…" else "")
-        if(hits.size==5)return hits.joinToString("\n\n")
+        val hits=ArrayList<String>()
+        var end=original.length
+        while(end>=keyword.length && messages.size+hits.size<limit){
+          val at=original.lastIndexOf(keyword,end-keyword.length,ignoreCase=true)
+          if(at<0)break
+          var from=maxOf(0,at-180)
+          var to=minOf(end,at+keyword.length+240)
+          if(from>0 && original[from].isLowSurrogate())from--
+          if(to<original.length && original[to].isLowSurrogate())to++
+          val label=if(speaker=="user")if(english)"You" else "你" else "Kivio"
+          val order=if(english)"Turn ${entries.size-i}" else "第 ${entries.size-i} 轮"
+          val qualifier=if(entry.searchable || speaker=="user")"" else if(english)" (unverified quote)" else "（上轮原话，未核实）"
+          hits.add(order+" · "+label+qualifier+"\n"+(if(from>0)"…" else "")+original.substring(from,to)+
+            (if(to<original.length)"…" else ""))
+          end=from
+        }
+        if(hits.isNotEmpty())messages.add(hits)
+        if(messages.size==limit)break@turns
       }
     }
-    return hits.takeIf{it.isNotEmpty()}?.joinToString("\n\n")
+    if(messages.isEmpty())return null
+    // Reserve one excerpt per matching message before spending spare
+    // slots on additional hits. Restore the original order for reading.
+    var spare=limit-messages.size
+    return messages.flatMap{hits->
+      val count=minOf(hits.size,spare+1)
+      spare-=count-1
+      hits.take(count)
+    }.asReversed().joinToString("\n\n")
   }
 }

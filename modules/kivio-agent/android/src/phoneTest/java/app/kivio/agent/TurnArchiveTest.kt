@@ -51,6 +51,78 @@ class TurnArchiveTest {
     assertEquals(61,history.length())
   }
 
+  @Test fun olderHistoryCannotTruncateANewerTurnThatFitsTheModel(){
+    val old=DialogueArchive.Entry("Earlier work","以前的讨论".repeat(1600))
+    for(unit in listOf("abcd","🪁")){
+      val revision=unit.repeat(1750)+" corrected time 16:30 "+unit.repeat(1750)
+      val last=DialogueArchive.Entry("Revised schedule",revision)
+      val single=DialogueArchive(listOf(last)).forModel(8192,"")
+      val archive=DialogueArchive(listOf(last,old))
+      val projected=archive.forModel(8192,"")
+      assertTrue(single.getJSONObject(0).getString("text")==revision)
+      assertTrue(unit,projected.getJSONObject(projected.length()-1).getString("text")==revision)
+      assertTrue(MemoryShelf.bytes(archive.window(4096).toString())<=4096)
+    }
+  }
+
+  @Test fun escapedHistoryFitsTheWireEvenWhenTheModelCouldAcceptEveryPair(){
+    val text="A\"".repeat(80_000)
+    val archive=DialogueArchive(List(18){DialogueArchive.Entry("Turn $it",text)})
+    val rows=archive.forModel(2_000_000,"")
+    assertTrue(MemoryShelf.bytes(rows.toString())<=DialogueArchive.MAX_BYTES)
+    assertTrue(rows.getJSONObject(rows.length()-1).getString("text")==text)
+  }
+
+  @Test fun literalSearchKeepsSeparatedCorrectionsInOneOriginalMessageAfterCompaction(){
+    val gap="一段说明🪁".repeat(1600)
+    val text=gap+"Cedar departure 07:10"+gap+"Cedar corrected to 09:20"+gap
+    val prior=RecentDialogue.captureSized(JSONArray().put(pair("Travel notes",text)),owner,false,"",4096)!!
+    assertFalse("Cedar" in prior.read(owner).toString())
+    fun find(profile:String=owner,role:String="assistant")=prior.search(profile,"Find Cedar","Cedar",role,true)
+    val result=checkNotNull(find())
+    assertTrue("Cedar departure 07:10" in result)
+    assertTrue(result.indexOf("Cedar corrected to 09:20")>result.indexOf("Cedar departure 07:10"))
+    assertEquals(result,result.toByteArray().decodeToString())
+    assertNull(find(role="user"))
+    assertNull(find(profile="other"))
+    assertNull(prior.search(owner,"Find another","Cedar","assistant",true))
+  }
+
+  @Test fun clusteredMatchesShareAnExcerptAndTheFiveHitLimitKeepsTheLatest(){
+    val text=(1..8).joinToString(".".repeat(900)){"Blue $it, Blue again"}
+    val hits=DialogueArchive(listOf(DialogueArchive.Entry("notes",text))).search("Find Blue","Blue","assistant",true)!!
+    assertEquals(5,hits.split("\n\n").size)
+    assertFalse("Blue 1," in hits)
+    assertTrue("Blue 8, Blue again" in hits)
+  }
+
+  @Test fun aLongQuestionCannotHideTheAnswerOrItsUnverifiedLabel(){
+    val question=(1..7).joinToString("🪁".repeat(300)){"Harbor draft $it."}
+    val correction="Harbor now leaves at noon."
+    for(verified in listOf(true,false)){
+      val entry=if(verified)DialogueArchive.Entry(question,correction)
+        else DialogueArchive.Entry(question,"Harbor hidden status",false,correction)
+      val archive=DialogueArchive(listOf(entry))
+      fun find(role:String)=checkNotNull(archive.search("Find Harbor","Harbor",role,true))
+      val hits=find("").split("\n\n")
+      assertEquals(5,hits.size)
+      for(i in 0..3)assertTrue("Harbor draft ${i+4}." in hits[i])
+      assertEquals(find("assistant"),hits.last())
+      assertTrue(hits.last().endsWith(correction))
+      assertEquals(!verified,"(unverified quote)" in hits.last())
+      assertFalse("hidden status" in hits.last())
+      assertTrue("Harbor draft 3." in find("user"))
+      assertFalse(correction in find("user"))
+    }
+  }
+
+  @Test fun theNewestMatchingMessagesEachGetAPlaceBeforeExtraPassages(){
+    val rows=(3 downTo 1).map{i->DialogueArchive.Entry("问海岸 $i","答海岸 $i")}
+    val hits=DialogueArchive(rows).search("查找海岸","海岸","",false)!!.split("\n\n")
+    assertEquals(listOf("答海岸 1","问海岸 2","答海岸 2","问海岸 3","答海岸 3"),
+      hits.map{it.substringAfter("\n")})
+  }
+
   @Test fun originalMiddleRemainsSearchableAfterCompactionWithRoleAndOwnerChecks(){
     val archive=history()
     archive.put(20,pair("雨天改去南厅","旧稿".repeat(12000)+"仅此原句：青石拱桥。"+"段落".repeat(12000)))
