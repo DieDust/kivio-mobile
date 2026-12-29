@@ -17,8 +17,8 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
   private var retries=0
   // A verified reader can remind the owner of the requested delivery.
   // Do not persist the hint or treat it as an image-service authorization.
-  class VerifiedRead @JvmOverloads constructor(val image:Boolean,val brief:String,
-    val joined:TaskSources.JoinedRead?=null)
+  sealed interface ReadEvidence
+  class VerifiedRead(val image:Boolean,val brief:String):ReadEvidence
   @Volatile var reading:VerifiedRead?=null
     private set
   fun verifiedRead(image:Boolean,brief:String=""){

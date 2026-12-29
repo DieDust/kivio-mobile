@@ -456,8 +456,9 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     // Keep the ordinary history projection closed to device receipts.
     // The subject alone is available under the same owner and action
     // restrictions as a recent public question, never as a new instruction.
-    fun readSubject(owner:String,question:String,followUps:List<String> = emptyList()):RecentDialogue{
-      val read=PairText(question,"查阅已完成。完整答复和全部数值在本机可用，不要让用户重填。")
+    fun readSubject(owner:String,question:String,followUps:List<String> = emptyList(),partial:Boolean=false):RecentDialogue{
+      val read=PairText(question,if(partial)"上次查阅只完成了一部分。已核实的内容可用于文字回答。"
+        else "查阅已完成。完整答复和全部数值在本机可用，不要让用户重填。")
       val recent=followUps.takeLast(TURNS-1).asReversed().map{PairText(it,"已根据同一批资料回答。")}
       return RecentDialogue(owner,archive(recent+read).window(24_000).toString(),false,false)
     }

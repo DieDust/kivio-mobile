@@ -1451,10 +1451,10 @@ internal class PhoneHost private constructor(private val context: Context) {
       (turn.has("art") || turn.optBoolean("deliveryMissing"))
   }
 
-  private fun finishReading(chat:Chat,turn:JSONObject,proof:RunTrace.VerifiedRead?):Boolean{
+  private fun finishReading(chat:Chat,turn:JSONObject,proof:RunTrace.ReadEvidence?):Boolean{
     val live=pendingRead?.takeIf{it.owns(turn)}?:return false
     pendingRead=null
-    if(turn.opt("completed")!=true || stopping || chat.last()!==turn || !chat.canSend() ||
+    if(stopping || chat.last()!==turn || !chat.canSend() ||
        turn.has("messagePolicy") || turn.has("guidance"))return false
     val now=android.os.SystemClock.elapsedRealtime()
     val profile=imageProfile()
@@ -1467,8 +1467,9 @@ internal class PhoneHost private constructor(private val context: Context) {
     val reading=anchor?.read(chat.turns,scope,planner,image,now,false)
     readingAnchor=anchor?.takeIf{reading!=null}
     if(reading==null)AgentTiming.READ_UNAVAILABLE.mark() else AgentTiming.READ_CAPTURED.mark()
-    if(!live.requested && (proof?.image!=true || image.isEmpty()))return false
-    val art=if(profile==null || image.isEmpty())null else reading?.review(profile,proof?.brief.orEmpty())
+    val device=proof as? RunTrace.VerifiedRead
+    if(turn.opt("completed")!=true || !live.requested && (device?.image!=true || image.isEmpty()))return false
+    val art=if(profile==null || image.isEmpty())null else reading?.review(profile,device?.brief.orEmpty())
     if(art!=null && reading!=null){
       anchor?.staged(art,reading)
       ArtPlan.attach(turn,art,englishUi)
@@ -1480,7 +1481,7 @@ internal class PhoneHost private constructor(private val context: Context) {
 
   @Synchronized fun finishTask(key:TaskTurn,report:String,completed:Boolean=false,events:JSONArray=JSONArray(),checklist:JSONArray?=null,retryable:Boolean=false,elapsed:Long=0L,performance:JSONObject?=null,
     help:TaskHelp?=null,remainingGoal:String="",source:String="",notifyResult:Boolean=false,mainOffer:MessageRequest?=null,
-    research:TaskResearch?=null,reviewBody:String?=null,messageOutcome:String?=null,searchRecovered:Boolean=false,readProof:RunTrace.VerifiedRead?=null){
+    research:TaskResearch?=null,reviewBody:String?=null,messageOutcome:String?=null,searchRecovered:Boolean=false,readProof:RunTrace.ReadEvidence?=null){
     // The first call may only publish a partial phone result. The final,
     // joined call consumes this proposal even if chat persistence fails.
     val choice=if(research==null)choiceFor(key)?.also{discardChoice(key)} else null
@@ -1520,13 +1521,15 @@ internal class PhoneHost private constructor(private val context: Context) {
             else->ready.report(report,englishUi)
           }
           val records=if(published)research.takeEvents() else RunTrace.concat(events,research.takeEvents())
+          val evidence=if(!stopped && question==null && messageOutcome==null && mainOffer==null && checklist!=null)
+            ready.joinRead(readProof,report,englishUi,completed,checklist) else null
           finishTask(key,body,verified,records,
             ready.steps(checklist?:JSONArray(),englishUi),retryable && !stopped,elapsed+wait,
             research.performance(performance),question,remainingGoal,source,
             notifyResult && !stopped,mainOffer?.takeUnless{stopped},
             reviewBody=question?.takeUnless{it.retry}?.let{ready.reviewBody(report,it.detail,englishUi)},
             messageOutcome=messageOutcome,searchRecovered=verified && research.searchRecovered,
-              readProof=if(verified && question==null)ready.joinRead(readProof,report,englishUi) else null)
+              readProof=evidence)
           // A partial answer still belongs to the voice turn. Keep it
           // visible without learning from it or sending a success alert.
           if(!verified && turn.optBoolean("reported"))pendingWake.complete(turn,android.os.SystemClock.elapsedRealtime())

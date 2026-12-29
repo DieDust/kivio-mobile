@@ -192,7 +192,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       checkLive()
       remainingChecks--
       stage=words("正在接续查阅结果","Using the previous result")
-      val images=canResearchImage && artReferences!=null
+      val images=lastReading?.partial!=true && canResearchImage && artReferences!=null
       val packet=if(images)ProposalReview.imageInput(turn) else JSONObject()
         .put("goal",turn.get("goal")).put("recentDialogue",turn.get("recentDialogue"))
         .put("localReadings",turn.get("localReadings")).put("previous",turn.opt("previous")).toString()
@@ -473,7 +473,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       // there is live material to illustrate, offer the owner one narrow
       // check. A negative result cannot silently turn failure into success.
       val data=lastReading
-      if(!e.canRepair || data==null || imageReviewed || !canResearchImage || remainingChecks<=0 ||
+      if(!e.canRepair || data==null || data.partial || imageReviewed || !canResearchImage || remainingChecks<=0 ||
          question!=null || afterCompletion || explicitSkill.isNotBlank() || artReferences==null ||
          selected!=chat.optString("id") || offline)throw e
       remainingChecks--
@@ -1106,7 +1106,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         stage=words("正在补查并核对来源","Checking additional sources")
       },{searchRecovered=true})
       checkLive()
-      val answer=if(userPrompt!=null && current!=null && !steering && kept.isEmpty())
+      val answer=if(userPrompt!=null && !steering && kept.isEmpty())
         SourceReview.fill(prompt,queries,reviewed){q,page,missing->
           reconsider(q,page,current,missing)
         } else reviewed

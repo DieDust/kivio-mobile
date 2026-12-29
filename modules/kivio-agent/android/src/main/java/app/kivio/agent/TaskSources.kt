@@ -114,20 +114,48 @@ internal data class TaskSources private constructor(
     return (rows+listOf(supplement,device,note)).filter{it.isNotBlank()}.distinct().joinToString("\n\n")
   }
 
-  // Keep the live proof through the join. Only material actually shown in
-  // this answer can be re-used. Never re-import the search packet or URLs.
-  class JoinedRead(val displayed:String,val answer:String,val sourceCount:Int)
-  fun joinRead(proof:RunTrace.VerifiedRead?,device:String,english:Boolean):RunTrace.VerifiedRead?{
-    if(proof==null || proof.joined!=null || !verified || deferred || gap.isNotBlank() ||
-       pages.isEmpty() || pages.any{!it.done} || device.isBlank())return null
-    // Check each complete displayed part before excerpting. A long local
-    // report must never evict the public results, or hide a private field.
-    val public=pages.map{row->
-      val excerpt=row.summary(english).lineSequence()
-        .filterNot{it==row.url || it.trim().startsWith("https://")}.joinToString("\n")
-      RecentDialogue.safeQuestion(excerpt)?:return null
-    }.distinct()
-    val parts=public+ (RecentDialogue.safeQuestion(MobilePresentation.present(device).body)?:return null)
+  // Evidence has a lifetime independent of task success. A mixed read
+  // is not a phone receipt and cannot be joined again or authorize actions.
+  class JoinedRead(val displayed:String,val answer:String,val complete:Boolean,val usesDevice:Boolean,
+                   private val states:List<String>):RunTrace.ReadEvidence {
+    fun matches(row:JSONObject,steps:JSONArray)=row.opt("text")==displayed &&
+      steps.length()==states.size && states.indices.all{i->steps.optJSONObject(i)?.opt("state")==states[i]}
+  }
+  private fun Row.visibleText(english:Boolean)=RecentDialogue.safeQuestion(summary(english).lineSequence()
+    .filterNot{it==url || it.trim().startsWith("https://")}.joinToString("\n"))
+
+  // The host has already isolated one inspection and independent public reads.
+  // Project each completed result from the same material used for display.
+  // Neither failed output nor the raw search packet is a source of facts.
+  fun joinRead(proof:RunTrace.ReadEvidence?,device:String,english:Boolean,deviceDone:Boolean,
+               deviceSteps:JSONArray):JoinedRead?{
+    if(deferred || proof is JoinedRead || deviceSteps.length()!=1)return null
+    val step=deviceSteps.optJSONObject(0)?:return null
+    val state=step.optString("state")
+    if(state !in setOf("done","pending","active") || (state=="done")!=deviceDone)return null
+    val complete=verified && deviceDone
+    if(complete && (pages.isEmpty() || gap.isNotBlank() || pages.any{!it.done}))return null
+    val parts=mutableListOf<String>()
+    for(row in pages){
+      if(!row.done)continue
+      val excerpt=row.visibleText(english)
+      if(excerpt==null){
+        if(complete)return null
+        continue
+      }
+      if(excerpt !in parts)parts+=excerpt
+    }
+    if(deviceDone){
+      if(proof !is RunTrace.VerifiedRead || device.isBlank())return null
+      parts+=RecentDialogue.safeQuestion(MobilePresentation.present(device).body)?:return null
+    }
+    if(parts.isEmpty())return null
+    if(!complete)parts.add(0,when {
+      deviceDone && english->"Only verified results follow. Public research was incomplete."
+      deviceDone->"仅保留已核实的结果，公开资料未全部查到。"
+      english->"Only verified public results follow. The device observation was not verified."
+      else->"仅保留已核实的公开资料，手机查阅未完成。"
+    })
     var room=RecentDialogue.SAFE_TEXT_LIMIT-2*(parts.size-1)
     if(room<parts.size)return null
     val answer=if(parts.sumOf{it.length}<=room)parts.joinToString("\n\n") else parts.mapIndexed{i,part->
@@ -135,7 +163,9 @@ internal data class TaskSources private constructor(
       room-=excerpt.length
       excerpt
     }.joinToString("\n\n")
-    return RunTrace.VerifiedRead(false,"",JoinedRead(report(device,english),answer,pages.size))
+    val expected=steps(JSONArray().put(step),english)
+    return JoinedRead(report(device,english),answer,complete,deviceDone,
+      List(expected.length()){expected.getJSONObject(it).getString("state")})
   }
 
   // For an already synthesized answer, never append the same evidence twice.
