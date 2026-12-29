@@ -339,6 +339,27 @@ class ImageHandoffTest {
     }
   }
 
+  @Test fun aRedactableReferenceDoesNotEraseAnIndependentVerifiedReading(){
+    for(source in listOf("station.dev","news.example.org/archive","shop.example.cn")){
+      val request="查 $source 的开放信息，另外看设备上可用的两个选项。"
+      val row=readRow().put("prompt","Workshop").put("text","North, South")
+      val pending=ImageHandoff.Pending(row,"group","owner","",false,day,resumedRequest=request)
+      val proof=RunTrace().apply{verifiedRead(false)}.reading
+      val live=checkNotNull(pending.completed(row,"group","owner","",1,day,proof))
+      val reading=live.read(JSONArray().put(row),"group","owner","",2,false,day)
+      assertNotNull("sanitized subject still identifies this read",reading)
+      val input=JSONObject().put("provider",JSONObject().put("id","owner")).put("prompt","第二项是什么")
+      reading!!.supplyAnswer(input,reading.context("owner"))
+      val history=input.getJSONArray("imported").getJSONObject(0)
+      assertFalse(source in history.toString())
+      assertTrue("设备上可用的两个选项" in history.getString("prompt"))
+      assertEquals("North, South",history.getString("text"))
+      assertTrue(reading.textOnly)
+    }
+    for(secret in listOf("密码","验证码","私信","sk-123456789012345678","不要记住这次的回答"))
+      assertNull(current(readRow().put("prompt","查 station.dev 的资料。$secret")))
+  }
+
   @Test fun parallelReadPreservesBothSidesUntilTheModelWindowRequiresCompaction(){
     val url="https://example.org/opening"
     val page=JSONObject().put("source","网页").put("done",true)

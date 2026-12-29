@@ -43,15 +43,13 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   var messageReference:MessageFollowUp?=null
   var research:ResearchFollowUp.Read?=null
   var recent:RecentDialogue?=null
-  // A public app receipt deliberately omits the app's reply. Resolve the
-  // requested output from the user's own words before asking for prose.
+  // Available only for a new, explicit image proposal. Ordinary dialogue
+  // always sees the host's transcript, independently of this expiring handle.
   var lastReading:ImageHandoff.Reading?=null
   var canResearchImage=false
-  var readingAnswer=false
-    private set
   var learnReads=false
   var suggestedReads:JSONArray?=null
-  private val resolveSubject get()=lastReading!=null || artReferences!=null && recent?.publicTopic==true
+  private val resolveSubject get()=artReferences!=null && recent?.publicTopic==true
   private fun imageRules(turn:JSONObject)=
     (if(turn.has("localReadings"))ImageHandoff.GUIDE else "")+
       (if(turn.optBoolean("canResearchImage"))ImageHandoff.RESEARCH else "")
@@ -156,7 +154,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // budget as all other plans and never carries partial arguments.
     if((!ownerDialogue || repair!=null || research!=null || PublicSearch.requestedHost(turn.optString("goal"))!=null) &&
        (repair==null || repair==PlanRepair.WEB_QUERY || repair==PlanRepair.WEB_FORMAT) && !afterCompletion && scheduledGuard==null && !steering && ticket.isBlank() &&
-        !needsMemory && artReferences?.selected==null && !resolveSubject && lastReading==null &&
+        !needsMemory && artReferences?.selected==null && !resolveSubject &&
         dialogue?.requestedTools!=true && (research?.unresolved==true || !historyAvailable && recent==null)){
       WebTools.planning(turn,repair==PlanRepair.WEB_FORMAT)?.let{args->
         AgentTiming.PLAN_WEB.mark()
@@ -183,43 +181,6 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // A different profile may lack the original public reference. It
     // must not receive a broader task or the previous provider's input.
     if(repair==PlanRepair.WEB_FORMAT)throw PlanFailure("web_format")
-    // A live, scoped read can be converted by a single compact decision.
-    // A negative response falls through to the full planner for new work.
-    if(artReferences?.selected==null && lastReading!=null && !imageReviewed &&
-        turn.has("localReadings") && turn.has("recentDialogue") &&
-        !turn.has("appChecks") && !turn.has("skillGuides") && selected==chat.getString("id") &&
-        !needsMemory && !afterCompletion && remainingChecks>0 && repair in listOf(null,PlanRepair.FALLBACK)){
-      checkLive()
-      remainingChecks--
-      stage=words("正在接续查阅结果","Using the previous result")
-      val images=lastReading?.textOnly!=true && canResearchImage && artReferences!=null
-      val packet=if(images)ProposalReview.imageInput(turn) else JSONObject()
-        .put("goal",turn.get("goal")).put("recentDialogue",turn.get("recentDialogue"))
-        .put("localReadings",turn.get("localReadings")).put("previous",turn.opt("previous")).toString()
-      val result=textStep(JSONObject().put("provider",PlanWire.provider(provider))
-        .put("system",if(images)ImageHandoff.FOLLOW_UP else ImageHandoff.TEXT_FOLLOW_UP).put("input",packet))
-      checkLive()
-      if(ImageHandoff.answers(result)){
-        readingAnswer=true
-        AgentTiming.READ_TO_ANSWER.mark()
-        return """{"tool":"chat"}"""
-      }
-      if(images){
-        val chosen=ImageHandoff.continuation(result,turn.getJSONArray("localReadings").length())
-        if(chosen!=null){
-          AgentTiming.READ_TO_IMAGE.mark()
-          return chosen.json().toString()
-        }
-        // Only an explicitly bound, single proposal is usable. A new
-        // subject must not silently acquire the previous task's values.
-        val scoped=runCatching{GoalPlan.decode(result).steps.singleOrNull()}.getOrNull()
-        if(scoped?.tool==ArtPlan.TOOL && ImageHandoff.isSelection(scoped.target)){
-          AgentTiming.READ_TO_IMAGE.mark()
-          return scoped.json().toString()
-        }
-      }
-      AgentTiming.READ_NEW_GOAL.mark()
-    }
     val memory=when{
       !allowRecall->""
       selected==chat.getString("id")->Recall.RULE+MemoryShelf.RULE
@@ -413,7 +374,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val owner=chat.getString("id")
     val reference=research
     val mayResolve=allowRecovery && question==null && !afterCompletion && explicitSkill.isBlank() &&
-      !steering && scheduledGuard==null && ticket.isBlank() && !resolveSubject && lastReading==null &&
+      !steering && scheduledGuard==null && ticket.isBlank() && !resolveSubject &&
       !needsMemory && artReferences?.selected==null && owner!=OFFLINE && selector.optString("id")!=OFFLINE &&
       recent?.requiresResolution!=true && recent?.publicTopic!=true && reference?.unrestricted!=false
     val clue=recent?.clue(owner)
@@ -549,7 +510,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     val prior=research
     if(ownerDialogue && prior!=null && prior.canCompare && question==null && !afterCompletion &&
         explicitSkill.isEmpty() && !steering && scheduledGuard==null && ticket.isBlank() && !resolveSubject &&
-        lastReading==null && !needsMemory && artReferences?.selected==null && classifier==null &&
+        !needsMemory && artReferences?.selected==null && classifier==null &&
         chat.optString("id")!=OFFLINE && remainingChecks>0){
       if(dialogue?.distance(prompt,prior){packet->
           checkLive()
@@ -569,7 +530,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // the tool catalogue. No tool, grant, or historic argument is accepted.
     if(question==null && !afterCompletion && explicitSkill.isEmpty() && !steering && scheduledGuard==null &&
         ticket.isBlank() && !resolveSubject && (research==null || dialogue?.quotedCalculation(recent)==true) &&
-        lastReading==null && recent?.requiresResolution!=true &&
+        recent?.requiresResolution!=true &&
         chat.optString("id")!=OFFLINE && selector.optString("id")!=OFFLINE && artReferences?.selected==null){
       if(memoryPlanning && allowRecall && needsMemory){
         MemoryTurn.directRead(prompt,directory)?.let{
@@ -577,16 +538,6 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
           usage.direct(rule=true)
           return it
         }
-      }
-      if(ownerDialogue && recent?.answeredWeb!=true && !needsMemory && classifier==null && dialogue?.requestedTools!=true &&
-          dialogue?.textReply(recent){request->
-            checkLive()
-            selected=chat.getString("id")
-            usage.model(selected,selected,false)
-            PhoneInference.run(request)
-          }==true){
-        checkLive()
-        return GoalPlan(listOf(GoalStep("chat")))
       }
     }
     val controls=AssistantTasks.controlConnected()
@@ -647,7 +598,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       // Bind a locally available tool, not an inferred intent. The owner
       // decides whether the current goal calls for this tool at all.
       if(!controls || afterCompletion || steering || scheduledGuard!=null || ticket.isNotBlank() ||
-           needsMemory || (resolveSubject && lastReading?.sharesTurn(normal,recent)!=true) ||
+           needsMemory || resolveSubject ||
            artReferences?.selected!=null || explicitSkill.isNotBlank() ||
           normal==OFFLINE || (question!=null && !question.appSlot) || !AssistantTasks.canCheckApps()){
         (if(controls)AgentTiming.SUBJECT_DEFERRED else AgentTiming.SUBJECT_UNAVAILABLE).mark()
@@ -662,6 +613,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       val history=recent?:return null
       // Unnamed capabilities belong to the ordinary model turn. Do not
       // classify every conversational follow-up with a player-only call.
+      if(ownerDialogue && dialogue?.requestedTools!=true && issue==null)return null
       return route?.takeUnless{it.implicit}?.propose(rows,history,issue){rule,input->
         checkLive()
         discovery=null
@@ -808,20 +760,21 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         stage=words("正在核对本机应用名称","Checking app names on this phone")
         AssistantTasks.confirmedApp(context,name)
       },{names->AssistantTasks.appMatches(context,names)}){name->
-        if(offline || remainingChecks<=0 || discovery==null)return@resolve emptyList()
-        val input=AppNameRecovery.request(name,java.util.Locale.getDefault().toLanguageTag())
+        if(offline || remainingChecks<=0 || discovery==null)return@resolve null
+        val input=AppNameRecovery.request(name,java.util.Locale.getDefault().toLanguageTag(),capabilities)
         val args=JSONObject().put("provider",PlanWire.provider(profiles.provider(selected)))
           .put("system",AppNameRecovery.RULE).put("input",input).put("selector",true)
         val answer=try{textStep(args)}catch(e:PlanFailure){
           if(!e.canFallback)throw e
-          return@resolve emptyList()
+          return@resolve null
         }
-        val options=mutableListOf<String>()
-        AgentContext.Discovery(1).inspect(answer){names->
+        AppNameRecovery.selection(answer,capabilities,{id->
           checkLive()
-          AssistantTasks.options(context,names).filter{it in names}.also{options.addAll(it)}
+          AssistantTasks.readCapability(context,name,id)
+        }){names->
+          checkLive()
+          AssistantTasks.options(context,names)
         }
-        options
       }
     }catch(_:SecurityException){resolved}.also{checkLive()}
   }

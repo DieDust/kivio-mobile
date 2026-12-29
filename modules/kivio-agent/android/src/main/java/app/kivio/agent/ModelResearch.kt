@@ -1120,6 +1120,7 @@ internal class ModelResearch(
     var reconsideredRead=false
     var requestedAt=-1
     var confirmedAt=-1
+    var declinedSelectionAt=-1
     var interruptedReview=false
     var correctedTool=false
     var sharedAt=-1
@@ -1393,7 +1394,14 @@ internal class ModelResearch(
           return material(last)
         }
       }
-      else if(parsed?.length()==0)AgentTiming.SEARCH_DECLINED.mark()
+      else if(parsed?.length()==0){
+        AgentTiming.SEARCH_DECLINED.mark()
+        // A selection-only reply cannot request a different tool. Restore
+        // that choice, then respect the model's stop with the full menu.
+        // A new evidence revision is eligible for a fresh review.
+        if(selectionOnly)declinedSelectionAt=revision
+        else if(declinedSelectionAt==revision && hasBody && !checkingSource)return material(last)
+      }
       if(inferName && (parsed?.length()!=1 || (parsed.opt("query") as? String)?.trim()?.let(::hypothesis)==null))
         return material(last)
       // Before discarding public leads, let the reviewer distinguish a

@@ -17,6 +17,7 @@ internal object ReleaseTargets {
       ?.bufferedReader()?.useLines{lines->lines.drop(1).map{it.trim().lowercase()}.toHashSet()}
       ?.takeIf{it.containsAll(listOf("com","org","net"))}}.getOrNull()
   }
+  fun delegatedSuffix(host:String)=roots?.contains(host.substringAfterLast('.').lowercase())==true
   fun mentions(topic:PublicWeb.Topic,text:String)=topic.mentions(text) ||
     dotted.findAll(text).any{topic.namesProduct(it.value.replace(".",""))}
 

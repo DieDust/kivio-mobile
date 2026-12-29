@@ -1560,7 +1560,14 @@ internal class PhoneHost private constructor(private val context: Context) {
         runCatching{AssistantTasks.permitsOpen(context,app,words)}.getOrDefault(false)
       }.also{pendingTail=it}
     }
+    // Commit only the typed, verified part of the matching invocation. Its
+    // history is independent of image review, checklist rendering and TTL.
+    val session=if(turn.has(SessionTranscript.CALL) && !stopping && chat.last()===turn &&
+      job==null && messageOutcome==null && !filing.detached(chat.id) && chat.canSend())
+      SessionTranscript(chat.id,chat.providerId,scope(chat.providerId,chat.bot,filing.group(chat.id))) else null
+    if(session==null)turn.remove(SessionTranscript.CALL)
     if(job==null && messageOutcome==null && finishReading(chat,turn,readProof)){
+      turn.remove(SessionTranscript.CALL)
       // Only the image ticket may complete this turn. Do not mark the
       // intermediate device read as learned, notify success or drain a queue.
       persist(chat,false)
@@ -1577,6 +1584,12 @@ internal class PhoneHost private constructor(private val context: Context) {
     }
     if(completed && job!=null){
       turn.put("text",report+"\n"+context.uiText("尚未执行","Pending")+" · "+job.label).put("completed",false)
+    }
+    if(session!=null){
+      if(session.finish(turn,key.id,readProof)){
+        chat.snapshot=null
+        AgentTiming.SESSION_STORED.mark()
+      }else AgentTiming.SESSION_FILTERED.mark()
     }
     val recovered=if(searchRecovered && !stopping)MobileSkills.recordSearchRecovery(turn,obs?.codes) else null
     persist(chat,active && selected?.id==key.chatId)
@@ -2705,6 +2718,8 @@ internal class PhoneHost private constructor(private val context: Context) {
           if(it!=null)AgentTiming.READ_REUSED.mark() else AgentTiming.READ_NO_MATCH.mark()
         }
       } else null
+    val transcript=if(!local && !detached && !fromWake && chat.bot==identity && chat.providerId==id && unlocked())
+      SessionTranscript(chat.id,id,book.getString("scope")) else null
     val history = JSONArray(chat.turns.toString())
     ArtPlan.expire(chat.last(),englishUi)
     chat.turns.put(turn)
@@ -2808,6 +2823,7 @@ internal class PhoneHost private constructor(private val context: Context) {
     citations=emptyMap()
     citedTurn=null
     worker.execute { AgentTiming.measured(events.timing) {
+      var usesTranscript=false
       val evidence=GoalEvidence(prompt)
       var conversationalLookup=false
       var comparisonClaims:PendingEvidence.Claims?=null
@@ -2901,11 +2917,13 @@ internal class PhoneHost private constructor(private val context: Context) {
           if(clarification?.appSlot==true){
             // Hand the original public context to the owner for both typed
             // and tapped app replies. Never import the choice into the SDK.
-            agent?.recent=RecentDialogue.captureSized(history,id,true,clarification.words,DialogueArchive.tokens(provider))
+            agent?.recent=RecentDialogue.captureSized(history,id,true,clarification.words,DialogueArchive.tokens(provider),transcript)
           }else if(picked==null){
             if(agent?.artReferences!=null)RecentDialogue.recoverTopic(history,id,::publicApp)
-            val dialogue=RecentDialogue.project(input,history,pending=clarification!=null)
-            agent?.recent=readingSource?.context(id,dialogue)?:dialogue
+            // Also run for tool-free replies: there may be no GoalWorker.
+            val dialogue=RecentDialogue.project(input,history,pending=clarification!=null,session=transcript)
+            usesTranscript=dialogue?.toolHistory==true
+            agent?.recent=dialogue
           }
         }
         if(agent!=null){
@@ -2954,18 +2972,17 @@ internal class PhoneHost private constructor(private val context: Context) {
           }
           agent.needsMemory=needsMemory
           val direct=standalone && !detached && !local && selector.optString("id")!=OFFLINE &&
-            readingSource==null && !needsMemory && resumed==null && artInput==null &&
+            !needsMemory && resumed==null && artInput==null &&
             if(agent.research!=null || agent.recent?.answeredWeb==true || agent.recent?.excerptWeb==true)
               DialogueTurn.webFollowUp(input,agent.recent,agent.research)
             else DialogueTurn.ownsInput(input,agent.recent)
-          val textOnly=direct && agent.research==null && agent.recent?.answeredWeb!=true && DialogueTurn.pureText(input,agent.recent)
           val quick=ReadingShortcut.prepare(book,planningPrompt,
-            !textOnly && artInput==null && automatic && id==selector.optString("id") && chooser==null && ticket.isBlank() &&
+            artInput==null && automatic && id==selector.optString("id") && chooser==null && ticket.isBlank() &&
             explicit.isBlank() && picked==null && queued==null && clarification==null &&
             !request.has("originalPrompt") && !fromWake && update==null){
             recall.readingTag(book.getString("scope"),it,voiceFrom!=null,provider.optString("model"),provider.optString("endpoint"))
           }
-          agent.learnReads=!textOnly && canLearn && standalone && !local && agent.allowRecall && book.optBoolean("remember") &&
+          agent.learnReads=canLearn && standalone && !local && agent.allowRecall && book.optBoolean("remember") &&
             book.optBoolean("auto") && recall.canLearn(learningEpoch) && AssistantTasks.controlConnected()
           if(agent.learnReads && AppReading.canSuggest(book)){
             agent.suggestedReads=runCatching{
@@ -3002,10 +3019,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           }else if(resumed!=null)GoalPlan(listOf(resumed)) else runCatching{
             val plan=AgentTiming.PLAN.measure{agent.plan(planningPrompt,choices,explicit,afterCompletion,
               if(local)LocalConversation.available(history) else input.has("imported") || input.has("snapshot"),clarification)}
-            if(agent.readingAnswer && ProposalReview.plain(plan) && agent.selected==id){
-              checkNotNull(readingSource).supplyAnswer(input,agent.recent)
-              plan
-            }else if(standalone && artInput==null && !needsMemory && agent.dialogue==null && !agent.recoveredChat)
+            if(standalone && artInput==null && !needsMemory && agent.dialogue==null && !agent.recoveredChat)
               agent.answerOrTask(plan,input,replyPreferences(),choices) else plan
           }.getOrElse{
             val why=it as? PlanFailure?:PlanFailure("runtime")
@@ -3169,7 +3183,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           }
           plainChat=plan.steps.singleOrNull()?.tool=="chat" && clarification==null
           if(plainChat)memoryRequest=MemoryReceipt.request(plan)
-          if(agent.allowRecall && plainChat && !agent.readingAnswer){
+          if(agent.allowRecall && plainChat){
             if(canLearn && (local || agent.selected==id))hints=Recall.extract(plan.remember,prompt)
             if(canLearn && !local && agent.selected==id && learned!=null && learned.generation==recall.stamp)
               notes=MemoryShelf.extractAll(plan.note,prompt,agent.directory)
@@ -3287,7 +3301,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                   file.isBlank() && document.isBlank()
                 if((standalone || followUp) && agent.textQuestion==step.value && artInput==null && !local &&
                    help==null && agent.research==null && agent.referenced==null &&
-                   readingSource==null && agent.artReferences?.selected==null)
+                   agent.artReferences?.selected==null)
                   RecentDialogue.markQuestion(ask,id,prompt,plan)
                 if(artInput!=null || plan.continues || picked!=null)agent.artReferences?.selected?.let{image->
                   ask.put("editReference",image).put("editProfile",artProfile?.getString("id")).put("privateResult",true)
@@ -3634,7 +3648,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           }
           val plain=when {
             agent?.unplannedAnswer==true->ChatMode.unplannedAnswer(input)
-            hostedSearch!=null || agent?.readingAnswer==true->null
+            hostedSearch!=null->null
             (agent?.recoveredChat==true || replyDepth>0) && evidence.isEmpty() && chosen==null->ChatMode.plain(input)
             else->agent?.dialogue?.plainAnswer(input)
           }
@@ -3675,12 +3689,12 @@ internal class PhoneHost private constructor(private val context: Context) {
             val started=android.os.SystemClock.elapsedRealtime()
             val result=if(publicBatch)ChatMode.publicSummary(input,::sameTurn,::reconnectText,::inferAnswer)
               else inferAnswer(plain?:input)
-            if(plain!=null || agent?.readingAnswer==true)ChatMode.validate(result)
+            if(plain!=null)ChatMode.validate(result)
             if(publicBatch && !result.has("error"))check(result.optBoolean("publicEvidenceRead"))
             if(!result.has("error") || !standalone || local || detached || !plainChat ||
                evidence.isNotEmpty() || chosen!=null || tail!=null || memoryRequest!=MemoryReceipt.Request.NONE ||
                hints.isNotEmpty() || notes.isNotEmpty() || artInput!=null || update!=null ||
-               agent?.readingAnswer==true || agent?.dialogue?.requestedTools==true ||
+               agent?.dialogue?.requestedTools==true ||
                input.optJSONObject("provider")?.optString("id")!=id)return result
             return ChatMode.recoverText(input,result,android.os.SystemClock.elapsedRealtime()-started,::sameTurn){next->
               if(reconnectText())inferAnswer(next) else result
@@ -3807,6 +3821,9 @@ internal class PhoneHost private constructor(private val context: Context) {
       }else null
       if(result.optBoolean("direct") && !result.has("error"))result.put("performance",agent?.meter?.values("plan"))
       try {
+        // Rows bound to this scope must be projected again on the next
+        // request, never resurrected by an opaque SDK snapshot after a move.
+        if(usesTranscript)result.put("projectedSession",true)
         finish(chat,turn,result,evidence.shortcuts(),obs,revision,learningOwner,learned,hints,notes,boundMessage,picked?.limit(prompt),
           help,ancestor,devicePrompt,questionOwner,agent?.selected,tail,planningFailureOwner,
           agent?.speech?.spoken(prompt)?.takeIf{it.length<=1200}.orEmpty(),memoryRequest,wakeApp,pendingGoal,deviceSubject,pendingApp,fromWake,preparedResearch,inherited,picked?.app){
@@ -3814,7 +3831,7 @@ internal class PhoneHost private constructor(private val context: Context) {
              researchScope==currentScope(id) && researchSelector==routeProfile().optString("id"))
             wakeConversation.answered(wakeWindow,wakeOwner,lastRecord,turn.getString("recordId"),voiceAnswer)
         }
-        if(readingSource!=null && agent?.readingAnswer==true && agent.selected==id &&
+        if(readingSource!=null && usesTranscript && agent?.selected==id &&
            result.has("snapshot") && !result.has("error") && evidence.isEmpty()){
           synchronized(this@PhoneHost){
             if(!stopping && selected===chat && chat.last()===turn && chat.bot==identity &&
@@ -3903,9 +3920,12 @@ internal class PhoneHost private constructor(private val context: Context) {
         .put("activity",result.optJSONArray("activity")).put("skill",result.optJSONObject("skill"))
         .put("memoryUse",result.optJSONObject("memoryUse"))
         .put("procedure",result.optJSONArray("procedure"))
-      fun pendingReadFor(plan:GoalPlan):ImageHandoff.Pending?{
+      fun registerTools(plan:GoalPlan):ImageHandoff.Pending?{
         val parallel=result.optBoolean("researchPending")
         val scope=scope(chat.providerId,chat.bot,filing.group(chat.id))
+        if(!fromWake && tail==null && !filing.detached(chat.id) && chat.canSend() &&
+          (parent==null || resumedApp!=null) && SessionTranscript(chat.id,chat.providerId,scope)
+            .start(turn,plan,resumedApp,chat.turns.optJSONObject(chat.turns.length()-2)))AgentTiming.SESSION_STARTED.mark()
         val request=resumedApp?.readRequest(chat.providerId,turn.optString("prompt"),plan)
         val image=if(request!=null && source==chat.providerId && !fromWake && tail==null && !filing.detached(chat.id))
           readImageProfile(scope)?.getString("id").orEmpty()
@@ -4005,7 +4025,7 @@ internal class PhoneHost private constructor(private val context: Context) {
             if(result.opt("publicTopicOwner")==chat.providerId)turn.put("publicTopicOwner",chat.providerId)
             else if(parent==null && tail==null && !fromWake && materials.research==null)
               RecentDialogue.markLookup(turn,chat.providerId,devicePrompt,deviceSubject,plan)
-            pendingRead=pendingReadFor(plan)
+            pendingRead=registerTools(plan)
             materials.publish(turn,englishUi)
             choiceWindow=choiceFor(result.optBoolean("learnChoice") && learned?.generation==recall.stamp)?.let{report to it}
           }
@@ -4020,7 +4040,7 @@ internal class PhoneHost private constructor(private val context: Context) {
             .put("calls",result.getJSONArray("calls"))
           val plan=GoalPlan.decode(result.getString("setupPlan")).copy(
             learnChoice=result.optBoolean("learnChoice") && learned?.generation==recall.stamp)
-          pendingRead=pendingReadFor(plan)
+          pendingRead=registerTools(plan)
           val materials=startSources(chat,turn,result,plan,devicePrompt,preparedResearch,inherited).withSubject(deviceSubject)
           pendingPhone=PendingPhone(turn,result.getJSONObject("action").put("value",ticket.token),ticket,
             plan,materials,observation,prompt=devicePrompt,choice=choiceFor(plan.learnChoice))
@@ -4043,7 +4063,8 @@ internal class PhoneHost private constructor(private val context: Context) {
             .put("draft", result.optJSONObject("draft"))
           turn.put("duration",android.os.SystemClock.elapsedRealtime()-startTime)
             .put("action",result.optJSONObject("action")).put("device",local)
-          if (!local && !fromWake) chat.snapshot = result.getString("snapshot").takeIf{MemoryShelf.bytes(it)<=DialogueArchive.MAX_BYTES}
+          if (!local && !fromWake) chat.snapshot = result.getString("snapshot").takeIf{
+            !result.optBoolean("projectedSession") && MemoryShelf.bytes(it)<=DialogueArchive.MAX_BYTES}
           if(!result.optBoolean("completed",true))turn.put("completed",false)
         }
       }

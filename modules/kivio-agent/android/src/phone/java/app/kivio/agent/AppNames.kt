@@ -69,6 +69,15 @@ internal object AppNames {
     return AgentContext.namedApp(full,wanted) || category!=null &&
       categories.any{it.second==category && it.first.equals(wanted,true)}
   }
+  // Existing publisher and edition evidence vetoes a proposed capability.
+  // Never use these fragments to infer a capability from the user's text.
+  fun conflicts(name:String,labels:List<String>):Boolean{
+    val parsed=parse(name)?:return true
+    if(parsed.edition.isNotEmpty())return true
+    val category=parsed.category?:return false
+    return labels.none{parse(it)?.category==category} ||
+      parsed.brand !in generic && letters.matches(parsed.brand)
+  }
   private data class Name(val full:String,val brand:String,val category:String?,val edition:String)
   private fun parse(raw:String):Name?{
     if(raw.length !in 2..48 || !LookupTarget.accepts(raw) || packageName.matches(raw) ||

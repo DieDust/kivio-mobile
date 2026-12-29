@@ -209,7 +209,10 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
           "调用 request_current_task，不传参数。\n"+input.optString("instructions"))
     }else if(question)buildString {
       append(QUESTION)
-      if(turn.optBoolean("appControl"))append(DEVICE_READ)
+      if(turn.optBoolean("appControl")){
+        append(DEVICE_READ).append(AgentContext.APP_TARGET)
+        append("\n可用功能 ID：").append(turn.optJSONObject("capabilities")?.keys()?.asSequence()?.sorted()?.joinToString().orEmpty())
+      }
       append(EXPAND)
     }else if(fresh)buildString {
       append(GUIDE)
@@ -365,7 +368,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       val restored=input.has("snapshot") || input.has("imported")
       if(prior==null)return !restored
       val owner=input.optJSONObject("provider")?.optString("id")?:return false
-      return restored && prior.belongsTo(owner) && prior.completeProse &&
+      return restored && prior.belongsTo(owner) && (prior.completeProse || prior.toolResult) &&
         !prior.requiresResolution && !prior.publicTopic
     }
     private val follow=Regex("""^(?:那|再说说|还有|换成)?(?:第[一二三四五六七八九十\d]+[个项条款种]?|前者|后者|另一个|上一个|刚才那[个项条]|简单一点|再短一点|具体一点|详细一点)(?:呢|怎么样|怎么说)?[？?。！!]*$|^(?:what about )?(?:the )?(?:first|second|third|other|previous|last) (?:one|item)[?!.]*$""",RegexOption.IGNORE_CASE)

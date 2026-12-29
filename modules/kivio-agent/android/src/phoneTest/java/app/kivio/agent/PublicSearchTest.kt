@@ -4,6 +4,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PublicSearchTest {
+  @Test fun namedSiteKeepsTheModelQuerySeparateFromDeviceAndResponseInstructions(){
+    val device=GoalStep("phone","Calculator","inspect","读取菜单前两项")
+    val lookup=GoalStep("search","网页","Python 86.42.0 release date","核对正式版发布日期",requiredSite="python.org")
+    val prompt="请打开系统计算器，只读查看右上角更多菜单中前两项的英文原文，不做计算或修改。"+
+      "同时只查 python.org 是否已公布 Python 86.42.0 正式版的发布日期。没有就留空，不用追问。"
+    val query=TaskResearch.queries(GoalPlan(listOf(device,lookup)),prompt,true).single()
+    assertTrue(query.siteAllowed() && query.canSwitchIndex && query.requireBody)
+    assertFalse(query.allowService)
+    assertEquals("site:python.org ${lookup.value}",query.text)
+    assertEquals(lookup.value,query.publicWords)
+    assertEquals(lookup.objective,query.objective)
+    val good=PublicHit("Release","https://www.python.org/downloads/")
+    val other=PublicHit("Release","https://python.org.outside.dev/downloads/")
+    assertEquals(listOf(good),query.scoped(PublicPage(query.source,query.text,listOf(other,good))).hits)
+  }
+
+  @Test fun namedSiteCannotBeDroppedOrTransferredByAPlan(){
+    val lookup=GoalStep("search","网页","Beacon museum hours","开馆时间",requiredSite="beacon.org")
+    val prompt="只查BEACON.ORG的开放时间。无需补充说明，不用问我。"
+    val query=PublicSearch.planned(lookup,prompt)
+    assertTrue(query.siteAllowed() && query.canSwitchIndex)
+    assertEquals(query,PublicSearch.planned(lookup.copy(requiredSite="",value="site:beacon.org Beacon museum hours"),prompt))
+    for(site in listOf("","other.org","notbeacon.org","beacon.org.outside.dev")){
+      assertFalse(site,PublicSearch.planned(lookup.copy(requiredSite=site),prompt).siteAllowed())
+    }
+    for(veto in listOf("不要联网。","禁止搜索。","不用这个网站。","排除 beacon.org。","只在应用内查。",
+        "还有我的密码。","Do not search online.","Avoid this website.")){
+      val denied=PublicSearch.planned(lookup,prompt+veto)
+      assertFalse(veto,denied.siteAllowed() || denied.canSwitchIndex || denied.allowService)
+    }
+    assertFalse(PublicSearch.planned(lookup.copy(value="Beacon private messages"),prompt).siteAllowed())
+    assertFalse(PublicSearch.planned(lookup,"查 https://beacon.org/news 的开放时间，不用追问。").canSwitchIndex)
+    assertTrue(PublicSearch.planned(lookup.copy(requiredSite="nodejs.org",value="Nodejs release"),"查 Node.js 正式版").siteAllowed())
+  }
+
   @Test fun publisherOfANamedProductDoesNotSelectAnIndex(){
     for(name in listOf("Google Cloud","Bing Maps")){
       val prompt="请查 $name 的更新公告"

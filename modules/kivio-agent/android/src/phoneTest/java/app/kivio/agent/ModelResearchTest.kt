@@ -1155,6 +1155,24 @@ class ModelResearchTest {
     }
   }
 
+  @Test fun aStopWithAllToolsRestoredDoesNotStartAnotherSelectionCycle(){
+    val step=GoalStep("search","网页","Atlas guide","核实开放时间",requiredSite="forum.dev")
+    val lookup=PublicSearch.planned(step,"请查 forum.dev 核实开放时间")
+    val doc=PublicHit("Introduction","https://forum.dev/intro",body="Atlas project overview")
+    val first=PublicPage(lookup.source,lookup.text,listOf(doc))
+    var declined=false
+    var stopped=false
+    val reader=Engine{packet->
+      assertFalse("an explicit stop must be terminal",stopped)
+      if(packet.optBoolean("selectionOnly"))declined=true else if(declined)stopped=true
+      "{}"
+    }
+    val out=TaskResearch.reviewAll(listOf(lookup),listOf(first),reader,5000,null).single()
+    assertTrue(stopped)
+    assertFalse(out.verified)
+    assertTrue(reader.requests.isEmpty())
+  }
+
   @Test fun refusingAnIntroductionRestoresTheSearchToolsWithinTheSameSource(){
     val step=GoalStep("search","网页","Atlas views","核实用户评价",requiredSite="forum.dev")
     val query=PublicSearch.planned(step,"请在 forum.dev 核实用户对 Atlas 的评价")

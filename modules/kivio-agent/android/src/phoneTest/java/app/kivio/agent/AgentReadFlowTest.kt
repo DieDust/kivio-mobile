@@ -54,6 +54,18 @@ class AgentReadFlowTest {
     assertEquals(qs.first().text,qs.last().text)
   }
 
+  @Test fun capabilityOwnershipSurvivesATranslatedOrParaphrasedRead(){
+    val input=listOf("calendar" to "日历","clock" to "时钟","notes" to "笔记","weather" to "天气")
+    for((target,local) in input){
+      val inspect=GoalStep("phone",target,"inspect","List the controls, read only")
+      val plan=GoalPlan(listOf(GoalPlan.decode(web).steps.single(),inspect))
+      val scope=publicGoal+"再打开手机的"+local+"应用，只列出底部导航从左到右的栏目名，不要新增或更改。"
+      assertTrue(local,TaskResearch.queries(plan,scope,true).single().siteAllowed())
+      assertFalse(local,TaskResearch.queries(plan,scope+"不要使用这个网站。",true).single().siteAllowed())
+      assertFalse(local,TaskResearch.queries(plan,scope+"不要联网。",true).single().siteAllowed())
+    }
+  }
+
   @Test fun aBlockedPartialProposalGoesBackToTheOwnerBeforeExecution(){
     assertNull(propose(publicGoal+deviceGoal,web))
     assertNotNull(propose(publicGoal,web))

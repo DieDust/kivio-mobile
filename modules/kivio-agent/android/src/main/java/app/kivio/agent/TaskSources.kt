@@ -147,7 +147,7 @@ internal data class TaskSources private constructor(
     }
     if(deviceDone){
       if(proof !is RunTrace.VerifiedRead || device.isBlank())return null
-      parts+=RecentDialogue.safeQuestion(MobilePresentation.present(device).body)?:return null
+      parts+=RecentDialogue.readText(MobilePresentation.present(device).body)?.value?:return null
     }
     if(parts.isEmpty())return null
     if(!complete)parts.add(0,when {

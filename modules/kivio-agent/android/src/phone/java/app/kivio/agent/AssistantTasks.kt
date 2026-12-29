@@ -92,6 +92,8 @@ internal object AssistantTasks {
   fun appMatches(c:Context,names:List<String>):Map<String,List<String>> =
     LauncherNames.matches(c,names).mapValues{(_,apps)->apps.map{it.title}}
   fun confirmedApp(c:Context,name:String):String?=LauncherNames.confirmed(c,name)
+  fun mentionsCapability(text:String,target:String)=TaskRouter.mentionsCapability(text,target)
+  fun readCapability(c:Context,name:String,id:String):String?=LauncherNames.confirmed(c,name,id)
   fun readApps(c:Context,prompt:String=""):List<Pair<String,String>>{
     val apps=c.launchers().filter{ClickService.permitted(it.packageId)}
     // Only a local label (including a qualified alias) or a permitted

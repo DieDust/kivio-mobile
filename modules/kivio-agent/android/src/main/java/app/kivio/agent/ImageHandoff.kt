@@ -10,13 +10,6 @@ import org.json.JSONObject
 internal object ImageHandoff {
   const val GUIDE="""
 有 localReadings 时本机已保留上轮查阅结果，即使目录为空也可用。结合 recentDialogue 还原本轮省略的主体和交付要求。用户要接着制图，直接提议 {"tool":"generate_image","target":"last_read","objective":"基于上文写完整主体和要求"}，本机会在确认卡补入查阅结果。资料已有就不用重查，风格可自行设计，不追问。目录非空时还可选择部分时段，只有编号、时间和单位。若本次要把刚查到的读数制成一张图，单独提议 generate_image，target 用 last_read: 后接所需编号，按本次时间范围选取，例如 "last_read:1,2"。注意跨天。objective 写明用户要的对象、范围和样式，不编造数值。本机会在确认卡补入选中的原值。不要把几个时点说成全天数据。换题、资料不适用或用户要求重新核实时不用该目录。"""
-  // Deliberately omit SDK/tool instructions: all data slots are already
-  // bound on this device. The model only chooses intent and presentation.
-  const val FOLLOW_UP="""你只选择如何使用刚查好的资料，不负责查数据或调用工具。recentDialogue 中上轮用户问题已经查完，完整结果在本机，localReadings 是可选的时段索引，空数组也表示本机有完整资料。本机会自动填入地点、日期、原始数值和单位，不需要你写出或索取这些信息。
-只输出一个 JSON。goal 是本轮新消息。如果是把刚才的查阅结果生成一张新图片，包括省略对象直接让生成，输出 {"use":"image","brief":"只描述成品的主体、标题、视觉风格与布局"}。默认全部，只有明确要部分时段才附 ids 数组，按 localReadings 的 id 选择。可选 size 为 1024x1024、1536x1024 或 1024x1536。不要写打开应用、查资料的过程、对话指令、占位符或数值。
-如果只需要用刚才的结果做比较、计算、整理、解释或改写成文字，返回 {"use":"answer"}。有 previous 时用它理解这一句补充，以上一轮查阅结果作为可用资料。
-若是换题、新查阅、另一个创作主题、取消、只讨论能力或不涉及上轮资料，只返回 {"use":"other"}。不能提交授权、输出工具或提问。"""
-  const val TEXT_FOLLOW_UP="""判断 goal 是否只要用上轮查好的资料做比较、计算、整理、解释或改写为文字。本机保留已核实的部分，recentDialogue 是原问题，localReadings 是可选目录。只需上轮结果返回 {"use":"answer"}，换题、查新信息、创作图片或其他操作返回 {"use":"other"}。只返回一个 JSON。"""
   fun answers(raw:String)=runCatching{
     val obj=PlanWire.envelope(raw) as? JSONObject
     obj?.length()==1 && obj.opt("use")=="answer"
@@ -177,11 +170,12 @@ internal object ImageHandoff {
     }
     private fun capture(row:JSONObject,proof:RunTrace.ReadEvidence?):Reading?{
       if(!usable(row))return null
-      val question=RecentDialogue.safeQuestion(resumedRequest?:row.optString("prompt"))?:return null
+      val subject=RecentDialogue.readText(resumedRequest?:row.optString("prompt"))?:return null
+      val question=RecentDialogue.excerpt(subject.value,800)
       // Without a verified phone read only the independently checked
       // public excerpts are available. Ignore the entire failed trace.
       if(joined?.usesDevice==false){
-        return Reading(RecentDialogue.excerpt(question,800),emptyList(),joined.answer,partial=true)
+        return Reading(question,emptyList(),joined.answer,partial=true)
       }
       // Inspect can include typing in an app's search field, or follow
       // a failed public lookup. Neither receipt is itself evidence. Only
@@ -200,11 +194,12 @@ internal object ImageHandoff {
       val raw=joined?.answer?:row.opt("text") as? String?:return null
       val text=MobilePresentation.present(raw).body
       if(joined==null && text.length>1800)return null
-      val answer=RecentDialogue.safeQuestion(text)?:return null
-      if(joined?.complete==false || resumedRequest!=null)
-        return Reading(RecentDialogue.excerpt(question,800),emptyList(),answer,partial=joined?.complete==false,textOnly=true)
+      val visible=RecentDialogue.readText(text)?:return null
+      val answer=visible.value
+      if(joined?.complete==false || resumedRequest!=null || subject.redacted || visible.redacted)
+        return Reading(question,emptyList(),answer,partial=joined?.complete==false,textOnly=true)
       val points=ReadingPresentation.points(answer).takeIf{it.size<=8}.orEmpty()
-      return Reading(RecentDialogue.excerpt(question,800),points,answer)
+      return Reading(question,points,answer)
     }
   }
 

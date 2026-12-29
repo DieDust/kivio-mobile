@@ -12,7 +12,8 @@ internal class RecentDialogue private constructor(
   val completeProse:Boolean=false,val incompleteWeb:Boolean=false,val quotedWeb:Boolean=false,
   private val citedTitles:List<String> = emptyList(),private val discovery:String="",
   private val commonNames:List<String> = emptyList(),private val archive:DialogueArchive?=null,
-  private val readRequest:String?=null,private val references:Map<Int,Quote> = emptyMap()
+  private val readRequest:String?=null,private val references:Map<Int,Quote> = emptyMap(),
+  val toolResult:Boolean=false,val toolHistory:Boolean=false
 ) {
   fun belongsTo(profile:String)=profile==owner
   fun anchorsRead(profile:String,question:String)=belongsTo(profile) && readRequest==question
@@ -137,7 +138,7 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
                                 val titles:List<String> = emptyList(),
                                 val topic:Boolean=false,val plain:Boolean=false,val asked:Boolean=false,
                                 val names:List<SourceCitations.Lead> = emptyList(),val incompleteWeb:Boolean=false,val quoted:Boolean=false,
-                                val display:String=""){
+                                val display:String="",val tool:Boolean=false){
       fun json()=JSONObject().put("prompt",prompt).put("text",text)
       // A quotation belongs to the conversation. It cannot populate source
       // evidence, saved search results, a previous grant or a tool response.
@@ -149,13 +150,20 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     // page. Retain only the user's safe original words and a local status.
     private val hidden=Regex("""[<>]|://|\b(?:data|file|content):|(?:sk-|gh[pousr]_)[\w-]{12,}""",RegexOption.IGNORE_CASE)
     const val SAFE_TEXT_LIMIT=8000
-    fun safeQuestion(prompt:String):String? {
+    // Preserve the strict, verbatim contract for ordinary history and tools.
+    // A live text reply can use a sanitized subject without the reference.
+    // Privacy and opt-out checks run on the original, before any redaction.
+    class ReadText(val value:String,val redacted:Boolean)
+    fun readText(prompt:String):ReadText? {
       if(prompt.length !in 1..SAFE_TEXT_LIMIT || !MemoryPolicy.mayLearn(prompt))return null
       val words=PublicWeb.compact(prompt,prompt.length)
       if(words.isBlank() || words.any{it.isISOControl()} || hidden.containsMatchIn(words) ||
-         PublicWeb.privateScope(words) || ResearchReview.publicExtract(words,words.length)!=words)return null
-      return words
+         PublicWeb.privateScope(words))return null
+      val visible=ResearchReview.publicExtract(words,words.length)
+      if(visible.isBlank() || visible!=words && visible.none(Char::isLetterOrDigit))return null
+      return ReadText(visible,visible!=words)
     }
+    fun safeQuestion(prompt:String)=readText(prompt)?.takeUnless{it.redacted}?.value
     private fun unfinished(prompt:String,status:String,image:Boolean=false)=
       safeQuestion(prompt)?.let{PairText(it,status,status=true,image=image)}
     private val publicSources=setOf("网页","Web","X (Web)","GitHub","GitHub 仓库","GitHub Release","Hacker News","Wikipedia","维基百科")
@@ -429,10 +437,23 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
 
     // Walk a contiguous tail only. A private result is a boundary, not a
     // missing row which can be skipped to reach an older conversation.
-    private fun recent(history:JSONArray,last:Int,owner:String,count:Int)=buildList<PairText> {
+    private fun recent(history:JSONArray,last:Int,owner:String,count:Int,
+      session:SessionTranscript?=null)=buildList<PairText> {
       val pending=mutableListOf<PairText>()
+      var parent=""
       for(i in last downTo maxOf(0,last-count+1)){
         val row=history.optJSONObject(i)?:return@buildList
+        val choice=parent
+        parent=""
+        if(choice.isNotBlank() && row.opt("recordId")==choice && row.opt("completed")==false &&
+          !row.optBoolean("priorProvider") && !row.optBoolean("privateResult") &&
+          !row.optBoolean("contextRestricted") && !row.has("task"))continue
+        if(row.has(SessionTranscript.RESULT)){
+          val exchange=session?.read(row,owner)?:return@buildList
+          add(PairText(exchange.request,exchange.result,tool=true))
+          parent=exchange.parent
+          continue
+        }
         if(unstarted(row,owner)){
           if(isEmpty() && row.has("planningFailureOwner")){
             val request=unfinished(row.getString("prompt"),"上轮未能开始。用户原话只供理解，不含已核实的结果或操作授权。")
@@ -490,10 +511,10 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
     fun capture(history:JSONArray,owner:String,skipQuestion:Boolean=false,reply:String="")=
       captureSized(history,owner,skipQuestion,reply,DialogueArchive.DEFAULT_WINDOW)
 
-    fun captureSized(history:JSONArray,owner:String,skipQuestion:Boolean,reply:String,windowTokens:Int):RecentDialogue? {
+    fun captureSized(history:JSONArray,owner:String,skipQuestion:Boolean,reply:String,windowTokens:Int,session:SessionTranscript?=null):RecentDialogue? {
       if(owner.isBlank() || owner==OFFLINE)return null
       val at=lastUsable(history,skipQuestion,owner)
-      val pairs=recent(history,at,owner,history.length())
+      val pairs=recent(history,at,owner,history.length(),session)
       if(pairs.isEmpty())return null
       // An app choice resumes the original user request. A random reply
       // to a different pending question must not inherit its object.
@@ -580,16 +601,24 @@ recentDialogue 是当前对话最近几轮按先后排列的用户问题、答�
       return RecentDialogue(owner,rows.toString(),last.image,last.topic,window,last.names,editable,clue,
         deliveredWeb && !excerptWeb,excerptWeb,completeProse=prose,incompleteWeb=last.incompleteWeb,
         quotedWeb=intact && last.quoted,citedTitles=last.titles,discovery=discovery,commonNames=common,archive=archive,
-        readRequest=request,references=references)
+        readRequest=request,references=references,toolResult=last.tool,toolHistory=pairs.any{it.tool})
     }
 
     // Keep the same pre-turn boundary for both consumers. An expired
     // question can be read as text, never as a live TurnQuestion.
-    fun project(input:JSONObject,history:JSONArray,pending:Boolean):RecentDialogue? {
+    fun project(input:JSONObject,history:JSONArray,pending:Boolean,session:SessionTranscript?=null):RecentDialogue? {
       val owner=input.optJSONObject("provider")?.optString("id").orEmpty()
       val last=history.optJSONObject(history.length()-1)
       val skip=pending && last?.has("textQuestionOwner")!=true
-      val recent=captureSized(history,owner,skip,input.optString("prompt"),DialogueArchive.tokens(input.optJSONObject("provider")))
+      val recent=captureSized(history,owner,skip,input.optString("prompt"),DialogueArchive.tokens(input.optJSONObject("provider")),session)
+      // A host tool advances the transcript outside the SDK. A cached snapshot
+      // can predate it. Always give chat and proposals the same ordered window.
+      if(recent?.toolHistory==true){
+        input.remove("snapshot")
+        input.put("imported",recent.read(owner))
+        AgentTiming.SESSION_RESTORED.mark()
+        return recent
+      }
       // If the SDK missed a question, use the very same pairs and depth
       // budget as the planner. A full SDK snapshot keeps its older history.
       if(recent!=null && recent.replyWindow>0 && !skip &&
