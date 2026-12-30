@@ -53,13 +53,6 @@ internal object LocalReadCoverage {
     }?.second
   }
 
-  fun namesSubject(request:String,label:String):Boolean {
-    val key=key(plain(label))
-    if(key.length<2 || !simple.matches(key))return false
-    return targets(request).any{it==key || it.startsWith(key) &&
-      (key.last().isIdeographic() || it[key.length]==' ')}
-  }
-
   private fun Char.isIdeographic()=Character.isIdeographic(code)
 
   /** null leaves prose and unrecognised layouts to the model. A partial

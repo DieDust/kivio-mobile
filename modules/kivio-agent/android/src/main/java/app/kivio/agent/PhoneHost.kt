@@ -45,16 +45,20 @@ internal object NativeAgent {
 // Keep the JNI method names stable. All provider-bearing requests take
 // this path, including the separate device, research and review workers.
 internal object PhoneInference {
-  fun run(raw:String)=AgentTiming.ANSWER.measure{PhoneHost.infer(DecisionRoute.chatRequest(raw),NativeAgent::run)}
-  fun plan(id:Long,raw:String)=PhoneHost.infer(raw){NativeAgent.plan(id,it)}
-  fun webResearch(id:Long,raw:String)=AgentTiming.RESEARCH.measure{
-    PhoneHost.infer(DecisionRoute.chatRequest(raw)){NativeAgent.webResearch(id,it)}
+  private fun invoke(kind:CallTiming.Kind,raw:String,send:(String)->String):String{
+    val calls=AgentTiming.calls()?:return PhoneHost.infer(raw,send)
+    return PhoneHost.infer(raw){payload->calls.native(kind){send(payload)}}
   }
-  fun research(id:Long,raw:String)=AgentTiming.RESEARCH.measure{PhoneHost.infer(raw){NativeAgent.research(id,it)}}
-  fun decide(id:Long,raw:String)=PhoneHost.infer(raw){NativeAgent.decide(id,it)}
-  fun reviewSkill(raw:String)=PhoneHost.infer(raw,NativeAgent::reviewSkill)
-  fun reviewMemory(raw:String)=AgentTiming.MEMORY_REVIEW.measure{PhoneHost.infer(raw,NativeAgent::reviewMemory)}
-  fun projectBrief(raw:String)=PhoneHost.infer(raw,NativeAgent::projectBrief)
+  fun run(raw:String)=AgentTiming.ANSWER.measure{invoke(CallTiming.Kind.CHAT,DecisionRoute.chatRequest(raw),NativeAgent::run)}
+  fun plan(id:Long,raw:String)=invoke(CallTiming.Kind.PLAN,raw){NativeAgent.plan(id,it)}
+  fun webResearch(id:Long,raw:String)=AgentTiming.RESEARCH.measure{
+    invoke(CallTiming.Kind.WEB,DecisionRoute.chatRequest(raw)){NativeAgent.webResearch(id,it)}
+  }
+  fun research(id:Long,raw:String)=AgentTiming.RESEARCH.measure{invoke(CallTiming.Kind.RESEARCH,raw){NativeAgent.research(id,it)}}
+  fun decide(id:Long,raw:String)=invoke(CallTiming.Kind.CONTROL,raw){NativeAgent.decide(id,it)}
+  fun reviewSkill(raw:String)=invoke(CallTiming.Kind.LEARNING,raw,NativeAgent::reviewSkill)
+  fun reviewMemory(raw:String)=AgentTiming.MEMORY_REVIEW.measure{invoke(CallTiming.Kind.LEARNING,raw,NativeAgent::reviewMemory)}
+  fun projectBrief(raw:String)=invoke(CallTiming.Kind.BRIEF,raw,NativeAgent::projectBrief)
 }
 
 private data class Chat(
@@ -2991,9 +2995,11 @@ internal class PhoneHost private constructor(private val context: Context) {
             !request.has("originalPrompt") && !fromWake && update==null){
             recall.readingTag(book.getString("scope"),it,voiceFrom!=null,provider.optString("model"),provider.optString("endpoint"))
           }
-          agent.learnReads=canLearn && standalone && !local && agent.allowRecall && book.optBoolean("remember") &&
+          // The bundled model can reuse a verified local method in its own
+          // scope. A device-only turn on a remote profile stays isolated.
+          agent.learnReads=canLearn && standalone && (!local || id==OFFLINE) && agent.allowRecall && book.optBoolean("remember") &&
             book.optBoolean("auto") && recall.canLearn(learningEpoch) && AssistantTasks.controlConnected()
-          if(agent.learnReads && AppReading.canSuggest(book)){
+          if(agent.learnReads && !local && AppReading.canSuggest(book)){
             agent.suggestedReads=runCatching{
               AppReading.suggestions(book,AssistantTasks.readApps(context),::appVersion){
                 recall.appReadingTag(researchScope,it)
@@ -3266,7 +3272,9 @@ internal class PhoneHost private constructor(private val context: Context) {
                 if(step.tool=="search_context"){
                   if(!current() || agent.selected!=id || explicit.isNotBlank() || queued!=null || picked!=null)
                     return@runCatching failure(context.uiText("当前无法检索这段对话。","This conversation cannot be searched now."))
-                  val found=agent.recent?.search(id,prompt,step.value,step.target,englishUi)
+                  val found=AgentTiming.lookup(CallTiming.Kind.SEARCH_CONTEXT){
+                    agent.recent?.search(id,prompt,step.value,step.target,englishUi)
+                  }
                   if(!current())return@runCatching failure(context.uiText("会话状态已变化，已停止查找。","Chat changed. Search stopped."))
                   events.add("personal_search",if(found==null)"empty" else "done","recent")
                   return@runCatching answer(found?:context.uiText("本次对话可检索的原文中没有匹配项。","No matching text in this conversation."))

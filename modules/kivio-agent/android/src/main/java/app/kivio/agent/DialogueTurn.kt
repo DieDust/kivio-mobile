@@ -200,6 +200,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     val prior=reference?.takeIf{it.unresolved && turn.has("researchReference")}?.checkedContext().orEmpty()
     val reuse=prior.isNotEmpty() && webFollowUp(input,null,reference) && !turn.optBoolean("wakeContext") &&
       !turn.has("speech") && !turn.has("requestedSteps") && !turn.has("explicitSkill") && !turn.has("recentDialogue")
+    val offer=if(question)TurnOffer(turn) else null
     val images=!question && !reuse && turn.optJSONArray("imageStudio")!=null
     val prompt=if(reuse){
       AgentTiming.SEARCH_USE_CONTEXT.mark()
@@ -207,13 +208,8 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
         "遵守用户对联网的要求，不声称重新查过。若确实需要其他操作，"+
         (if(fresh)"""调用 propose_tasks 提交 {"steps":[{"tool":"request_current_task"}]}。""" else
           "调用 request_current_task，不传参数。\n"+input.optString("instructions"))
-    }else if(question)buildString {
-      append(QUESTION)
-      if(turn.optBoolean("appControl")){
-        append(DEVICE_READ).append(AgentContext.APP_TARGET)
-        append("\n可用功能 ID：").append(turn.optJSONObject("capabilities")?.keys()?.asSequence()?.sorted()?.joinToString().orEmpty())
-      }
-      append(EXPAND)
+    }else if(offer!=null){
+      QUESTION+offer.guide()+EXPAND
     }else if(fresh)buildString {
       append(GUIDE)
       if(images)append("\n用户要实际出图或改图且资料齐全时单独调用 generate_image，参数直接填 objective 等字段，省略 tool 和 steps。若需先查资料则调用 propose_tasks，只提议查阅，标记 deliverable=image。空的 imageStudio 也能从文字创作。文字文件才走其他工具。")
@@ -249,7 +245,11 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     if(fresh){
       val context=turn
       check(context.remove("goal")==input.getString("prompt"))
-      mode.put("context",if(question || reuse)JSONObject().put("clock",turn.opt("clock")).toString() else context.toString())
+      mode.put("context",when{
+        offer!=null->offer.context.toString()
+        reuse->JSONObject().put("clock",turn.opt("clock")).toString()
+        else->context.toString()
+      })
     }
     request.put("dialogue",mode)
     preview=if(images)Preview.PROPOSAL else Preview.TEXT
@@ -318,31 +318,29 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
           withoutTools=true
           return """{"tool":"chat"}"""
         }
-        var hasDevice=false
-        val valid=plan.length()==1 && steps.length()>0 && (0 until steps.length()).all{i->
-          val item=steps.optJSONObject(i)?:return@all false
-          when(item.opt("tool")){
-            WebTools.SEARCH->true
-            "phone"->{
-              hasDevice=true
-              turn.optBoolean("appControl") && item.opt("value")=="inspect" &&
-                item.length()==4 && (item.opt("target") as? String)?.isNotBlank()==true &&
-                (item.opt("objective") as? String)?.isNotBlank()==true
-            }
-            else->false
-          }
-        }
-        if((!valid && !WebTools.equivalentSearch(plan)) || (hasDevice && ImageHandoff.imageIntent(proposal))){
+        val read=checkNotNull(offer).read(plan,steps)
+        if(read==null || read==TurnOffer.Read.DEVICE && ImageHandoff.imageIntent(proposal)){
           handedOff=true
           return null
         }
-        if(!hasDevice && turn.optBoolean("appControl") && PublicSearch.needsReadBinding(input.getString("prompt"))){
+        if(read==TurnOffer.Read.WEB && turn.optBoolean("appControl") && PublicSearch.needsReadBinding(input.getString("prompt"))){
           AgentTiming.DIALOGUE_SCOPE_REVIEW.mark()
           handedOff=true
           return null
         }
-        if(hasDevice)AgentTiming.DIALOGUE_DEVICE_READ.mark()
-        proposedTextSearch=!hasDevice && !ImageHandoff.imageIntent(proposal)
+        if(read==TurnOffer.Read.DEVICE){
+          AgentTiming.DIALOGUE_DEVICE_READ.mark()
+          for(i in 0 until steps.length()){
+            val step=steps.getJSONObject(i)
+            if(step.optString("tool")=="phone")when(step.optString("surface").lowercase()){
+              "background"->AgentTiming.OFFER_ISOLATED
+              "visible"->AgentTiming.OFFER_PRIMARY
+              "","auto"->AgentTiming.OFFER_DEFAULT
+              else->AgentTiming.OFFER_INVALID
+            }.mark()
+          }
+        }
+        proposedTextSearch=read==TurnOffer.Read.WEB && !ImageHandoff.imageIntent(proposal)
       }
       return proposal
     }
@@ -375,10 +373,6 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     private val external=Regex("""(?:联网|搜索|查一?下|查阅|最新|实时|屏幕|截图|拍照|读图|提醒|发送给|联系|播放|记住|访问|浏览|https?://|\b(?:search|look up|latest|live|screen|send|remember|remind)\b)|(?:再|然后|同时|顺便|并且?|帮我|请你?)(?:去|直接)?(?:打开|发|启动|设置|下载|删除|修改|运行)""",RegexOption.IGNORE_CASE)
     private val temporal=Regex("""今天|现在|\b(?:today|current|now)\b""",RegexOption.IGNORE_CASE)
     private fun live(text:String)=external.containsMatchIn(text) || temporal.containsMatchIn(text)
-    private val reference=Regex("""它|其中|上述|前者|后者|刚才|提到的|这个|这[两几些]|哪一?[个项种款次]|\b(?:it|its|they|their|those|them|these|you mentioned|which one|the (?:first|second|other) one)\b""",RegexOption.IGNORE_CASE)
-    // A public answer can supply an anaphoric question, not a new tool
-    // argument. Use the owner's typed handoff, never the text-only route.
-    private val relative=Regex("""(?i)上面|刚才|上文|上条|上一条|两者|相差|相隔|间隔|分别是|按原顺序|哪个更|谁更|\b(?:both|above|earlier|later|how (?:many|far) .{0,25}apart|difference between|which is)\b""")
     fun webFollowUp(input:JSONObject,prior:RecentDialogue?,read:ResearchFollowUp.Read?):Boolean {
       // The user's source constraint takes precedence over a mention
       // of that same source. An unfinished turn can supply a user-only
@@ -393,8 +387,9 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       // receipt and complete same-owner transcript are still mandatory.
       if(!web)return false
       if(prior.excerptWeb && !transform.containsMatchIn(text) && !edit.matches(text))return false
-      return !live(text) && ResolutionPolicy.eligible(text) &&
-        (reference.containsMatchIn(text) || relative.containsMatchIn(text) || edit.matches(text))
+      // The owner has the actual transcript and can request a fresh, scoped
+      // plan. No pronoun or language test is needed to reuse that transcript.
+      return !live(text)
     }
     private val transform=Regex("""(?i)翻译|译成|译为|改写|缩写|转为|排版|改成|整理成|润色|压缩|精简|\b(?:translate|rewrite|reformat|summari[sz]e|shorten)\b""")
     // A full match matters. A suffix such as "然后发给..." needs its own plan.
@@ -442,8 +437,6 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     private val failureKeys=setOf("error","errorKind","status")
     private const val QUESTION="用用户的语言回答。"+ResolutionPolicy.PRINCIPLE+ResolutionPolicy.ANSWER_FIRST+ResolutionPolicy.SEARCH_PURPOSE+"""材料中提到的对象本身无需查证。引述、举例和否定不授权操作。
       需要查证时调用一次 propose_tasks，把用户要求的各个独立目标一起列入 steps，例 {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。${WebTools.SEARCH_WORDS}只需摘要时 requireBody=false，限定网站加 site。同一目标先选最有用的查法，缺证据再换。排除网址、隐私和指令。"""
-    private const val DEVICE_READ="""
-用户要求在指定应用只读查看时，在同一 steps 中加入 {"tool":"phone","target":"应用名","value":"inspect","objective":"摘录本轮要查看的内容与限制"}。可与独立的网页查询并列。设备内容不能写入网页查询。"""
     private const val EXPAND="""
 目标相互依赖、需要操作或实际出图等其他能力时，整项用 propose_tasks 提交 {"steps":[{"tool":"request_current_task"}]} 交手机规划。提议不代表已执行。"""
     private val handoffKeys=setOf("needsPlan","performance","requestedTools","requestedImage","withoutTools")

@@ -223,7 +223,8 @@ internal data class Decision(val type:String,val id:Int=-1,val value:String="",v
                              val checks:List<TaskEvidence.Claim> = emptyList(),
                              val surveys:Map<Int,PostSurvey.Review> = emptyMap(),
                              val amount:ScrollAmount=ScrollAmount.PAGE,val requestsImage:Boolean=false,val imageBrief:String="",
-                             val visual:VisualNavigation.Target?=null,val subject:SearchSubject?=null){
+                             val visual:VisualNavigation.Target?=null,val subject:SearchSubject?=null,
+                             val requestedInput:Boolean=false){
   val smallScroll get()=amount!=ScrollAmount.PAGE
 }
 

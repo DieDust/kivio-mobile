@@ -20,6 +20,9 @@ internal enum class AgentTiming {
   PLAN_WEB, PLAN_WEB_EXPAND, PLAN_WEB_FORMAT, PLAN_WEB_ARGUMENT, PLAN_WEB_HANDOFF, PLAN_WEB_TERMS, PLAN_WEB_UPDATED,
   SESSION_STARTED, SESSION_STORED, SESSION_FILTERED, SESSION_RESTORED,
   READ_PENDING, READ_PROOF, READ_CAPTURED, READ_UNAVAILABLE, READ_REUSED, READ_NO_MATCH,
+  PUBLIC_REF_NONE, PUBLIC_REF_ONE, PUBLIC_REF_MANY, PUBLIC_PAGES_NONE, PUBLIC_PAGES_ONE, PUBLIC_PAGES_MANY,
+  PUBLIC_DONE_EMPTY, PUBLIC_DONE_SINGLE, PUBLIC_DONE_MULTI, PUBLIC_STEP, PUBLIC_STALE, PUBLIC_MISSING,
+  PUBLIC_REVIEW, PUBLIC_REVIEW_MISS, PUBLIC_REVIEW_ERROR, PUBLIC_REVIEW_MATCH, PUBLIC_ACCEPT,
   READ_TO_IMAGE, READ_TO_ANSWER, READ_NEW_GOAL, READ_METHOD_ELIGIBLE, READ_METHOD_BOUND, READ_METHOD_SKIPPED,
   READ_APP_MISSING, READ_TOPIC_DECLINED, READ_TOPIC_ABSENT, READ_TOPIC_OFFERED, READ_METHOD_ERROR,
   READ_SOURCE_OFFERED, READ_HINT, READ_METHOD_SAVED, READ_METHOD_READY, RECALL_CHECK, RECALL_USED, MEMORY_REVIEW, MEMORY_WRITE,
@@ -61,6 +64,11 @@ internal enum class AgentTiming {
   DISPLAY, TREE, FOREGROUND_TREE, FOREGROUND_IDLE, OCR, OCR_REUSED, STATIC_GAP, VISION, CONTROLS, STATE_OFFERED, STATE_UNBOUND, STATE_CITED, TAP, INPUT, SCROLL,
   HORIZONTAL_SMALL, HORIZONTAL_FINE, HORIZONTAL_LEFT, HORIZONTAL_RIGHT, HORIZONTAL_MOVED, HORIZONTAL_UNVERIFIED,
   NAVIGATION_MATCH, ACTION_FORMAT, ACTION_TARGET, ACTION_KIND, ACTION_EDITOR, ACTION_QUERY,
+  QUERY_UNAVAILABLE, QUERY_REPEATED, QUERY_CURRENT, QUERY_SCOPE, QUERY_LINK, QUERY_FIELD,
+  OFFER_PRIMARY, OFFER_ISOLATED, OFFER_DEFAULT, OFFER_INVALID,
+  ROUTE_PRIMARY, ROUTE_ISOLATED, ROUTE_DEFAULT, ROUTE_OFFER, ROUTE_BACKGROUND, ROUTE_VISIBLE,
+  CHECK_READ_SCOPE, CHECK_OUTPUT,
+  ASK_INPUT, ASK_ACCESS, ASK_MISSING, ASK_OTHER, ASK_REVIEW, ASK_HANDOFF,
   RETRY, CHECK, DISPLAY_GONE, CONTROLS_GONE,
   HORIZONTAL_SCOPE, HORIZONTAL_OWNER, HORIZONTAL_TREE, HORIZONTAL_WINDOW, HORIZONTAL_PROTECTED,
   HORIZONTAL_LAYOUT, HORIZONTAL_TARGET, HORIZONTAL_REFRESH, HORIZONTAL_DISABLED, HORIZONTAL_NODE,
@@ -108,12 +116,24 @@ internal enum class AgentTiming {
       "tools_unsupported"->SEARCH_CALL_TOOLS_UNSUPPORTED
       else->SEARCH_CALL_OTHER
     }
-    fun sample()=if(enabled)RunSample() else null
-    fun measured(sample:RunSample?,work:()->Unit){
+    fun sample()=if(enabled)RunSample(emit={if(enabled)Log.d(TAG,it)}) else null
+    fun currentSample()=current.get()
+    fun calls()=current.get()?.calls
+    fun <T> lookup(kind:CallTiming.Kind,work:()->T):T{
+      val trace=calls()?:return work()
+      return trace.track(kind,{value->
+        when{
+          value==false->CallTiming.Result.REJECTED to WebTools.Rejection.CAPABILITY.name
+          value==null || value is Collection<*> && value.isEmpty()->CallTiming.Result.UNCONFIRMED to null
+          else->CallTiming.Result.RETURNED to null
+        }
+      },work)
+    }
+    fun <T> measured(sample:RunSample?,work:()->T):T{
       if(sample==null)return work()
       val previous=current.get()
       current.set(sample)
-      try{work()}finally{if(previous==null)current.remove() else current.set(previous)}
+      return try{work()}finally{if(previous==null)current.remove() else current.set(previous)}
     }
     fun finish(sample:RunSample?,status:RunSample.End){
       sample?.end(status)?.let{if(enabled)Log.d(TAG,it)}

@@ -485,7 +485,8 @@ class DialogueTurnTest {
     val last=JSONObject().put("prompt","Describe the exhibit.").put("text","Its rooms are Oak and Birch.")
       .put("completed",true).put("calls",JSONArray()).put("procedure",JSONArray().put("search"))
       .put("activity",JSONArray().put(JSONObject().put("kind","search").put("target","Web").put("state","done")))
-    for(prompt in listOf("The one you mentioned. What are its two rooms?","它有哪两个展厅？")){
+    for(prompt in listOf("The one you mentioned. What are its two rooms?","它有哪两个展厅？",
+        "展厅名称，按字母顺序列出。","¿Cómo se llaman las salas?")){
       val ask=input(prompt).put("provider",JSONObject().put("id","owner"))
       val prior=RecentDialogue.project(ask,JSONArray().put(last),false)!!
       val reference=ResearchFollowUp.Read("Describe the exhibit.","",prompt)

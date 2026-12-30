@@ -602,11 +602,16 @@ class ClickService:AccessibilityService(){
       }
       val own=if(node.isEditable)listOfNotNull(node.hintText,node.contentDescription)
         else listOfNotNull(node.text,node.contentDescription)
-      val labels=own.map{it.toString().trim().replace(whitespace," ").take(130)}.filter{it.isNotBlank()}.distinct()
+      val rawLabels=own.map{it.toString().trim().replace(whitespace," ")}.filter{it.isNotBlank()}.distinct()
+      val labels=rawLabels.map{it.take(130)}.distinct()
+      // Action captions stay short and are revalidated with the same limit.
+      // A passive item body is an observation, not a control caption.
+      val itemLabels=if(entry!=null && node.childCount==0 && !node.isEditable && !node.isClickable &&
+          !node.isCheckable && (role=="TextView" || role=="View"))rawLabels.map{it.take(2049)} else labels
       if(!node.isEditable){
         if(key=="message" && role=="TextView" && documents)
           fileMessage=labels.firstOrNull().orEmpty()
-        for(label in labels){
+        for(label in itemLabels){
           if(sensitiveCaption
               .containsMatchIn(label)){blocked=true;return emptyList()}
           if(texts.size<110)texts.add(label)
@@ -727,7 +732,7 @@ class ClickService:AccessibilityService(){
         val cell=node.collectionItemInfo
         parentGeometry.add(bounds.left,bounds.top,bounds.right,bounds.bottom,cell?.rowIndex,cell?.columnIndex)
       }
-      if(visible && !node.isEditable)for(label in labels)if(positions.size<256)
+      if(visible && !node.isEditable)for(label in itemLabels)if(positions.size<256)
         positions.add(ScreenLine(label,bounds.left,bounds.top,bounds.right,bounds.bottom,paired=labels.size==2))
       // A visible readout may be disabled for touch. It still belongs to
       // this frame, but must never become a target for an action.
@@ -744,8 +749,8 @@ class ClickService:AccessibilityService(){
         val control=node.isEditable || node.isClickable || node.isCheckable
         if(!control && labels.size==1 && node.childCount==0)
           reading.add(parent,labels.first(),bounds.left,bounds.top,bounds.right,bounds.bottom)
-        rows.see(key,role,labels,row,control)
-        entry?.add(role,labels,control)
+        rows.see(key,role,itemLabels,row,control)
+        entry?.add(role,itemLabels,control)
         val nativeSmall=available.isNotEmpty() && Build.VERSION.SDK_INT>=35 && node.isGranularScrollingSupported
         val canSwipe=strip && !action && !nativeSmall && bounds==original && passiveStrip(node)
         fun add(kind:String,visible:List<String>,slop:Int?=null){

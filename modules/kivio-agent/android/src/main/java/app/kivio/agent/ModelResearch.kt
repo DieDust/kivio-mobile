@@ -192,7 +192,10 @@ internal class ModelResearch(
   private val passages=mutableMapOf<String,ArticleWindows>()
   // Only the current evidence window may enter a receipt. Keep its backing
   // text task-local so a literal lookup never needs to reissue the search.
-  private val cachedSnippets=mutableMapOf<String,PublicHit>()
+  private class Snippet(val source:PublicHit){
+    val tried=sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+  }
+  private val cachedSnippets=mutableMapOf<String,Snippet>()
   private val ids=linkedMapOf<String,Int>()
   // Guard against a provider returning without recording any attempt.
   // A recorded timeout changes the state: SearchRoute can grant one
@@ -308,8 +311,10 @@ internal class ModelResearch(
         hits[url]=hit.copy(url=url,indexExcerpts=emptyList())
         val length=if(row.indexExcerpts.isEmpty())row.evidenceSnippet.length
           else row.indexExcerpts.sumOf{it.length}+row.indexExcerpts.size-1
-        if(hit.body.isBlank() && length>previewLimit)cachedSnippets[url]=row.copy(url=url)
-        else cachedSnippets.remove(url)
+        if(hit.body.isBlank() && length>previewLimit){
+          val source=row.copy(url=url)
+          if(cachedSnippets[url]?.source!=source)cachedSnippets[url]=Snippet(source)
+        }else cachedSnippets.remove(url)
       }
       if(!hit.extracted && (hit.body.isNotBlank() || read && extractId==null))visited.add(url)
       val id=ids.getOrPut(url){ids.size+1}
@@ -1071,6 +1076,7 @@ internal class ModelResearch(
     var feedback=if(required && hits.isEmpty())"指定来源尚无可用内容。" else ""
     var compact=false
     var retried=false
+    var rejectedInput:JSONObject?=null
     var jointAt=-1
     var retained=false
     val failures=mutableSetOf<String>()
@@ -1160,6 +1166,12 @@ internal class ModelResearch(
       val encoded=input.toString()
       if(encoded.toByteArray().size>PACKET_BYTES)return material(last)
       active()
+      if(compact){
+        // A clock tick alone cannot fix a rejected request. A shared
+        // batch may still shrink through another objective's observation.
+        if(rejectedInput?.put("clock",input.get("clock"))?.toString()==encoded)return settle()
+        AgentTiming.RETRY.mark()
+      }
       val result=try{session?.step(original,encoded,shown)?:plan(encoded)}catch(e:Exception){
         active()
         val kind=failureKind(e)
@@ -1171,12 +1183,13 @@ internal class ModelResearch(
         // The native stream has already exhausted its inactivity budget.
         // Preserve the best checked reply or hand the pages back to the owner.
         if(kind=="idle_timeout")return settle()
-        if(retried || denied || kind !in retryable && !(hasBody && kind in setOf("context","request","runtime")))
+        if(denied || kind !in retryable && !(hasBody && kind in setOf("context","request","runtime")))
           return material(last)
+        if(retried)return settle()
+        if(session==null && (kind=="context" || kind=="request"))rejectedInput=input
         retried=true
         compact=true
         if(kind=="truncated")feedback="上次输出被截断，未执行。请提交完整工具调用或简短答复。"
-        AgentTiming.RETRY.mark()
         continue
       }
       active()
@@ -1288,9 +1301,13 @@ internal class ModelResearch(
       val moreId=(requestMore?.opt("id")?:action.opt("readMore")) as? Int
       val more=moreId?.let{shown[it]}
       val preview=more?.let{cachedSnippets[it.url]}
-      if(more!=null && preview!=null && requestMore?.has("find")==true &&
-          wire?.opt("tool")==WebTools.READ && budget.claim()){
-        val found=SearchPassages.find(preview,requestMore.getString("find"),previewLimit)
+      val locator=(requestMore?.opt("find") as? String)?.replace('\n',' ')
+      if(more!=null && preview!=null && locator!=null && wire?.opt("tool")==WebTools.READ &&
+          locator !in preview.tried && budget.claim()){
+        // SearchPassages.find always returns the first literal match in
+        // this snapshot. A repeated lookup uses normal unavailable feedback.
+        preview.tried.add(locator)
+        val found=SearchPassages.find(preview.source,locator,previewLimit)
         val changed=found!=null && seenSnippets.add(more.url to PublicWeb.compact(found.evidenceSnippet,900))
         attempts.put(JSONObject().put("tool","findSnippet").put("source",moreId).put("changed",changed))
         if(changed){

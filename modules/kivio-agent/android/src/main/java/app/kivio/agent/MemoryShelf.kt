@@ -481,7 +481,9 @@ remember:[[回答偏好项,值,逐字依据,2]]，仅限明确的长期偏好。
          step.value !in listOf("","read_memory","update_memory_and_reply") || !current())return emptyList()
       if(plan.recall!=null && plan.recall.length()>0){
         val indexed=directory.map{if(it.id in excluded)it.copy(body="") else it}
-        return MemoryShelf.read(indexed,plan.recall).filter{it.isNotBlank()}
+        return AgentTiming.lookup(CallTiming.Kind.READ_MEMORY){
+          MemoryShelf.read(indexed,plan.recall).filter{it.isNotBlank()}
+        }
       }
       if(step.value=="update_memory_and_reply" || plan.note!=null || plan.remember!=null)return emptyList()
       return matchingExcerpts(prompt,step,directory,excluded)

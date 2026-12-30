@@ -478,6 +478,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       checkLive()
       remainingChecks--
       val reply=try{
+        AgentTiming.CHECK_OUTPUT.mark()
         textStep(JSONObject().put("provider",PlanWire.provider(chat))
           .put("system",ImageHandoff.OUTPUT_CHECK)
           .put("input",JSONObject().put("goal",prompt).toString()).put("selector",true))
@@ -501,6 +502,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       checkLive()
       remainingChecks--
       stage=words("正在核对查阅范围","Checking the scope of this read")
+      AgentTiming.CHECK_READ_SCOPE.mark()
       try{textStep(JSONObject().put("provider",PlanWire.provider(provider))
         .put("system",PublicScope.REVIEW).put("input",packet).put("selector",true))}
       catch(e:PlanFailure){if(!e.canFallback)throw e else ""}

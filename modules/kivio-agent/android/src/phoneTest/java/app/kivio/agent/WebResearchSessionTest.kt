@@ -129,6 +129,34 @@ class WebResearchSessionTest{
     return (0 until count).map{receipts.getJSONObject(it).get("status").toString()}
   }
 
+  @Test fun eachSlotGetsOneTerminalMeasurementEvenOnCloseAndReuse(){
+    val read=JSONObject("""{"tool":"read_source","source_id":2}""")
+    val unknown=JSONObject("""{"tool":"read_source","source_id":91}""")
+    for(cancel in listOf(true,false)){
+      val rows=mutableListOf<String>()
+      val sample=RunSample(emit={rows.add(it)})
+      val wire=mutableListOf<JSONObject>()
+      val session=batch(wire,read,read,unknown)
+      AgentTiming.measured(sample){
+        try{
+          val first=JSONObject(invoke(session,input=observation()))
+          assertEquals(WebTools.READ,first.getString("tool"))
+          if(!cancel)assertEquals("done",invoke(session,input=observation(read=true)))
+        }finally{session.close();session.close()}
+      }
+      assertEquals(3,rows.count{"state=START" in it})
+      assertEquals(1,rows.count{"state=ISSUED" in it})
+      assertEquals(1,rows.count{"state=REJECTED" in it && "reason=" in it})
+      assertEquals(1,rows.count{"state=REUSED" in it})
+      val terminal=if(cancel)"UNCONFIRMED" else "RETURNED"
+      assertEquals(1,rows.count{"state=$terminal" in it})
+      assertEquals(7,rows.size)
+      assertTrue(rows.none{"Cedar" in it || "source_id" in it})
+      assertEquals(if(cancel)1 else 2,wire.size)
+      assertTrue(wire.none{it.has("timing")})
+    }
+  }
+
   @Test fun aQueuedReadUsesTheFreshSearchObservationBeforeTheNextModelStep(){
     val wire=mutableListOf<JSONObject>()
     val search=JSONObject("""{"tool":"search_web","query":"Cedar museum opening hours"}""")

@@ -118,7 +118,8 @@ internal object LocalPageRead {
   }
 
   fun decide(goal:String,app:TargetApp,page:ObservedPage,step:Int,refs:List<TaskEvidence.Claim>,
-             prior:List<TaskMemory.Source>,english:Boolean,trail:PageProgress?=null,choose:(LocalQuestion)->String):Decision {
+             prior:List<TaskMemory.Source>,english:Boolean,trail:PageProgress?=null,
+             readHint:(()->AppReading.Offer?)?=null,choose:(LocalQuestion)->String):Decision {
     require(!page.blocked && page.app==app.packageId && step>0)
     fun handoff():Decision {
       // A failed lookup cannot be fixed by asking the user to navigate.
@@ -174,16 +175,20 @@ internal object LocalPageRead {
         !page.hasEditor && !page.hasDraft && !node.inCollection
     }
     val question=if(list!=null)broaden(wanted,list.first) else choice(wanted,candidates,row)
-    val selected=choose(question)
+    // The grammar uses menu positions, not raw control IDs. Bind a learned
+    // entry only after filters and ambiguity removal, with no extra call.
+    val method=if(list==null && !page.hasEditor && !page.hasDraft &&
+        !ScreenPrivacy.shouldHideImage(page))readHint?.invoke() else null
+    val hint=method?.currentTap()?.let{id->
+      candidates.indexOfFirst{(_,node)->node.id==id && node.kind=="tap" && node.navigationSafe(page.app)}
+        .takeIf{it>=0}?.plus(1)
+    }
+    val selected=choose(if(hint==null)question else
+      question.copy(input="历史参考：第${hint}项。"+question.input))
     if(row!=null && selected=="答")return Decision("done",value=excerpt(listOf(row),english),reason=EXCERPT,checks=listOf(row))
     val rank=selected.toIntOrNull()?:return handoff()
-    val suggested=candidates.getOrNull(rank-1)?.second?:return handoff()
-    // Disambiguate sibling entries only after a positive navigation vote.
-    // A zero, search, scroll, draft or unsafe key cannot be overridden.
-    val node=if(suggested.kind=="tap" && candidates.size>1 && !page.hasDraft && !page.hasEditor &&
-        candidates.all{it.second.kind=="tap" && it.second.navigationSafe(page.app)})
-      candidates.singleOrNull{LocalReadCoverage.namesSubject(wanted,it.first)}?.second?:suggested
-      else suggested
+    val node=candidates.getOrNull(rank-1)?.second?:return handoff()
+    if(rank==hint)method?.selected?.invoke(node.kind,node.id)
     return when(node.kind){
       "tap"->Decision("tap",node.id)
       "up","down","left","right"->Decision("scroll",node.id)

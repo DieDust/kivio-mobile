@@ -33,6 +33,24 @@ class ResearchRecoveryTest {
   private fun run(reader:Reader,initial:PublicPage=page(first,second))=
     TaskResearch.reviewAll(listOf(q),listOf(initial),reader,5000,null).single()
 
+  @Test fun anUnchangedShortObservationCannotRepairARejectedRequest(){
+    val counts=listOf("context","request","network","service","timeout").map{failure->
+      val reader=Reader{n,_->when(n){
+        1->"""{"read":[2]}"""
+        2->throw PlanFailure(failure)
+        else->if(failure=="context" || failure=="request")throw PlanFailure(failure) else """{"use":[2]}"""
+      }}
+      val result=run(reader)
+      assertEquals(listOf(second.url),reader.reads)
+      assertTrue(result.hasReadableContent)
+      assertEquals(failure !in setOf("context","request"),result.verified && result.selectedByModel)
+      if(reader.packets.size>2)assertEquals(reader.packets[1].apply{remove("clock")}.toString(),
+        reader.packets[2].apply{remove("clock")}.toString())
+      reader.packets.size
+    }
+    assertEquals(listOf(2,2,3,3,3),counts)
+  }
+
   @Test fun aFailedReviewRetriesOnceWithASmallerWindowAndTheSameTools(){
     for(failure in listOf(PlanFailure("request"),PlanFailure("runtime"),PlanFailure("context"),
         PlanFailure("network"),PlanFailure("timeout"),PlanFailure("service"),SocketTimeoutException(),EOFException())){

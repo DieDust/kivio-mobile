@@ -135,33 +135,6 @@ internal object WebTools {
     return raw
   }
 
-  // Some providers submit the host's canonical search step, or spell out
-  // the default continues=false. Accept only a complete public-read plan.
-  // Never discard an unrecognised option or infer an omitted destination.
-  fun equivalentSearch(plan:JSONObject):Boolean{
-    if(plan.keys().asSequence().any{it!="steps" && it!="continues"} ||
-        plan.has("continues") && plan.opt("continues")!=false)return false
-    val steps=plan.optJSONArray("steps")?:return false
-    if(steps.length() !in 1..32)return false
-    for(i in 0 until steps.length()){
-      val item=steps.optJSONObject(i)?:return false
-      val fields=when(item.opt("tool")){
-        SEARCH->setOf("tool","query","site")
-        "search"->{
-          if(item.opt("target")!="网页" || item.opt("value") !is String)return false
-          setOf("tool","target","value","requiredSite")
-        }
-        else->return false
-      }
-      if(item.keys().asSequence().any{key->
-          if(key=="requireBody")item.opt(key) !is Boolean
-          else (key !in fields && key!="objective" && key!="purpose" && key!="ifEmpty") || item.opt(key) !is String
-        })return false
-    }
-    val decoded=runCatching{GoalPlan.decode(plan.toString())}.getOrNull()?:return false
-    return decoded==GoalPlan(decoded.steps) && decoded.steps.all{it.tool=="search" && it.target=="网页"}
-  }
-
   // Canonical form keeps persisted plans, approvals and phone/PC clients
   // compatible. There are no document handles before initial discovery.
   fun initial(step:JSONObject){

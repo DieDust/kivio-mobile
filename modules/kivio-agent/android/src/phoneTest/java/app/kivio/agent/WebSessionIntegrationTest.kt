@@ -561,6 +561,54 @@ class WebSessionIntegrationTest {
     assertFalse(page.verified || page.selectedByModel)
   }
 
+  @Test fun anUnchangedIndexWindowDoesNotSpendTheWholeTurnOnTheSameLocator(){
+    val q=PublicLookup.Query("网页","Oriole visitor centre",objective="Check the visitor centre entrance")
+    val lead="Visitor guide. ".repeat(120)
+    val hit=PublicHit("Guide","https://oriole.dev/guide",lead.take(900),indexExcerpts=listOf(lead,"End."))
+    val replay=Replay()
+    replay.decide={packet->
+      val phrase=if(replay.packets.size%2==0)"station" else "Station"
+      if(packet.getInt("remaining")>0)assertTrue(packet.row(hit)!!.getBoolean("canFindSnippet"))
+      """{"tool":"read_source","source_id":1,"find":"$phrase"}"""
+    }
+    val budget=ModelResearch.Budget(listOf(q))
+    val page=ModelResearch(q,replay,budget,{true}){_,_->}.run(PublicPage(q.source,q.text,listOf(hit)))
+    val attempts=replay.packets.last().getJSONArray("attempts")
+    val finds=(0 until attempts.length()).map{attempts.getJSONObject(it)}.filter{it.opt("tool")=="findSnippet"}
+    assertEquals(listOf(3,1,1,0,0),listOf(replay.packets.size,finds.size,AgentContext.MAX_REPLANS-budget.remaining(),
+      replay.reads.size,replay.searches.size))
+    assertFalse(finds.single().getBoolean("changed"))
+    assertEquals("rejected",attempts.getJSONObject(attempts.length()-1).getString("tool"))
+    assertFalse(page.verified || page.answerSupported || page.selectedByModel)
+  }
+
+  @Test fun aNewLocatorOrChangedIndexTextOnTheSameUrlStillWorks(){
+    val q=PublicLookup.Query("网页","Oriole visitor centre",objective="核对游客中心入口")
+    val lead="Visitor guide. ".repeat(120)
+    val fact="Entrance is at the ranger station."
+    val hit=PublicHit("Guide","https://oriole.dev/guide",lead.take(900),indexExcerpts=listOf(lead,"End."))
+    val updated=hit.copy(indexExcerpts=listOf(lead,fact))
+    for(replace in listOf(false,true)){
+      val replay=Replay()
+      replay.lookup={listOf(updated)}
+      replay.decide={packet->
+        val row=packet.row(hit)!!
+        when{
+          fact in row.optString("snippet")->"""{"excerpts":[{"id":1,"quote":"$fact"}]}"""
+          replay.packets.size==1 && !replace->"""{"tool":"read_source","source_id":1,"find":"skylight"}"""
+          replay.packets.size==2 && replace->search("Oriole observation post")
+          else->"""{"tool":"read_source","source_id":1,"find":"station"}"""
+        }
+      }
+      val page=replay.run(q,if(replace)hit else updated)
+      assertTrue(page.answerSupported && !page.verified)
+      assertEquals(if(replace)4 else 3,replay.packets.size)
+      assertEquals(if(replace)1 else 0,replay.searches.size)
+      assertTrue(replay.reads.isEmpty())
+      assertTrue(fact in page.hits.single().evidenceSnippet)
+    }
+  }
+
   @Test fun failedReadKeepsTheOriginalIndexSnapshotAndTheLocalFindAction(){
     val goal="Read the published conditions for access to the wetland."
     val query=PublicSearch.planned(GoalStep("search","网页","Wetland access",goal,
@@ -851,6 +899,40 @@ class WebSessionIntegrationTest {
     assertEquals(urls.toSet(),page.hits.map{it.url}.toSet())
     assertEquals(encoding+"<"+format.url+">\n"+transfer+"<"+export.url+">",route.takeAnswer(question,page,urls))
     assertNull(route.takeAnswer(question,page,urls))
+  }
+
+  @Test fun failedFollowUpKeepsOnlyAStillAuthorizedPartialFromTheSameEvidence(){
+    val goal="核对展馆入口和行李寄存处"
+    val q=PublicSearch.planned(GoalStep("search","网页","Oriole gallery access",goal,requireBody=true),goal)
+    val hit=PublicHit("Gallery","https://oriole.dev/guide",body="从东门进入。")
+    val partial=hit.body+"[[S1]]\n寄存处待核实。\n[[PARTIAL]]"
+    val counts=listOf("service","context","blocked","changed","auth","missing").map{mode->
+      val route=SearchRoute.global().apply{remember(listOf(hit));reading(hit.url)}
+      val replay=Replay()
+      replay.lookup={listOf(PublicHit("Storage","https://oriole.dev/storage","Locker information."))}
+      replay.decide={when{
+        replay.packets.size==1->partial
+        replay.packets.size==2 && mode=="changed"->search("Oriole gallery lockers")
+        else->{
+          if(mode=="blocked")route.stop("oriole.dev",PublicLookup.Failure.DOCUMENT_RESTRICTED)
+          throw PlanFailure(if(mode=="context" || mode=="auth")mode else "service")
+        }
+      }}
+      val budget=ModelResearch.Budget(listOf(q),goal,answerReview=true)
+      val result=ModelResearch(q,replay,budget,{true},route){_,_->}.run(PublicPage(q.source,q.text,listOf(hit)))
+      assertTrue(replay.reads.isEmpty())
+      assertEquals(if(mode=="changed")1 else 0,replay.searches.size)
+      val urls=if(mode=="missing")emptyList() else listOf(hit.url)
+      val answer=route.takeDelivery(goal,listOf(result),urls)
+      if(answer!=null){
+        assertFalse(answer.complete)
+        assertTrue(answer.text.contains(hit.url))
+        assertTrue(result.verified && result.selectedByModel)
+      }
+      assertNull(route.takeDelivery(goal,listOf(result),listOf(hit.url)))
+      replay.packets.size to (answer!=null)
+    }
+    assertEquals(listOf(3 to true,2 to true,3 to false,4 to false,2 to false,3 to false),counts)
   }
 
   @Test fun aRepeatedPartialOrAnExplicitStopSettlesOnceWithoutBorrowingCompletionFromARead(){

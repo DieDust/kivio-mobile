@@ -44,18 +44,27 @@ internal class TaskResearch(
     @Volatile private var cancelled=false
     private fun active(){if(cancelled || provider()==null)throw CancellationException()}
     private val client=PublicLookup(route=route,checkLive=::active)
+    private val timing=AgentTiming.currentSample()
     private val web=WebResearchSession(intent={slot->actionBudget?.intents?.getOrNull(slot-1)})
     val meter=ReplyMeter()
     val activity=WebActivity()
     var revision:SearchRevision?=null
     override fun performance()=meter.values("research")
+    private fun discovery(work:()->List<PublicPage>):List<PublicPage>{
+      val trace=timing?.calls?:return work()
+      return trace.track(CallTiming.Kind.DISCOVER,trace::pages,work)
+    }
+    private fun <T:PublicPage?> document(kind:CallTiming.Kind,work:()->T):T{
+      val trace=timing?.calls?:return work()
+      return trace.track(kind,{trace.pages(listOfNotNull(it))},work)
+    }
     override fun search(queries:List<PublicLookup.Query>)=activity.during(WebActivity.Step.SEARCH){
-      AgentTiming.SEARCH.measure{client.discover(queries)}
+      AgentTiming.SEARCH.measure{discovery{client.discover(queries)}}
     }
     override fun discover(queries:List<PublicLookup.Query>,early:(Int,PublicPage)->Unit)=
-      AgentTiming.SEARCH.measure{client.discover(queries,progress,early)}
+      AgentTiming.SEARCH.measure{discovery{client.discover(queries,progress,early)}}
     override fun releases(query:PublicLookup.Query,source:PublicHit)=activity.reading(WebActivity.Step.RELEASE){
-      client.releases(query,source)
+      document(CallTiming.Kind.RELEASES){client.releases(query,source)}
     }
     override fun review(input:String)=activity.during(WebActivity.Step.REVIEW){interpret(input,ResearchReview.RULE)}
     override fun planResearch(input:String):String{
@@ -74,13 +83,13 @@ internal class TaskResearch(
     private fun decideWeb(packet:JSONObject,compatible:()->String):String{
       active()
       val profile=provider()?:throw CancellationException()
-      return web.decide(profile,packet,meter::add,::active,compatible)
+      return AgentTiming.measured(timing){web.decide(profile,packet,meter::add,::active,compatible)}
     }
     override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=activity.reading(WebActivity.Step.READ){
-      AgentTiming.SEARCH_READ.measure{client.readResults(query,hits)}
+      AgentTiming.SEARCH_READ.measure{document(CallTiming.Kind.OPEN_PAGES){client.readResults(query,hits)}}
     }
     override fun extract(query:PublicLookup.Query,url:String)=activity.reading(WebActivity.Step.COPY){
-      AgentTiming.SEARCH_EXTRACT.measure{client.extract(query,url)}
+      AgentTiming.SEARCH_EXTRACT.measure{document(CallTiming.Kind.OPEN_COPY){client.extract(query,url)}}
     }
     fun interpret(input:String,rule:String):String{
       if(input.isBlank() || !NativeAgent.available || cancelled)return ""
@@ -93,7 +102,7 @@ internal class TaskResearch(
       }
       return try{
         active()
-        val reply=JSONObject(PhoneInference.research(id,args))
+        val reply=JSONObject(AgentTiming.measured(timing){PhoneInference.research(id,args)})
         active()
         meter.add(reply.optJSONObject("performance"))
         if(reply.has("error") || !reply.isNull("errorKind"))

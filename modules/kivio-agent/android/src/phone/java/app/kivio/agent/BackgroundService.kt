@@ -300,7 +300,7 @@ class BackgroundService : Service() {
   private var reads=0
   private var images=0
   private val hasModel get()=profile.isNotBlank()
-  private fun client()=AgentPlanner(link={ModelLink.current(this)}).measure(timings)
+  private fun client()=AgentPlanner(link={ModelLink.current(this)}).measure(timings,events.timing)
     .let{if(profile==OFFLINE)it.onDevice(PhoneHost.get(this)) else it}
   private fun allowedApps()=launchers().filter{ClickService.permitted(it.packageId)}
   var result=""
@@ -1377,7 +1377,7 @@ class BackgroundService : Service() {
         otherSources=""
         return complete(localResult)
       }
-      val client=AgentPlanner(link={ModelLink.current(this)}).measure(timings)
+      val client=AgentPlanner(link={ModelLink.current(this)}).measure(timings,events.timing)
       planner=client
       val seq=++epoch
       assembled=message
@@ -1738,6 +1738,13 @@ class BackgroundService : Service() {
             uncertainAction->"未确认搜索结果，换词或换入口核对，勿重复提交"
             else->"已提交搜索，未见新结果。重新核对搜索条件"
           })
+          return askModel(top,false)
+        }
+        if(hasModel && lookup==null && !messaging && !protectedPage && !uncertainAction &&
+            !handoff && !userGesture && !revoked() && proof.inspecting(app) &&
+            PhoneHost.get(this).ownsLookup(report) && pageProgress.reobserveScroll(before,lastChoice,state)){
+          events.retry("unverified")
+          record(if(english)"Checking the current view after scrolling" else "正在核对滚动后的当前画面")
           return askModel(top,false)
         }
         if(hasModel && pageProgress.unchanged(before,lastChoice,state,searchEdit.retained(state,task))){
@@ -2610,6 +2617,8 @@ class BackgroundService : Service() {
     trail.postQuery=if(binding==null && proof.awaitingPost(app))research.postQuery(state.app) else null
     val offerLink=binding==null && !messaging && profile!=OFFLINE && proof.awaitingPost(target) &&
       PostNavigation.supports(state) && !protectedPage && screen>0
+    if(offerLink && !uncertainAction && !handoff && !userGesture && !revoked())
+      client.publicRead=proof.publicRead(target,purpose)
     val pendingSearch=if(offerLink)searchEdit.pendingSearch() else null
     val display=screen
     val visualScope=requestedImage!=null && binding==null && !messaging && !protectedPage &&
@@ -2728,8 +2737,19 @@ class BackgroundService : Service() {
         val sameTurn=ordinary && screen==display && task==purpose && pageProgress===trail &&
           activeTarget===targetScope && !uncertainAction && !userGesture && !handoff &&
           !revoked() && PhoneHost.get(this).ownsLookup(report)
-        if(sameTurn && proof.awaitingPost(target))
+        val observedPosts=sameTurn && proof.awaitingPost(target)
+        if(observedPosts){
           trail.observeResults(state,now,purpose,english,events)
+          client.publicRead?.let{read->
+            val stable=reading!=null && source!=null && !frameView.nativeOnly &&
+              (if(pixels==null)access.automatic() else vision) && !ScreenPrivacy.shouldHideImage(now) &&
+              frame()?.let{it===source || it.sameAs(source)}==true
+            read.observe(state,now,reading,stable)
+          }
+          // A rejected proposal or a wait can still have two stable reads.
+          // Save the publication independently of the next tool dispatch.
+          if(d?.type!="done")proof.record(target,state,now)
+        }
         if(turn!=null && d!=null && d.type in setOf("tap","type","scroll","search","back","visualTap")){
           val validChoice=sameTurn && trail.lookup.claim(turn,activeTarget,task,state,now,d)
           if(!validChoice || d.type=="search" &&
@@ -2750,6 +2770,7 @@ class BackgroundService : Service() {
               proof.stablePostResult(target,state,now,d) ||
               proof.stableReadResult(target,state,now,d)))) &&
            !(offerLink && trail.appSearch.current(state,now,purpose,d))){
+          if(observedPosts)AgentTiming.PUBLIC_STALE.mark()
           if(++retries>4)return pause("界面持续变化，请稍后继续")
           if(!trail.retry())return retryLimit(now)
           trail.discarded(d)
@@ -2824,7 +2845,7 @@ class BackgroundService : Service() {
         }
         if(d.type in setOf("open","tap","scroll","type","search")){
           memory.remember(target,state)
-          proof.record(target,state,now)
+          if(!observedPosts && !proof.awaitingPost(target))proof.record(target,state,now)
         }
         val needPoint=ordinary && trail.points.needsFrame(d)
         val needQuote=NativeRead.needsImageCheck(state,now,d.checks)
@@ -2843,13 +2864,21 @@ class BackgroundService : Service() {
             verificationHint=""
             return advanceVerified()
           }
-        }else if(binding==null && (d.checks.isNotEmpty() || proof.surveyPending || trail.points.active())){
+        }else if(binding==null && (d.checks.isNotEmpty() || proof.surveyPending || trail.points.active() ||
+            observedPosts && client.publicRead!=null && d.type=="done")){
           proof.acceptDecision(target,state,now,d,prior,if(stableImage)imageText.orEmpty() else "",trail.points)
         }
         verificationHint=""
         when(d.type){
           "done" -> {
             val review=proof.review(d.value)
+            if(observedPosts && review.missing.isNotEmpty()){
+              AgentTiming.PUBLIC_MISSING.mark()
+              if(client.publicRead?.propose(d,now)==true){
+                progress(if(english)"Checking the answer against the pages" else "正在对照已读页面核对答复")
+                return schedule(90)
+              }
+            }
             val next=if(binding==null && !now.hasDraft && !now.hasEditor)
               proof.recoveryApp(app,review,references) else null
             when {
@@ -2900,6 +2929,7 @@ class BackgroundService : Service() {
               askModel(now,true)
             }
             PageProgress.Recovery.ALTERNATIVE->{
+              AgentTiming.ASK_REVIEW.mark()
               events.retry("unverified")
               progress(if(english)"Looking for other evidence" else "当前依据不足，正在换个方式核对")
               schedule(150)
@@ -2912,6 +2942,7 @@ class BackgroundService : Service() {
             }
             PageProgress.Recovery.UNVERIFIED->retryLimit(now,proof.unverified(english))
             PageProgress.Recovery.ASK->{
+              AgentTiming.ASK_HANDOFF.mark()
               val question=d.value.ifBlank{if(english)"What detail should I check?" else "需要一点线索才能继续核实。"}.take(140)
               val readQuestion=binding==null && !messaging && !research.parallel && !protectedPage &&
                 !proof.awaitingPost(target) && !revoked() && reading?.privateImage!=true && profile!=OFFLINE &&

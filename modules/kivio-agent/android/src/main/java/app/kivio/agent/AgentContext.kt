@@ -110,16 +110,21 @@ skills 是本轮可选方法的编号、用途和可选步骤，skillGuides 是�
         if(packet.has("tool") || packet.has("plan"))return false
         packet.optJSONArray("steps")?.takeIf{it.length()==1}?.optJSONObject(0)?:return false
       }else packet
-      if(obj.opt("tool")=="read_skill"){
-        if(skills==null || skills.explicit!=null || obj.length()!=2 ||
-            packet.has("steps") && packet.length()!=1)return false
-        val token=obj.opt("id") as? String?:return false
-        if(token in guides)return false
-        guides[token]=skills.guide(token)?:return false
-        readSkill=true
-        return true
+      return when(obj.opt("tool")){
+        "read_skill"->AgentTiming.lookup(CallTiming.Kind.READ_SKILL){
+          val token=obj.opt("id") as? String?:return@lookup false
+          if(skills==null || skills.explicit!=null || obj.length()!=2 ||
+              packet.has("steps") && packet.length()!=1 || token in guides)return@lookup false
+          guides[token]=skills.guide(token)?:return@lookup false
+          readSkill=true
+          true
+        }
+        "find_apps"->AgentTiming.lookup(CallTiming.Kind.FIND_APPS){checkApps(obj,resolve)}
+        else->false
       }
-      if(!allowApps || obj.opt("tool")!="find_apps" || obj.has("steps") || obj.has("plan"))return false
+    }
+    private fun checkApps(obj:JSONObject,resolve:(List<String>)->List<String>):Boolean{
+      if(!allowApps || obj.has("steps") || obj.has("plan"))return false
       val rows=obj.optJSONArray("apps")?:return false
       if(rows.length() !in 1..5 || remaining<=0)return false
       val labels=(0 until rows.length()).map{

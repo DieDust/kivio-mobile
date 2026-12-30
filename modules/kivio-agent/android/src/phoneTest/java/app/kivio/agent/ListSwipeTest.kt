@@ -86,6 +86,38 @@ class ListSwipeTest {
     assertFalse(lowDensity.canScrollSmall(small))
   }
 
+  @Test fun oneLargeRowCanChangeWithoutEnoughGeometryToProveMotion(){
+    val query=Control(9,"Search","EditText","query",false,"0 80 900 132","search",context="forest")
+    val up=down.copy(id=12,kind="up")
+    val first=page.copy(nodes=listOf(query,down,up),text=listOf("Old result"),
+      positions=listOf(ScreenLine("Old result",50,259,910,1024)))
+    val next=page.copy(nodes=listOf(down.copy(id=17),up),text=listOf("New result"),
+      positions=listOf(ScreenLine("New result",50,843,920,1340)))
+    val move=Decision("scroll",down.id)
+    assertFalse(next.changedSince(first,move))
+    val progress=PageProgress()
+    assertTrue(progress.reobserveScroll(first,move,next))
+    assertFalse(progress.reobserveScroll(first,move,next))
+    assertEquals(next.nodes,progress.liveOptions(next))
+    assertEquals(listOf(query,up),progress.liveOptions(first))
+    assertTrue(progress.reobserveScroll(next,Decision("scroll",17),next))
+    assertEquals(listOf(up),progress.liveOptions(next))
+  }
+
+  @Test fun unconfirmedReadCannotAdoptAnotherAppWindowEditorOrDispatch(){
+    val move=Decision("scroll",down.id)
+    val field=Control(9,"Search","EditText","query",false,"0 80 900 132","search",context="someone else")
+    for(now in listOf(page.copy(app="other"),page.copy(window=16),page.copy(hasDraft=true),
+        page.copy(hasEditor=true),page.copy(blocked=true),page.copy(nodes=listOf(down,field))))
+      assertFalse(PageProgress().reobserveScroll(page,move,now))
+    val progress=PageProgress()
+    assertFalse(progress.reobserveScroll(page,Decision("tap",down.id),page))
+    assertFalse(progress.reobserveScroll(page,Decision("scroll",191),page))
+    assertFalse(progress.reobserveScroll(page.copy(blocked=true),move,page))
+    while(progress.retry()){}
+    assertFalse(progress.reobserveScroll(page,move,page))
+  }
+
   @Test fun aDispatchIsNotMovementAndOnlyTheStalledDirectionRetires(){
     val up=down.copy(id=11,kind="up")
     val both=page.copy(nodes=listOf(down,up))

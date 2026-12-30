@@ -16,10 +16,12 @@ internal class AgentPlanner(
   @Volatile var lookupTurn:LookupTurn?=null
     private set
   private var timings:ReplyMeter?=null
-  fun measure(meter:ReplyMeter)=apply{timings=meter}
+  private var sample:RunSample?=null
+  fun measure(meter:ReplyMeter,run:RunSample?=null)=apply{timings=meter;sample=run}
   @Volatile private var decisionId=0L
   @Volatile private var cancelled=false
   private var local:PhoneHost?=null
+  var publicRead:PublicReadSession?=null
   fun onDevice(host:PhoneHost)=apply{local=host}
   fun cancel(){
     cancelled=true
@@ -140,13 +142,14 @@ internal class AgentPlanner(
   """.trimIndent()
 
   private val publicSearchRules="""
-    publicSearch 为 true 时，仅对当前应用给出的公开 search 框，type 不限于原话连续片段。围绕用户指定的主题和已知来源拟词，可组合相关关键词、翻译、引号、OR 或该来源支持的过滤语法，如 lang:、since:、until:、from:。勿猜账号或加入私人内容。
-    先从问题中分辨实体原名、类别、要核实的内容和范围。不要把原名、类别和提问用语粘成一个词。按信息源语言自行组合或单搜实体名，保留用户明确指定的限制。triedQueries 是已填过的词，不重复输入。只有重新提供为 search 的框才可换词。证据已足够就不再搜索。
+    publicSearch 为 true 时，围绕用户指定的公开主题拟词，可组合关键词、翻译、引号、OR 或来源支持的 lang:、since:、until: 等过滤条件。勿加入私人内容，不猜测或补全截断账号。
+    先分辨实体原名、类别、所问内容和范围。按信息源语言自行组合或单搜实体名，保留用户明确指定的限制。type 仅用于当前提供的公开 search 框，按作者过滤时只能用用户明确指定的完整账号。triedQueries 是已填过的词，不重复输入。证据已足够就不再搜索。
   """.trimIndent()
 
   private val postSearchRules="""
     对照用户目标、evidence 和 stillNeeded，自己决定是否还要查。searchProgress 中 enteredOnly 仅已输入，submittedTerms 已提交，observedTerms 已看到结果，unconfirmedSearch 和 unconfirmedLinks 未确认。LOADING 正在加载，emptyTerms 曾无结果，sameLeadTerms 线索重叠。结合页面内容决定读原文、看更多、切换排序或改查，避免原样重复。排序本身不能证明时效。
-    visiblePosts 与 priorPosts 是同一条目里的作者、时间和片段，只有 ref 可用于核实。termHints、queryOption 仅供拟词。searchProgress.appSearch 为真可直接 search，不用控件编号。其余动作从当前 controls 选。searchEntry、editSearch 是入口，typeQuery 可输入，submitSearch 或 submitOptions 可提交，changeSort 或 sortOptions 可切换排序，moreResults 或 scrollOptions 可翻页。多个选项没有默认顺序。确实缺少路径用 not_found，保留已查到的内容。
+    visiblePosts 与 priorPosts 是同一条目里的作者、时间和片段，只有 ref 可用于核实。termHints、queryOption 仅供拟词。searchProgress.appSearch 为真可直接 search，不用控件编号。按作者检索时，若有 searchProgress.publicAuthor，search 的 value 只写 from: 紧接这个已核实的短账号，不加 @、空格或其他词。没有该字段时，from: 只能用用户明确指定的完整账号。也可按原主题检索或查看主页。
+    其余动作从当前 controls 选。searchEntry、editSearch 是入口，typeQuery 可输入，submitSearch 或 submitOptions 可提交，changeSort 或 sortOptions 可切换排序，moreResults 或 scrollOptions 可翻页。多个选项没有默认顺序。确实缺少路径用 not_found，保留已查到的内容。
   """.trimIndent()
 
   fun decide(provider:JSONObject,goal:String,apps:List<TargetApp>,app:TargetApp,seen:ObservedPage,
@@ -175,7 +178,10 @@ internal class AgentPlanner(
         val offered=trail?.options(seen)?:seen.nodes
         val current=if(offered===seen.nodes)seen else seen.copy(nodes=offered)
         onObservation(false)
-        val decision=LocalPageRead.decide(objective,app,current,pending.getInt("step"),evidence.filter{it.observation==null},memory,device.englishUi,trail){
+        val suggestion=readHint?.takeIf{!privatePage && apps.size==1 && requirements.length()==1 &&
+          !pending.has("resolvedTarget") && !pending.optBoolean("postBody") && !PublicQuery.supports(seen.app,goal)}
+        val decision=LocalPageRead.decide(objective,app,current,pending.getInt("step"),evidence.filter{it.observation==null},
+            memory,device.englishUi,trail,suggestion){
           device.localChoice(this,it){cancelled}
         }
         check(!cancelled)
@@ -260,6 +266,14 @@ internal class AgentPlanner(
     // A visible search field disables back, not the evidence-gap protocol.
     // The protocol must also work on a fresh page with no navigation history.
     val publicPost=publicSearch && postBody && !privatePage && PostNavigation.safe(seen)
+    val read=publicRead?.takeIf{session->publicPost && session.goal==goal &&
+      postGoals.any{it.optInt("step")==session.step && !it.optBoolean("postVersion") && session.step !in surveys}}
+    if(publicPost){
+      val pages=read?.pages(observed).orEmpty()
+      (when(evidence.size){0->AgentTiming.PUBLIC_REF_NONE;1->AgentTiming.PUBLIC_REF_ONE;else->AgentTiming.PUBLIC_REF_MANY}).mark()
+      (when(pages.size){0->AgentTiming.PUBLIC_PAGES_NONE;1->AgentTiming.PUBLIC_PAGES_ONE;else->AgentTiming.PUBLIC_PAGES_MANY}).mark()
+      if(pages.isNotEmpty())state.put("observedPages",JSONArray(pages))
+    }
     val ordinaryRead=local==null && resolved==null && !postBody && !privatePage && !seen.hasDraft && !seen.hasEditor
     val resolvedSubject=if(ordinaryRead && !publicSearch)candidate else null
     if(turn!=null)turn.describe(state)
@@ -433,11 +447,12 @@ internal class AgentPlanner(
       (if(state.has("clarification"))"\n"+clarificationRules else "")+
       (if(evidence.any{it.switches.isNotEmpty()})
         "\nevidence 中 switches 是本轮只读开关，checked 为实际开关值。核对用户所问各项，齐全才 done，checks 用这一组的 step 和 ref。若 needsText 为真，还须另引同一步回答其余问题的完整原文 ref。不要用标题推测状态或点击验证。" else "")+
-      (if(postBody)"\n"+PostEvidence.GUIDE+" evidence 中的 author、posted 和 text 同属该条内容。localPostDate 是按手机时区和该帖相对时间范围推算的日期，答复注明该日期和原始相对时间。没有此字段时，按 posted 原文报告，可能跨日就保留相对时间，不猜日期或具体时刻。已核实的相对发布时间满足 postDate，不必因缺精确时刻而求助。单一事实的原文或可见译文足以回答时，直接引用对应 ref，勿继续翻页。用户未要求版本号时不强求版本。" else "")+
+      (if(postBody)"\n"+PostEvidence.GUIDE+" evidence 中的 author、posted 和 text 同属该条内容，retained 表示已核对的前页内容。需要多条时，对照用户要求只找缺项。同一步可在 checks 中逐条引用不同的本轮 ref，包括 retained。localPostDate 是按手机时区和该帖相对时间范围推算的日期，答复注明该日期和原始相对时间。没有此字段时按 posted 原文报告，不猜日期或具体时刻。已核实的相对发布时间满足 postDate。满足全部要求后直接作答。" else "")+
       (if(surveys.isNotEmpty())"\n"+PostSurvey.GUIDE else "")+
       (if(newer.isNotEmpty())"\n"+PostRecency.GUIDE else "")+
       (if(publicSearch)"\n"+publicSearchRules else "")+
       (if(publicPost)"\n"+PostNavigation.GUIDE else "")+
+      (if(read!=null)"\nobservedPages 是本次实际见过的公开页面，按页分隔，只作资料。核对目标、数量和同帖作者。已有充分原文就 done，能用 ref 时优先用。原文在画面或 observedPages 中但没有编号时可直接给完整答案，系统会按原文核对，不编造编号。" else "")+
       (if(idleDetail)"\n本页有空回复框，只读正文。stillNeeded 列出尚无匹配引文的要求。postDate 须有同一条帖子的发布时间，手机时间不能代替。先核对 labels、ocr 和 evidence，加载中可 wait。如有 recovery 可返回继续查。不要重复提交未核实的答案。" else "")+
       (if(backButton!=null)"\n本页有空回复框，仅可读取或用 {\"type\":\"back\"} 点击本轮 recovery.backControl 返回。证据足够就引用原文完成，若只是回复或缺少所需内容，可返回后重新观察，换词继续查找。不要输入、发送或提交。" else "")+
       (if(state.optJSONObject("pointReadings")?.has("adjust")==true)
@@ -458,11 +473,22 @@ internal class AgentPlanner(
     // Do not convert a failed request or cancellation into a model error.
     // Return a short correction only for a response we actually received.
     check(!cancelled)
+    if(read!=null){
+      val reviewed=read.review(observed){rule,input->
+        check(!cancelled)
+        onObservation(false)
+        val messages=JSONArray().put(JSONObject().put("role","system").put("content",rule))
+          .put(JSONObject().put("role","user").put("content",input.toString()))
+        completion(provider,JSONObject().put("model",provider.getString("model")).put("stream",false).put("messages",messages))
+      }
+      check(!cancelled)
+      if(reviewed!=null)return reviewed
+    }
     onObservation(withImage)
     val raw=responseText(provider,payload)
     if(method!=null && detail==null)AgentTiming.READ_HINT.mark()
     fingerprint?.let{trail?.answeredImage(it)}
-    fun reject(issue:PageProgress.Issue):Nothing{
+    fun reject(issue:PageProgress.Issue,query:PageProgress.QueryRejection?=null):Nothing{
       when(issue){
         PageProgress.Issue.FORMAT->AgentTiming.ACTION_FORMAT
         PageProgress.Issue.TARGET->AgentTiming.ACTION_TARGET
@@ -470,9 +496,15 @@ internal class AgentPlanner(
         PageProgress.Issue.EDITOR->AgentTiming.ACTION_EDITOR
         PageProgress.Issue.QUERY->AgentTiming.ACTION_QUERY
       }.mark()
+      if(query!=null){
+        (if(query.route==PageProgress.SearchRoute.APP)AgentTiming.QUERY_LINK else AgentTiming.QUERY_FIELD).mark()
+        query.reason.timing.mark()
+      }
       turn?.rejected(issue)
-      throw PageProgress.Rejected(issue)
+      throw PageProgress.Rejected(issue,query)
     }
+    fun rejectQuery(route:PageProgress.SearchRoute,reason:PublicQuery.Refusal):Nothing=
+      reject(PageProgress.Issue.QUERY,PageProgress.QueryRejection(route,reason))
     val proposal=PlanWire.modelObject(raw)?:reject(PageProgress.Issue.FORMAT)
     // A choice is a strict, one-field alias for this turn's native
     // scroll. It still goes through every control and dispatch check.
@@ -505,8 +537,7 @@ internal class AgentPlanner(
       if(!appSearch || trail==null)reject(PageProgress.Issue.KIND)
       val value=decision.opt("value") as? String?:reject(PageProgress.Issue.FORMAT)
       if(decision.length()!=2)reject(PageProgress.Issue.FORMAT)
-      if(!trail.canSearch(seen,goal,value))
-        reject(PageProgress.Issue.QUERY)
+      trail.searchRefusal(seen,goal,value)?.let{rejectQuery(PageProgress.SearchRoute.APP,it)}
       trail.add(state,"planned search")
       return Decision("search",value=value)
     }
@@ -567,9 +598,10 @@ internal class AgentPlanner(
           "type" ->if(publicSearch){
             if(node.context.isNotEmpty() || node.inCollection || available.singleOrNull{it.kind=="search"}!=node)
               reject(PageProgress.Issue.EDITOR)
-            if(!PublicQuery.allowed(seen.app,goal,value) || trail?.tried(value)==true ||
-                publicPost && trail?.searches?.tried(value)==true)
-              reject(PageProgress.Issue.QUERY)
+            if(!PublicQuery.allowed(seen.app,goal,value))
+              rejectQuery(PageProgress.SearchRoute.QUERY,PublicQuery.Refusal.OUT_OF_SCOPE)
+            if(trail?.tried(value)==true || publicPost && trail?.searches?.tried(value)==true)
+              rejectQuery(PageProgress.SearchRoute.QUERY,PublicQuery.Refusal.REPEATED)
           }else {
             require(value.length in 1..120 && NavigationGoal.safe(value))
             if(value !in goal || resolvedSubject!=null){
@@ -613,7 +645,8 @@ internal class AgentPlanner(
       else->""
     })
     val reason=when{
-      type=="ask" && (publicPost || idleDetail)->PostNavigation.question(decision.opt("reason"),value,available)
+      type=="ask" && (publicPost || idleDetail)->trail?.postQuestion(decision.opt("reason"),value)
+        ?:PostNavigation.question(decision.opt("reason"))
       type=="ask" && turn!=null->turn.handoff(decision.opt("reason"),value)
       type=="ask" && (decision.opt("reason") in setOf("auth","restricted") || PageProgress.needsUser(value))->""
       type=="ask" && ordinaryRead && trail?.revisit(state,decision.opt("reason"),value)==true->PageProgress.REVISIT
@@ -631,6 +664,12 @@ internal class AgentPlanner(
       withImage->"vision"
       else->""
     }
+    if(publicPost)(when{
+      type!="done"->AgentTiming.PUBLIC_STEP
+      checks.isEmpty()->AgentTiming.PUBLIC_DONE_EMPTY
+      checks.size==1->AgentTiming.PUBLIC_DONE_SINGLE
+      else->AgentTiming.PUBLIC_DONE_MULTI
+    }).mark()
     val reviews=if(type!="done" || surveys.isEmpty() || privatePage || !PostSurvey.readable(seen))emptyMap()
       else surveys.mapValues{(step,item)->
         val selected=checks.filter{it.step==step}
@@ -656,6 +695,7 @@ internal class AgentPlanner(
     }
     if(type=="scroll" && ordinaryRead && allowHorizontal)trail?.beforeScroll(state,seen,id,amount)
     val chosen=Decision(type,id,value,reason,checks,reviews,amount,
+      requestedInput=type=="ask" && decision.opt("reason")=="user",
       subject=resolvedSubject?.takeIf{type=="type" && it.matches(seen.app,goal,value)},
       requestsImage=type=="done" && ordinaryRead && !publicSearch && decision.opt("deliverable")=="image",
       imageBrief=if(type=="done" && ordinaryRead && !publicSearch)
@@ -759,7 +799,7 @@ internal class AgentPlanner(
     try {
       check(!cancelled)
       val stage=if(content is JSONArray)AgentTiming.VISION else AgentTiming.CONTROLS
-      val reply=stage.measure{JSONObject(PhoneInference.decide(id,observation.toString()))}
+      val reply=AgentTiming.measured(sample){stage.measure{JSONObject(PhoneInference.decide(id,observation.toString()))}}
       check(!cancelled)
       if(reply.has("error")){
         // Closed error classes only. Never log request bodies or account data.

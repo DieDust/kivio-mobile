@@ -18,12 +18,23 @@ internal class WebCallBatch(
   private val parallel=packet.has("observations")
   private val queue=mutableListOf<Entry>()
   private val issued=mutableMapOf<Entry,Int>()
+  // Keep diagnostics separate from the public model transcript, including
+  // sibling calls that reuse a result or never reach the dispatcher.
+  private val timing=AgentTiming.calls()?.let{trace->
+    List(calls.length()){i->trace.Call(when(calls.optJSONObject(i)?.opt("tool")){
+      WebTools.READ->CallTiming.Kind.READ_SOURCE
+      WebTools.SEARCH->CallTiming.Kind.SEARCH_WEB
+      else->CallTiming.Kind.INVALID
+    })}
+  }
+  fun close(){timing?.forEach{it.finish(CallTiming.Result.UNCONFIRMED)}}
   val receipts=JSONArray()
   private fun slots(input:JSONObject):Map<Int,JSONObject>{
     val rows=input.optJSONArray("observations")?:return mapOf(1 to input)
     return (0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getInt("slot")}
   }
   private fun reject(index:Int,why:WebTools.Rejection){
+    timing?.get(index)?.finish(CallTiming.Result.REJECTED,why.name)
     why.marker.mark()
     receipts.put(index,JSONObject().put("status","rejected").put("issue",why.name).put("reason",why.reason))
   }
@@ -58,6 +69,7 @@ internal class WebCallBatch(
       val first=unique[key]
       if(first!=null){
         first.copies.add(i)
+        timing?.get(i)?.finish(CallTiming.Result.REUSED)
         AgentTiming.SEARCH_CALL_COALESCED.mark()
       }else{
         val entry=Entry(i,key.first,args,key.second)
@@ -102,6 +114,11 @@ internal class WebCallBatch(
         note.put("status",status).put("from",start).put("until",end)
         if(status=="rejected")note.put("issue",issue)
       }else note.put("status","unconfirmed")
+      timing?.get(item.index)?.finish(when(note.opt("status")){
+        "returned"->CallTiming.Result.RETURNED
+        "rejected"->CallTiming.Result.REJECTED
+        else->CallTiming.Result.UNCONFIRMED
+      },note.opt("issue") as? String)
       receipts.put(item.index,note)
       for(copy in item.copies)receipts.put(copy,note)
     }
@@ -142,6 +159,7 @@ internal class WebCallBatch(
         actions[slot]=pair
       }
       issued[entry]=view.optJSONArray("attempts")?.length()?:0
+      timing?.get(entry.index)?.issued()
       it.remove()
     }
     if(actions.isEmpty())return null

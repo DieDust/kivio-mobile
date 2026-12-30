@@ -35,7 +35,8 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
       // Preserve pending checks and executed lookup terms before old gestures.
       val discard=events.indexOfFirst{it.optString("state")!="checking" && !it.has("queries") &&
         it.optString("kind")!="submit_text"}
-      events.removeAt(discard.coerceAtLeast(0))
+      val old=events.removeAt(discard.coerceAtLeast(0))
+      timing?.observed(old.optString("id"),null)
     }
     val item=JSONObject().put("kind",kind).put("state",state)
     if(scope!=null)item.put("id",scope+"-"+(++sequence))
@@ -45,6 +46,8 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     if(reason in reasons)item.put("reason",reason)
     if(attempt!=null && attempt in 1..9999)item.put("attempt",attempt)
     events.add(item)
+    if(state=="sent" || state=="failed")
+      timing?.dispatched(item.optString("id"),kind,state=="sent",reason=="stale_content")
     if(state=="done")when(kind){
       "open","navigate","tap","scroll","type"->timing?.action()
       "inspect","calculate","message_verified"->timing?.evidence()
@@ -92,6 +95,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     if(item.optString("kind")!=kind)return
     if(item.optString("target")!=target.take(48) || item.optString("state")!="sent")return
     item.put("state",if(changedPage)"done" else "failed")
+    timing?.observed(item.optString("id"),changedPage)
     if(changedPage)timing?.action()
     if(changedPage)item.remove("reason") else item.put("reason","no_change")
     if(changedPage && kind=="type" && publicTerm!=null && validQuery("网页",publicTerm))
@@ -120,6 +124,7 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     if(item.optString("target")!="X" || item.optString("state")!="sent" ||
         item.optJSONArray("queries")?.optString(0)?.equals(term,true)!=true)return
     item.put("state",if(empty)"empty" else "done")
+    timing?.observed(item.optString("id"),true)
     changed?.invoke()
   }
   fun page(page:PublicPage)=page(page,emptyList())

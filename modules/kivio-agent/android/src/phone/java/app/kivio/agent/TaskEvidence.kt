@@ -34,8 +34,11 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     items.indices.any{it!=i && items[it].ordinary && items[it].app==items[i].app && it !in switchNames}
   private val checked=mutableSetOf<Int>()
   private val cited=mutableSetOf<Pair<TargetApp,String>>()
-  private data class PostQuote(val text:String,val unambiguous:Boolean)
+  private data class PostQuote(val text:String,val unambiguous:Boolean,val keys:List<String> = listOf(text))
   private val postQuotes=mutableMapOf<Int,PostQuote>()
+  private var publicSession:PublicReadSession?=null
+  // Exact native bodies outlive the rolling page previews, only in this task.
+  private val savedPosts=ArrayDeque<Claim>()
   private val recheckedDates=mutableSetOf<Int>()
   private val surveys=mutableMapOf<Int,PostSurvey>()
   val surveyPending get()=remaining.any{items[it].survey}
@@ -241,6 +244,14 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     return reply.pages.firstOrNull{it.source==source && fresh(it.at)}?.records.orEmpty()
   }
   fun awaitingPost(app:TargetApp)=pendingIndex(app)?.let{items[it].postBody}==true
+  fun publicRead(app:TargetApp,goal:String):PublicReadSession?{
+    val index=pendingIndex(app)?:return null
+    val item=items[index]
+    if(app !in entered || !item.postBody || item.survey || item.postVersion || playback!=null ||
+       readTarget!=null || ReleaseEvidence.needsVersion(goal) || !PostExcerpt.publicRequest(goal))return null
+    return publicSession?.takeIf{it.step==index+1 && it.goal==goal && it.objective==item.objective}
+      ?:PublicReadSession(index+1,goal,item.objective).also{publicSession=it}
+  }
   fun inspecting(app:TargetApp)=app in entered && (awaitingPost(app) || ordinaryRead(app)!=null)
   private val bound=mutableMapOf<Int,LookupRun>()
   fun bindLookup(run:LookupRun,page:ObservedPage):Boolean{
@@ -366,6 +377,7 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     switchAnswers.remove(i)
     excerpts.remove(i)
     postQuotes.remove(i)
+    savedPosts.removeAll{it.step==i+1}
     recheckedDates.remove(i)
     surveys.remove(i)
     deferred.remove(i)
@@ -434,13 +446,15 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
   }
 
   fun forgetPages(){
+    publicSession=null
     readings.clear()
     clearQuestion();bound.clear();seen.clear();cited.clear();postQuotes.clear();recheckedDates.clear()
-    surveys.clear();pages.clear();switchNames.clear();switchAnswers.clear();excerpts.clear()
+    surveys.clear();savedPosts.clear();pages.clear();switchNames.clear();switchAnswers.clear();excerpts.clear()
     checked.removeAll{!items[it].opening && it !in calculations}
   }
 
   fun clear(){
+    publicSession=null
     clearQuestion()
     playback=null
     readTarget=null
@@ -458,6 +472,7 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     checked.clear()
     cited.clear()
     postQuotes.clear()
+    savedPosts.clear()
     recheckedDates.clear()
     surveys.clear()
     seen.clear()
@@ -667,9 +682,27 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       d.reason in setOf("","vision") && stableReadScope(app,before,now)
 
   private fun posts(item:Item,page:ObservedPage,current:ObservedPage,visual:String=""):Map<String,PostEvidence.Source>{
-    val old=PostEvidence.sources(page,item.objective,visual)
-    val live=PostEvidence.sources(current,item.objective,visual)
-    return old.filter{(text,date)->live[text]==date}.mapKeys{normal(it.key)}
+    // Longer bodies require one of the exact references below. Never
+    // let a short, model-supplied prefix stand in for one.
+    return PostEvidence.confirmed(item.objective,page,current,visual)
+      .filterKeys{it.length<=160}.mapKeys{normal(it.key)}
+  }
+  private fun postKey(body:String)=if(body.length>160)body else normal(body)
+  private fun publicPair(first:ObservedPage,second:ObservedPage)=first.window>=0 &&
+    first.window==second.window && first.app==second.app && first.selectedTabs==second.selectedTabs &&
+    PostSurvey.readable(first) && PostSurvey.readable(second)
+  // Bind every selected ref, not just the first one. A normalized prefix
+  // (including a clipped page preview) cannot identify a publication.
+  private fun verifyPosts(item:Item,before:ObservedPage,now:ObservedPage,selected:List<Claim>,
+                          offered:List<Claim>):Boolean{
+    if(!publicPair(before,now) || selected.distinct().size!=selected.size)return false
+    val live=PostEvidence.confirmed(item.objective,before,now)
+    return selected.all{claim->
+      val source=PostEvidence.Source(claim.posted,claim.author)
+      claim in offered && PostEvidence.bound(claim.quote,source) &&
+        if(claim.retained || claim.page!=null)claim.copy(page=null,retained=true) in savedPosts
+        else live[claim.quote]==source
+    }
   }
   /** A counter or a newly numbered control can change while reading a
    * publication. Only reconsider a text-only done with verified references.
@@ -694,6 +727,9 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       return d.checks.isNotEmpty() && d.checks.all{it.step==index+1 &&
         (it in live || surveys[index]?.owns(it)==true)}
     }
+    if(d.checks.any{it.retained || it.quote.length>160} || d.checks.size>1)
+      return d.checks.all{it.step==index+1} &&
+        verifyPosts(item,before,now,d.checks,references(app,before,emptyList()))
     val claim=d.checks.singleOrNull()?:return false
     if(claim.step!=index+1 || claim.page!=null || claim.observation!=null ||
        claim.author.isBlank() || claim.posted.isBlank() || claim.quote.isBlank())return false
@@ -708,7 +744,16 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     retainSurveys(app,page,current)
     ordinaryRead(app)?.let{lastRead=readPage(it,page,current,words)}
     val posts=remaining.filter{items[it].app==app && items[it].postBody && !items[it].survey}.associateWith{i->
-      posts(items[i],page,current)
+      val confirmed=PostEvidence.confirmed(items[i].objective,page,current)
+      if(confirmed.isNotEmpty() && publicPair(page,current)){
+        for((text,source) in confirmed){
+          if(!PostEvidence.bound(text,source))continue
+          val claim=Claim(i+1,text,posted=source.posted,author=source.author,retained=true)
+          if(claim !in savedPosts)savedPosts.addLast(claim)
+          while(savedPosts.size>12 || savedPosts.sumOf{it.quote.length}>12000)savedPosts.removeFirst()
+        }
+      }
+      confirmed.filterKeys{it.length<=160}.mapKeys{normal(it.key)}
     }
     if(words.isEmpty() && posts.values.all{it.isEmpty()})return
     // Collection records join a card's labels for ordinary reading. A
@@ -765,7 +810,12 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
         if(items[i].postBody){
           val lines=PostEvidence.sources(page,items[i].objective)
           val allowed=lines.keys.map(::normal).toSet()
-          for(value in lines.keys.take(10))add(value,null,allowed,lines[value])
+          for((value,source) in lines.entries.take(10)){
+            if(value.length<=160)add(value,null,allowed,source)
+            else if(out.size<24 && PostEvidence.bound(value,source) && PostSurvey.readable(page) &&
+                (origin to value) !in cited)
+              out.add(Claim(i+1,value,posted=source.posted,author=source.author))
+          }
         }else {
           if(scope==null && !competing(i) && canObserve(app,i) && out.size<24)PageFacts.observation(page)?.let{
             out.add(Claim(i+1,"",observation=it))
@@ -808,6 +858,13 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
         val values=if(items[i].postBody)receipt.postRecords else receipt.records
         for(value in values.filter{normal(it) in allowed}.take(10)){
           if(present(source,value))add(value,n+1,allowed,receipt.posts[i]?.get(normal(value)))
+        }
+      }
+      if(items[i].postBody && origin==app && PostSurvey.readable(page)){
+        for(saved in savedPosts.reversed()){
+          if(out.size>=24)break
+          if(saved.step==i+1 && saved.quote !in page.text && (origin to postKey(saved.quote)) !in cited &&
+              out.none{it.step==saved.step && it.quote==saved.quote})out.add(saved)
         }
       }
     }
@@ -932,6 +989,20 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
     // the old reference even when the ordinary navigation nodes did not move.
     if(now.switches!=before.switches)noteSwitches(app,now)
     val index=pendingIndex(app)
+    val read=publicSession
+    if(index!=null && read!=null && read.step==index+1 && items[index].objective==read.objective &&
+        items[index].postBody && !items[index].survey && !items[index].postVersion && d.type=="done"){
+      read.consume(d,before,now)?.let{quotes->
+        val keys=quotes.map(::postKey)
+        if(keys.any{app to it in cited})return
+        cited.addAll(keys.map{app to it})
+        postQuotes[index]=PostQuote(quotes.joinToString("\n"),false,keys)
+        if(items.size>1)excerpts[index]=quotes.joinToString("\n")
+        checked.add(index)
+        AgentTiming.PUBLIC_ACCEPT.mark()
+        return
+      }
+    }
     if(index!=null && (index in switchNames || d.checks.any{it.switches.isNotEmpty()})){
       val ref=d.checks.singleOrNull{it.switches.isNotEmpty()}?:return
       val extra=d.checks.filter{it.switches.isEmpty()}
@@ -1049,9 +1120,27 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       val sameSurface=stableReadScope(app,page,current)
       comparison.step.takeIf{step->claims.any{it.step==step && it.page==null && (!sameSurface || !comparison.matches(it))}}
     }else null
+    val groups=claims.groupBy{it.step-1}.filter{(index,rows)->
+      val item=items.getOrNull(index)
+      item!=null && item.postBody && !item.survey &&
+        rows.any{it.retained || it.quote.length>160 || rows.size>1 && it.author.isNotBlank()}
+    }
+    if(groups.isNotEmpty()){
+      val offered=references(app,page,previousPages)
+      for((index,rows) in groups){
+        val item=items[index]
+        if(item.app!=app || index in checked || !verifyPosts(item,page,current,rows,offered))continue
+        val keys=rows.map{postKey(it.quote)}
+        if(keys.any{app to it in cited})continue
+        cited.addAll(keys.map{app to it})
+        postQuotes[index]=PostQuote(rows.joinToString("\n"){it.quote},false,keys)
+        if(items.size>1)excerpts[index]=LocalPageRead.excerpt(rows)
+        checked.add(index)
+      }
+    }
     val common=facts(page,verifiedImageText).intersect(facts(current,verifiedImageText))
     for(claim in claims){
-      if(claim.step==staleStep)continue
+      if(claim.step==staleStep || claim.step-1 in groups)continue
       val index=claim.step-1
       val requirement=items.getOrNull(index)?:continue
       if(index in switchNames || claim.switches.isNotEmpty())continue
@@ -1074,6 +1163,7 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
       val text=normal(claim.quote)
       if(text.length !in 2..160 || text.none{it.isLetterOrDigit()} || text.contains("[号码已隐藏]"))continue
       if(requirement.postBody && !PostEvidence.prose(text,requirement.objective))continue
+      if(requirement.postBody && claim.author.isNotBlank() && claim !in references(app,page,previousPages))continue
       if(requirement.app to text in cited || requirement.lookup!=null && text in page.headings.map(::normal))continue
       val evidence=when{
         claim.page!=null -> {
@@ -1168,7 +1258,7 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
           // Leave unrelated steps intact and let the next observation cite
           // this same card again after correcting the answer.
           checked.remove(index)
-          cited.remove(goal.app to quote)
+          receipt.keys.forEach{cited.remove(goal.app to it)}
           postQuotes.remove(index)
         }
       }
@@ -1255,7 +1345,8 @@ internal class TaskEvidence(private val elapsed:()->Long={System.nanoTime()/1_00
         val page=if(c.has("page"))(c.opt("page") as? Int)?.takeIf{it in 1..4}?:return@List null else null
         if(step<=0 || quote.length !in 2..160)null else Claim(step,quote,page)
       }.filterNotNull()
-      if(parsed.any{it.switches.isNotEmpty()} && (parsed.size!=a.length() || parsed.distinct().size!=parsed.size))return emptyList()
+      if(parsed.any{it.switches.isNotEmpty() || it.author.isNotBlank()} &&
+          (parsed.size!=a.length() || parsed.distinct().size!=parsed.size))return emptyList()
       return parsed
     }
   }

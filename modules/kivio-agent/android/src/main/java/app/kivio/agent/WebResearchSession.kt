@@ -24,6 +24,7 @@ internal class WebResearchSession(
   fun close(){
     val old=synchronized(this){
       closed=true
+      batch?.close()
       handle.also{handle=0L}
     }
     if(old>0)stop(old)
@@ -94,7 +95,13 @@ internal class WebResearchSession(
     if(calls!=null && calls.length()>0){
       if(calls.length()>1)AgentTiming.SEARCH_NATIVE_BATCH.mark()
       val pending=WebCallBatch(calls,packet,intent)
-      batch=pending
+      synchronized(this){
+        if(closed || handle!=token){
+          pending.close()
+          throw CancellationException()
+        }
+        batch=pending
+      }
       val action=pending.next(packet)
       if(action!=null){
         AgentTiming.SEARCH_NATIVE_ACTION.mark()
