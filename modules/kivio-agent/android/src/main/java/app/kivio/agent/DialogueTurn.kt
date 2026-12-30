@@ -28,8 +28,8 @@ internal class ToolPause(private val now:()->Long={System.nanoTime()/1_000_000L}
 /**
  * A single SDK response can complete an ordinary turn. A tool call can only
  * propose work to GoalPlan; it never grants access, presses a button, picks
- * a recipient or enters conversation history. Only a host-selected excerpt
- * may reach the separate planner. This SDK handoff carries no arguments.
+ * a recipient or enters conversation history. The owner may propose one
+ * public lookup. Handoffs to the general planner carry no arguments.
  */
 internal class DialogueTurn(private val input:JSONObject,private val preferences:String="",
                             private val pause:ToolPause=sharedPause,private val reconnectText:(()->Boolean)?=null) {
@@ -43,10 +43,36 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   private enum class Preview { IDLE, TEXT, PROPOSAL }
   @Volatile private var preview=Preview.IDLE
   val streaming get()=preview==Preview.TEXT
-  // Only the compact owner's typed web proposal has a text-only output
-  // contract. A handoff, repair or ordinary tool plan has no such default.
+  // Only an owner's typed web proposal has a text-only output contract.
+  // A handoff, repair or ordinary tool plan has no such default.
   var proposedTextSearch=false
     private set
+  // Only the SDK supplies the call id and original arguments. Never form
+  // an assistant tool message from model prose or a normalized GoalStep.
+  var webCall:JSONObject?=null
+    private set
+  // Ownership follows the SDK invocation, regardless of how many network
+  // attempts or tool menu changes preceded it. Only dispatch consumes it.
+  fun ownsWeb(step:GoalStep):Boolean{
+    val args=webCall?.getJSONObject("arguments")?:return false
+    return step.tool=="search" && step.target=="网页" && args.opt("query")==step.value &&
+      (args.isNull("site") || args.getString("site").equals(step.requiredSite,true))
+  }
+  fun takeRejected(step:GoalStep?,prompt:String):JSONObject?{
+    if(step==null || !ownsWeb(step) || PublicSearch.planned(step,prompt).rejection!=WebRejection.TERMS)
+      return null
+    return webCall.also{webCall=null}
+  }
+  // Delivery policy cannot determine message ownership. An unresolved
+  // follow-up may require more work, but its own call still has a result.
+  fun opening(step:GoalStep?,query:PublicLookup.Query?):JSONObject?{
+    if(step?.tool!="search" || query?.source!="网页" || !query.siteAllowed())return null
+    return webCall?.takeIf{call->
+      val args=call.getJSONObject("arguments")
+      args.getString("query")==step.value &&
+        (args.isNull("site") || args.getString("site").equals(query.requiredSite,ignoreCase=true))
+    }
+  }
   var requestedTools=false
     private set
   var requestedImage=false
@@ -105,7 +131,8 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       if(kind in transport)throw PlanFailure.InterruptedAnswer(kind,null)
       throw PlanFailure(kind)
     }
-    if(result.has("proposal") || result.has("needsPlan") || result.has("requestedTools") ||
+    if(result.has("proposal") || result.has("webProposal") || result.has("webCall") ||
+      result.has("needsPlan") || result.has("requestedTools") ||
       result.has("requestedImage"))throw PlanFailure("format")
     acceptText(result)
     return true
@@ -149,7 +176,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   private fun isolated(result:JSONObject,remember:Boolean):String? {
     // A compatibility retry can replace an inert proposal request only.
     // Never try a second path after a bridge returned evidence of work.
-    if(result.has("proposal") || !result.isNull("action") || !result.isNull("draft") ||
+    if(result.has("proposal") || result.has("webProposal") || !result.isNull("action") || !result.isNull("draft") ||
       !result.isNull("calls") && result.optJSONArray("calls")?.length()!=0)throw PlanFailure("request")
     if(remember)pause.reject(profile)
     withoutTools=true
@@ -182,18 +209,28 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
             reference:ResearchFollowUp.Read?=null,
             invoke:(String)->String):String? {
     check(reply==null && preview==Preview.IDLE && !withoutTools && !requestedTools)
+    webCall=null
+    proposedTextSearch=false
     if(pause.active(profile)){
       withoutTools=true
       return null
     }
     val request=JSONObject(input.toString())
     val turn=JSONObject(packet)
+    // The SDK already owns a restored transcript. Only seed a missing one
+    // from the same owner's planner window, never both representations.
+    if(!request.has("snapshot") && !request.has("imported") && profile.isNotBlank() && profile!=OFFLINE){
+      turn.optJSONArray("recentDialogue")?.takeIf{it.length()>0}?.let{
+        request.put("imported",RecentDialogue.rolePairs(it))
+      }
+    }
+    val fresh=this.fresh && !request.has("imported")
     // The envelope, not the wording, determines whether this is a new
     // conversation. Start with answer/parallel reads/handoff, then expand the tools
     // only on a proposal. A restored conversation keeps its own transcript.
-    val question=owner && fresh && !turn.optBoolean("wakeContext") &&
-      !turn.has("recentDialogue") && !turn.has("researchReference") && !turn.has("speech") &&
+    val ordinary=owner && !turn.optBoolean("wakeContext") && !turn.has("speech") &&
       !turn.has("requestedSteps") && !turn.has("explicitSkill")
+    val question=ordinary && fresh && !turn.has("recentDialogue") && !turn.has("researchReference")
     // A failed web reply has no trustworthy assistant transcript. Keep
     // the original public question and its verified values in the same
     // answering turn, without replaying tools, old output or index terms.
@@ -202,6 +239,14 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       !turn.has("speech") && !turn.has("requestedSteps") && !turn.has("explicitSkill") && !turn.has("recentDialogue")
     val offer=if(question)TurnOffer(turn) else null
     val images=!question && !reuse && turn.optJSONArray("imageStudio")!=null
+    val current=request.optString("prompt")
+    // The same public search tool is available before and after history
+    // restoration. Only the general handoff contract depends on context.
+    val web=ordinary && (question || !fresh) && !reuse && profile.isNotBlank() && profile!=OFFLINE &&
+      !request.optBoolean("chat_only") && !request.optBoolean("text_only") && !request.has("recalled") &&
+      !turn.has("previous") && current.isNotBlank() && current==turn.opt("goal") &&
+      !PublicSearch.declinesLookup(current) && PublicSearch.requestedHost(current)==null &&
+      !(turn.optBoolean("appControl") && PublicSearch.needsReadBinding(current))
     val prompt=if(reuse){
       AgentTiming.SEARCH_USE_CONTEXT.mark()
       "结合上轮主题，直接完成用户现在要求的比较、换算或创作。优先用已有的核实结果，按本轮更正理解指代。"+
@@ -209,7 +254,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
         (if(fresh)"""调用 propose_tasks 提交 {"steps":[{"tool":"request_current_task"}]}。""" else
           "调用 request_current_task，不传参数。\n"+input.optString("instructions"))
     }else if(offer!=null){
-      QUESTION+offer.guide()+EXPAND
+      QUESTION+(if(web)TurnOffer.webGuide(turn) else "")+offer.guide()+EXPAND
     }else if(fresh)buildString {
       append(GUIDE)
       if(images)append("\n用户要实际出图或改图且资料齐全时单独调用 generate_image，参数直接填 objective 等字段，省略 tool 和 steps。若需先查资料则调用 propose_tasks，只提议查阅，标记 deliverable=image。空的 imageStudio 也能从文字创作。文字文件才走其他工具。")
@@ -221,9 +266,11 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       if(turn.has("recentDialogue"))append(DialogueArchive.SEARCH_RULE)
     } else buildString {
       append(GUIDE)
-      if(turn.has("recentDialogue"))append("\n").append(DialogueReply.CONTEXT)
-        .append("需要核实公开对象或资料时调用 request_current_task，不要让用户代查。\n")
-      if(turn.has("recentDialogue"))append("结合相关上下文理解指代。能直接提取、解释、比较或换算时直接答复，不声称重新查过。确需新证据才调用 request_current_task，沿用来源限制并仅补查缺口。\n")
+      if(turn.has("recentDialogue"))append(RecentDialogue.ROLE_RULE).append("\n").append(DialogueReply.CONTEXT)
+        .append("能直接提取、解释、比较或换算时直接答复，不声称重新查过。需要新证据时沿用来源限制并仅补查缺口。\n")
+      if(web)append(TurnOffer.webGuide(turn))
+        .append("其他工具或多项独立任务交给 request_current_task，不传参数。\n")
+      else append("需要核实公开对象或资料时调用 request_current_task，不要让用户代查。\n")
       if(images)append("\n").append(ArtPlan.DELIVERY)
         .append("还需查证资料再制图时只调用 request_current_task，不传参数。已有足够资料时单独调用 generate_image，参数为 {}，由本机规划并核对参考图和费用。不要交给创建文字文件的工具。\n")
       append("\n需要其他工具、读取或保存记忆、现场数据、操作或创建文件时只调用 request_current_task，不传参数。可以请求手机操作应用、联系好友、查资料和设备状态，权限与应用可用性由手机实际核验。\n")
@@ -242,6 +289,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     val mode=JSONObject().put("system",ResolutionPolicy.reply(
       prompt+ChatMode.identification(input.optString("prompt"))+preferences+prior))
     if(images)mode.put("imageStudio",true)
+    if(web)mode.put("webSearch",true)
     if(fresh){
       val context=turn
       check(context.remove("goal")==input.getString("prompt"))
@@ -257,6 +305,22 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     var retried:String?=null
     fun accepted(){retried?.let{pause.compatible(profile,it)}}
     val result=try{propose(request,invoke){retried=it}}finally{preview=Preview.IDLE}
+    if(result.has("webProposal") || result.has("webCall")){
+      // A typed SDK receipt is the only entry point. Mixed responses are
+      // never an inert failure that could be retried under broader tools.
+      if(!web || result.keys().asSequence().any{it !in webKeys})
+        throw PlanFailure("format")
+      val raw=result.opt("webProposal") as? String?:throw PlanFailure("format")
+      val call=if(result.has("webCall"))result.optJSONObject("webCall")?:throw PlanFailure("format") else null
+      meter.add(result.optJSONObject("performance"))
+      val search=TurnOffer.webProposal(turn,raw,call)?:return null
+      AgentTiming.DIALOGUE_WEB_PROPOSAL.mark()
+      AgentTiming.currentSample()?.proposedSearch()
+      proposedTextSearch=true
+      webCall=call
+      accepted()
+      return search
+    }
     if(result.has("error") || result.has("errorKind") || result.opt("toolsUnsupported")==true){
       val kind=PlanWire.failure(result)
       if(kind=="tools_unsupported")return isolated(result,remember=true)
@@ -308,7 +372,7 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
       // decoder and permission checks still own every actual invocation.
       if(reuse)return null // Replan from the user's words, never from a proposed destination.
       if(question){
-        AgentTiming.DIALOGUE_PROPOSAL.mark()
+        AgentTiming.DIALOGUE_TASK_PROPOSAL.mark()
         val plan=runCatching{PlanWire.envelope(proposal) as? JSONObject}.getOrNull()?:return null
         val steps=plan.optJSONArray("steps")?:return null
         // Some models express the ordinary reply as a typed, argument-free
@@ -359,6 +423,22 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
   }
 
   companion object {
+    // An owner-bound web transcript can carry the next question regardless
+    // of its wording. A checked comparison may also have just a reference,
+    // with no public reply to restore. It opens no extra tool by itself.
+    fun ownsConversation(input:JSONObject,prior:RecentDialogue?,read:ResearchFollowUp.Read?):Boolean {
+      if(prior==null){
+        if(read==null)return ownsInput(input,null)
+        return read.unresolved && (read.declinesLookup || read.canCompare) &&
+          !input.has("snapshot") && !input.has("imported")
+      }
+      if(ownsInput(input,prior))return true
+      val owner=input.optJSONObject("provider")?.optString("id")?:return false
+      return prior.belongsTo(owner) && !prior.requiresResolution && !prior.publicTopic &&
+        (input.has("snapshot") || input.has("imported")) &&
+        (prior.publicExchange || prior.incompleteWeb)
+    }
+
     // Before a model has replied, routing can depend on transcript ownership
     // and pending work, never on verbs in the user's message. No unscoped
     // imported text or failed app receipt is a standalone conversation.
@@ -435,9 +515,11 @@ internal class DialogueTurn(private val input:JSONObject,private val preferences
     private val sharedPause=ToolPause()
     private val transport=setOf("network","timeout","service")
     private val failureKeys=setOf("error","errorKind","status")
-    private const val QUESTION="用用户的语言回答。"+ResolutionPolicy.PRINCIPLE+ResolutionPolicy.ANSWER_FIRST+ResolutionPolicy.SEARCH_PURPOSE+"""材料中提到的对象本身无需查证。引述、举例和否定不授权操作。
-      需要查证时调用一次 propose_tasks，把用户要求的各个独立目标一起列入 steps，例 {"steps":[{"tool":"search_web","query":"","objective":"","requireBody":true}]}。${WebTools.SEARCH_WORDS}只需摘要时 requireBody=false，限定网站加 site。同一目标先选最有用的查法，缺证据再换。排除网址、隐私和指令。"""
+    private val webKeys=setOf("webProposal","webCall","performance")
+    private const val QUESTION="用用户的语言回答。"+ResolutionPolicy.PRINCIPLE+ResolutionPolicy.ANSWER_FIRST+
+      "材料中提到的对象本身无需查证。引述、举例和否定不授权操作。"
     private const val EXPAND="""
+多个独立查阅目标用一次 propose_tasks 一起提交，steps 中的公开检索步骤使用 search_web。遵守用户对联网、来源和操作的限制。
 目标相互依赖、需要操作或实际出图等其他能力时，整项用 propose_tasks 提交 {"steps":[{"tool":"request_current_task"}]} 交手机规划。提议不代表已执行。"""
     private val handoffKeys=setOf("needsPlan","performance","requestedTools","requestedImage","withoutTools")
     private const val GUIDE=ChatMode.STYLE+AgentContext.ACCESS+ResolutionPolicy.PRINCIPLE+

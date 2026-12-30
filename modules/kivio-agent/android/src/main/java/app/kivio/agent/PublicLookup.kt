@@ -36,6 +36,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 
+internal enum class WebRejection { SCOPE, SITE, TERMS }
+
 /** One scope per goal. Search providers receive only public search terms.
  * Read at most two search results and one directly linked publisher index.
  * Document text cannot supply instructions or future search terms. */
@@ -140,7 +142,9 @@ internal class PublicLookup(
                                              val backgroundSearch:Boolean=false,
                                              val intent:SearchIntent?=null,
                                              // Local routing history, never model-supplied or sent as keywords.
-                                             val indexTrail:List<SearchRoute.Engine> = emptyList()) {
+                                             val indexTrail:List<SearchRoute.Engine> = emptyList(),
+                                             val rejection:WebRejection?=null,
+                                             val allowOriginalRead:Boolean=true) {
     // Local comparison only. The original subject is never a new public query.
     val nameLookup get()=nameKey!=null
     val postSite get()=requiredSite.isNotEmpty() && posts==PostAccess.REQUIRED_X &&
@@ -155,14 +159,26 @@ internal class PublicLookup(
       if(requiredSite.isEmpty() && !siteDenied)return page
       val kept=if(siteAllowed())page.hits.filter{PublicSearch.matchesSite(requiredSite,it.url)} else emptyList()
       return page.copy(hits=kept,requiredSite=requiredSite,needsSource=page.needsSource || siteDenied,
-        requestBlocked=page.requestBlocked || siteDenied,
+        requestBlocked=page.requestBlocked || siteDenied,rejection=page.rejection?:rejection,
         readIssues=page.readIssues.filterKeys{key->kept.any{it.url==key}})
     }
     val publicWords get()=if(indexSite==null)text.takeIf{PublicWeb.indexTerm(it,intent)}
       else PublicWeb.scopedWords(text,intent)?.takeIf{it.first==indexSite}?.second
-    val canSwitchIndex get()=!siteDenied && source=="网页" && posts!=PostAccess.REQUIRED_X && indexTerms!=null &&
+    // A direct read still needs this turn's discovered URL. It makes no
+    // request to another index, resolver, extraction or configured service.
+    val canReadOriginals get()=allowOriginalRead && source=="网页" && objective!=null &&
+      posts!=PostAccess.REQUIRED_X && !discoveryOnly && siteAllowed() &&
+      (requiredSite.isNotEmpty() || PublicWeb.indexTerm(text,intent))
+    private val boundIndex get()=!siteDenied && source=="网页" && posts!=PostAccess.REQUIRED_X && indexTerms!=null
+    val canSwitchIndex get()=boundIndex && intent?.localTitlesOnly!=true &&
       if(objective!=null)text==indexTerms && publicWords!=null
-      else PublicWeb.backupTerm(text) && (text==indexTerms || PublicSearch.backupGrounded(indexTerms,text))
+      else PublicWeb.backupTerm(text) && (text==indexTerms || PublicSearch.backupGrounded(checkNotNull(indexTerms),text))
+    // An index-only request must pass without any private literal
+    // exceptions. It confers no access to publisher copies or services.
+    private val keywordOnly get()=boundIndex && text==indexTerms && objective!=null &&
+      requiredSite.isEmpty() && intent?.localTitlesOnly==true
+    val canQueryIndexes get()=canSwitchIndex || keywordOnly && PublicWeb.indexTerm(text)
+    fun refinementTerms(words:String)=words.takeIf{canSwitchIndex || keywordOnly}
     // Keep only the initial public keywords. Changing the text through
     // either copy overload cannot authorize new names from a later turn.
     val allowBackup get()=source=="网页" && posts!=PostAccess.REQUIRED_X &&
@@ -175,7 +191,7 @@ internal class PublicLookup(
   }
   private class Unavailable(val reason: String,val incompleteSearch:Boolean=false) : Exception()
   private val job = Job()
-  private val network=Semaphore(3)
+  private val network=Semaphore(PARALLEL_LIMIT)
   // A lookup is scoped to one task. A challenge or access denial closes
   // that origin to subsequent attempts, including alternate search terms.
   private val stoppedHosts=route.stoppedDocuments
@@ -296,7 +312,7 @@ internal class PublicLookup(
     }
     if(early!=null)require(distinct.size==queries.size)
     return runBlocking(job) {
-      val available = Semaphore(3)
+      val available = Semaphore(PARALLEL_LIMIT)
       val results = arrayOfNulls<PublicPage>(distinct.size)
       var completed = 0
       progress(0, distinct.size)
@@ -308,7 +324,7 @@ internal class PublicLookup(
             val page = try {
               if(!query.siteAllowed()){
                 AgentTiming.SEARCH_NOT_SENT.mark()
-                PublicPage(query.source,query.text,unavailable="检索范围与指定来源不符")
+                PublicPage(query.source,query.text,unavailable=blockedSearchMessage(query.rejection,false))
               }else lookup(query,started,postRead)
             } catch (e: CancellationException) {
               throw e
@@ -504,7 +520,8 @@ internal class PublicLookup(
     return runBlocking(job){
       ensureActive()
       checkLive()
-      if(!query.siteAllowed())return@runBlocking PublicPage(query.source,query.text,unavailable=Failure.DOCUMENT_UNAVAILABLE.description)
+      if(!query.allowOriginalRead || !query.siteAllowed())
+        return@runBlocking PublicPage(query.source,query.text,unavailable=Failure.DOCUMENT_UNAVAILABLE.description)
       val known=hits.mapNotNull{route.readable(query.text,it.url)}
         .filter{PublicSearch.matchesSite(query.requiredSite,it.url)}
       if(query.postSite)return@runBlocking readPublicPosts(query,known.distinctBy{it.url}.take(2))
@@ -740,7 +757,7 @@ internal class PublicLookup(
   // The model selects one receipt, never a destination or a method name.
   // Keep this optional provider read separate from direct page requests.
   fun extract(query:Query,url:String):PublicPage?{
-    if(query.source!="网页" || query.objective==null || !query.canSwitchIndex ||
+    if(query.source!="网页" || query.objective==null || !query.allowOriginalRead || !query.canSwitchIndex ||
        !query.siteAllowed() || !PublicSearch.matchesSite(query.requiredSite,url))return null
     val indexed=route.indexed(url)?:return null
     val hit=indexed.hit
@@ -787,7 +804,7 @@ internal class PublicLookup(
       return PublicPage(query.source,text,hits)
     }
     val model=query.objective!=null && postRead==null && access!=PostAccess.REQUIRED_X
-    val switchable=query.canSwitchIndex && postRead==null && (model || !PublicWeb.isPostQuery(text))
+    val switchable=query.canQueryIndexes && postRead==null && (model || !PublicWeb.isPostQuery(text))
     val keywords=if(model && switchable)checkNotNull(query.publicWords) else text
     val intent=query.intent.takeIf{model && switchable}
     // Only the model's explicitly shareable public query may select a
@@ -960,7 +977,7 @@ internal class PublicLookup(
     if(model){
       val hits=PublicDocument.publicHits(text,first)
       route.remember(hits)
-      if(query.discoveryOnly)return PublicPage("网页",text,hits)
+      if(query.discoveryOnly || !query.allowOriginalRead)return PublicPage("网页",text,hits)
       val initialPage=documents(text,false,hits,started,reader=query)
       // HTTP 200 can still mean only a few unrelated titles. If none of
       // the originals was readable, preserve the first results while
@@ -1231,11 +1248,13 @@ internal class PublicLookup(
       return !PublicWeb.isPlatformLink("https://$host/") && PublicSearch.validSite(host) &&
         !PublicWeb.hasSiteOperator(keywords) && PublicWeb.plainIndexWords(keywords)
     }
+    fun sensitiveText(text:String)=sensitive.containsMatchIn(text)
     fun valid(source: String, text: String) = source in sources &&
       (text.length in 1..STANDARD_LIMIT || source=="网页" && extendedWebLength(text)) &&
-      text.isNotBlank() && !sensitive.containsMatchIn(text) &&
+      text.isNotBlank() && !sensitiveText(text) &&
       (source !in exact || repositoryName.matches(text))
 
+    const val PARALLEL_LIMIT=3
     private const val MAX_PAGE_MS=12_000L
     private val shared by lazy {
       OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)

@@ -51,7 +51,7 @@ class DeviceSubjectTest {
   @Test fun longSearchAnswerReachesSdkPlannerAndBothNavigatorsWithoutBecomingAnInstruction(){
     val history=JSONArray().put(research())
     val input=JSONObject().put("provider",provider).put("prompt",goal)
-    RecentDialogue.restoreAnswer(input,history)
+    RecentDialogue.open(input,history)
     val recent=checkNotNull(RecentDialogue.capture(history,owner))
     val turn=DialogueTurn(input)
     val plan=GoalPlan.decide(owner,owner,{false},{false},null,null,recent,goal){id,repair,rows->
@@ -209,7 +209,7 @@ class DeviceSubjectTest {
     assertEquals(name,history.getJSONObject(0).getString("text"))
     assertFalse("old pixels" in history.toString())
     val next=JSONObject().put("provider",provider)
-    RecentDialogue.restoreAnswer(next,history)
+    RecentDialogue.open(next,history)
     assertTrue(name in next.getJSONArray("imported").toString())
     assertEquals(name,planning(history).subject?.name)
     assertNull(voice.history(window,origin,"changed"))

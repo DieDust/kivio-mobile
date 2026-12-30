@@ -142,9 +142,65 @@ internal object PublicWeb {
     val reason get()=failure.description
   }
   private val plainTerms=Regex("""[\p{L}\p{M}\p{N}_+ -]{2,72}""")
-  private val sensitive=Regex("""附近|定位|住址|家庭地址|我家|邮箱|邮件|电话|聊天|保密|内部|机密|(?<![a-z0-9])(?:near me|location|private|internal|intranet|confidential|address|phone|mail|email|messages?)(?![a-z0-9])""",RegexOption.IGNORE_CASE)
+  // A topic can name a kind of data without disclosing any of it. Keep
+  // the stricter combined check for the actual outbound words and recall.
+  private val privateContext=Regex("""附近|定位|住址|家庭地址|我家|保密|内部|机密|(?<![a-z0-9])(?:near me|private|internal|intranet|confidential)(?![a-z0-9])""",RegexOption.IGNORE_CASE)
+  private val dataCategory=Regex("""邮箱|邮件|电话|聊天|(?<![a-z0-9])(?:location|address|phone|mail|email|messages?)(?![a-z0-9])""",RegexOption.IGNORE_CASE)
   private val privateTerms=Regex("""通讯录|联系人|隐私|我的|密码|登录|登入|令牌|钱包|验证码|推特|(?<![a-z0-9])(?:x|twitter|personal|my|me|mine|login|contacts?|dm|credentials?)(?![a-z0-9])""",RegexOption.IGNORE_CASE)
-  fun privateScope(text:String)=sensitive.containsMatchIn(text)
+  fun privateScope(text:String)=privateContext.containsMatchIn(text) || dataCategory.containsMatchIn(text)
+  fun categoryOnly(text:String)=dataCategory.containsMatchIn(text) &&
+    !privateContext.containsMatchIn(text) && !privateTerms.containsMatchIn(text) &&
+    !ChatExcerpt.sensitive(text) && text.count(Char::isDigit)<7 && MemoryShelf.safe(compact(text,text.length)) &&
+    ResearchReview.safeIndexText(text,null) && !PublicLookup.sensitiveText(text)
+  // A subject explicitly supplied by the user may itself name a category
+  // of data. Bind only the independent, checked argument, never a new
+  // term from a page or an inferred value belonging to the user.
+  // An index can tokenize a title into independent clauses, or replace
+  // its punctuation with spaces. Bind complete user-supplied clauses,
+  // never substrings of a name or a bare category. The actual outbound
+  // value still passes the full privacy and destination checks.
+  private val titleBoundary=Regex("""[\p{Po}\p{Pd}]+""")
+  // For comparison only. Do not erase a boundary, accept an address
+  // separator or rewrite the argument that the index actually receives.
+  private val titleSpacing=Regex("""[\p{Zs}\p{Pd},，、:：;；]+""")
+  fun literalTopics(request:String):Set<String>{
+    if(!categoryOnly(request))return emptySet()
+    return ChatMode.literals(request).flatMap{title->
+      val clauses=title.split(titleBoundary).map(String::trim)
+      sequenceOf(title)+clauses.asSequence().filter{part->
+        dataCategory.replace(part,"").count(Char::isLetter)>=2
+      }
+    }.filter{dataCategory.containsMatchIn(it) && dataCategory.replace(it,"").any(Char::isLetter)}
+      .sortedByDescending(String::length).toSet()
+  }
+  fun publicTopic(titles:Set<String>,term:String):Boolean{
+    return titles.isNotEmpty() && categoryOnly(term) && !privateScope(outsideTitles(titles,term))
+  }
+  private fun outsideTitles(titles:Set<String>,term:String):String{
+    // Match complete, ordered literals in a single pass. Removing one
+    // label must never assemble another from its two neighbours.
+    val words=titleSpacing.replace(term," ")
+    val labels=titles.asSequence().map{titleSpacing.replace(it," ").trim()}
+      .filter{it.isNotEmpty() && words.contains(it,true)}.distinct()
+      .joinToString("|"){Regex.escape(it)}
+    if(labels.isEmpty())return words
+    val whole=Regex("""(?<![\p{L}\p{M}\p{N}_])(?:$labels)(?![\p{L}\p{M}\p{N}_])""",RegexOption.IGNORE_CASE)
+    return whole.replace(words," ")
+  }
+  // Only the pre-existing policy category can be described, never the
+  // rejected argument. A bound title can coexist with a different issue.
+  fun categoryFeedback(term:String,titles:Set<String>):String{
+    val kinds=dataCategory.findAll(outsideTitles(titles,term)).map{
+      when(it.value.lowercase()){
+        "location"->"位置"
+        "address"->"地址"
+        "phone","电话"->"电话"
+        "mail","email","邮箱","邮件"->"邮件"
+        else->"消息"
+      }
+    }.distinct().joinToString("、")
+    return "未发送。query 中的「$kinds」类别未绑定到公开名称。可省略该类别、保留用户给出的完整标题，或读取已有来源。"
+  }
   fun genericWord(text:String)=text.lowercase() in general
   // Repeat this check at dispatch. A model refinement can change terms
   // but cannot grant a new source, send a URL or append a private filter.
@@ -158,11 +214,22 @@ internal object PublicWeb {
     value.none{it.isISOControl() || it in "/@:：＠\\#="} && ResearchReview.safeIndexText(value,null)
 
   enum class TermIssue { LENGTH, PRIVATE, SCOPE, FORMAT, ADDRESS }
+  enum class PrivacyIssue { CATEGORY, CONTEXT, SENSITIVE }
+  // Diagnostics only. Never return the argument or change its verdict.
+  fun privateIssue(term:String,intent:SearchIntent?=null):PrivacyIssue?{
+    if(termIssue(term,intent)!=TermIssue.PRIVATE)return null
+    return when{
+      !PublicLookup.valid("网页",term) || ResearchReview.restrictedIndexText(term)->PrivacyIssue.SENSITIVE
+      privateContext.containsMatchIn(term)->PrivacyIssue.CONTEXT
+      categoryOnly(term) && intent?.permitsTopic(term)!=true->PrivacyIssue.CATEGORY
+      else->PrivacyIssue.SENSITIVE
+    }
+  }
   // One validator at both the model boundary and dispatch. Return only a
   // category. The rejected value is never a correction prompt or log item.
   fun termIssue(term:String,intent:SearchIntent?=null):TermIssue?=when{
     term.isBlank() || term.length>MAX_QUERY_CHARS->TermIssue.LENGTH
-    !PublicLookup.valid("网页",term) || privateScope(term) || privateTerms.containsMatchIn(term) ||
+    !PublicLookup.valid("网页",term) || (privateScope(term) && intent?.permitsTopic(term)!=true) || privateTerms.containsMatchIn(term) ||
         ResearchReview.restrictedIndexText(term)->TermIssue.PRIVATE
     isPostQuery(term) || hasSiteOperator(term)->TermIssue.SCOPE
     !plainIndexWords(term)->TermIssue.FORMAT

@@ -60,10 +60,17 @@ fn step(id: jlong, raw: &str) -> Result<serde_json::Value, &'static str> {
         observation: crate::mobile::Observation,
         #[serde(default)]
         receipts: Vec<serde_json::Value>,
+        #[serde(default, rename = "webCall")]
+        opening: Option<crate::dialogue::web::Opening>,
+        #[serde(default, rename = "rejectedOpening")]
+        rejected_opening: bool,
     }
     let req: Request = serde_json::from_str(raw).map_err(|_| "request")?;
-    if !session.accepts(req.receipts.len()) {
+    if !session.accepts(req.receipts.len()) || (req.rejected_opening && req.opening.is_none()) {
         return Err("protocol");
+    }
+    if let Some(call) = req.opening {
+        session.resume_search(call, req.rejected_opening)?;
     }
 
     let rt = WORKERS.as_ref().ok_or("runtime")?;
@@ -121,4 +128,71 @@ fn isolated_handles_cannot_reopen_cancelled_work_or_run_two_steps_at_once() {
     assert_eq!(step(b, "{}"), Err("request"));
     stop(b);
     stop(a);
+}
+
+#[test]
+fn rejected_opening_pairs_a_redacted_error_before_the_fresh_search_receipt() {
+    let (endpoint, worker) = crate::web_session::loopback(vec![
+        json!({"role":"assistant","tool_calls":[{"index":0,"id":"fresh","type":"function",
+            "function":{"name":"search_web","arguments":json!({"query":"ferry schedule"}).to_string()}}]}),
+        json!({"role":"assistant","content":"done"}),
+    ]);
+    let id = prepare();
+    let repair =
+        json!({"sources":[],"remaining":1,"canQuery":true,"feedback":"Use public words only"});
+    let mut request = json!({
+        "provider":{"endpoint":endpoint,"model":"phone-test","key":"loopback"},
+        "conversation":[{"prompt":"Earlier","text":"A ferry"},{"prompt":"Which day?","text":""}],
+        "system":"Read current sources.", "input":repair.to_string(),
+        "webCall":{"id":"original","arguments":{"query":"unsent-words",
+            "objective":"unsent-objective","requireBody":true}},
+        "rejectedOpening":true
+    });
+    let mut missing = request.clone();
+    missing.as_object_mut().unwrap().remove("webCall");
+    assert_eq!(step(id, &missing.to_string()), Err("protocol"));
+    let mut forged = request.clone();
+    forged["receipts"] = json!([{"status":"returned"}]);
+    assert_eq!(step(id, &forged.to_string()), Err("protocol"));
+    let result = step(id, &request.to_string()).unwrap();
+    assert_eq!(result["nativeCalls"][0]["query"], "ferry schedule");
+    assert_eq!(step(id, &forged.to_string()), Err("protocol"));
+    request.as_object_mut().unwrap().remove("webCall");
+    request.as_object_mut().unwrap().remove("rejectedOpening");
+    let observed = json!({"sources":[],"remaining":0,"query":"ferry schedule"});
+    request["input"] = json!(observed.to_string());
+    assert_eq!(step(id, &request.to_string()), Err("protocol"));
+    request["receipts"] = json!([{"status":"returned"},{"status":"rejected"}]);
+    assert_eq!(step(id, &request.to_string()), Err("protocol"));
+    request["receipts"] = json!([{"status":"returned"}]);
+    assert_eq!(step(id, &request.to_string()).unwrap()["content"], "done");
+    stop(id);
+    for (round, body) in worker.join().unwrap().iter().enumerate() {
+        assert!(!body.to_string().contains("unsent-"));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 6 + round * 2);
+        assert_eq!(messages[3]["content"], "Which day?");
+        let first = &messages[4]["tool_calls"][0];
+        assert_eq!(first["id"], "original");
+        assert_eq!(first["function"]["arguments"], "{}");
+        assert_eq!(messages[5]["tool_call_id"], "original");
+        let error: serde_json::Value =
+            serde_json::from_str(messages[5]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(error["status"], "rejected");
+        assert_eq!(error["observation"]["feedback"], repair["feedback"]);
+        if round == 0 {
+            assert_eq!(error["observation"], repair);
+            assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+            let tool = &body["tools"][0]["function"];
+            assert_eq!(tool["name"], "search_web");
+            assert_eq!(tool["parameters"]["required"], json!(["query"]));
+        } else {
+            assert_eq!(error["observation"], json!({"feedback":repair["feedback"]}));
+            assert_eq!(messages[6]["tool_calls"][0]["id"], "fresh");
+            assert_eq!(messages[7]["tool_call_id"], "fresh");
+            let result: serde_json::Value =
+                serde_json::from_str(messages[7]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(result, json!({"status":"returned","observation":observed}));
+        }
+    }
 }

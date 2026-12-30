@@ -150,6 +150,17 @@ internal object PublicName {
   }
 }
 
+// A rejected proposal may contain private text. Never include its terms or site.
+internal fun blockedSearchMessage(rejection:WebRejection?,english:Boolean)=when(rejection){
+  WebRejection.SCOPE->if(english)"The web search was outside the allowed scope and was not sent."
+    else "这次网页检索超出了允许的范围，未发出请求。"
+  WebRejection.SITE->if(english)"The site filter was invalid or did not match the requested site. The search was not sent."
+    else "站点筛选条件无效或与指定站点不符，未发出请求。"
+  WebRejection.TERMS->if(english)"The search terms could not be used for a public search. The request was not sent."
+    else "检索词不符合公开检索要求，未发出请求。"
+  null->if(english)"The web search was not sent." else "未发出网页检索请求。"
+}
+
 internal data class PublicPage @JvmOverloads constructor(
   val source: String,
   val term: String,
@@ -177,7 +188,8 @@ internal data class PublicPage @JvmOverloads constructor(
   // source, and cannot grant verification, a citation or future access.
   val disputedFields:Set<GoalCoverage.Field> = emptySet(),
   // Read-only candidates for a joint selection and answer, never receipts.
-  val reviewSnippets:Boolean=false
+  val reviewSnippets:Boolean=false,
+  val rejection:WebRejection?=null
 ) {
   private val inScope get()=!requestBlocked && !needsSource && (requiredSite.isEmpty() ||
     selectedByModel && hits.all{PublicSearch.matchesSite(requiredSite,it.url)})
@@ -237,8 +249,7 @@ internal data class PublicPage @JvmOverloads constructor(
   }
 
   fun sourceGap(english:Boolean):String?{
-    if(requestBlocked)return if(english)"The proposed web search did not meet the source restrictions and was not sent."
-      else "这次网页检索不符合来源限制，未发出请求。"
+    if(requestBlocked)return blockedSearchMessage(rejection,english)
     if(needsSource && requiredSite.isBlank())return if(english)
       "I couldn't verify the requested information from the available sources." else "现有公开资料不足以核实你问的内容。"
     if(requiredSite.isBlank() || verified || answerSupported)return null
@@ -448,6 +459,7 @@ internal class GoalEvidence(private val goal:String="") {
     return snippetAnswer(text,english)
   }
   fun missing(answer: String = ""): String = failures.mapNotNull { page ->
+    if(page.requestBlocked)return@mapNotNull page.sourceGap(false)
     val exact = page.source == "GitHub Release" || page.source == "GitHub 仓库"
     if (exact && page.term.isNotBlank() && answer.contains(page.term, ignoreCase = true)) return@mapNotNull null
     val label = if ((exact || page.source=="网页" && publicPages.size>1) && page.term.isNotBlank()) page.term else page.source

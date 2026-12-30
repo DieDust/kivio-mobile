@@ -6,7 +6,7 @@ use std::time::Instant;
 
 // Only the provider is scripted. Capture the SDK's actual HTTP request bodies
 // so a JSON action in user text cannot stand in for a native tool exchange.
-fn loopback(deltas: Vec<Value>) -> (String, thread::JoinHandle<Vec<Value>>) {
+pub(crate) fn loopback(deltas: Vec<Value>) -> (String, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!(
@@ -71,6 +71,151 @@ fn call(id: &str, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
+async fn continue_the_original_search_as_a_paired_tool_not_another_user() {
+    let (endpoint, worker) = loopback(vec![
+        call(
+            "new-read",
+            "search_web",
+            json!({"query":"Route A schedule"}),
+        ),
+        json!({"role":"assistant","content":"done"}),
+    ]);
+    let mut session = Session::default();
+    let stop = Notify::new();
+    let opening = || {
+        serde_json::from_value(json!({"id":"original-7","arguments":{
+            "query":"Route A","objective":"Departure times","requireBody":true
+        }}))
+        .unwrap()
+    };
+    session.resume_search(opening(), false).unwrap();
+    assert_eq!(session.resume_search(opening(), false), Err("protocol"));
+    for n in 0..2 {
+        let packet = json!({"sources":[],"remaining":2-n,"canQuery":true,"goal":"Departure times"});
+        let obs = serde_json::from_value(json!({
+            "provider":{"endpoint":endpoint,"model":"phone-test","key":"loopback"},
+            "conversation":[{"prompt":"Earlier","text":"Route A"},{"prompt":"When is the next one?","text":""}],
+            "system":"Read current sources.",
+            "input":packet.to_string()
+        })).unwrap();
+        session.step(obs, &stop).await.unwrap();
+    }
+    for (turn, body) in worker.join().unwrap().into_iter().enumerate() {
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 6 + turn * 2);
+        assert_eq!(messages[3]["role"], "user");
+        assert_eq!(messages[3]["content"], "When is the next one?");
+        assert_eq!(body.to_string().matches("When is the next one?").count(), 1);
+        assert_eq!(messages[4]["role"], "assistant");
+        let call = &messages[4]["tool_calls"][0];
+        assert_eq!(call["id"], "original-7");
+        assert_eq!(call["function"]["name"], "search_web");
+        let args: Value =
+            serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args["query"], "Route A");
+        assert_eq!(messages[5]["role"], "tool");
+        assert_eq!(messages[5]["tool_call_id"], "original-7");
+        assert!(!body.to_string().contains("pending host validation"));
+        if turn == 1 {
+            assert_eq!(messages[6]["tool_calls"][0]["id"], "new-read");
+            assert_eq!(messages[7]["tool_call_id"], "new-read");
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_opening_keeps_signature_and_error_but_cannot_expand_or_reuse_the_id() {
+    let (endpoint, worker) = loopback(vec![call("denied", "search_web", json!({"query":"tides"}))]);
+    let mut session = Session::default();
+    let stop = Notify::new();
+    let opening = serde_json::from_value(json!({
+        "id":"denied","signature":{"model":"phone-test","value":"signed"},
+        "arguments":{"query":"not sent","objective":"A tide table","requireBody":false}
+    }))
+    .unwrap();
+    session.resume_search(opening, true).unwrap();
+    let packet = json!({"sources":[],"remaining":1,"canQuery":true,"feedback":"Invalid format"});
+    let observe = |input: &Value| {
+        serde_json::from_value(json!({
+            "provider":{"endpoint":endpoint,"model":"phone-test","key":"loopback"},
+            "conversation":[{"prompt":"When is high tide?","text":""}],
+            "system":"Check current sources.", "input":input.to_string()
+        }))
+        .unwrap()
+    };
+    for (field, value) in [
+        ("sources", json!([{"id":1,"canRead":true}])),
+        ("remaining", json!(2)),
+        ("canQuery", json!(false)),
+        ("feedback", json!(" ")),
+        ("query", json!("not sent")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[field] = value;
+        assert_eq!(session.step(observe(&invalid), &stop).await, Err("request"));
+    }
+    assert!(session.connection.is_none());
+    for input in [&packet, &compact(&packet)] {
+        let history = session.messages(input, &[]);
+        assert!(matches!(
+            &history[0].model_message().unwrap().content[0],
+            MessagePart::ToolCall { id, signature:Some(signature), arguments_raw, arguments, .. }
+                if id == "denied" && signature.value() == "signed"
+                    && arguments_raw == "{}" && arguments == &json!({})
+        ));
+        assert!(matches!(
+            &history[1].model_message().unwrap().content[0],
+            MessagePart::ToolResult { tool_call_id, is_error:true, content, .. }
+                if tool_call_id == "denied" && content.contains("Invalid format")
+        ));
+    }
+    assert_eq!(session.step(observe(&packet), &stop).await, Err("protocol"));
+    assert!(session.pending.is_empty());
+    assert_eq!(worker.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn owner_history_is_injected_once_before_each_tool_round_and_never_retained() {
+    let (endpoint, worker) = loopback(vec![
+        call("s1", "search_web", json!({"query":"Alder ferry"})),
+        json!({"role":"assistant","content":"done"}),
+    ]);
+    let mut session = Session::default();
+    let stop = Notify::new();
+    let initial = "先前可见答复".repeat(2000);
+    for turn in 0..2 {
+        let packet = json!({"goal":"pier","sources":[],"remaining":2-turn,"canQuery":true});
+        let obs = serde_json::from_value(json!({
+            "provider":{"endpoint":endpoint,"model":"phone-test","key":"loopback"},
+            "conversation":[{"prompt":"Earlier request","text":initial}],
+            "system":"Read the current sources.",
+            "input":packet.to_string()
+        }))
+        .unwrap();
+        session.step(obs, &stop).await.unwrap();
+        assert!(session
+            .history
+            .iter()
+            .all(|m| !m.text_content().contains("Earlier request")));
+    }
+    for (turn, body) in worker.join().unwrap().into_iter().enumerate() {
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4 + turn * 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "Earlier request");
+        assert_eq!(messages[2]["role"], "assistant");
+        assert_eq!(messages[2]["content"], initial);
+        assert_eq!(messages[3]["role"], "user");
+        assert_eq!(body.to_string().matches("Earlier request").count(), 1);
+        if turn == 1 {
+            assert_eq!(messages[4]["tool_calls"][0]["id"], "s1");
+            assert_eq!(messages[5]["tool_call_id"], "s1");
+        }
+    }
+}
+
+#[tokio::test]
 async fn search_then_read_replays_paired_receipts_and_only_the_live_passages() {
     let goal = "Find the departure pier for the Alder ferry.";
     let original = "Alder ferry guide";
@@ -78,12 +223,16 @@ async fn search_then_read_replays_paired_receipts_and_only_the_live_passages() {
     let old = "The ferry carries bicycles on weekdays.";
     let fresh = "The ferry departs from Willow Pier.";
     let answer = format!("{fresh}[[S3]]\n[[ANSWERED]]");
-    let search = call("lookup_41", "search_web", json!({"query":query}));
-    let read = call(
+    let note = "I will check where this route leaves.";
+    let mut search = call("lookup_41", "search_web", json!({"query":query}));
+    search["content"] = json!(note);
+    search["reasoning_content"] = json!("private scratch");
+    let mut read = call(
         "open_67",
         "read_source",
         json!({"source_id":3,"find":null,"mode":null}),
     );
+    read["content"] = json!("Earlier reference [[S1]]");
     let (endpoint, worker) = loopback(vec![
         search.clone(),
         read.clone(),
@@ -119,6 +268,7 @@ async fn search_then_read_replays_paired_receipts_and_only_the_live_passages() {
     let mut session = Session::default();
     let stop = Notify::new();
     let observation = |packet: &Value| Observation {
+        conversation: Vec::new(),
         provider: Provider {
             endpoint: endpoint.clone(),
             model: "phone-test".into(),
@@ -137,6 +287,8 @@ async fn search_then_read_replays_paired_receipts_and_only_the_live_passages() {
     ] {
         let response = session.step(observation(packet), &stop).await.unwrap();
         assert_eq!(response["nativeAction"], true);
+        assert!(!response.to_string().contains(note));
+        assert!(!response.to_string().contains("private scratch"));
         let value: Value = serde_json::from_str(response["content"].as_str().unwrap()).unwrap();
         assert_eq!(value, action);
     }
@@ -174,6 +326,11 @@ async fn search_then_read_replays_paired_receipts_and_only_the_live_passages() {
             assert_eq!(pair[1]["tool_call_id"], calls[i]["id"]);
         }
         let wire = request["messages"].to_string();
+        assert_eq!(wire.matches(note).count(), usize::from(turn > 0));
+        if turn > 0 {
+            assert_eq!(messages[2]["content"], note);
+        }
+        assert!(!wire.contains("private scratch") && !wire.contains("[[S1]]"));
         assert_eq!(wire.matches(old).count(), usize::from(turn < 2));
         assert_eq!(wire.matches(fresh).count(), usize::from(turn == 2));
         if turn == 2 {
@@ -207,6 +364,7 @@ async fn stopped_or_changed_provider_cannot_resume_a_public_session() {
     let stop = Notify::new();
     let mut session = Session::default();
     let observation = |token: &str| Observation {
+        conversation: Vec::new(),
         provider: Provider {
             endpoint: "http://127.0.0.1:1/v1/chat/completions".into(),
             model: "model".into(),
@@ -249,11 +407,14 @@ async fn mixed_calls_share_one_observation_and_keep_their_individual_receipts() 
         .unwrap()
         .push(read["tool_calls"][0].clone());
     batch["tool_calls"][1]["index"] = json!(1);
+    let note = "I will check the visitor guide.";
+    batch["content"] = json!(note);
     let (endpoint, worker) = loopback(vec![
         batch.clone(),
         json!({"role":"assistant","content":answer}),
     ]);
     let observation = |packet: &Value| Observation {
+        conversation: Vec::new(),
         provider: Provider {
             endpoint: endpoint.clone(),
             model: "phone-test".into(),
@@ -277,6 +438,7 @@ async fn mixed_calls_share_one_observation_and_keep_their_individual_receipts() 
         .exchange(observation(&initial), &stop, &[])
         .await
         .unwrap();
+    assert!(!reply.to_string().contains(note));
     assert_eq!(
         reply["nativeCalls"],
         json!([
@@ -312,6 +474,8 @@ async fn mixed_calls_share_one_observation_and_keep_their_individual_receipts() 
     assert_eq!(history[0]["role"], "system");
     assert_eq!(history[1]["role"], "user");
     assert_eq!(history[2]["role"], "assistant");
+    assert_eq!(history[2]["content"], note);
+    assert_eq!(requests[1]["messages"].to_string().matches(note).count(), 1);
     let replayed = history[2]["tool_calls"].as_array().unwrap();
     assert_eq!(replayed.len(), 2);
     for (i, message) in history[3..].iter().enumerate() {
@@ -335,11 +499,56 @@ async fn mixed_calls_share_one_observation_and_keep_their_individual_receipts() 
 }
 
 #[tokio::test]
+async fn slow_first_delta_is_bounded_by_the_host_and_transport_not_stream_idle() {
+    let stop = Notify::new();
+    let progress = Progress::default();
+    let idle = Duration::from_millis(10);
+    let generation = async {
+        progress.observe(&StreamPart::ReasoningDelta {
+            delta: " \n".into(),
+        });
+        progress.observe(&StreamPart::ContextUsage {
+            input_tokens: 2,
+            output_tokens: 0,
+        });
+        tokio::time::sleep(idle * 3).await;
+        assert!(progress.last.lock().unwrap().is_none());
+        progress.observe(&StreamPart::TextDelta {
+            delta: "ready".into(),
+        });
+        Ok("finished")
+    };
+    assert_eq!(
+        await_output(&stop, &progress, idle, generation).await,
+        Ok("finished")
+    );
+
+    let waiting = Progress::default();
+    let (outcome, _) = tokio::join!(
+        await_output(
+            &stop,
+            &waiting,
+            Duration::ZERO,
+            std::future::pending::<Result<(), ModelError>>()
+        ),
+        async {
+            tokio::task::yield_now().await;
+            stop.notify_one();
+        }
+    );
+    assert_eq!(outcome, Err("cancelled"));
+    let timeout = async { Err::<(), _>(ModelError::with_kind("timeout", ModelErrorKind::Timeout)) };
+    assert_eq!(
+        await_output(&stop, &waiting, idle, timeout).await,
+        Err("timeout")
+    );
+}
+
+#[tokio::test]
 async fn streaming_progress_outlives_one_idle_period() {
     let stop = Notify::new();
-    let last = Mutex::new(Instant::now());
+    let progress = Progress::default();
     let idle = Duration::from_millis(110);
-    let mut sink = Progress(&last);
     let generation = async {
         for part in [
             StreamPart::ReasoningDelta {
@@ -354,15 +563,15 @@ async fn streaming_progress_outlives_one_idle_period() {
             },
         ] {
             tokio::time::sleep(Duration::from_millis(40)).await;
-            let before = *last.lock().unwrap();
-            sink.emit(part)?;
-            assert!(*last.lock().unwrap() > before);
+            let before = *progress.last.lock().unwrap();
+            progress.observe(&part);
+            assert!(*progress.last.lock().unwrap() > before);
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
         Ok("finished")
     };
     assert_eq!(
-        await_output(&stop, &last, idle, generation).await,
+        await_output(&stop, &progress, idle, generation).await,
         Ok("finished")
     );
 }
@@ -370,36 +579,39 @@ async fn streaming_progress_outlives_one_idle_period() {
 #[tokio::test]
 async fn empty_frames_do_not_postpone_idle_and_cancellation_wins() {
     let stop = Notify::new();
-    let start = Instant::now();
-    let last = Mutex::new(start);
-    let mut sink = Progress(&last);
+    let progress = Progress::default();
+    progress.observe(&StreamPart::ToolCallDelta {
+        id: "a".into(),
+        delta: "{".into(),
+    });
+    let start = progress.last.lock().unwrap().expect("tool progress");
     let stalled = async {
         tokio::time::sleep(Duration::from_millis(5)).await;
-        sink.emit(StreamPart::TextDelta {
+        progress.observe(&StreamPart::TextDelta {
             delta: String::new(),
-        })?;
-        sink.emit(StreamPart::ReasoningDelta {
+        });
+        progress.observe(&StreamPart::ReasoningDelta {
             delta: " \n".into(),
-        })?;
-        sink.emit(StreamPart::ToolCallDelta {
+        });
+        progress.observe(&StreamPart::ToolCallDelta {
             id: "a".into(),
             delta: String::new(),
-        })?;
-        sink.emit(StreamPart::ContextUsage {
+        });
+        progress.observe(&StreamPart::ContextUsage {
             input_tokens: 8,
             output_tokens: 0,
-        })?;
+        });
         std::future::pending::<Result<(), ModelError>>().await
     };
     let idle = Duration::from_millis(40);
     assert_eq!(
-        await_output(&stop, &last, idle, stalled).await,
+        await_output(&stop, &progress, idle, stalled).await,
         Err("idle_timeout")
     );
-    assert_eq!(*last.lock().unwrap(), start);
+    assert_eq!(*progress.last.lock().unwrap(), Some(start));
     stop.notify_one();
     assert_eq!(
-        await_output(&stop, &last, idle, async { Ok(()) }).await,
+        await_output(&stop, &progress, idle, async { Ok(()) }).await,
         Err("cancelled")
     );
     for status in [408, 504] {

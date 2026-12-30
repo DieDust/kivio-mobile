@@ -70,6 +70,136 @@ class ModelTransportTest {
     try{test(client,requests)}finally{client.dispatcher.executorService.shutdownNow();client.connectionPool.evictAll()}
   }
 
+  @Test fun standalonePublicWordsUseTheConfiguredIndexWithoutSendingAQuotedTitleOrPurpose(){
+    val words="annual exhibition guide"
+    val step=GoalStep("search","网页",words,"Review the user's request",requireBody=true,purpose="Review the private question")
+    for(prompt in listOf("找一下《海边电话》的创作背景","Find the play “Phone Booth”")){
+      val q=PublicSearch.planned(step,prompt)
+      assertTrue(q.siteAllowed())
+      assertTrue(q.canQueryIndexes)
+      assertFalse(q.allowService || q.allowBackup || q.canSwitchIndex)
+      assertNull(q.intent?.purpose)
+      withClient({req->200 to rows(req.url.host,"programme.dev")}){client,requests->
+        val route=SearchRoute.indexes(SearchRoute.Engine.PARALLEL,SearchRoute.Engine.BING)
+        val page=PublicLookup(client,10_000,route).discover(listOf(q)).single()
+        assertTrue(page.hits.isNotEmpty())
+        val sent=requests.single()
+        assertEquals(parallel,sent.url.host)
+        assertEquals(words,term(sent))
+        val json=JSONObject(okio.Buffer().also{sent.body!!.writeTo(it)}.readUtf8())
+        assertEquals(words,json.getJSONObject("params").getJSONObject("arguments").getString("objective"))
+        assertFalse(q.copy(text="other title").canQueryIndexes)
+      }
+    }
+  }
+
+  @Test fun refinementsRequireIndependentlySafeWordsEveryTime(){
+    val step=GoalStep("search","网页","Phone Booth",requireBody=true)
+    val prompt="Find the play “Phone Booth”"
+    val original=PublicSearch.planned(step,prompt)
+    assertFalse(original.canQueryIndexes)
+    fun refine(words:String)=original.copy(text=words,indexTerms=original.refinementTerms(words))
+    val guide=refine("annual exhibition guide")
+    assertTrue(guide.canQueryIndexes)
+    assertFalse(guide.canSwitchIndex || guide.allowService || guide.allowBackup)
+    for(word in listOf("Phone Booth play","location","private guide","owner@example.org",
+        "Cedar 123456789","https://elsewhere.dev","site:elsewhere.dev ticket")){
+      assertFalse(word,refine(word).canQueryIndexes)
+    }
+    val neutral=step.copy(value="annual exhibition guide")
+    for(request in listOf("不要联网。"+prompt,"附近的《海边电话》","查我的电话和《海边电话》",
+        "查《海边电话》及 private files","Search my messages for “Phone Booth”",
+        "Find the play “Phone Booth” and email","查《海边电话》 https://elsewhere.dev")){
+      assertFalse(request,PublicSearch.planned(neutral,request).canQueryIndexes)
+    }
+    val mixed=PublicSearch.planned(neutral,prompt,listOf(GoalStep("phone","A","inspect")))
+    assertFalse(mixed.canQueryIndexes)
+  }
+
+  @Test fun aRestrictedIndexStillDeliversItsOwnOriginalToTheFirstReview(){
+    val prompt="请核对《海边电话》的导演"
+    val q=PublicSearch.planned(GoalStep("search","网页","海边电话 导演",prompt,
+      requireBody=true,purpose="Identify the director"),prompt)
+    assertTrue(q.siteAllowed() && q.requireBody && q.canReadOriginals)
+    assertFalse(q.canQueryIndexes || q.canSwitchIndex || q.allowBackup || q.allowService)
+    assertNull(q.intent?.purpose)
+    val route=pair()
+    withClient({req->when(req.url.host){
+      bing->200 to rows(bing,"archive.dev")
+      "archive.dev"->200 to "<main>The director of this production was Ash Lin.</main>"
+      else->error("Unexpected destination")
+    }}){client,calls->
+      val lookup=PublicLookup(client,10_000,route)
+      val first=lookup.discover(listOf(q)).single()
+      val driver=object:TaskResearch.Engine{
+        override fun search(queries:List<PublicLookup.Query>):List<PublicPage> = error("Unexpected additional discovery")
+        override fun readResults(query:PublicLookup.Query,hits:List<PublicHit>)=lookup.readResults(query,hits)
+        override fun review(input:String):String{
+          val packet=JSONObject(input)
+          assertFalse(packet.optBoolean("canSwitchIndex"))
+          val row=packet.getJSONArray("sources").getJSONObject(0)
+          assertTrue("Ash Lin" in row.getString("body"))
+          assertFalse(row.optBoolean("canExtract"))
+          return """{"use":[1]}"""
+        }
+        override fun cancel()=lookup.cancel()
+      }
+      val budget=ModelResearch.Budget(listOf(q),readWithDiscovery=true)
+      val result=ModelResearch(q,driver,budget,{true},route){_,_->}.run(first)
+      assertTrue(result.verified && result.selectedByModel)
+      assertEquals(listOf(bing,"archive.dev"),calls.map{it.url.host})
+      assertEquals(q.text,term(calls.first()))
+      assertNull(route.unusedIndex(q))
+      assertNull(lookup.extract(q,first.hits.single().url))
+      assertFalse(lookup.readResults(q,listOf(PublicHit("invented","https://other.dev/rates"))).verified)
+      assertEquals(2,calls.size)
+    }
+  }
+
+  @Test fun aRewrittenQueryCanKeepOnlyTheUsersLiteralWithoutNewDisclosure(){
+    for((title,request) in listOf("海边电话" to "找一下《海边电话》的创作背景",
+        "Phone Design" to "Who made the film “Phone Design”?")){
+      val first=PublicSearch.planned(GoalStep("search","网页","film credits",requireBody=true),request)
+      val packet=JSONObject().put("canQuery",true).put("sources",JSONArray()).put("remaining",2)
+      fun proposal(words:String)=WebTools.decode(
+        JSONObject().put("tool","search_web").put("query",words),packet,first.intent)
+      for(words in listOf(title,"$title archive","credits $title")){
+        assertEquals(words,checkNotNull(proposal(words)).getString("query"))
+        val next=first.copy(text=words)
+        assertTrue(next.canReadOriginals)
+        assertFalse(next.canSwitchIndex || next.allowBackup || next.allowService)
+        assertNull(next.intent?.purpose)
+      }
+      for(other in listOf("电话","Phone","Office Phone","另一部电话剧","$title my address",
+          "$title 010 1234 5678","$title other.dev","$title location","site:other.dev $title"))
+        assertNull(other,proposal(other))
+    }
+  }
+
+  @Test fun explicitSnippetScopeStopsBothAutomaticAndRequestedBodyReads(){
+    val step=GoalStep("search","网页","Museum hours",requireBody=true)
+    val q=PublicSearch.planned(step,"只看摘要，查阅展览时间")
+    assertTrue(q.siteAllowed())
+    assertFalse(q.allowOriginalRead || q.canReadOriginals || q.requireBody)
+    val route=pair(bing)
+    withClient({req->
+      assertEquals(bing,req.url.host)
+      200 to rows(bing,"archive.dev")
+    }){client,calls->
+      val lookup=PublicLookup(client,10_000,route)
+      val page=lookup.collect(listOf(q)).single()
+      assertTrue(page.hits.isNotEmpty() && !page.hasReadableContent)
+      assertFalse(lookup.readResults(q,page.hits).hasReadableContent)
+      assertNull(lookup.extract(q,page.hits.first().url))
+      assertEquals(1,calls.size)
+    }
+    for(denial in listOf("不要联网","查我的电话","查私密邮箱","只在应用内查")){
+      val blocked=PublicSearch.planned(step,denial)
+      assertFalse(denial,blocked.canReadOriginals || blocked.allowOriginalRead ||
+        blocked.canSwitchIndex || blocked.allowBackup || blocked.allowService)
+    }
+  }
+
   @Test fun onlyThePublicPurposeAndTheExactRequestedTermsReachTheIndex(){
     val words="tools.build artifact lifetime"
     val purpose="Distinguish an existing artifact from a new copy"

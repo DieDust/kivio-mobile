@@ -6,7 +6,8 @@ import org.json.JSONObject
 
 /**
  * One web branch of a phone turn. Unlike the surface queue, it has no
- * display, permission ticket, chat history or path to an Android action.
+ * display, permission ticket or path to an Android action. Only the
+ * original chat model can receive a read-only dialogue prefix.
  * The app reader and this child can both be inside the SDK at once.
  * All delivery and cancellation is serialized on the host's main handler.
  */
@@ -17,8 +18,13 @@ internal class TaskResearch(
 ){
   interface Engine {
     fun search(queries:List<PublicLookup.Query>):List<PublicPage>
+    // Only the owner of a live tool batch can offer siblings. A model
+    // reply cannot manufacture a group or bypass per-query admission.
+    fun joinSearches(accept:(JSONObject)->Boolean){}
+    val webRound:WebResearchSession.Round? get()=null
     fun review(input:String):String
     fun planResearch(input:String):String=review(input)
+    fun shrinkConversation(failure:Exception):Boolean=false
     fun readResults(query:PublicLookup.Query,hits:List<PublicHit>):PublicPage?=null
     fun extract(query:PublicLookup.Query,url:String):PublicPage?=null
     fun cancel()
@@ -46,6 +52,21 @@ internal class TaskResearch(
     private val client=PublicLookup(route=route,checkLive=::active)
     private val timing=AgentTiming.currentSample()
     private val web=WebResearchSession(intent={slot->actionBudget?.intents?.getOrNull(slot-1)})
+    override val webRound get()=web.round
+    fun bindConversation(turn:TurnConversation,webCall:JSONObject?=null)=web.bind(turn,webCall)
+    fun correct(step:GoalStep,prompt:String):GoalStep?{
+      val profile=provider()?:throw CancellationException()
+      return AgentTiming.measured(timing){web.correct(profile,step,prompt,meter::add,::active)}
+    }
+    // A batched decision propagates the same exception to every waiting
+    // objective. All of them must see the same change to the role prefix.
+    private var shortenedAt:Exception?=null
+    @Synchronized override fun shrinkConversation(failure:Exception):Boolean{
+      if(shortenedAt===failure)return true
+      if(!web.shrink())return false
+      shortenedAt=failure
+      return true
+    }
     val meter=ReplyMeter()
     val activity=WebActivity()
     var revision:SearchRevision?=null
@@ -60,6 +81,10 @@ internal class TaskResearch(
     }
     override fun search(queries:List<PublicLookup.Query>)=activity.during(WebActivity.Step.SEARCH){
       AgentTiming.SEARCH.measure{discovery{client.discover(queries)}}
+    }
+    override fun joinSearches(accept:(JSONObject)->Boolean){
+      active()
+      web.joinSearches(provider()?:throw CancellationException(),accept)
     }
     override fun discover(queries:List<PublicLookup.Query>,early:(Int,PublicPage)->Unit)=
       AgentTiming.SEARCH.measure{discovery{client.discover(queries,progress,early)}}
@@ -94,8 +119,8 @@ internal class TaskResearch(
     fun interpret(input:String,rule:String):String{
       if(input.isBlank() || !NativeAgent.available || cancelled)return ""
       val profile=provider()?:return ""
-      val args=JSONObject().put("provider",PlanWire.provider(profile))
-        .put("system",rule).put("input",input).toString()
+      val args=web.attach(JSONObject().put("provider",PlanWire.provider(profile))
+        .put("system",rule).put("input",input),profile).toString()
       val id=synchronized(handles){
         if(cancelled)return ""
         NativeAgent.prepareResearch().takeIf{it>0L}?.also{handles.add(it)}?:return ""

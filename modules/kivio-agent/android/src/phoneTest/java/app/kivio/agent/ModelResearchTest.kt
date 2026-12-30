@@ -56,7 +56,9 @@ class ModelResearchTest {
     assertTrue(entry.url in answer.getString("text"))
     assertFalse(answer.optBoolean("completed") || answer.has("snapshot"))
     assertFalse(ModelResearch.Budget(listOf(query,query.copy(text="Other")),goal,answerReview=true).reviewInAnswer)
-    assertFalse(ModelResearch.Budget(listOf(query),"What is Elmwood's latest version?",answerReview=true).reviewInAnswer)
+    val current=ModelResearch.Budget(listOf(query),"What is Elmwood's latest version?",answerReview=true)
+    assertFalse(current.allowPreview)
+    assertTrue(current.reviewInAnswer)
   }
 
   @Test fun aNewlyProposedAliasNeedsNoAdditionalSelectionBeforeAnswering(){
@@ -819,6 +821,54 @@ class ModelResearchTest {
     assertEquals(4,engine.packets.size)
     assertTrue(data.reviewClosed && !data.verified)
     assertNull(SourceReview.revised(q,data){error("Evidence has stopped changing")})
+  }
+
+  @Test fun anUnreadPassageCanDisproveTheOriginalLeadAfterSearchStalls(){
+    val doc=hit(1,"Winter ferry notice.").copy(remainingText="The replacement is the Alder shuttle.")
+    reopenAfterLocalRead("Winter ferry","Check the replacement service",doc,"Alder shuttle","body")
+  }
+
+  @Test fun aNewWindowInACachedIndexCanReopenDiscoveryButAMissCannot(){
+    val lead="Archive catalogue. ".repeat(120)
+    val index=hit(1,snippet=lead.take(900)).copy(indexExcerpts=listOf(lead,"New venue: Cedar Hall."))
+    reopenAfterLocalRead("Archive catalogue","Find the collection",index,"Cedar Hall","snippet")
+  }
+
+  private fun reopenAfterLocalRead(first:String,goal:String,old:PublicHit,clue:String,field:String){
+    val query=PublicLookup.Query("网页",first,objective=goal)
+    val terms=listOf("$first bulletin","$first guide",clue)
+    fun search(i:Int)="""{"tool":"search_web","query":"${terms[i]}"}"""
+    var turn=0
+    val engine=Engine{packet->
+      val canQuery=packet.getBoolean("canQuery")
+      when(++turn){
+        1,2->search(turn-1)
+        3,4->{
+          assertFalse(canQuery)
+          assertFalse(clue in packet.toString())
+          val locator=if(turn==3)"Absent phrase" else clue.substringAfter(' ')
+          """{"tool":"read_source","source_id":1,"find":"$locator"}"""
+        }
+        5->{
+          assertTrue(clue in packet.getJSONArray("sources").getJSONObject(0).getString(field))
+          assertEquals(AgentContext.MAX_REPLANS-2,packet.getInt("remaining"))
+          assertTrue("New $field evidence must permit a different query",canQuery)
+          search(0)
+        }
+        6->{assertRejected(packet);search(2)}
+        7->"""{"use":[2]}"""
+        else->error("unexpected decision")
+      }
+    }
+    engine.read={error("cached text must stay local")}
+    engine.fetch={request->
+      PublicPage(request.source,request.text,listOf(if(request.text==clue)hit(2,"$clue confirmed.") else old))
+    }
+    val budget=ModelResearch.Budget(listOf(query))
+    val page=ModelResearch(query,engine,budget,{true}){_,_->}.run(PublicPage(query.source,first,listOf(old)))
+    assertEquals(terms,engine.requests.map{it.text})
+    assertEquals(AgentContext.MAX_REPLANS-terms.size,budget.remaining())
+    assertTrue(page.verified && clue in page.hits.single().body)
   }
 
   @Test fun changedEvidenceOnAnOldUrlResetsTheStallCounter(){

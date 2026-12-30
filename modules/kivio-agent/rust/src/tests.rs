@@ -1,5 +1,6 @@
 use super::*;
 mod image;
+mod web;
 
 #[test]
 fn tool_observations_do_not_masquerade_as_attachments() {
@@ -700,6 +701,7 @@ async fn reviewing_memory_rejects_images_and_oversized_context_before_connecting
         (String::new(), None),
     ] {
         let obs = mobile::Observation {
+            conversation: Vec::new(),
             provider: provider("https://example.invalid/v1".to_string()),
             image,
             input: text,
@@ -915,6 +917,7 @@ async fn android_service_error_keeps_status_private_body_and_transport_separate(
         }
     });
     let call = || mobile::Observation {
+        conversation: Vec::new(),
         provider: provider(endpoint.clone()),
         system: "read".into(),
         input: "page".into(),
@@ -1020,6 +1023,7 @@ async fn background_planning_is_scoped_to_one_observation() {
         }
     });
     let obs = |image: bool| mobile::Observation {
+        conversation: Vec::new(),
         provider: Provider {
             effort: Some("high".into()),
             ..provider(endpoint.clone())

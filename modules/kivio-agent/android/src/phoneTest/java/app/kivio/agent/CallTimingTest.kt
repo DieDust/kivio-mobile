@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallTimingTest {
+  @Test fun initialSearchKeepsOneIdUntilReceiptRejectionOrAbort(){
+    val lines=mutableListOf<String>()
+    val run=RunSample(emit={lines.add(it)})
+    run.dispatchSearch()
+    assertTrue(lines.isEmpty())
+    run.proposedSearch()
+    run.dispatchSearch()
+    run.receivedSearch(emptyList())
+    run.proposedSearch()
+    run.finishSearch(CallTiming.Result.REJECTED,"CAPABILITY")
+    run.proposedSearch()
+    run.end(RunSample.End.CANCELLED)
+    run.receivedSearch(emptyList())
+    assertEquals(listOf("1:START","1:ISSUED","1:UNCONFIRMED","2:START","2:REJECTED","3:START","3:CANCELLED"),
+      lines.map{it.substringAfter(" id=").substringBefore(" ")+":"+it.substringAfter("state=").substringBefore(" ")})
+  }
+
   @Test fun noMeasurementOutsideTheRunAndNestedWorkRestoresItsOwner(){
     val rows=mutableListOf<String>()
     var now=40L
@@ -71,5 +88,18 @@ class CallTimingTest {
     assertFalse(rows.last().contains("secret-value"))
     assertEquals("bad",calls.native(CallTiming.Kind.WEB){"bad"})
     assertTrue(rows.last().contains("state=UNCONFIRMED"))
+  }
+
+  @Test fun explicitReadFailureIsTerminalEvenWithoutHits(){
+    val calls=CallTiming({})
+    val page=PublicPage("网页","query")
+    assertEquals(CallTiming.Result.UNCONFIRMED,calls.pages(listOf(page)).first)
+    assertEquals(CallTiming.Result.REJECTED,calls.pages(listOf(page.copy(requestBlocked=true))).first)
+    for(error in listOf(PublicLookup.Failure.TOO_LARGE,PublicLookup.Failure.DOCUMENT_TIMEOUT)){
+      val failed=page.copy(unavailable=error.description)
+      assertEquals(CallTiming.Result.FAILED to error.name,calls.pages(listOf(failed)))
+      val hit=PublicHit("title","https://public.dev/item","text")
+      assertEquals(CallTiming.Result.RETURNED,calls.pages(listOf(failed,page.copy(hits=listOf(hit)))).first)
+    }
   }
 }

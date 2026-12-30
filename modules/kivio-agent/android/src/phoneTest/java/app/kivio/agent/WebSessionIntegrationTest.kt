@@ -59,6 +59,32 @@ class WebSessionIntegrationTest {
   private fun search(text:String)=JSONObject().put("tool","search_web").put("query",text).toString()
   private fun use(vararg rows:JSONObject)=JSONObject().put("use",org.json.JSONArray(rows.map{it.getInt("id")})).toString()
 
+  @Test fun aFollowUpDiscoveryLetsTheModelChooseWhichOriginalToRead(){
+    val question="核对航线的夏季时刻"
+    val q=PublicSearch.planned(GoalStep("search","网页","Island ferry",question,requireBody=true),question)
+    val rows=listOf("Guide","Map","Summer").map{PublicHit(it,"https://ferries.dev/"+it,"Island ferry "+it)}
+    val replay=Replay()
+    val route=SearchRoute.global()
+    replay.lookup={route.remember(rows);rows}
+    replay.load={request,picks->PublicPage(request.source,request.text,picks.map{it.copy(body="Island ferry summer service 08:30")})}
+    replay.decide={packet->
+      when(replay.packets.size){
+        1->search("Island ferry summer timetable")
+        2->{
+          assertTrue("Unexpected downloads "+replay.reads,replay.reads.isEmpty())
+          read(checkNotNull(packet.row(rows.last())))
+        }
+        else->use(checkNotNull(packet.row(rows.last())))
+      }
+    }
+    val budget=ModelResearch.Budget(listOf(q),question,readWithDiscovery=true)
+    val result=ModelResearch(q,replay,budget,{true},route){_,_->}.run(PublicPage(q.source,q.text,emptyList()))
+    assertTrue(result.verified)
+    assertEquals(listOf(rows.last().url),replay.reads)
+    assertEquals(1,replay.searches.size)
+    assertEquals(3,replay.packets.size)
+  }
+
   @Test fun aSearchWithTextLetsTheFirstModelDecisionDeliverAndNoCallerHasToPickTheSamePageAgain(){
     val question="查阅手册说明红色和蓝色灯分别代表什么"
     val q=PublicSearch.planned(GoalStep("search","网页","Orion lighting guide",question,requireBody=true),question)
@@ -575,7 +601,7 @@ class WebSessionIntegrationTest {
     val page=ModelResearch(q,replay,budget,{true}){_,_->}.run(PublicPage(q.source,q.text,listOf(hit)))
     val attempts=replay.packets.last().getJSONArray("attempts")
     val finds=(0 until attempts.length()).map{attempts.getJSONObject(it)}.filter{it.opt("tool")=="findSnippet"}
-    assertEquals(listOf(3,1,1,0,0),listOf(replay.packets.size,finds.size,AgentContext.MAX_REPLANS-budget.remaining(),
+    assertEquals(listOf(3,1,0,0,0),listOf(replay.packets.size,finds.size,AgentContext.MAX_REPLANS-budget.remaining(),
       replay.reads.size,replay.searches.size))
     assertFalse(finds.single().getBoolean("changed"))
     assertEquals("rejected",attempts.getJSONObject(attempts.length()-1).getString("tool"))
@@ -718,6 +744,52 @@ class WebSessionIntegrationTest {
     assertTrue(replay.packets.none{"cabin.dev" in it.toString() || "192.168.0.1" in it.toString()})
     assertEquals(AgentContext.MAX_REPLANS-2,budget.remaining())
     assertTrue(page.selectedByModel && page.verified)
+  }
+
+  @Test fun localPassagesAndNetworkReadsInOneDecisionDoNotSpendEachOthersCredit(){
+    val goal="Compare the island ferry and mountain bus stops"
+    val query=PublicSearch.planned(GoalStep("search","网页","Estuary visitor routes",goal,requireBody=true),goal)
+    val local=PublicHit("Estuary tide guide","https://estuary.dev/transit","Ferry stops",
+      body="Harbour route. ".repeat(240),remainingText="Water. ".repeat(1000)+"Ferry shuttle departs from Pier 12.")
+    val other=PublicHit("Estuary bus guide","https://estuary.dev/bus","Bus stops.")
+    for(offlineFirst in listOf(true,false)){
+      val replay=Replay()
+      replay.load={q,rows->PublicPage(q.source,q.text,rows.map{it.copy(body="Bus pickup moves to Gate 31.")})}
+      val wire=mutableListOf<JSONObject>()
+      val session=WebResearchSession({31L},{_,raw->
+        val request=JSONObject(raw)
+        wire.add(request)
+        val observed=JSONObject(request.getString("input"))
+        if(wire.size==1){
+          val find=JSONObject(read(checkNotNull(observed.row(local)))).put("find","Ferry shuttle")
+          val fetch=JSONObject(read(checkNotNull(observed.row(other))))
+          JSONObject().put("nativeAction",true).put("nativeCalls",org.json.JSONArray(if(offlineFirst) listOf(find,fetch) else listOf(fetch,find)))
+            .put("content","actions").toString()
+        }else JSONObject().put("content","{}").toString()
+      },{},ToolPause())
+      val profile=JSONObject().put("id","fixture").put("model","test")
+      replay.decide={packet->session.decide(profile,packet,{},{}){error("Unexpected fallback")}}
+      val budget=ModelResearch.Budget(listOf(query))
+      repeat(AgentContext.MAX_REPLANS-1){assertTrue(budget.Objective(query).claim())}
+      try{
+        ModelResearch(query,replay,budget,{true}){_,_->}.run(PublicPage(query.source,query.text,listOf(local,other)))
+      }finally{session.close()}
+      assertEquals(2,wire.size)
+      val receipts=wire.last().getJSONArray("receipts")
+      assertEquals(receipts.toString(),listOf(other.url),replay.reads)
+      assertEquals(2,receipts.length())
+      for(i in 0..1)assertEquals("returned",receipts.getJSONObject(i).getString("status"))
+      val evidence=JSONObject(wire.last().getString("input"))
+      val attempts=evidence.getJSONArray("attempts")
+      val localCall=receipts.getJSONObject(if(offlineFirst)0 else 1)
+      val networkCall=receipts.getJSONObject(if(offlineFirst)1 else 0)
+      assertEquals("readMore",attempts.getJSONObject(localCall.getInt("from")).getString("tool"))
+      assertTrue(attempts.getJSONObject(networkCall.getInt("from")).has("read"))
+      assertTrue("Pier 12" in evidence.row(local)!!.getString("body"))
+      assertTrue("Gate 31" in evidence.row(other)!!.getString("body"))
+      assertEquals(0,budget.remaining())
+      assertTrue(replay.searches.isEmpty())
+    }
   }
 
   @Test fun aBatchOfLocatorsShowsEveryReadPassageToTheNextDecisionFromOneSnapshot(){
@@ -1213,7 +1285,11 @@ class WebSessionIntegrationTest {
   }
 
   @Test fun aRevisitedCitationCanAnswerAfterOneFreshReadWithoutSearchingAgain(){
-    val question="再查一下雨天在哪里集合"
+    for(question in listOf("再查一下雨天在哪里集合","现在换成下雨天，还是刚才那篇原文，在哪里集合？",
+        "刚刚提到的展馆，下雨天在哪里集合？"))revisitMeetingPoint(question)
+  }
+
+  private fun revisitMeetingPoint(question:String){
     val guide=PublicHit("Garden tour guide","https://heather.dev/tours","Tour meeting points.","晴天在喷泉前集合。")
     val continuation=citedFollowUp("石楠园导览在哪里集合","Heather garden tours",guide,question)
     val step=GoalStep("search","网页","Heather garden rain meeting point",
@@ -1238,6 +1314,7 @@ class WebSessionIntegrationTest {
       fresh+"[[S"+row.getInt("id")+"]]\n[[ANSWERED]]"
     }
     val budget=ModelResearch.Budget(listOf(q),question,continuation,answerReview=true,readWithDiscovery=true)
+    assertTrue(question,budget.reviewInAnswer)
     val page=ModelResearch(q,replay,budget,{true},route){_,_->}.run(first)
     assertTrue(replay.searches.isEmpty())
     assertEquals(listOf(guide.url),replay.reads)

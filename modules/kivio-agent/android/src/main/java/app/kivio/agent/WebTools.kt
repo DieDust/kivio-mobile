@@ -21,11 +21,30 @@ internal object WebTools {
   private const val RETRY="""根据 goal 生成独立公开检索词，返回 {"tool":"search_web","query":"","requireBody":true}。"""
   private const val CONTINUE="""若延续上次查阅，保留 goal 的主体和来源要求，按 update 只查仍缺的项，返回 {"tool":"search_web","continues":true,"query":"","objective":"","requireBody":true}。换题省略 continues。"""
 
-  // One allowed site, one invalid keyword argument. The next provider
-  // gets the user's task, never the previous proposal or its destination.
+  // One invalid keyword argument. The model gets the user's task, never
+  // the previous proposal or its destination.
   // Only the keyword value can change. The result still goes through
   // normal plan decoding, scope binding and the public query checks.
-  class KeywordEdit(private val site:String,private val requireBody:Boolean,private val continued:Boolean){
+  class KeywordEdit @JvmOverloads constructor(private val site:String,private val requireBody:Boolean,
+                                             private val continued:Boolean,private val replyDepth:Int=0,
+                                             private val issue:PublicWeb.TermIssue?=null){
+    val unscoped get()=site.isEmpty()
+
+    // Give the same chat model the actual exchange, including the answer
+    // being corrected. Keep that context out of the search argument.
+    fun question(turn:JSONObject):JSONObject{
+      val goal=turn.getString("goal")
+      val input=JSONObject().put("goal",goal)
+      issue?.let{input.put("correction",rejection(it).reason)}
+      val prior=turn.optJSONObject("researchReference")
+      if(continued){
+        val original=prior?.optString("request").orEmpty()
+        PlanRepair.WEB_FORMAT.ensure(original.isNotBlank())
+        input.put("goal",original).put("update",goal)
+        prior?.opt("unanswered")?.let{input.put("unanswered",it)}
+      }
+      return JSONObject().put("input",input.toString()).also(::prepare)
+    }
     fun prepare(packet:JSONObject){
       val input=JSONObject(packet.getString("input"))
       // This packet edits a search, never a direct read or a new topic
@@ -37,7 +56,9 @@ internal object WebTools {
         input.remove("researchReference")
         packet.put("input",input.toString())
       }
-      packet.put("system","""按 goal 和 update 填站内查询。只返回 JSON {"tool":"search_web","query":""}。query 填独立公开关键词，包含主体和缺项，站点已固定。""")
+      packet.put("system",if(unscoped)
+        """上次检索词尚未发送。结合对话和 correction 换一种查法，以用户最新更正为准。只返回 JSON {"tool":"search_web","query":""}。使用简短的公开关键词或别名，保留主体和缺项，省略网址、站点、搜索语法及私人信息。"""
+        else """按 goal 和 update 填站内查询。只返回 JSON {"tool":"search_web","query":""}。query 填独立公开关键词，包含主体和缺项，站点已固定。""")
       AgentTiming.PLAN_WEB_TERMS.mark()
     }
     fun proposal(text:String):String{
@@ -45,7 +66,8 @@ internal object WebTools {
       val words=(reply?.opt("query") as? String)?.trim()
       if(reply?.length()!=2 || reply.opt("tool")!=SEARCH || words==null || !PublicLookup.valid("网页",words))
         throw PlanRepair.Invalid(PlanRepair.WEB_FORMAT)
-      return JSONObject().put("tool",SEARCH).put("site",site).put("query",words)
+      return JSONObject().put("tool",SEARCH).put("query",words)
+        .apply{if(!unscoped)put("site",site) else if(replyDepth>0)put("replyTo",replyDepth)}
         .put("requireBody",requireBody).apply{if(continued)put("continues",true)}.toString()
     }
   }
@@ -163,9 +185,23 @@ internal object WebTools {
     val rows=packet.optJSONArray("sources")?:return packet
     // Keep the link between a successful read and the text that can
     // still be cited. A spent handle alone is not an available action.
-    val bodies=(0 until rows.length()).mapNotNull{i->
-      rows.getJSONObject(i).takeIf{it.optString("body").isNotBlank()}?.opt("id") as? Int
-    }.toSet()
+    val bodies=mutableSetOf<Int>()
+    val live=mutableSetOf<Int>()
+    val inactive=mutableMapOf<Int,JSONObject>()
+    val available=JSONArray()
+    val originals=packet.optBoolean("requireBody") && !packet.optBoolean("identify")
+    for(i in 0 until rows.length()){
+      val row=rows.getJSONObject(i)
+      val id=row.opt("id") as? Int?:continue
+      val body=row.optString("body").isNotBlank()
+      if(body)bodies+=id
+      if(!originals || body || row.optBoolean("canSearchSite") || row.optBoolean("canFindSnippet") ||
+          readModes.keys.any{row.optBoolean(it)}){
+        live+=id
+        available.put(row)
+      }else if(row.optString("snippet").isNotBlank())inactive[id]=row
+    }
+    if(originals)packet.put("sources",available)
     val history=JSONArray()
     for(i in 0 until attempts.length()){
       val past=attempts.optJSONObject(i)?:continue
@@ -177,6 +213,20 @@ internal object WebTools {
       }
       if(past.opt("tool")=="search"){
         action.put("searched",past.opt("query"))
+        // Only current handles can be used for reading. A failed read
+        // does not erase the index preview or make it a citation.
+        val ids=past.optJSONArray("sources")
+        if(ids!=null){
+          val matches=JSONArray()
+          val previews=JSONArray()
+          for(j in 0 until ids.length()){
+            val id=ids.opt(j) as? Int?:continue
+            if(id in live)matches.put(id)
+            else inactive.remove(id)?.let{previews.put(preview(it))}
+          }
+          if(matches.length()>0)action.put("matches",matches)
+          if(previews.length()>0)action.put("indexOnly",previews)
+        }
         for(key in listOf("engines","sameUrlsOnly","noNewEvidence"))action.put(key,past.opt(key))
       }else{
         val results=past.optJSONArray("results")
@@ -195,17 +245,14 @@ internal object WebTools {
       history.put(action.put("issue",past.opt("issue")))
     }
     packet.put("attempts",history)
-    if(packet.optBoolean("requireBody") && !packet.optBoolean("identify")){
-      val available=JSONArray()
-      for(i in 0 until rows.length()){
-        val row=rows.getJSONObject(i)
-        if(row.optString("body").isNotBlank() || row.optBoolean("canSearchSite") || row.optBoolean("canFindSnippet") ||
-            readModes.keys.any{row.optBoolean(it)})available.put(row)
-      }
-      packet.put("sources",available)
-    }
     return packet
   }
+
+  // A preview is an untrusted lead only. Never carry forward a URL,
+  // document body, source handle or permission from an old observation.
+  fun preview(row:JSONObject)=JSONObject()
+    .put("title",ResearchReview.publicExtract(row.optString("title"),80))
+    .put("snippet",ResearchReview.publicExtract(row.optString("snippet"),160).ifBlank{null})
 
   private val readModes=mapOf("canRead" to "auto","canReadMore" to "auto",
     "canExtract" to "extract","canReadRelease" to "release")
@@ -217,11 +264,20 @@ internal object WebTools {
     FIELDS(AgentTiming.SEARCH_TOOL_FIELDS,"参数缺失、多余或互斥"),
     SOURCE(AgentTiming.SEARCH_TOOL_SOURCE,"来源编号应为当前列表内的整数"),
     CAPABILITY(AgentTiming.SEARCH_TOOL_CAPABILITY,"所选操作已不可用"),
+    BUDGET(AgentTiming.SEARCH_TOOL_CAPABILITY,"本轮剩余预算不足，未执行，可用已有证据作答"),
     QUERY(AgentTiming.SEARCH_TOOL_QUERY,"站点范围由本机保留。只写检索词，缩小范围可选已开放的 site_source"),
     LENGTH(AgentTiming.SEARCH_TERM_LENGTH,"query 需要 1 至 ${PublicWeb.MAX_QUERY_CHARS} 字，请只保留主体和缺项"),
-    PRIVATE(AgentTiming.SEARCH_TERM_PRIVATE,"该输入不适合公开检索。改用已公开的主题词或已有来源"),
+    PRIVATE(AgentTiming.SEARCH_TERM_PRIVATE,"检索词触发隐私检查，未发送。换用公开原名、译名或独立术语，省略个人信息及其类别，或使用已有来源"),
     FORMAT(AgentTiming.SEARCH_TERM_FORMAT,"query 含不支持的符号。请改用公开检索词"),
     ADDRESS(AgentTiming.SEARCH_TERM_ADDRESS,"query 含疑似地址。查网页可用已有来源编号")
+  }
+
+  fun rejection(issue:PublicWeb.TermIssue)=when(issue){
+    PublicWeb.TermIssue.LENGTH->Rejection.LENGTH
+    PublicWeb.TermIssue.FORMAT->Rejection.FORMAT
+    PublicWeb.TermIssue.PRIVATE->Rejection.PRIVATE
+    PublicWeb.TermIssue.ADDRESS->Rejection.ADDRESS
+    PublicWeb.TermIssue.SCOPE->Rejection.QUERY
   }
 
   // Shared documents can still be read from the session cache when
@@ -272,6 +328,8 @@ internal object WebTools {
   fun decode(proposal:JSONObject,packet:JSONObject,intent:SearchIntent?=null,rejected:(Rejection)->Unit={}):JSONObject?{
     val action=supplied(proposal)
     fun refuse(reason:Rejection):JSONObject?{rejected(reason);return null}
+    if(action.opt("tool")=="invalid")
+      return refuse(Rejection.values().firstOrNull{it.name==action.opt("issue")}?:Rejection.SHAPE)
     if(!action.has("tool"))return action
     if(packet.optBoolean("selectionOnly"))return refuse(Rejection.CAPABILITY)
     val rows=packet.getJSONArray("sources")
@@ -314,13 +372,7 @@ internal object WebTools {
               if(row!=null)return out.put("searchSite",JSONObject().put("id",row.getInt("id")).put("query",filter.second))
             }
           }
-          return refuse(when(issue){
-            PublicWeb.TermIssue.LENGTH->Rejection.LENGTH
-            PublicWeb.TermIssue.FORMAT->Rejection.FORMAT
-            PublicWeb.TermIssue.PRIVATE->Rejection.PRIVATE
-            PublicWeb.TermIssue.ADDRESS->Rejection.ADDRESS
-            PublicWeb.TermIssue.SCOPE->Rejection.QUERY
-          })
+          return refuse(rejection(issue))
         }
         if(!action.has("site_source"))return out.put("query",raw)
         val row=lookup(action.opt("site_source"))?:return refuse(Rejection.SOURCE)

@@ -1,18 +1,10 @@
 //! Public web work has its own, turn-local transcript. Android executes each
 //! proposed action under its live permissions. This module has no fetcher.
 use super::{
-    dialogue, mobile::Observation, online, research_tools, stats, ModelCall, ModelError,
-    ModelErrorKind, Notify, Online, PendingToolCall, Provider, RuntimeMessage,
+    dialogue, mobile::Observation, online, research_tools, stats, ModelError, ModelErrorKind,
+    Notify, Online, PendingToolCall, Provider, RuntimeMessage,
 };
-use kivio_agent_sdk::{
-    agent::{
-        events::RetryStatus,
-        provider_runtime::{ModelDelivery, ModelOutputSink},
-    },
-    model::{
-        FinishKind, GenerateOptions, MessagePart, ModelMessage, ModelRole, StreamPart, StreamSink,
-    },
-};
+use kivio_agent_sdk::model::{MessagePart, ModelMessage, ModelRole, StreamPart};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -20,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod round;
+#[cfg(test)]
+pub(super) use tests::loopback;
 #[cfg(test)]
 mod tests;
 
@@ -27,43 +22,47 @@ mod tests;
 pub(super) struct Session {
     connection: Option<(Provider, Online)>,
     history: Vec<RuntimeMessage>,
+    opening: Option<SearchOpening>,
     pending: Vec<PendingToolCall>,
+    pending_text: Option<String>,
 }
 
-// Only model content counts. Keep no text and avoid waking the timer on
-// every token. The Android task still owns the overall deadline and stop.
-struct Progress<'a>(&'a Mutex<Instant>);
+struct SearchOpening {
+    call: PendingToolCall,
+    rejection: Option<Value>,
+}
 
-impl StreamSink for Progress<'_> {
-    fn emit(&mut self, part: StreamPart) -> Result<(), ModelError> {
+// The host deadline and transport bound the wait for the first delta.
+// Wake the idle watchdog once, then update only its last progress time.
+#[derive(Default)]
+struct Progress {
+    started: Notify,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Progress {
+    fn observe(&self, part: &StreamPart) {
         if matches!(part, StreamPart::TextDelta { delta }
             | StreamPart::ReasoningDelta { delta }
             | StreamPart::ToolCallDelta { delta, .. } if !delta.trim().is_empty())
         {
-            *self.0.lock().unwrap() = Instant::now();
+            if self.last.lock().unwrap().replace(Instant::now()).is_none() {
+                self.started.notify_one();
+            }
         }
-        Ok(())
-    }
-}
-
-impl ModelOutputSink for Progress<'_> {
-    fn request_started(&mut self, _: &ModelCall) {}
-    fn retry(&mut self, _: RetryStatus) {}
-    fn reset_attempt(&mut self) {}
-    fn draft_snapshot(&self) -> Vec<(String, String)> {
-        Vec::new()
     }
 }
 
 async fn await_output<T>(
     stop: &Notify,
-    last: &Mutex<Instant>,
+    progress: &Progress,
     idle: Duration,
     generation: impl Future<Output = Result<T, ModelError>>,
 ) -> Result<T, &'static str> {
     let expired = async {
+        progress.started.notified().await;
         loop {
-            let deadline = *last.lock().unwrap() + idle;
+            let deadline = progress.last.lock().unwrap().expect("first delta") + idle;
             if Instant::now() >= deadline {
                 break;
             }
@@ -137,23 +136,53 @@ impl Session {
         self.pending.len() == count
     }
 
+    pub(super) fn resume_search(
+        &mut self,
+        call: dialogue::web::Opening,
+        rejected: bool,
+    ) -> Result<(), &'static str> {
+        if self.connection.is_some() || self.opening.is_some() || !self.history.is_empty() {
+            return Err("protocol");
+        }
+        let mut call = call.into_pending()?;
+        // Replay the provider's identity, never the rejected arguments.
+        // Both representations can be used by provider adapters.
+        let rejection = rejected.then(|| {
+            call.arguments = json!({});
+            call.arguments_raw = "{}".into();
+            json!({"status":"rejected"})
+        });
+        self.opening = Some(SearchOpening { call, rejection });
+        Ok(())
+    }
+
     fn messages(&self, content: &Value, receipts: &[Value]) -> Vec<RuntimeMessage> {
         let mut history = self.history.clone();
-        if self.pending.is_empty() {
+        // The first host observation answers the original assistant call.
+        // Keep it pending across failed generations but consume it only once.
+        let (pending, receipts) = match &self.opening {
+            Some(first) => (
+                std::slice::from_ref(&first.call),
+                first.rejection.as_slice(),
+            ),
+            None => (self.pending.as_slice(), receipts),
+        };
+        if pending.is_empty() {
             history.push(RuntimeMessage::text(ModelRole::User, content.to_string()));
         } else {
+            let mut parts = Vec::new();
+            if let Some(text) = &self.pending_text {
+                parts.push(MessagePart::Text { text: text.clone() });
+            }
+            parts.extend(pending.iter().map(PendingToolCall::replay_part));
             history.push(RuntimeMessage::model(ModelMessage {
                 role: ModelRole::Assistant,
-                content: self
-                    .pending
-                    .iter()
-                    .map(PendingToolCall::replay_part)
-                    .collect(),
+                content: parts,
             }));
             // Independent calls are joined by Android. Pair every call ID
             // exactly once, transmitting the common observation only once.
-            for (n, call) in self.pending.iter().enumerate() {
-                let last = n + 1 == self.pending.len();
+            for (n, call) in pending.iter().enumerate() {
+                let last = n + 1 == pending.len();
                 history.push(RuntimeMessage::model(ModelMessage {
                     role: ModelRole::Tool,
                     content: vec![MessagePart::ToolResult {
@@ -202,6 +231,31 @@ impl Session {
         if !(packet["sources"].is_array() || packet["observations"].is_array()) {
             return Err("request");
         }
+        // A rejected opening has no search results or permission to switch
+        // sources. Only the host's bounded feedback can accompany the error.
+        let rejected = self.opening.as_ref().filter(|o| o.rejection.is_some());
+        if rejected.is_some()
+            && !(packet.as_object().is_some_and(|p| p.len() == 4)
+                && packet["sources"].as_array().is_some_and(Vec::is_empty)
+                && packet["remaining"] == 1
+                && packet["canQuery"] == true
+                && packet["feedback"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024))
+        {
+            return Err("request");
+        }
+        // Only the live request gets this owner's text. Persisting the
+        // prefix in self.history would duplicate it on every subsequent call.
+        if self.opening.is_some()
+            && !obs
+                .conversation
+                .last()
+                .is_some_and(|t| !t.prompt.trim().is_empty() && t.text.is_empty())
+        {
+            return Err("protocol");
+        }
+        let mut history = super::mobile::observation_history(obs.system, obs.conversation)?;
         // Credentials, endpoint, model and effort cannot change mid-task.
         if let Some((owner, _)) = &self.connection {
             if *owner != obs.provider {
@@ -211,47 +265,17 @@ impl Session {
             let connected = online(obs.provider.clone(), false).map_err(|_| "request")?;
             self.connection = Some((obs.provider, connected));
         }
-        let mut history = self.messages(&packet, receipts);
-        history.insert(0, RuntimeMessage::system(obs.system));
+        history.extend(self.messages(&packet, receipts));
         let (_, conn) = self.connection.as_ref().ok_or("runtime")?;
-        let call = ModelCall {
-            provider_id: String::new(),
-            model: conn.model.clone(),
-            capabilities: None,
-            history,
-            tools: research_tools::tools(&packet),
-            options: GenerateOptions {
-                max_tokens: 4096,
-                thinking_level: conn.effort.clone(),
-                ..Default::default()
-            },
-            metadata: Default::default(),
-            delivery: ModelDelivery::Streamed,
-        };
         let meter = stats::Meter::default();
-        let runtime = meter.wrap(conn.runtime.clone());
-        let last = Mutex::new(Instant::now());
-        let mut sink = Progress(&last);
-        let output = await_output(
-            stop,
-            &last,
-            Duration::from_secs(18),
-            runtime.generate(call, &mut sink),
-        )
-        .await?;
-        if output.cancelled {
-            return Err("cancelled");
-        }
-        match output.finish_reason.as_ref().map(|r| r.kind) {
-            Some(FinishKind::Cancelled) => return Err("cancelled"),
-            Some(FinishKind::Length) => return Err("truncated"),
-            Some(FinishKind::ContextOverflow) => return Err("context"),
-            Some(FinishKind::ContentFilter) => return Err("request"),
-            _ => {}
-        }
+        let output =
+            round::run(conn, history, research_tools::tools(&packet), &meter, stop).await?;
         let action = !output.tool_calls.is_empty();
         let mut calls = output.tool_calls;
         let mut ids = std::collections::HashSet::new();
+        if let Some(first) = rejected {
+            ids.insert(&first.call.id);
+        }
         if calls.len() > 64
             || calls
                 .iter()
@@ -273,7 +297,18 @@ impl Session {
                 }
             }
         }
+        let mut prose = None;
         let text = if action {
+            // Keep intermediate prose on the model side only. Never carry
+            // a previous observation's citation handles into a new window.
+            if actions.iter().any(Value::is_object)
+                && !output.text.trim().is_empty()
+                && output.text.len() <= 65536
+                && !output.text.contains("[[S")
+                && !output.text.contains("[[A")
+            {
+                prose = Some(output.text);
+            }
             if actions.len() == 1 {
                 actions[0].to_string()
             } else {
@@ -291,8 +326,10 @@ impl Session {
         // A retry cannot append the same tool result twice.
         if !self.pending.is_empty() || self.history.is_empty() {
             self.history = self.messages(&compact(&packet), receipts);
+            self.opening = None;
         }
         self.pending = calls;
+        self.pending_text = prose;
         let mut reply = json!({"content":text,"nativeAction":action,"nativeCalls":actions});
         if let Some(stat) = meter.summary(output.usage.as_ref()) {
             reply["performance"] = stat;

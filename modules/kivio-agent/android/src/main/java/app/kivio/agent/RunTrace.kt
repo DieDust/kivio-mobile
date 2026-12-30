@@ -146,9 +146,11 @@ internal class RunTrace(scoped:Boolean=false,private val changed:(()->Unit)?=nul
     add("search",state,page.source,if(page.source=="网页")page.hits.count{it.body.isNotBlank() || state=="partial" && it.snippet.isNotBlank()} else page.hits.size)
     // Only record actual, validated public requests provided by the
     // lookup owner. The first hit's title is never a search term.
-    val attempted=queries.distinct().take(1+AgentContext.MAX_REPLANS).filter{validQuery(page.source,it)}
+    val attempted=if(page.requestBlocked)emptyList() else
+      queries.distinct().take(1+AgentContext.MAX_REPLANS).filter{validQuery(page.source,it)}
     if(attempted.isNotEmpty())events.last().put("queries",JSONArray(attempted))
-    val engines=if(page.source=="网页" || page.source=="X (Web)")route?.history(queries).orEmpty() else emptyList()
+    val engines=if(!page.requestBlocked && (page.source=="网页" || page.source=="X (Web)"))
+      route?.history(queries).orEmpty() else emptyList()
     if(engines.isNotEmpty())events.last().put("engines",JSONArray(engines.map{
       JSONObject().put("name",it.engine.name).put("issue",it.issue?.name)
     }))

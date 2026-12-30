@@ -5,7 +5,7 @@ package app.kivio.agent
 @ConsistentCopyVisibility
 internal data class SearchIntent private constructor(
   val purpose:String?,private val literals:Set<String>,private val standalone:Boolean,
-  private val publishers:Set<String>
+  private val publishers:Set<String>,private val titles:Set<String>
 ){
   class PriorTerms(private val request:String,private val query:String,private val host:String,
                    private val symbols:Set<String>){
@@ -24,7 +24,16 @@ internal data class SearchIntent private constructor(
   // tasks and for private review text.
   // A proposed destination cannot authorize other address-like data in
   // the same call. After the site is bound, further terms are just data.
-  fun beforeSiteBinding()=if(standalone)copy(standalone=false) else this
+  fun beforeSiteBinding()=if(standalone)copy(standalone=false,titles=emptySet()) else this
+
+  // A query restricted to the current index may still need the user's
+  // exact name after a refinement. Keep no purpose or permission to
+  // introduce another address-like symbol.
+  fun localOnly()=if(!standalone || literals.isEmpty() && titles.isEmpty())null
+    else SearchIntent(null,literals,false,emptySet(),titles)
+  fun permitsTopic(term:String)=PublicWeb.publicTopic(titles,term)
+  fun categoryFeedback(term:String)=PublicWeb.categoryFeedback(term,titles)
+  val localTitlesOnly get()=!standalone && titles.isNotEmpty()
 
   fun forIndexCheck(value:String):String{
     if(!standalone)return forAddressCheck(value)
@@ -79,7 +88,8 @@ internal data class SearchIntent private constructor(
       val literals=if(mentioned.isEmpty())emptySet() else mentioned.intersect(words(prompt)+previous)-site-publishers
       val purpose=step.purpose.takeIf{standalone && site.isEmpty() && it.isNotBlank() &&
         it!=step.value && it!=prompt.trim() && PublicWeb.publicPurpose(it)}
-      return if(standalone || literals.isNotEmpty())SearchIntent(purpose,literals,standalone,publishers) else null
+      val titles=if(standalone && site.isEmpty())PublicWeb.literalTopics(prompt) else emptySet()
+      return if(standalone || literals.isNotEmpty())SearchIntent(purpose,literals,standalone,publishers,titles) else null
     }
   }
 }

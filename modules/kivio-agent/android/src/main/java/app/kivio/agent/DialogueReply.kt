@@ -34,15 +34,6 @@ internal object DialogueReply {
     return step.opt("value") as? String
   }
 
-  private fun queryUsesCurrentWords(value:String,goal:String,rows:JSONArray):Boolean {
-    val q=PublicWeb.compact(value,value.length).lowercase()
-    val current=PublicWeb.compact(goal,goal.length).lowercase()
-    if(q.isBlank() || current.isBlank())return false
-    val old=rows.toString().lowercase()
-    val terms=Regex("""[\p{L}\p{N}]{2,}""").findAll(q).map{it.value}.toSet()
-    return terms.none{it in old && it !in current}
-  }
-
   fun resolve(plan:GoalPlan,raw:String,window:Int,rows:JSONArray,goal:String,first:Boolean):GoalPlan {
     if(window<=0)return plan
     val tool=plan.steps.singleOrNull()?.tool
@@ -52,18 +43,22 @@ internal object DialogueReply {
     // restriction, even via several searches or unrelated extra fields.
     if(plan.steps.any{it.tool=="search"} && (!PublicSearch.mayClarify(goal) ||
         (0 until rows.length()).any{!PublicSearch.mayClarify(rows.getJSONObject(it).getString("prompt"))})){
+      AgentTiming.SEARCH_HISTORY_DENIED.mark()
       return GoalPlan(listOf(GoalStep("chat")),replyDepth=depth?:0)
     }
     if(tool !in setOf("chat","ask","search") || plan.tail!=null ||
        plan.imageAfterSearch || plan.skill.isNotEmpty() || plan.remember!=null ||
        plan.recall!=null || plan.note!=null)return plan
+    // A complete public tool call needs no second model turn just to
+    // supply an optional display reference. Scope is checked separately.
+    if(tool=="search" && value==null && PublicSearch.planned(plan.steps.single(),goal).siteAllowed())return plan
     // Spend at most the existing repair slot, before any search starts.
     // An omitted field must never strip the original messages from chat.
     if(first && (depth==null || tool=="ask" && depth>0))throw PlanRepair.Invalid(PlanRepair.REPLY)
     if(tool=="ask")return plan
-    val step=plan.steps.singleOrNull()
-    if(tool=="search" && depth==0 && step!=null &&
-       !queryUsesCurrentWords(step.value,goal,rows))return GoalPlan(listOf(GoalStep("chat")))
+    // Words from earlier messages are the point of a follow-up. A
+    // display reference is not a privacy or permission boundary. The
+    // user's veto above and the outbound scope checks still apply.
     if(tool=="search" && depth==null)return GoalPlan(listOf(GoalStep("chat")))
     return if(depth==null || depth==0)plan else plan.copy(replyDepth=depth)
   }

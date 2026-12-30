@@ -71,6 +71,7 @@ internal class CallTiming(private val emit:(String)->Unit,private val now:()->Lo
     val result=when{
       pages.any{it.requestBlocked}->Result.REJECTED
       pages.any{it.hits.isNotEmpty()}->Result.RETURNED
+      issue!=null->Result.FAILED
       else->Result.UNCONFIRMED
     }
     return result to issue?.name
@@ -83,6 +84,7 @@ internal class CallTiming(private val emit:(String)->Unit,private val now:()->Lo
     val reasons by lazy {
       (PublicLookup.Failure.entries.map{it.name}+WebTools.Rejection.entries.map{it.name}+
         AgentTiming.entries.filter{it.name.startsWith("SEARCH_CALL_")}.map{it.name}+
+        PublicWeb.PrivacyIssue.entries.map{"PRIVATE_"+it.name}+
         listOf("NO_CHANGE","STALE_CONTENT","BLOCKED")).toSet()
     }
   }

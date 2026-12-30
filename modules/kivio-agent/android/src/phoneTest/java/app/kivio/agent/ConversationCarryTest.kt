@@ -26,7 +26,10 @@ class ConversationCarryTest {
         val recent=checkNotNull(RecentDialogue.project(request,history,false))
         assertEquals(heading,name,recent.bodyName(owner))
         assertNull(recent.bodyName("another"))
-        assertEquals(request.getJSONArray("imported").toString(),recent.read(owner).toString())
+        val roles=request.getJSONArray("imported")
+        assertEquals(recent.conversation(owner).toString(),roles.toString())
+        val quote=roles.getJSONObject(0).getString("text")
+        assertTrue(name in quote && "未核实" in quote && url !in quote)
         val plan=GoalPlan.decide(owner,owner,{false},{false},null,ResearchFollowUp.Read(question,"",lookup,true),recent,lookup){_,repair,rows->
           assertNull(repair)
           assertTrue(name in rows.toString())
@@ -105,7 +108,10 @@ class ConversationCarryTest {
     assertTrue(recent.quotedWeb && !recent.answeredWeb && recent.incompleteWeb)
     assertTrue(rows,"2023" in rows && "2024" in rows && "不代表已核实" in rows)
     assertFalse("内部错误" in rows || url in rows)
-    assertEquals(rows,request.getJSONArray("imported").toString())
+    val roles=request.getJSONArray("imported").toString()
+    assertEquals(recent.conversation(owner).toString(),roles)
+    assertTrue("2023" in roles && "2024" in roles && "未核实" in roles)
+    assertFalse("内部错误" in roles || url in roles)
     val goal=request.getString("prompt")
     val read=ResearchFollowUp.Read(question,"",goal,true)
     val plan=GoalPlan.decide(owner,owner,{false},{false},null,read,recent,goal){_,repair,visible->
@@ -185,7 +191,11 @@ class ConversationCarryTest {
     assertTrue(calendar,"371" in calendar && "未重新核实" in calendar)
     val wire=checkNotNull(DialogueTurn.plainRequest(request,recent,calendar))
     assertTrue(wire.optBoolean("text_only"))
-    assertFalse("12345678" in wire.toString() || "另一张表" in wire.toString())
+    // The user can refer to the appendix in chat. It must not change
+    // the two rows selected for calculation or disclose a secret.
+    assertFalse("12345678" in wire.toString() || url in wire.toString())
+    assertTrue("另一张表" in wire.getJSONArray("imported").toString())
+    assertFalse("另一张表" in calendar || "另一张表" in recent.read(owner).toString())
     assertFalse(recent.answeredWeb)
     assertNull(DialogueTurn.plainRequest(JSONObject(request.toString()).put("prompt","请联网重新查日期相隔几天"),recent))
     assertNull(DialogueTurn.plainRequest(JSONObject(request.toString()).put("provider",JSONObject().put("id","other")),recent))

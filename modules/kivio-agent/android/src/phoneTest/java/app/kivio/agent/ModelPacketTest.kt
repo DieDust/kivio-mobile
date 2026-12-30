@@ -26,7 +26,7 @@ class ModelPacketTest {
     }
     val result=ModelResearch(query,engine,budget,{true}){_,_->}
       .run(PublicPage(query.source,query.text,hits))
-    assertEquals(0,budget.remaining())
+    assertEquals("Local reads do not consume network calls",tools,budget.remaining())
     return result
   }
 
@@ -84,7 +84,8 @@ class ModelPacketTest {
     var calls=0
     val answer=review(listOf(doc)+(2..8).map(::article),1){packet->
       calls++
-      if(packet.getInt("remaining")>0){
+      assertEquals(1,packet.getInt("remaining"))
+      if(calls==1){
         assertTrue("已查看的结论" in packet.getJSONArray("sources").getJSONObject(0).getString("body"))
         """{"readMore":{"id":1,"find":"最终结论","keep":"已查看的结论"}}"""
       }else{

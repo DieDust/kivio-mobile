@@ -460,6 +460,50 @@ class HostedSearchReplyTest {
     assertEquals("ok",result.getString("snapshot"))
   }
 
+  @Test fun failedAnswerAfterNoSelectionNeverFallsBackToRankedMaterial(){
+    val first=PublicHit("Unrelated airport","https://example.org/terminal",snippet="Terminal 5 opens at 6 am.")
+    val second=PublicHit("Other site","https://example.org/notice",snippet="Tuesday closure.")
+    for(english in listOf(false,true))for(body in listOf(false,true)){
+      val source=PublicPage("网页","museum opening hours",listOf(
+        if(body)first.copy(body="The food court opens at noon.") else first,second),
+        PublicLookup.Failure.DOCUMENT_UNVERIFIED.description,reviewClosed=true)
+      val answer=HostedSearchReply(source,english,"When can I visit the museum?",reviewWithAnswer=body)
+      var calls=0
+      val result=answer.resolvePublic(JSONObject().put("provider",JSONObject()),{true},{true}){
+        calls++
+        JSONObject().put("error","internal transport details").put("errorKind",if(calls==1)"network" else "connection")
+      }
+      assertEquals(2,calls)
+      assertPartial(result)
+      val text=result.getString("text")
+      assertTrue(text.contains(if(english)"connection" else "网络"))
+      assertFalse(result.toString().contains("internal transport details"))
+      assertEquals(text,GoalEvidence().apply{add(source)}.answer(text,english))
+      for(hit in source.hits)for(value in listOf(hit.url,hit.evidenceTitle,hit.snippet,hit.body))
+        if(value.isNotBlank())assertFalse(value,text.contains(value))
+      val invalid=answer.resolvePublic(JSONObject().put("provider",JSONObject()),{true}){JSONObject()}
+      assertPartial(invalid)
+      assertFalse(invalid.getString("text").contains(if(english)"connection" else "网络"))
+      assertFalse(invalid.toString().contains("example.org"))
+    }
+  }
+
+  @Test fun failedAnswerPreservesASelectedReadAndHonorsCancellation(){
+    val data=page.copy(selectedByModel=true,reviewClosed=true)
+    fun reply(source:PublicPage,kind:String)=HostedSearchReply(source,true)
+      .resolvePublic(JSONObject().put("provider",JSONObject()),{true}){
+        JSONObject().put("error","unavailable").put("errorKind",kind)
+      }
+    val selected=reply(data,"network")
+    assertPartial(selected)
+    assertTrue(selected.getString("text").contains(link))
+    for(kind in listOf("cancelled","auth")){
+      val stopped=reply(data.copy(selectedByModel=false),kind)
+      assertTrue(stopped.has("error"))
+      assertFalse(stopped.has("text"))
+    }
+  }
+
   @Test fun aLoneUnrelatedTitleCannotAnchorAnUnconfirmedAnswer(){
     val wrong=PublicHit("介绍银河剧场和周边","https://other.dev/one",body="Unrelated history")
     val data=PublicPage("网页","星河剧院",listOf(wrong),selectedByModel=true)

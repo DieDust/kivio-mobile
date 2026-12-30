@@ -42,7 +42,8 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
   @Volatile var dialogue:DialogueTurn?=null
   var messageReference:MessageFollowUp?=null
   var research:ResearchFollowUp.Read?=null
-  var recent:RecentDialogue?=null
+  var conversation:TurnConversation?=null
+  val recent get()=conversation?.recent
   // Available only for a new, explicit image proposal. Ordinary dialogue
   // always sees the host's transcript, independently of this expiring handle.
   var lastReading:ImageHandoff.Reading?=null
@@ -147,10 +148,20 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       return localPlan
     }
     val turn=JSONObject(body)
+    val session=conversation?.takeIf{selected==chat.getString("id")}
+    fun send(packet:JSONObject)=textStep(session?.plan(provider,packet,repair)?:packet)
+    if(edit?.unscoped==true){
+      // A query correction has a closed response shape even when the
+      // original search came from ordinary dialogue with recent history.
+      val packet=edit.question(turn).put("provider",PlanWire.provider(provider))
+      val text=send(packet)
+      checkLive()
+      return edit.proposal(text).also{textChosen=true}
+    }
     // No classifier, tool inventory or image re-decision for an explicit
     // public read. A request for broader capabilities uses the same repair
     // budget as all other plans and never carries partial arguments.
-    if((!ownerDialogue || repair!=null || research!=null || PublicSearch.requestedHost(turn.optString("goal"))!=null) &&
+    if((!ownerDialogue || repair!=null || PublicSearch.requestedHost(turn.optString("goal"))!=null) &&
        (repair==null || repair==PlanRepair.WEB_QUERY || repair==PlanRepair.WEB_FORMAT) && !afterCompletion && scheduledGuard==null && !steering && ticket.isBlank() &&
         !needsMemory && artReferences?.selected==null && !resolveSubject &&
         dialogue?.requestedTools!=true && (research?.unresolved==true || !historyAvailable && recent==null)){
@@ -162,7 +173,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         args.put("provider",PlanWire.provider(provider))
         if(selected!=chat.getString("id"))args.put("selector",true)
         val document=turn.optString("goal").takeIf{JSONObject(args.getString("input")).has("source_id")}
-        val text=try{textStep(args)}catch(e:PlanFailure){
+        val text=try{send(args)}catch(e:PlanFailure){
           if(repair==null && e.kind=="network")throw PlanFailure.InterruptedWeb()
           if(!e.canRepair)throw e
           AgentTiming.PLAN_WEB_FORMAT.mark()
@@ -253,17 +264,13 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
           checkLive()
           return if(first.reply!=null)result else inspect(result,proposed=true)
         }
-        val attempt=first.first(body,GoalPlan.taskRules+extra,meter,owner=ownerDialogue && recent==null && research==null,
+        val attempt=first.first(body,GoalPlan.taskRules+extra,meter,owner=ownerDialogue,
             reference=research?.takeIf{ownerDialogue && it.unresolved}){
           checkLive()
           PhoneInference.run(it)
         }
         checkLive()
         first.reviewImage(turn){imageCheck(it)}?.let{return it}
-        // The SDK already answered using its own ordered transcript. This is
-        // a local receipt, not a second model-authored plan needing repair.
-        if(first.reply!=null && ownerDialogue && DialogueReply.needsPlan(turn))
-          return """{"tool":"chat","replyTo":0}"""
         if(attempt!=null)return if(first.reply!=null)attempt else inspect(attempt,proposed=true)
         if(first.withoutTools)usage.isolated()
         stage=if(english)"Checking the task" else "正在核对任务"
@@ -274,14 +281,15 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     }
     val prior=reference?.context(selected)
     val args=GoalPlan.request(if(prior==null)body else turn.put("messageReference",prior).toString(),
-      extra=if(prior==null)extra else extra+"\n"+MessageFollowUp.RULE)
+      repair=repair,extra=if(prior==null)extra else extra+"\n"+MessageFollowUp.RULE,
+      canRead=selected!=chat.getString("id"))
       .put("provider",PlanWire.provider(provider))
     // Only a separate first pass can time out into the configured chat model.
     // Rust owns this deadline and reports "timeout". stopDecision stays a
     // terminal cancellation (including replacement by another task).
     if(repair==null && provider.getString("id")!=chat.getString("id"))args.put("selector",true)
     if(turn.optJSONObject("researchReference")?.has("documents")==true)AgentTiming.SEARCH_REVISIT_OFFERED.mark()
-    return inspect(textStep(args))
+    return inspect(send(args))
   }
 
   // draft_file only staged a Markdown preview. A single independent check
@@ -399,8 +407,11 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         remainingChecks--
         checkLive()
         usage.model(owner,owner,false)
-        try{textStep(JSONObject().put("provider",PlanWire.provider(chat))
-          .put("system",ResolutionPolicy.RECOVER).put("input",packet.toString()))}
+        try{
+          val args=JSONObject().put("provider",PlanWire.provider(chat))
+            .put("system",ResolutionPolicy.RECOVER).put("input",packet.toString())
+          textStep(conversation?.plan(chat,args)?:args)
+        }
         catch(e:PlanFailure){if(!e.canFallback)throw e else ""}
       }
       checkLive()
@@ -417,7 +428,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       }
       return resolved
     }
-    val confirmed=if(mayResolve && reference?.unresolved==true && reference.unrestricted &&
+    val confirmed=if(!ownerDialogue && mayResolve && reference?.unresolved==true && reference.unrestricted &&
         ResolutionPolicy.confirmation(prompt,reference.subject,clue))recover(localOnly=true) else null
     if(confirmed!=null){
       AgentTiming.SEARCH_CONFIRMATION.mark()
@@ -630,7 +641,9 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       }
     }
     val observations=AgentContext.TurnChecks()
-    val resolved=GoalPlan.decideWithEdits(profiles.first,profiles.retry,{cancelled},::reconnect,sources,research,recent,prompt,::propose,{route}){id,repair,dialogueRows,edit->
+    val resolved=GoalPlan.decideWithEdits(profiles.first,profiles.retry,{cancelled},::reconnect,sources,research,recent,prompt,::propose,{route},{dialogue?.reply!=null},
+      ownsWeb={step->ownerDialogue && textChosen && conversation!=null && !steering &&
+        ticket.isBlank() && scheduledGuard==null && dialogue?.ownsWeb(step)==true}){id,repair,dialogueRows,edit->
       if(id==normal && dialogue?.canReconsider(repair)!=true &&
           repair in setOf(PlanRepair.EMPTY,PlanRepair.FORMAT,PlanRepair.RESUME)){
         resume(repair)?.let{return@decideWithEdits it}
@@ -657,7 +670,7 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
       discovery=null
       val readSkills=id!=OFFLINE && JSONObject(input).has("readableSkills")
       val appCheck=allowApps
-      val proposal=if(id!=OFFLINE && (appCheck || readSkills)){
+      val proposal=if(id!=OFFLINE && edit?.unscoped!=true && (appCheck || readSkills)){
         // Repairs may see this turn's completed read-only checks, but never
         // those of a different provider or an isolated, re-planned action.
         val checks=observations.forAttempt(id,dialogueRows!=null,remainingChecks){
@@ -965,11 +978,48 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
              continuation:ResearchFollowUp.Read?=null):SearchResult{
     checkLive()
     val started=SystemClock.elapsedRealtime()
-    val interactive=scheduledGuard==null && !offline && current!=null
+    val live=current?.takeIf{scheduledGuard==null && !offline}
+    val turn=conversation?.takeIf{live!=null && selected==chat.getString("id") && !steering && ticket.isBlank()}
+    val rejected=if(turn!=null && single && ownerDialogue && textChosen)
+      dialogue?.takeRejected(steps.singleOrNull(),prompt) else null
+    return try{
+      val revised=if(rejected==null)steps else{
+        val engine=TaskResearch.Online(searchRoute){checkLive();checkNotNull(live)()}
+        webReview=engine
+        engine.bindConversation(checkNotNull(turn),rejected)
+        val original=steps.single()
+        val corrected=engine.correct(original,prompt)
+        if(corrected==null){
+          AgentTiming.SEARCH_NOT_SENT.mark()
+          val denied=PublicSearch.planned(original,prompt)
+          val page=PublicPage(denied.source,denied.text,unavailable=blockedSearchMessage(denied.rejection,english),
+            requestBlocked=true,rejection=denied.rejection)
+          return SearchResult(listOf(denied),listOf(page))
+        }
+        listOf(corrected)
+      }
+      discover(revised,prompt,single,live,userPrompt,continuation,turn,started)
+    }finally{
+      val engine=webReview
+      webReview=null
+      engine?.cancel()
+      meter.add(engine?.performance())
+    }
+  }
+
+  private fun discover(steps:List<GoalStep>,prompt:String,single:Boolean,current:(()->JSONObject?)?,
+                       userPrompt:String?,continuation:ResearchFollowUp.Read?,turn:TurnConversation?,
+                       started:Long):SearchResult{
+    val interactive=current!=null
+    val owner=turn?.takeIf{single && ownerDialogue && textChosen && continuation?.hasFacts!=true}
     val requested=steps.map{
       if(interactive){
         val query=PublicSearch.planned(it,prompt)
-        if(single)research?.focus(query)?:query else query
+        when{
+          owner!=null->query.copy(nameKey=null)
+          single->research?.focus(query)?:query
+          else->query
+        }
       }else PublicSearch.query(it,prompt,single)
     }.distinct()
     val kept=if(interactive)retained?.matching(requested).orEmpty() else emptyMap()
@@ -997,12 +1047,19 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         continuation.answerQuestion()==userPrompt && steps.size==1 && queries.size==1)
       continuation.reopen(steps.single().revisit,queries.single(),searchRoute) else null
     if(revisit==null && steps.any{it.revisit.isNotEmpty()})AgentTiming.SEARCH_REVISIT_DENIED.mark()
+    if(queries.any{it.siteAllowed()})AgentTiming.currentSample()?.dispatchSearch()
     val pages=if(revisit!=null)listOf(revisit)
       else if(supplied!=null)supplied.also{AgentTiming.SEARCH_DIRECT_SOURCE.mark()}
       else if(interactive && TaskResearch.canReviewEarly(queries))null
       else AgentTiming.SEARCH.measure{lookup.discover(queries,::progress)}.also{checkLive()}
     if(!interactive || queries.none{it.objective!=null})return SearchResult(requested,checkNotNull(pages))
-    val engine=TaskResearch.Online(searchRoute,::progress){checkLive();current()}
+    val engine=webReview?:TaskResearch.Online(searchRoute,::progress){checkLive();current()}.also{
+      if(turn!=null){
+        val call=if(single && ownerDialogue && textChosen)
+          dialogue?.opening(steps.singleOrNull(),queries.singleOrNull()) else null
+        it.bindConversation(turn,call)
+      }
+    }
     engine.revision=revision
     if(queries.size==1 && queries.single().objective!=null){
       // Search scope may include a previous public subject. Bind an
@@ -1011,7 +1068,9 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
         if(continuation==null)it==prompt else it==continuation.answerQuestion()}
       engine.actionBudget=ModelResearch.Budget(queries,question?:prompt,continuation.takeIf{single},
         answerReview=question!=null,
-        readWithDiscovery=!steering && textChosen)
+        readWithDiscovery=!steering && textChosen).also{budget->
+        budget.conversation=owner
+      }
     }else if(TaskResearch.canReviewEarly(queries)){
       val budget=ModelResearch.Budget(queries,prompt,readWithDiscovery=!steering && textChosen)
       engine.actionBudget=budget
@@ -1026,27 +1085,20 @@ internal class GoalWorker(private val context:Context, private val selector:JSON
     // A fingerprint alone can only reorder freshly rediscovered results.
     engine.actionBudget?.priorSources=research
     webReview=engine
-    return try{
-      checkLive()
-      if(pages!=null)stage=words("正在核对检索结果","Reviewing search results")
-      // A single conversational identification has a bounded number of
-      // actions. Do not give it a multi-document investigation's deadline.
-      val limit=if(single && queries.singleOrNull()?.let{it.nameLookup || it.backgroundSearch}==true)24_000L else 65_000L
-      val left=limit-(SystemClock.elapsedRealtime()-started)
-      val reviewed=TaskResearch.reviewAll(queries,pages,engine,left,searchEvents,{
-        stage=words("正在补查并核对来源","Checking additional sources")
-      },{searchRecovered=true})
-      checkLive()
-      engine.actionBudget?.session?.publish(searchRoute,reviewed)
-      searchRecorded=searchEvents!=null
-      SearchResult(requested,if(kept.isEmpty())reviewed else {
-        val fresh=queries.zip(reviewed).toMap()
-        requested.map{kept[it]?:fresh.getValue(it)}
-      })
-    }finally{
-      webReview=null
-      engine.cancel()
-      meter.add(engine.performance())
-    }
+    checkLive()
+    if(pages!=null)stage=words("正在核对检索结果","Reviewing search results")
+    // Charge the opening correction to the same investigation deadline.
+    val limit=if(single && queries.singleOrNull()?.let{it.nameLookup || it.backgroundSearch}==true)24_000L else 65_000L
+    val left=limit-(SystemClock.elapsedRealtime()-started)
+    val reviewed=TaskResearch.reviewAll(queries,pages,engine,left,searchEvents,{
+      stage=words("正在补查并核对来源","Checking additional sources")
+    },{searchRecovered=true})
+    checkLive()
+    engine.actionBudget?.session?.publish(searchRoute,reviewed)
+    searchRecorded=searchEvents!=null
+    return SearchResult(requested,if(kept.isEmpty())reviewed else {
+      val fresh=queries.zip(reviewed).toMap()
+      requested.map{kept[it]?:fresh.getValue(it)}
+    })
   }
 }

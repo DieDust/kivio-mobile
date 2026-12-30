@@ -76,7 +76,9 @@ class WebPlanEfficiencyTest {
         }
         4->{
           assertTrue(checkNotNull(previous).getString("body").contains("11 to 17"))
-          assertEquals(AgentContext.MAX_REPLANS-3,packet.getInt("remaining"))
+          assertEquals(1,reads.size)
+          assertEquals(1,searches.size)
+          assertEquals(AgentContext.MAX_REPLANS-reads.size-searches.size,packet.getInt("remaining"))
           """{"use":[1]}"""
         }
         else->error("Repeated confirmation")

@@ -77,6 +77,39 @@ class ResearchFollowUpTest{
     assertFalse(read.rebind(owner,"s","m",3).next(owner,"s","m",4,"核对")!!.reviewedDocument(hit.url))
   }
 
+  @Test fun aCalculationDoesNotConsumeTheCitedDocumentOrExtendItsAuthority(){
+    val ask="查岛上轮渡的班次"
+    val q=PublicSearch.planned(GoalStep("search","网页","Ferry guide"),ask)
+    val route=SearchRoute.global().apply{note(q.text,SearchRoute.Engine.BING)}
+    val hit=PublicHit("Ferry guide","https://docks.dev/voyages",body="original body")
+    val page=PublicPage(q.source,q.text,listOf(hit),selectedByModel=true)
+    val owner=completedTurn(ask,listOf(page))
+    fun binding(chat:String)=ResearchFollowUp.Binding(chat,JSONObject().put("id","a"),JSONObject().put("id","m"))
+    val ticket=checkNotNull(ResearchFollowUp.remember(owner,"s","m",1,q,route,page=page,binding=binding("one")))
+    val reply=JSONObject().put("prompt","只算相隔多久，不联网").put("text","两小时。")
+    val recent=JSONObject().put("prompt","换成分钟").put("text","120 分钟。")
+    val history=org.json.JSONArray().put(owner).put(reply).put(recent)
+    val update="还是那份指南，自行车怎么收费？"
+    fun offer(text:String=update,chat:String="one",now:Long=4)=ticket.inConversation(
+      history,recent,"s","m",now,text,binding(chat))
+    assertNull(ticket.next(recent,"s","m",4,update,binding("one")))
+    val read=checkNotNull(offer())
+    val view=read.reference()
+    assertFalse(view.has("query") || "voyages" in view.toString() || "original body" in view.toString())
+    assertEquals("Ferry guide",view.getJSONArray("documents").getJSONObject(0).getString("title"))
+    val fresh=PublicSearch.planned(GoalStep("search","网页","Ferry bicycle rules",requireBody=true),update)
+    assertNotNull(read.reopen(listOf(1),fresh,SearchRoute.global()))
+    assertNull(read.reopen(listOf(2),fresh,SearchRoute.global()))
+    assertNull(offer("不要联网")?.reopen(listOf(1),fresh,SearchRoute.global()))
+    assertNull(offer(chat="two"))
+    assertNull(offer(now=1+SetupTicket.TTL))
+    reply.put("privateResult",true)
+    assertNull(offer())
+    reply.remove("privateResult")
+    history.put(0,JSONObject(owner.toString()))
+    assertNull(offer())
+  }
+
   @Test fun chatFallbackDocumentsStayWithTheSameConversationAndConfiguredProviders(){
     val ask="查岛上轮渡的班次"
     val q=PublicSearch.planned(GoalStep("search","网页","Ferry guide"),ask)

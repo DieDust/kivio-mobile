@@ -110,6 +110,16 @@ internal object SourceCitations {
     if(text.startsWith("{") || verdict(text)==null)return null
     return text
   }
+  // A conversational inference cannot contain a citation, a protocol
+  // object, or a claim of completion. Checked sources use Delivery below.
+  fun discussion(raw:String):String?{
+    val text=finalText(raw)?:return null
+    val end=verdict(text)?.takeIf{it.groupValues[1]=="PARTIAL"}?:return null
+    val content=text.take(end.range.first).trim()
+    return content.takeIf{it.length in 1..7000 && it.any(Char::isLetterOrDigit) &&
+      "[[" !in it && "://" !in it && "](" !in it && !it.startsWith("[") &&
+      "~~~kivio" !in it && "\u0000" !in it}
+  }
   fun checkAnswer(pages:List<PublicPage>)=pages.any{it.source=="网页" && it.verified && !it.publicationSet} ||
     pages.singleOrNull()?.awaitingSelection==true
   private val marker=Regex("""\[\[[SA]([0-9]{1,6})\]\]""")
@@ -409,17 +419,24 @@ internal object SourceCitations {
   // A public answer can be incomplete because some other field is
   // missing. Keep the displayed wording separately from the evidence used
   // to support facts. Never lift query strings or snippets from the trace.
-  fun discovery(turn:JSONObject):String {
+  fun discovery(turn:JSONObject,conversation:Boolean=false):String {
     val text=turn.opt("text") as? String?:return ""
     if(turn.optBoolean("privateResult") || turn.has("error") || turn.has("skill") ||
        turn.has("procedure") || turn.has("webResult"))return ""
     // Preserve the order of the displayed rows, including the end of a
     // long answer. The conversation window accounts for their size.
     return text.lineSequence().mapNotNull{raw->
-      val line=inline.replace(raw," ").trim()
+      val visible=inline.replace(raw," ")
+      val line=visible.trim()
+      if(conversation && line.isEmpty())return@mapNotNull ""
       if(line.length !in 1..8000 || hidden.containsMatchIn(line))return@mapNotNull null
-      RecentDialogue.safeQuestion(ResearchReview.publicExtract(line,line.length))
-    }.joinToString("\n")
+      val filtered=ResearchReview.publicExtract(line,line.length)
+      if(!conversation)return@mapNotNull RecentDialogue.safeQuestion(filtered)
+      // Preserve presentation and uncited explanations for the same
+      // speaker, with no links, private values or permission to act.
+      val safe=RecentDialogue.readText(filtered)?.takeUnless{it.redacted}?.value?:return@mapNotNull null
+      if(safe==PublicWeb.compact(line,line.length))visible.trimEnd() else safe
+    }.joinToString("\n").trimEnd()
   }
 
   // Independent public titles can corroborate a spelling even if the

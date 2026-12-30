@@ -242,13 +242,13 @@ internal class SearchRoute private constructor(val domestic:Boolean,private val 
   // to the same corpus. Carry only engine IDs, scoped to that goal. No
   // second request is started here. Explicit retries still use unusedIndex.
   fun refinementTrail(previous:PublicLookup.Query):List<Engine>{
-    if(!previous.canSwitchIndex || previous.objective==null)return emptyList()
+    if(!previous.canQueryIndexes || previous.objective==null)return emptyList()
     val latest=history(listOf(previous.text)).map{it.engine}.filter{it in freeIndexes}
     return (latest.asReversed()+previous.indexTrail).distinct().take(freeIndexes.size)
   }
 
   fun orderFor(query:PublicLookup.Query):List<Engine>{
-    if(query.indexTrail.isEmpty() || !query.canSwitchIndex || query.objective==null)return freeIndexes
+    if(query.indexTrail.isEmpty() || !query.canQueryIndexes || query.objective==null)return freeIndexes
     // Prefer unused indexes in configured order, then least recently used.
     // This can only reorder the allowed list, never open a closed service.
     val localFilter=query.publicWords!=query.text
@@ -266,7 +266,7 @@ internal class SearchRoute private constructor(val domestic:Boolean,private val 
   // A timeout never returned a result. If the user needs the document,
   // allow one retry after the other free index has also been consulted.
   @Synchronized fun unusedIndex(query:PublicLookup.Query):Engine?{
-    if(query.objective==null || !query.canSwitchIndex || indexDenial()!=null)return null
+    if(query.objective==null || !query.canQueryIndexes || indexDenial()!=null)return null
     val prior=history(listOf(query.text))
     if(prior.isEmpty() || prior.any{it.issue?.blocksAlternatives==true})return null
     val unused=freeIndexes.firstOrNull{index->

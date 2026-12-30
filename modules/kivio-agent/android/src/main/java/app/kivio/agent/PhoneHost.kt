@@ -2784,7 +2784,7 @@ internal class PhoneHost private constructor(private val context: Context) {
       input.remove("imported")
       if(wakeWindow!=null && wakeEligible && wakeSource==null){
         wakeConversation.history(wakeWindow,wakeOwner,lastRecord)?.let{rows->
-          agent?.recent=RecentDialogue.project(input,rows,pending=false)
+          agent?.conversation=RecentDialogue.open(input,rows,pending=false)
         }
       }
     }
@@ -2797,8 +2797,10 @@ internal class PhoneHost private constructor(private val context: Context) {
       agent?.canResearchImage=true
     val researchBinding=if(standalone && !local && researchSelector!=OFFLINE && chat.providerId==id && chat.bot==identity)
       ResearchFollowUp.Binding(chat.id,provider,routing) else null
-    if(standalone && artInput==null && !local && selector.getString("id")!=OFFLINE)agent?.research=recentResearch?.next(predecessor,researchScope,researchSelector,
+    val priorLookup=if(standalone && artInput==null && !local && selector.getString("id")!=OFFLINE)recentResearch else null
+    val sourceContext=priorLookup?.inConversation(chat.turns,predecessor,researchScope,researchSelector,
       android.os.SystemClock.elapsedRealtime(),planningPrompt,researchBinding)
+    if(sourceContext!=null)agent?.research=sourceContext
     recentResearch=null
     val methodEligible=!detached && !skipRecall && (standalone || clarification!=null && clarification.message==null &&
       !fromWake && file.isBlank() && document.isBlank() && revision==null) &&
@@ -2930,13 +2932,14 @@ internal class PhoneHost private constructor(private val context: Context) {
           if(clarification?.appSlot==true){
             // Hand the original public context to the owner for both typed
             // and tapped app replies. Never import the choice into the SDK.
-            agent?.recent=RecentDialogue.captureSized(history,id,true,clarification.words,DialogueArchive.tokens(provider),transcript)
+            agent?.conversation=TurnConversation(provider,
+              RecentDialogue.captureSized(history,id,true,clarification.words,DialogueArchive.tokens(provider),transcript),null)
           }else if(picked==null){
             if(agent?.artReferences!=null)RecentDialogue.recoverTopic(history,id,::publicApp)
             // Also run for tool-free replies: there may be no GoalWorker.
-            val dialogue=RecentDialogue.project(input,history,pending=clarification!=null,session=transcript)
-            usesTranscript=dialogue?.toolHistory==true
-            agent?.recent=dialogue
+            val conversation=RecentDialogue.open(input,history,pending=clarification!=null,session=transcript)
+            usesTranscript=conversation.recent?.toolHistory==true
+            agent?.conversation=conversation
           }
         }
         if(agent!=null){
@@ -2986,9 +2989,7 @@ internal class PhoneHost private constructor(private val context: Context) {
           agent.needsMemory=needsMemory
           val direct=standalone && !detached && !local && selector.optString("id")!=OFFLINE &&
             !needsMemory && resumed==null && artInput==null &&
-            if(agent.research!=null || agent.recent?.answeredWeb==true || agent.recent?.excerptWeb==true)
-              DialogueTurn.webFollowUp(input,agent.recent,agent.research)
-            else DialogueTurn.ownsInput(input,agent.recent)
+            DialogueTurn.ownsConversation(input,agent.recent,agent.research)
           val quick=ReadingShortcut.prepare(book,planningPrompt,
             artInput==null && automatic && id==selector.optString("id") && chooser==null && ticket.isBlank() &&
             explicit.isBlank() && picked==null && queued==null && clarification==null &&
@@ -3050,6 +3051,8 @@ internal class PhoneHost private constructor(private val context: Context) {
               planningFailureOwner=id
             return@runCatching failure(why.describe(englishUi){ModelLink.current(context)})
           }
+          if(proposedPlan.steps.none{it.tool=="search"})
+            AgentTiming.currentSample()?.finishSearch(CallTiming.Result.REJECTED,WebTools.Rejection.CAPABILITY.name)
           // Keep a direct conversation free of task UI. These are local
           // receipts, not steps or a chain of reasoning supplied by a model.
           if(proposedPlan.steps.any{it.tool !in setOf("chat","ask")} || agent.planFallback.isNotEmpty())
@@ -3400,6 +3403,7 @@ internal class PhoneHost private constructor(private val context: Context) {
                 val (queries,pages)=agent.search(searches,devicePrompt,plan.steps.size==1,::currentSearch,
                   prompt.takeIf{standalone && (!plan.continues || continuation?.answerQuestion()==prompt) && pendingGoal==null &&
                     plan.tail==null && plan.steps.size==searches.size && !request.has("originalPrompt")},continuation)
+                AgentTiming.currentSample()?.receivedSearch(pages)
                 if(pendingGoal==null && standalone && !local && plan.steps.all{it.tool=="search" && it.target=="网页"} && plan.tail==null){
                   batchLookup=queries.size>1 && queries.none{it.siteDenied || it.posts==PublicLookup.PostAccess.REQUIRED_X}
                   if(batchLookup)batchQueries=queries
@@ -3643,11 +3647,17 @@ internal class PhoneHost private constructor(private val context: Context) {
             input.getJSONObject("context").optString("document").toByteArray().size<=32768
           if(publicBatch)input.put("public_evidence",true).put("text_only",true)
           val coverage=if(searched)evidence.coverage() else null
-          if((hostedSearch!=null || publicBatch) && !conversationalLookup && standalone && verified && agent!=null &&
+          if((hostedSearch!=null || publicBatch) && standalone && agent!=null &&
               !detached && !input.has("recalled") && tail==null && chosen==null && memoryRequest==MemoryReceipt.Request.NONE &&
               hints.isEmpty() && notes.isEmpty() && update==null && artInput==null && sameTurn()){
             val pages=evidence.pages()
-            if(pages.any{it.verified && it.selectedByModel}){
+            agent.conversation?.takeDiscussion(prompt,pages)?.let{text->
+              conversationalLookup=true
+              verified=false
+              AgentTiming.SEARCH_DISCUSS.mark()
+              return@runCatching answer(text).put("completed",false)
+            }
+            if(verified && !conversationalLookup && pages.any{it.verified && it.selectedByModel}){
               val urls=SourceCitations.prepare(JSONObject(input.toString()),events.snapshot(),pages)
               agent.searchRoute.takeDelivery(prompt,pages,urls)?.let{delivery->
                 // A cited partial reply can end this turn without confirming
@@ -3933,6 +3943,9 @@ internal class PhoneHost private constructor(private val context: Context) {
                 ?:publicQuery?.let{ResearchFollowUp.remember(turn,researchScope,researchSelector,now,
                 it,agent.searchRoute,agent.research,viaChat,evidence.pages().singleOrNull(),researchBinding)}
                 ?:agent.research?.takeIf{result.has("devicePlan")}?.rebind(turn,researchScope,researchSelector,now,viaChat)
+              if(recentResearch==null && sourceContext!=null && agent.dialogue?.reply!=null &&
+                 evidence.isEmpty() && agent.selected==id && researchBinding!=null)
+                recentResearch=priorLookup
               if(recentResearch!=null && !verified)AgentTiming.SEARCH_INTENT_SAVED.mark()
             }
           }

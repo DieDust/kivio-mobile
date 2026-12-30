@@ -88,10 +88,11 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
     // Only the host can set this signal after a verified, same-chat queue
     // handoff. The decision service never receives the prior tool output.
     const val followUpRule="这是排队的下一条消息，上一项任务已经完成。若用户说完成后、接着、然后等，时间条件已满足，直接按新目标规划。不要重复或询问上一项任务，不沿用旧工具参数、授权或显示方式。整理已有答案用 chat。"
+    private const val OWNER_HISTORY="\n主模型可以读取当前对话上文（此处未发给你）。回顾、提取或转换上文已有的信息都用 chat，不要因当前看不到上文而用 ask 或搜索。只有新请求明确要求实际操作时才调用设备工具。"
     fun contextRule(afterCompletion:Boolean,historyAvailable:Boolean,recent:Boolean=false,canRead:Boolean=false)=buildString {
       if(afterCompletion)append("\n").append(followUpRule)
       if(recent)append(RecentDialogue.RULE).append(DialogueArchive.SEARCH_RULE)
-      else if(historyAvailable)append("\n主模型可以读取当前对话上文（此处未发给你）。回顾、提取或转换上文已有的信息都用 chat，不要因当前看不到上文而用 ask 或搜索。只有新请求明确要求实际操作时才调用设备工具。")
+      else if(historyAvailable)append(OWNER_HISTORY)
       if(canRead)append(RecentDialogue.DEFER)
     }
     const val clarificationRule="""previous 是同会话里未解决的请求和澄清。判断本句是补充、改口、取消还是新任务。补充或纠正时在 JSON 顶层加 "continues":true，合并 request、answers 与 goal 的已知信息，保留原限制，优先最新修改，不能重复追问已有信息或重做已完成操作。发送请求中补充措辞、由你拟写、关系、语气或发送应用仍是同一件事，保留收件人和发送目的，返回 message 且 continues=true。用户改成只看草稿或不发时停止操作。phone/open 可从这几句原话摘取应用和名称。只有真正缺失的信息才用 ask 一次询问，说明原因和可补充的最少信息。不沿用授权。previous.pendingMessage 存在时，明确同意发送仅返回 {"tool":"approve_message"}，取消用 cancel_message，修改则重新生成 message，由本机重新核对。切换话题忽略 previous；没有待发消息绝不假设确认对象。"""
@@ -140,8 +141,12 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
       repair?.instruction.orEmpty()
 
     fun request(input:String,repair:PlanRepair?=null,afterCompletion:Boolean=false,historyAvailable:Boolean=false,
-                canRead:Boolean=false,extra:String=extra(JSONObject(input),repair,afterCompletion,historyAvailable,canRead))=
-      JSONObject().put("system",rule+extra).put("input",input)
+                canRead:Boolean=false,extra:String=extra(JSONObject(input),repair,afterCompletion,historyAvailable,canRead)):JSONObject{
+      val body=if(canRead)JSONObject(input).apply{remove("recentDialogue")}.toString() else input
+      return JSONObject().put("system",rule+extra).put("input",body)
+    }
+
+    fun roleSystem(system:String)=system.replace(OWNER_HISTORY,"").replace(RecentDialogue.RULE,"")+RecentDialogue.ROLE_RULE
 
     fun decode(raw:String):GoalPlan=decode(raw,false)
     private fun decode(raw:String,interactive:Boolean):GoalPlan{
@@ -346,6 +351,8 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
                        read:ResearchFollowUp.Read?,recent:RecentDialogue?,goal:String,
                        propose:((DeviceSubject.Issue?,JSONArray)->DeviceSubject.Proposal?)?=null,
                        defaultPlayer:(()->DeviceSubject.Route?)?=null,
+                       answered:(()->Boolean)?=null,
+                       ownsWeb:((GoalStep)->Boolean)?=null,
                        attempt:(String,PlanRepair?,JSONArray?,WebTools.KeywordEdit?)->String):GoalPlan{
       var failure:PlanFailure?=null
       var feedback:PlanRepair?=null
@@ -383,7 +390,9 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           (if(context==null)AgentTiming.SUBJECT_NO_CONTEXT else AgentTiming.SUBJECT_CONTEXT).mark()
         val edit=termSites?.singleOrNull()?.let{site->
           val plan=checkNotNull(partial)
-          WebTools.KeywordEdit(site,plan.steps.single().requireBody,plan.continues)
+          val step=plan.steps.single()
+          WebTools.KeywordEdit(site,step.requireBody,plan.continues,plan.replyDepth,
+            if(site.isEmpty())PublicWeb.termIssue(step.value) else null)
         }
         // Scope follows only this owner's compact proposal. A fallback to
         // general tools must never inherit an inferred package or app choice.
@@ -473,6 +482,9 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
           continue
         }
         if(cancelled())throw PlanFailure("cancelled")
+        // A committed owner reply ends this turn. It is never a plan to
+        // decode, ask for an index on, or replay after a formatting error.
+        if(id==chat && answered?.invoke()==true)return GoalPlan(listOf(GoalStep("chat")))
         try{
           proposal?.invalid?.let{throw PlanRepair.Invalid(PlanRepair.SUBJECT,it)}
           if(i==0 && (raw==WebTools.HANDOFF || raw==DeviceSubject.EXPAND)){
@@ -486,7 +498,17 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
             feedback=PlanRepair.FALLBACK
             continue
           }
-          val decoded=decode(raw,true)
+          val decoded=decode(raw,true).let{next->
+            if(edit?.unscoped!=true)return@let next
+            val original=checkNotNull(partial)
+            val step=original.steps.single()
+            val words=next.steps.singleOrNull()?.value?:return original
+            // Restore the bound objective and every original constraint
+            // before resolving the follow-up and rechecking public scope.
+            if(next!=GoalPlan(listOf(GoalStep("search","网页",words,requireBody=step.requireBody)),
+                continues=original.continues) || words==step.value)return original
+            original.copy(steps=listOf(step.copy(value=words)))
+          }
           val route=proposal?.route?:if(context!=null && id==chat && edit==null &&
               decoded.steps.singleOrNull()?.let{it.tool=="phone" && it.target=="music"}==true)
             defaultPlayer?.invoke()?.takeIf{it.implicit && it.owner==id && it.goal==goal} else null
@@ -550,14 +572,19 @@ internal data class GoalPlan(val steps:List<GoalStep>,val skill:String="",val fo
             })
             termSites?.let{sites->
               val original=checkNotNull(partial)
-              if(bound!=GoalPlan(bound.steps,continues=original.continues) ||
+              if(bound!=original.copy(steps=bound.steps) ||
                   bound.steps.any{it.tool!="search" || it.target!="网页"})return original
+              if(edit?.unscoped==true && (bound!=decoded || request!=(read?.request(original)?:goal)))return original
               val revised=bound.steps.map{PublicSearch.planned(it,request)}
               if(revised.map{it.requiredSite}!=sites || revised.any{!it.siteAllowed()})return original
               AgentTiming.PLAN_WEB_UPDATED.mark()
             }
+            // Only text proposals need a text repair. A native invocation
+            // owns its receipt at dispatch, even after a transport retry.
+            if(id==chat && bound.steps.singleOrNull()?.let{ownsWeb?.invoke(it)}==true)return bound
             if(i==0 && chat!=OFFLINE){
               termSites=PublicSearch.termRepair(bound,request)
+              if(termSites?.singleOrNull()=="" && id!=chat)return bound
               if(termSites!=null){
                 AgentTiming.PLAN_WEB_ARGUMENT.mark()
                 partial=bound

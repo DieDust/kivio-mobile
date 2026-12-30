@@ -282,33 +282,55 @@ internal object PublicSearch {
     // unrestricted query. Do not copy the user's wording to fix it.
     val missing=!scoped && (siteMarker.containsMatchIn(step.value) || siteMarker.containsMatchIn(prompt)) ||
       named.isNotEmpty() && !bound
+    // The model supplies independent public terms. A data-category noun
+    // in a discussion cannot itself disclose a value. Do not grant a
+    // mixed task, private context, a new source or a private argument.
+    val privateRequest=PublicWeb.privateScope(prompt) && (inspections.isNotEmpty() ||
+      privateTask.containsMatchIn(prompt) || !PublicWeb.categoryOnly(prompt))
     val veto=!scoped && (declined.containsMatchIn(scope) || nativeOnly.containsMatchIn(scope) ||
-      appOrPrivate.containsMatchIn(accessWords(scope)) || PublicWeb.privateScope(prompt))
-    if(missing || veto || words==null || scoped && (!validSite(required) || !PublicLookup.valid("网页",term) ||
-        !permittedSite(scope,required,posts,bound))){
-      when{
-        veto->AgentTiming.SEARCH_REJECT_SCOPE
-        missing || scoped && !validSite(required) || inline!=null && inline!=required->AgentTiming.SEARCH_REJECT_SITE
-        words==null || !PublicLookup.valid("网页",term)->AgentTiming.SEARCH_REJECT_TERMS
-        else->AgentTiming.SEARCH_REJECT_SCOPE
+      appOrPrivate.containsMatchIn(accessWords(scope)) || privateRequest)
+    val rejection=when{
+      veto->WebRejection.SCOPE
+      missing || scoped && !validSite(required) || inline!=null && inline!=required->WebRejection.SITE
+      scoped && !permittedSite(scope,required,posts,bound)->WebRejection.SCOPE
+      words==null || !PublicLookup.valid("网页",term)->WebRejection.TERMS
+      else->null
+    }
+    if(rejection!=null){
+      when(rejection){
+        WebRejection.SCOPE->AgentTiming.SEARCH_REJECT_SCOPE
+        WebRejection.SITE->AgentTiming.SEARCH_REJECT_SITE
+        WebRejection.TERMS->{
+          PublicWeb.termIssue(publicTerm,intent)?.let{WebTools.rejection(it).marker.mark()}
+          AgentTiming.SEARCH_REJECT_TERMS
+        }
       }.mark()
       return PublicLookup.Query("网页",step.value,posts=PublicLookup.PostAccess.DENIED,
-        objective=objective,allowService=false,requiredSite=required.takeIf(::validSite).orEmpty(),siteDenied=true)
+        objective=objective,allowService=false,requiredSite=required.takeIf(::validSite).orEmpty(),siteDenied=true,
+        rejection=rejection,allowOriginalRead=false)
     }
     val site=PublicWeb.scopedWords(term,intent)?.first
     // Check the actual outbound words separately. A dotted identifier in
     // the question is not itself an outbound URL or a grant to a service.
     val disclosure=bareSite.replace(publicPrompt){if(validSite(it.value))" " else it.value}
-    val share=(!scoped || site!=null) && !engineConstraint(prompt) &&
-      !siteOrUrl.containsMatchIn(disclosure) && !PublicWeb.privateScope(prompt) &&
+    val publicRequest=(!scoped || site!=null) && !engineConstraint(prompt) &&
+      !siteOrUrl.containsMatchIn(disclosure) &&
       !appOnlyOrPrivate.containsMatchIn(accessWords(scope)) &&
       !privateTask.containsMatchIn(prompt) && !declined.containsMatchIn(scope)
+    val share=publicRequest && !PublicWeb.privateScope(prompt)
+    // A category in an explicitly quoted title is not part of a separate
+    // public query. Bind only the tool words. Neither that title nor the
+    // user's objective grants an extra provider, read or extraction.
+    val independent=publicRequest && !share && !scoped && inspections.isEmpty() &&
+      intent?.permitsTopic(prompt)==true
+    val allowRead=!noRead.containsMatchIn(scope)
     // The configured service can be used for the initial public query only.
     return PublicLookup.Query("网页",term,posts=if(posts)PublicLookup.PostAccess.REQUIRED_X else PublicLookup.PostAccess.DENIED,
       backupTerms=term.takeIf{share && PublicWeb.backupTerm(it)},catalog=PublicLookup.Catalog.EXCLUDED,
-      indexTerms=term.takeIf{share},objective=objective,indexSite=site.takeIf{share},intent=intent.takeIf{share || scoped},
-      requireBody=step.requireBody || !noRead.containsMatchIn(scope) &&
-        (provided!=null || explicitRead.containsMatchIn(scope) || verifySite.containsMatchIn(scope) ||
+      indexTerms=term.takeIf{share || independent},objective=objective,indexSite=site.takeIf{share},
+      intent=if(share || scoped)intent else intent?.localOnly(),
+      allowOriginalRead=allowRead,requireBody=allowRead &&
+        (step.requireBody || provided!=null || explicitRead.containsMatchIn(scope) || verifySite.containsMatchIn(scope) ||
           scoped && !posts && GoalCoverage.Field.DATE in GoalCoverage.fields(scope)),
       allowService=share && !scoped && !siteOrUrl.containsMatchIn(publicPrompt) &&
         (web.containsMatchIn(prompt) || broad.containsMatchIn(prompt)),requiredSite=required,
@@ -321,13 +343,25 @@ internal object PublicSearch {
         !PublicWeb.requiresCurrent(prompt) && GoalCoverage.fields(prompt).isEmpty(),
       alternativeQueries=if(share && !scoped)step.alternativeQueries else emptyList(),
       nameKey=if(share && !scoped && site==null && !explicitRead.containsMatchIn(scope) &&
-          !noRead.containsMatchIn(scope))PublicName.inquiry(prompt,term) else null)
+          allowRead)PublicName.inquiry(prompt,term) else null)
   }
 
-  // A malformed argument can use the planner's existing repair slot. The
+  // A malformed argument can use the owner's one correction. The
   // original site remains a ceiling for the replacement. A model path is
   // never converted to a read grant or silently dropped from an actual query.
   fun termRepair(plan:GoalPlan,prompt:String):List<String>?{
+    val only=plan.steps.singleOrNull()
+    if(only!=null && only.tool=="search" && only.target=="网页" && only.requiredSite.isEmpty() &&
+        !siteMarker.containsMatchIn(only.value) && prompt.isNotBlank() &&
+        plan==GoalPlan(plan.steps,continues=plan.continues,replyDepth=plan.replyDepth)){
+      // No replacement site, URL or account. Only edit malformed words
+      // after the original request passes scope checks, before dispatch.
+      val issue=PublicWeb.termIssue(only.value)
+      if(issue!=PublicWeb.TermIssue.FORMAT &&
+          !(issue==PublicWeb.TermIssue.PRIVATE && PublicWeb.categoryOnly(only.value)))return null
+      val query=planned(only,prompt)
+      return listOf("").takeIf{query.requiredSite.isEmpty() && query.rejection==WebRejection.TERMS}
+    }
     if(prompt.isBlank() || plan!=GoalPlan(plan.steps,continues=plan.continues) ||
         plan.steps.any{it.tool!="search" || it.target!="网页"})return null
     val scope=constraints(prompt)

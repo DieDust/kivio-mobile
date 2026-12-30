@@ -31,6 +31,29 @@ internal class ResearchFollowUp private constructor(
       prior=if(documents.isEmpty())emptyList() else candidates(owner,documents))
   }
 
+  // A normal answer between two reads does not change the identity of
+  // a cited document. Keep the original expiry and binding. Only offer
+  // public references that are still present in this exact conversation.
+  fun inConversation(history:JSONArray,last:JSONObject?,currentScope:String,configured:String,
+                     now:Long,prompt:String,current:Binding?):Read?{
+    if(last===owner)return next(last,currentScope,configured,now,prompt,current)
+    if(last==null || binding==null || documents.isEmpty() || owner.opt("completed")==false)return null
+    val source=next(owner,currentScope,configured,now,prompt,current)?:return null
+    val tail=(history.length()-1 downTo 0).firstOrNull{history.optJSONObject(it)===last}?:return null
+    for(i in tail downTo 0){
+      val row=history.optJSONObject(i)?:return null
+      if(row===owner){
+        val visible=candidates(owner,documents)
+        if(visible.isEmpty())return null
+        // No old query, pending goal, corrected dates or permissions.
+        return Read(source.subject,"",prompt,ownerOnly=true,documents=documents,prior=visible)
+      }
+      if(!eligible(row) || row.opt("completed")==false || row.has("task") || row.has("citations") ||
+          row.optString("text").isBlank() || (row.optJSONArray("calls")?.length()?:0)>0)return null
+    }
+    return null
+  }
+
   class Read(val subject:String,private val terms:String,private val prompt:String,val unresolved:Boolean=false,
              val ownerOnly:Boolean=false,private val facts:List<Pair<String,String>> = emptyList(),
              private val spelling:ReleaseTargets.Spelling?=null,private val progress:PendingEvidence?=null,
@@ -197,8 +220,9 @@ internal class ResearchFollowUp private constructor(
     fun request(plan:GoalPlan):String?{
       if(!plan.continues || plan.steps.none{it.tool=="search" || it.tool=="phone"})return null
       val scope=forPlan(plan)
-      return PublicWeb.compact(prompt,8000)+" "+if(scope.terms.isBlank() || scope.subject==scope.terms)
-        scope.subject else scope.subject+" ("+scope.terms+")"
+      // Keep the model's previous query in reference() as an attempt.
+      // It is not a user constraint, even if it named a site or version.
+      return PublicWeb.compact(prompt,8000)+" "+scope.subject
     }
     fun rebind(turn:JSONObject,scope:String,planner:String,now:Long,viaChat:Boolean=false)=
       ResearchFollowUp(turn,scope,planner,now,subject,terms,ownerOnly || viaChat,spelling=spelling)

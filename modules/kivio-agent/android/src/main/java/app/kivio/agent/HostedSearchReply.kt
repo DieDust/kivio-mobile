@@ -182,7 +182,8 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
     }
     val discuss=injected && conversational
     val infer=discuss || injected && namesOnly && page.reviewClosed
-    if(injected && !infer && !page.hasReadableContent && page.hits.none{it.snippet.isNotBlank()})
+    val unselected=page.source=="网页" && page.reviewClosed && !page.selectedByModel
+    if((injected || unselected) && !infer && !page.hasReadableContent && page.hits.none{it.snippet.isNotBlank()})
       return partial(t("这次没查到能确认答案的公开资料。","I couldn't find a public source that confirms the answer."))
     if(!infer && !page.hasReadableContent && page.hits.none{it.snippet.isNotBlank()})
       return partial(t("未读到可核实答案的内容。","I couldn't verify an answer from these results.")+"\n\n"+material())
@@ -204,9 +205,10 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
     val summary=(reply?.opt("text") as? String)?.trim()
     val snapshot=reply?.opt("snapshot") as? String
     if(reply==null || reply.has("error") || summary.isNullOrEmpty() || !read || snapshot.isNullOrBlank()){
+      val network=reply!=null && PlanWire.failure(reply)=="network"
       // A document about a candidate is not an answer about the user's
       // intended subject. Preserve only the supported lead if synthesis failed.
-      if(injected && unresolved){
+      if(injected && unresolved && !(unselected && network)){
         val name=conditional?.takeIf{DeviceSubject.publicName(it)}
         if(name!=null)return partial(t("你说的可能是「$name」。找到了关于它的资料，但还无法确认就是你指的对象。",
           "You may mean $name. I found material about it but couldn't confirm the match."),calls)
@@ -225,6 +227,14 @@ internal class HostedSearchReply @JvmOverloads constructor(private val page:Publ
           }
         }
         return partial(t("这次没能确认你指的是哪个对象。","I couldn't verify which subject you meant."),calls)
+      }
+      // The final reader can still validate a citation after the reviewer
+      // declines. A failed read grants no permission to pick a result by rank.
+      if(unselected){
+        val reason=if(network)t("生成回复时网络连接中断。","The connection failed while preparing the reply. ") else ""
+        val gap=if(page.hasReadableContent)t("未能从已读资料中核实答案。","I couldn't verify the answer from the pages I read.")
+          else t("未能从搜索摘要中核实答案。","I couldn't verify the answer from the search snippets.")
+        return partial(reason+gap,calls)
       }
       if(discuss || injected && namesOnly)return partial(t("找到了近似名称，但没有足够依据确认是同一个对象。","Similar names turned up, but I could not verify the identity."))
       if(injected && page.source=="网页" && page.hits.any{it.snippet.isNotBlank() || it.body.isNotBlank()}){

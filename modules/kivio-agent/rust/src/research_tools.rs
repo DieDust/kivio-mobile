@@ -38,6 +38,30 @@ fn credit(p: &Value) -> bool {
     p["remaining"].as_u64().unwrap_or_default() > 0
 }
 
+fn readable(p: &Value, row: &Value) -> bool {
+    row["canRead"] == true
+        || row["canExtract"] == true
+        || credit(p)
+            && (row["canReadMore"] == true
+                || row["canFindSnippet"] == true
+                || row["canReadRelease"] == true)
+}
+
+// Show the handles that exist in this observation. For parallel slots
+// Android still checks the (slot, id, operation) together before dispatch.
+fn handles(owners: &[&Value], offered: fn(&Value, &Value) -> bool) -> Vec<Value> {
+    let mut ids = Vec::new();
+    for owner in owners {
+        for row in rows(owner) {
+            let id = &row["id"];
+            if id.as_u64().is_some_and(|n| n > 0) && offered(owner, row) && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    ids
+}
+
 // Responses may require every declared property. Optional arguments use
 // null, never placeholder IDs, a fabricated query or a guessed address.
 fn tool(name: &str, description: &str, owners: &[&Value], mut fields: Value) -> ModelTool {
@@ -80,26 +104,19 @@ pub(super) fn tools(packet: &Value) -> Vec<ModelTool> {
         } else {
             json!({"type":"string"})
         };
-        if search
-            .iter()
-            .any(|p| rows(p).iter().any(|r| r["canSearchSite"] == true))
-        {
-            fields["site_source"] = json!({"type":["integer","null"]});
+        let mut sites = handles(&search, |_, r| r["canSearchSite"] == true);
+        if !sites.is_empty() {
+            sites.push(Value::Null);
+            fields["site_source"] = json!({"type":["integer","null"],"enum":sites});
         }
         tools.push(tool(SEARCH, "用公开词补查缺项，不填网址。换索引或补指定目标时仅填 fallback 或 target_id。未用项填 null。", &search, fields));
     }
     let read: Vec<_> = active
         .into_iter()
         .filter(|p| {
-            rows(p).iter().any(|r| {
-                r["id"].as_u64().is_some_and(|id| id > 0)
-                    && (r["canRead"] == true
-                        || r["canExtract"] == true
-                        || credit(p)
-                            && (r["canReadMore"] == true
-                                || r["canFindSnippet"] == true
-                                || r["canReadRelease"] == true))
-            })
+            rows(p)
+                .iter()
+                .any(|r| r["id"].as_u64().is_some_and(|id| id > 0) && readable(p, r))
         })
         .collect();
     if !read.is_empty() {
@@ -107,7 +124,7 @@ pub(super) fn tools(packet: &Value) -> Vec<ModelTool> {
             read.iter()
                 .any(|p| (!need_credit || credit(p)) && rows(p).iter().any(|r| r[key] == true))
         };
-        let mut fields = json!({"source_id":{"type":"integer"}});
+        let mut fields = json!({"source_id":{"type":"integer","enum":handles(&read,readable)}});
         let more = any("canReadMore", true);
         if more || any("canFindSnippet", true) || any("canRead", true) || any("canExtract", true) {
             fields["find"] = json!({"type":["string","null"]});
@@ -204,6 +221,21 @@ mod tests {
         }
         p["selectionOnly"] = json!(true);
         assert!(tools(&p).is_empty());
+    }
+
+    #[test]
+    fn only_live_source_handles_are_offered_across_slots() {
+        let p = json!({"observations":[
+            {"slot":1,"remaining":1,"canQuery":true,"sources":[
+                {"id":2,"canReadMore":true},{"id":3,"canSearchSite":true},{"id":4}]},
+            {"slot":2,"remaining":0,"canQuery":true,"sources":[
+                {"id":2,"canRead":true},{"id":5,"canExtract":true},
+                {"id":6,"canReadMore":true,"canSearchSite":true}]}]});
+        let offered = tools(&p);
+        let search = &offered[0].input_schema["properties"];
+        let read = &offered[1].input_schema["properties"];
+        assert_eq!(search["site_source"]["enum"], json!([3, null]));
+        assert_eq!(read["source_id"]["enum"], json!([2, 5]));
     }
 
     #[test]

@@ -64,7 +64,7 @@ class RecentDialogueTest {
       assertFalse(history.requiresResolution)
       assertNull(history.read("selector"))
       val sdk=sdk().put("prompt",next)
-      RecentDialogue.restoreAnswer(sdk,rows)
+      RecentDialogue.open(sdk,rows)
       assertFalse(sdk.has("snapshot"))
       assertEquals(history.read(chat).toString(),sdk.getJSONArray("imported").toString())
       val turn=JSONObject().put("goal",next).put("recentDialogue",history.read(chat)).put("imageStudio",JSONArray())
@@ -170,7 +170,7 @@ class RecentDialogueTest {
     assertTrue(turn.publicTopic)
     assertFalse(turn.requiresResolution)
     val input=sdk().put("prompt","我是让你直接出图")
-    RecentDialogue.restoreAnswer(input,rows)
+    RecentDialogue.open(input,rows)
     assertFalse(input.has("snapshot"))
     val text=turn.read(chat).toString()
     assertEquals(text,input.getJSONArray("imported").toString())
@@ -192,7 +192,7 @@ class RecentDialogueTest {
     val ticket=third.getJSONObject("art").getString("ticket")
     val history=JSONArray().put(first).put(second)
     val before=sdk().put("prompt",third.getString("prompt"))
-    RecentDialogue.restoreAnswer(before,history)
+    RecentDialogue.open(before,history)
     assertFalse(before.has("snapshot"))
     assertTrue("Ardia" in before.getJSONArray("imported").toString())
     ArtPlan.close(third,"declined",false)
@@ -202,7 +202,7 @@ class RecentDialogueTest {
     assertTrue(recent.requiresResolution)
     assertNull(recent.read("light"))
     val input=sdk()
-    RecentDialogue.restoreAnswer(input,history)
+    RecentDialogue.open(input,history)
     assertEquals("我说的浏览器",input.getString("prompt"))
     assertFalse(input.has("snapshot"))
     val rows=input.getJSONArray("imported")
@@ -334,7 +334,7 @@ class RecentDialogueTest {
       assertFalse("无关网页" in context.read(chat).toString())
       assertFalse("private trace" in context.read(chat).toString())
       val input=sdk()
-      RecentDialogue.restoreAnswer(input,JSONArray().put(row))
+      RecentDialogue.open(input,JSONArray().put(row))
       assertTrue("尚未充分核实" in input.getJSONArray("imported").toString())
     }
     for(kind in listOf("tap","open","personal_search","screen_read","status","app_search")){
@@ -418,7 +418,7 @@ class RecentDialogueTest {
     assertNull(RecentDialogue.capture(preTurn,"other"))
     for(owner in listOf("other",OFFLINE,"")){
       val input=sdk(owner)
-      RecentDialogue.restoreAnswer(input,preTurn)
+      RecentDialogue.open(input,preTurn)
       assertEquals("outdated",input.getString("snapshot"))
       assertFalse(input.has("imported"))
     }
@@ -427,7 +427,7 @@ class RecentDialogueTest {
       val blocked=JSONObject(row.toString()).put(key,true)
       assertNull(key,prior(publicGap(),blocked))
       val input=sdk()
-      RecentDialogue.restoreAnswer(input,JSONArray().put(publicGap()).put(blocked))
+      RecentDialogue.open(input,JSONArray().put(publicGap()).put(blocked))
       assertFalse(key,input.has("imported"))
     }
     for(words in listOf("验证码 123456","画一下 https://example.com/file","我的家庭地址","my private album","just this once",
@@ -443,7 +443,7 @@ class RecentDialogueTest {
     val barrier=pair().put("privateResult",true)
     val separated=JSONArray().put(publicGap()).put(barrier).put(row)
     val input=sdk()
-    RecentDialogue.restoreAnswer(input,separated)
+    RecentDialogue.open(input,separated)
     assertEquals(1,input.getJSONArray("imported").length())
     assertFalse("Ardia" in input.toString())
     val stale=pair("Which one?","Please clarify").put("receipt",true).put("completed",false)
@@ -547,16 +547,23 @@ class RecentDialogueTest {
     assertEquals(JSONObject(art).getString("secondPrompt"),plan.steps.single().secondPrompt)
   }
 
+  @Test fun aMissingOwnerCannotRestoreARoleTranscript(){
+    val input=JSONObject().put("snapshot","sdk")
+    val history=JSONArray().put(archive(answer).put("receipt",true))
+    assertNull(RecentDialogue.open(input,history).recent)
+    assertFalse(input.has("imported"))
+  }
+
   @Test fun restoredSnapshotIsKeptUnlessTheLatestAnswerBypassedIt(){
     val prompt="给这两款各写一句介绍"
-    val input=JSONObject().put("snapshot","sdk").put("prompt",prompt)
+    val input=sdk().put("snapshot","sdk").put("prompt",prompt)
     val history=JSONArray().put(pair("之前的问题","之前的答复")).put(archive(answer))
-    RecentDialogue.restoreAnswer(input,history)
+    RecentDialogue.open(input,history)
     assertEquals("sdk",input.getString("snapshot"))
     assertFalse(input.has("imported"))
     val last=history.getJSONObject(1)
     last.put("receipt",true).put("calls",JSONArray().put("read_observations"))
-    RecentDialogue.restoreAnswer(input,history)
+    RecentDialogue.open(input,history)
     assertFalse(input.has("snapshot"))
     assertEquals(prompt,input.getString("prompt"))
     val restored=input.getJSONArray("imported")
@@ -568,8 +575,8 @@ class RecentDialogueTest {
     assertEquals(text,text.toByteArray().decodeToString())
     assertFalse(input.toString().contains("private trace"))
     val pending=pair("Which?","choose").put("receipt",true).put("completed",false)
-    val reply=JSONObject().put("snapshot","sdk")
-    RecentDialogue.restoreAnswer(reply,history.put(pending),skipQuestion=true)
+    val reply=sdk().put("snapshot","sdk")
+    RecentDialogue.open(reply,history.put(pending),pending=true)
     assertTrue("Ardia" in reply.getJSONArray("imported").toString())
     assertFalse("choose" in reply.toString())
   }
@@ -584,8 +591,8 @@ class RecentDialogueTest {
         "error","file","document","task","art","action","draft","snapshot","guidance","batch","imported")){
       val blocked=JSONObject(row.toString()).put(key,true)
       assertNull(key,prior(pair(),blocked))
-      val input=JSONObject().put("snapshot","sdk")
-      RecentDialogue.restoreAnswer(input,JSONArray().put(blocked))
+      val input=sdk().put("snapshot","sdk")
+      RecentDialogue.open(input,JSONArray().put(blocked))
       assertEquals("sdk",input.getString("snapshot"))
     }
     for(kind in listOf("screen_read","status","personal_search","document","app_search","open","tap")){
@@ -605,8 +612,8 @@ class RecentDialogueTest {
     assertEquals(1,result.length())
     assertTrue("Aster 与 Beryl" in result.toString())
     assertFalse("具体哪两个" in result.toString())
-    val input=JSONObject().put("snapshot","outdated")
-    RecentDialogue.restoreAnswer(input,JSONArray().put(public).put(old))
+    val input=sdk()
+    RecentDialogue.open(input,JSONArray().put(public).put(old))
     assertTrue("Beryl" in input.getJSONArray("imported").toString())
     assertFalse(input.has("snapshot"))
     for(field in listOf("action","webResult","privateResult","task","file","device","contextRestricted"))

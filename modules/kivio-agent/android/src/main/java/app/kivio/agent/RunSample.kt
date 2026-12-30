@@ -17,6 +17,24 @@ internal class RunSample(emit:(String)->Unit={},private val now:()->Long={System
   private var pausedAt=-1L
   private var paused=0L
   private var closed=false
+  // The opening call precedes research. Preserve one local measurement
+  // across planning, dispatch and delivery without storing its arguments.
+  private var opening:CallTiming.Call?=null
+  @Synchronized fun proposedSearch(){
+    if(closed)return
+    finishSearch(CallTiming.Result.UNCONFIRMED)
+    opening=calls.Call(CallTiming.Kind.SEARCH_WEB)
+  }
+  @Synchronized fun dispatchSearch(){opening?.issued()}
+  @Synchronized fun receivedSearch(pages:List<PublicPage>){
+    if(opening==null)return
+    val (result,issue)=calls.pages(pages)
+    finishSearch(result,issue)
+  }
+  @Synchronized fun finishSearch(result:CallTiming.Result,issue:String?=null){
+    opening?.finish(result,issue)
+    opening=null
+  }
   // Start at the OS dispatch receipt. Only a matching observation may
   // close this interval, regardless of later OCR and planner events.
   private val pending=mutableMapOf<String,CallTiming.Call>()
@@ -59,6 +77,11 @@ internal class RunSample(emit:(String)->Unit={},private val now:()->Long={System
   @Synchronized fun end(status:End):String? {
     if(closed)return null
     closed=true
+    finishSearch(when(status){
+      End.CANCELLED,End.REVISED->CallTiming.Result.CANCELLED
+      End.ERROR->CallTiming.Result.FAILED
+      else->CallTiming.Result.UNCONFIRMED
+    })
     pending.values.forEach{it.finish(CallTiming.Result.UNCONFIRMED)}
     pending.clear()
     pause(false)

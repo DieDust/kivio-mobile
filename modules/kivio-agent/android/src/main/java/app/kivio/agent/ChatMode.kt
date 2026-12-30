@@ -32,6 +32,8 @@ internal object ChatMode {
   private val quoted=Regex("""“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|«[^»]*»|"[^"]*"|(?<![A-Za-z0-9])'[^']*'""")
   fun unquoted(prompt:String)=quoted.replace(prompt," ")
   private val literal=Regex("""《[^》]*》|`[^`]*`""")
+  fun literals(prompt:String)=(quoted.findAll(prompt)+literal.findAll(prompt))
+    .map{it.value.substring(1,it.value.length-1).trim()}.filter{it.isNotEmpty()}
   fun denyTools(prompt:String)=noTools.containsMatchIn(prompt) &&
     noTools.containsMatchIn(unquoted(literal.replace(prompt," ")))
 

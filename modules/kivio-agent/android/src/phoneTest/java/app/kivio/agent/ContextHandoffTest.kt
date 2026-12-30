@@ -29,7 +29,7 @@ class ContextHandoffTest {
   private fun failure()=JSONObject().put("prompt",goal).put("error","local diagnostic")
     .put("file","").put("planningFailureOwner",owner).put("activity",JSONArray())
 
-  @Test fun incompleteResearchKeepsTheUsersSubjectWithoutReplayingClaims(){
+  @Test fun incompleteResearchKeepsTheVisibleAnswerOutOfTheActionArguments(){
     val request=input()
     val row=report()
     val recent=RecentDialogue.project(request,JSONArray().put(row),false)
@@ -48,7 +48,10 @@ class ContextHandoffTest {
     assertEquals(1,calls)
     assertEquals(name,plan.subject?.name)
     assertEquals(goal,plan.steps.single().objective)
-    assertFalse("未核实的曲目" in request.toString())
+    val roles=request.getJSONArray("imported")
+    assertEquals(recent?.conversation(owner).toString(),roles.toString())
+    assertTrue(roles.getJSONObject(0).getString("text").endsWith("未核实的曲目。".repeat(300)))
+    assertFalse(url in roles.toString() || "未核实的曲目" in plan.encode())
   }
 
   @Test fun aCitationOnTheSameLineDoesNotEraseTheVisibleName(){
@@ -136,7 +139,11 @@ class ContextHandoffTest {
       val recent=RecentDialogue.project(request,history,pending)
       val rows=checkNotNull(recent?.read(owner))
       assertEquals(original,rows.getJSONObject(0).getString("prompt"))
-      assertEquals(rows.toString(),request.getJSONArray("imported").toString())
+      val roles=request.getJSONArray("imported")
+      assertEquals(recent?.conversation(owner).toString(),roles.toString())
+      assertEquals(original,roles.getJSONObject(0).getString("prompt"))
+      assertTrue("未核实的曲目" in roles.toString())
+      assertFalse("diagnostic" in roles.toString() || url in roles.toString())
       assertFalse(request.has("snapshot") || "diagnostic" in rows.toString() || "曲目" in rows.toString())
     }
     assertEquals(before,history.toString())
@@ -152,7 +159,12 @@ class ContextHandoffTest {
     val rows=checkNotNull(recent.read(owner))
     assertTrue(request.has("imported"))
     assertFalse(request.has("snapshot"))
-    assertEquals(rows.toString(),request.getJSONArray("imported").toString())
+    val roles=request.getJSONArray("imported")
+    assertEquals(2,roles.length())
+    repeat(2){i->
+      assertEquals(rows.getJSONObject(i).getString("prompt"),roles.getJSONObject(i).getString("prompt"))
+      assertEquals("",roles.getJSONObject(i).getString("text"))
+    }
     assertEquals(2,rows.length())
     assertEquals(initial,rows.getJSONObject(0).getString("prompt"))
     assertEquals(update,rows.getJSONObject(1).getString("prompt"))
@@ -167,6 +179,31 @@ class ContextHandoffTest {
     assertThrows(PlanFailure::class.java){resolve("在 WaveBox 只查刚才第二项，不要播放")}
     assertNull(RecentDialogue.capture(JSONArray().put(failure().put("prompt",42)),owner))
     assertNull(RecentDialogue.capture(JSONArray().put(failure().put("prompt",url)),owner))
+  }
+
+  @Test fun anUnansweredCorrectionRemainsAUserMessageAfterAPublicAnswer(){
+    val correction="第二项换成 Glade"
+    val prior=report(partial=false).put("calls",JSONArray()).put("text","North 和 South")
+      .put("receipt",true).put("publicAnswer",true)
+    val history=JSONArray().put(prior).put(failure().put("prompt",correction)).put(failure().put("prompt",correction))
+    val request=input().put("prompt","继续").put("snapshot","outdated")
+    val recent=checkNotNull(RecentDialogue.project(request,history,false))
+    assertTrue(DialogueTurn.ownsConversation(request,recent,null))
+    assertFalse(recent.answeredWeb || recent.excerptWeb || recent.editable)
+    val rows=request.getJSONArray("imported")
+    assertEquals(2,rows.length())
+    assertEquals(original,rows.getJSONObject(0).getString("prompt"))
+    assertEquals(correction,rows.getJSONObject(1).getString("prompt"))
+    assertEquals("",rows.getJSONObject(1).getString("text"))
+    assertFalse("diagnostic" in rows.toString() || request.has("snapshot"))
+    assertFalse(correction in recent.read(owner).toString())
+    val retry=input().put("prompt",correction)
+    RecentDialogue.project(retry,history,false)
+    assertEquals(1,retry.getJSONArray("imported").length())
+    history.put(JSONObject().put("prompt","继续").put("text","任务已更正").put("calls",JSONArray()))
+    val later=input()
+    RecentDialogue.project(later,history,false)
+    assertEquals(correction,later.getJSONArray("imported").getJSONObject(1).getString("prompt"))
   }
 
   @Test fun onlyTheOwningHostCanSkipAnUnstartedAttempt(){

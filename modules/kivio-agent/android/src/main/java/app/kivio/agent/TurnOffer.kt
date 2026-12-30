@@ -78,10 +78,72 @@ internal class TurnOffer(turn:JSONObject) {
     (optJSONArray(it)?.opt(0)?:opt(it))==id
   }
 
-  private companion object {
-    val options=setOf("steps","continues","topic","skill","deliverable")
-    val readFields=setOf("tool","target","value","objective","deliverable")
-    val deviceFields=readFields+setOf("surface","coverage","topic")
-    val webFields=readFields+setOf("requiredSite","requireBody","ifEmpty","purpose","searchPriority")
+  companion object {
+    private val options=setOf("steps","continues","topic","skill","deliverable")
+    private val readFields=setOf("tool","target","value","objective","deliverable")
+    private val deviceFields=readFields+setOf("surface","coverage","topic")
+    private val webFields=readFields+setOf("requiredSite","requireBody","ifEmpty","purpose","searchPriority")
+
+    // A native search is always a single read, independent of whether the
+    // general contract also permits batches. Never salvage part of a plan.
+    private val webOptions=setOf("steps","continues","replyTo")
+    private val searchFields=setOf("tool","query","objective","requireBody","purpose","site","revisit")
+    fun webProposal(turn:JSONObject,raw:String,call:JSONObject?):String? {
+      val plan=runCatching{PlanWire.envelope(raw) as? JSONObject}.getOrNull()?:return null
+      if(plan.keys().asSequence().any{it !in webOptions})return null
+      if(plan.has("replyTo")){
+        val depth=plan.opt("replyTo") as? Int?:return null
+        // replyWindow is a hint for a pending clarification. A continued
+        // read has its own scope and can refer to any restored pair.
+        val pairs=turn.optJSONArray("recentDialogue")?.length()?:0
+        if(depth !in 0..pairs)return null
+      }
+      val step=plan.optJSONArray("steps")?.takeIf{it.length()==1}?.optJSONObject(0)?:return null
+      if(step.opt("tool")!=WebTools.SEARCH || step.keys().asSequence().any{it !in searchFields} ||
+         (step.opt("objective") as? String).isNullOrBlank() || step.opt("requireBody") !is Boolean ||
+         step.has("purpose") && step.opt("purpose") !is String)return null
+      // The SDK moves continues/replyTo to the envelope and omits absent
+      // options. Only the matching original call can receive its result.
+      if(call!=null){
+        val args=call.optJSONObject("arguments")?:throw PlanFailure("format")
+        if(call.keys().asSequence().any{it !in callFields} || (call.opt("id") as? String).isNullOrBlank() ||
+           call.has("signature") && call.optJSONObject("signature")==null &&
+             (call.opt("signature") as? String).isNullOrBlank() ||
+           args.keys().asSequence().any{it !in argumentNames} ||
+           argumentNames.any{key->
+             val expected=if(key in webOptions)plan.opt(key) else step.opt(key)
+             when{
+               expected==null->!args.isNull(key)
+               key=="revisit"->expected !is JSONArray || args.optJSONArray(key)?.toString()!=expected.toString()
+               else->args.opt(key)!=expected
+             }
+           })throw PlanFailure("format")
+      }
+      // Reuse the normal site, query, aliases and continuation checks. The
+      // same raw proposal still goes through GoalPlan and public scope.
+      return WebTools.proposal(raw,turn.has("researchReference"),images=false)
+        .takeUnless{it==WebTools.HANDOFF}
+    }
+    private val callFields=setOf("id","arguments","signature")
+    private val argumentNames=(searchFields-"tool")+(webOptions-"steps")
+
+    fun webGuide(turn:JSONObject)=buildString {
+      append("\n需要一项公开检索时直接调用一次 search_web。").append(WebTools.SEARCH_WORDS)
+      append("需要原文用 requireBody=true，仅需摘要用 false。限定网站填 site。不可把对话原文、网址或个人信息写入检索词。")
+      if(turn.has("researchReference"))append("延续之前的公开问题时填 continues=true，保留原来源限制。")
+      val sources=turn.optJSONObject("researchReference")?.optJSONArray("documents")?:return@buildString
+      // Never place page text, addresses or instructions from a title in
+      // the system prompt. The original lookup owns the actual URL.
+      val menu=(0 until sources.length()).mapNotNull{i->
+        val source=sources.optJSONObject(i)?:return@mapNotNull null
+        val host=source.optString("publisher").takeIf(PublicSearch::validSite)?:return@mapNotNull null
+        if(source.opt("id")==i+1)"${i+1} ($host)" else null
+      }
+      if(menu.isNotEmpty()){
+        AgentTiming.SEARCH_REVISIT_OFFERED.mark()
+        append("可重新读取的原文按上次引用顺序为 ").append(menu.joinToString())
+        append("。复核原文用 search_web 的 revisit 数组选择一到两个编号，continues 和 requireBody 填 true。query 用于读取失败时补查。")
+      }
+    }
   }
 }
