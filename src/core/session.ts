@@ -280,6 +280,10 @@ export class Session {
   private timers = new Map<string, Timer>()
   private reloadForce = new Set<string>()
   private windows = new Map<string, Window>()
+  // Keep cached cursors across reconnects, but never release queued input
+  // until this connection has verified both the window and pending requests.
+  private syncedWindows = new WeakSet<Window>()
+  private interactionsReady = false
   private projections = new WeakMap<Window, symbol>()
   private opening = new Map<string, WindowRead>()
   private paging = new Map<string, Promise<void>>()
@@ -299,6 +303,7 @@ export class Session {
   private jobs = new Set<string>()
   private drainRequested = false
   private waitingFollowUps = new Set<string>()
+  private awaitingReplies = new Set<(reason: Error) => void>()
   private lookups = new Map<string, Promise<void>>()
   private pendingReads = new Map<string, Promise<void>>()
   private inboxSeq = 0
@@ -673,8 +678,15 @@ export class Session {
     this.routeProbe = undefined
     this.directorySequence = -1
     this.opening.clear()
+    this.syncedWindows = new WeakSet()
+    this.interactionsReady = false
     this.waitingFollowUps.clear()
     this.paging.clear()
+    // The Host may finish a command after this socket dies. Release only
+    // the wait for its reply. The journal owns recovery by original ID.
+    // Retired sessions detach their journal and recover it on next startup.
+    if (!this.retired) for (const reject of this.awaitingReplies) reject(failure('STALE'))
+    this.awaitingReplies.clear()
     this.lookups.clear()
     this.pendingReads.clear()
     this.visibleLegacyWindow = undefined
@@ -1157,10 +1169,8 @@ export class Session {
           throw failure('UPGRADE')
         return result
       } catch (error) {
-        if (
-          this.live(g) &&
-          ['REVOKED', 'LOGIN', 'APPROVAL', 'UPGRADE', 'MISMATCH'].includes(errorCode(error) ?? '')
-        )
+        if (!this.live(g)) throw failure('STALE')
+        if (['REVOKED', 'LOGIN', 'APPROVAL', 'UPGRADE', 'MISMATCH'].includes(errorCode(error) ?? ''))
           this.lost(error)
         throw error
       }
@@ -1232,12 +1242,9 @@ export class Session {
     const prevThreads = new Map(this.directory?.threads.map((t) => [t.id, t]))
     const nextThreads = new Map(shell.threads.map((t) => [t.id, t]))
     // Directory recovery may be our only signal when the run event was missed.
-    for (const entry of this.journal.entries) {
-      if (entry.state !== 'unknown' || entry.command !== 'chat_send_message') continue
-      const cid = entry.conversationId
-      if (prevThreads.get(cid)?.status === 'running' && nextThreads.get(cid)?.status === 'idle')
-        this.scheduleReceipt(entry.id)
-    }
+    this.checkRunReceipts(cid =>
+      prevThreads.get(cid)?.status === 'running' && nextThreads.get(cid)?.status === 'idle',
+    )
     let nextChats: Record<string, Chat> | undefined
     for (const [cid, chat] of Object.entries(this.state.chats)) {
       const nextThread = nextThreads.get(cid)
@@ -1668,6 +1675,8 @@ export class Session {
     )
     if (strict) check(seq === this.inboxSeq, 'STALE')
     if (seq !== this.inboxSeq) return
+    // Notification delivery can finish independently of this read.
+    this.interactionsReady = true
     this.patch({ pending })
     const need = [
       ...new Set(
@@ -1835,13 +1844,7 @@ export class Session {
     const cid = event.conversationId
     if (this.preview?.cid === cid) this.preview.stale = true
     if (event.scope === 'run' && ['run_completed', 'run_failed', 'run_cancelled'].includes(event.type)) {
-      for (const entry of this.journal.entries)
-        if (
-          entry.state === 'unknown' &&
-          entry.command === 'chat_send_message' &&
-          entry.conversationId === cid
-        )
-          this.scheduleReceipt(entry.id)
+      this.checkRunReceipts(id => id === cid, event.runId)
     }
     if (
       event.scope === 'run' &&
@@ -1964,6 +1967,7 @@ export class Session {
       const preview = this.preview?.cid === cid ? this.preview : undefined
       if (preview) this.preview = undefined
       let old = this.windows.get(cid)
+      if (old) this.syncedWindows.delete(old)
       if (
         !old &&
         !anchor &&
@@ -2042,6 +2046,7 @@ export class Session {
       }
       this.windows.delete(cid)
       this.windows.set(cid, w)
+      this.syncedWindows.add(w)
       committed = true
       if (this.windows.size > 8) {
         const victim = [...this.windows.keys()].find((k) => k !== this.focus)
@@ -2147,12 +2152,17 @@ export class Session {
   // A queued turn stays editable until *both* have settled, without a sleep
   // or speculative retry. Manual sends still use the normal revision checks.
   private settling(cid: string) {
-    return this.jobs.has('send:' + cid) || this.opening.has(cid) || this.timers.has('load:' + cid)
+    return this.jobs.has('send:' + cid) || this.opening.has(cid) || this.timers.has('load:' + cid) ||
+      this.journal.entries.some(e => e.conversationId === cid && this.lookups.has(e.id) && e.command.startsWith('chat_'))
+  }
+  private followUpWindow(cid: string) {
+    const window = this.windows.get(cid)
+    return window && this.interactionsReady && this.syncedWindows.has(window) ? window.chat : undefined
   }
   canInjectFollowUp(cid: string, runId: string, agentId?: string) {
     // The public snapshot batches stream events. During a reload even the
     // live window may lag buffered events, so don't target it until settled.
-    const chat = this.windows.get(cid)?.chat
+    const chat = this.followUpWindow(cid)
     return this.live(this.generation) && this.state.status === 'online' && this.state.writable &&
       !this.opening.has(cid) && !this.timers.has('load:' + cid) &&
       chat?.runId === runId && chat.agentId === agentId && !chat.archived &&
@@ -2164,8 +2174,7 @@ export class Session {
       this.waitingFollowUps.add(cid)
       return false
     }
-    const chat = this.windows.get(cid)?.chat ?? this.state.chats[cid]
-    return !!chat && !chat.runId && !chat.archived && !this.state.pending.some((p) => p.conversationId === cid)
+    return !!this.followUpWindow(cid) && !this.sendContext(cid).error && !this.otherRouteBusy('send:' + cid)
   }
   private notifyFollowUp(cid: string) {
     if (!this.settling(cid) && this.waitingFollowUps.delete(cid)) this.patch({})
@@ -2281,8 +2290,20 @@ export class Session {
   }
   private async dispatch(entry: Entry, rpc: RPC, ephemeral?: Row) {
     const g = this.generation
+    // Only race the dispatched RPC. Interrupting an intent flush or a
+    // validated receipt commit would lose the distinction between them.
+    const send: RPC = async (...args) => {
+      let interrupt!: (reason: Error) => void
+      const interrupted = new Promise<never>((_, reject) => { interrupt = reject })
+      this.awaitingReplies.add(interrupt)
+      try {
+        return await Promise.race([rpc(...args), interrupted])
+      } finally {
+        this.awaitingReplies.delete(interrupt)
+      }
+    }
     try {
-      return await submit(this.journal, entry, rpc, false, ephemeral, this.verifyWorkspace(entry))
+      return await submit(this.journal, entry, send, false, ephemeral, this.verifyWorkspace(entry))
     } catch (error) {
       // A dropped 4.0.9 reply can leave only a directory row. Expose that row
       // for review without treating a same-name group as the original receipt.
@@ -2294,8 +2315,14 @@ export class Session {
         await this.resync()
       throw error
     } finally {
-      this.lookupAttempt = 0
-      this.scheduleLookup()
+      if (this.live(g)) {
+        this.lookupAttempt = 0
+        this.scheduleLookup()
+      } else if (this.state.writable && this.live(this.generation)) {
+        // Reconnection may have scanned the journal before the unknown
+        // transition reached disk. Join an existing check if it did not.
+        void this.reconcile(entry.id).catch(drop)
+      }
     }
   }
   private scheduleLookup() {
@@ -2307,9 +2334,17 @@ export class Session {
         void this.reconcile().catch(drop)
       })
   }
-  // A long wait for user input can outlast all scheduled lookups. Completion
-  // can precede the receipt commit, so coalesce signals and allow it to land.
-  // Only the original command receipt can confirm this particular message.
+  // A long run can outlast all timed checks. A terminal event only prompts a
+  // status read. It cannot prove that a particular send, consent or stop won.
+  private checkRunReceipts(ended: (cid: string) => boolean, runId?: string) {
+    for (const e of this.journal.entries) {
+      if (e.state !== 'unknown' || !ended(e.conversationId)) continue
+      const conditional = e.command === 'chat_stop_run' || e.command === 'chat_consent_run'
+      if (e.command === 'chat_send_message' || (conditional && (!runId || e.args?.expectedRunId === runId)))
+        this.scheduleReceipt(e.id)
+    }
+  }
+  // Completion can precede the receipt commit. Coalesce signals and allow it to land.
   private scheduleReceipt(commandId: string) {
     if (!this.state.writable) return
     this.timer('settled:' + commandId, 1000, () => {
@@ -2370,18 +2405,27 @@ export class Session {
         .catch(drop) // Never replay an original command when a read fails.
       this.lookups.set(e.id, checkStatus)
       await checkStatus
-      if (this.lookups.get(e.id) === checkStatus) this.lookups.delete(e.id)
+      if (this.lookups.get(e.id) === checkStatus) {
+        this.lookups.delete(e.id)
+        // A failed check leaves the same unknown entry in place. Waking
+        // the composer then would start another check outside the backoff.
+        if (!this.journal.entries.includes(e)) this.notifyFollowUp(e.conversationId)
+      }
     }
     if (this.live(g)) this.scheduleLookup()
   }
-  ensureSendable(cid: string, offline = false, own?: Entry) {
+  private sendContext(cid: string, offline = false, own?: Entry) {
     // The visible snapshot can trail run_started by one render batch.
     const chat = this.windows.get(cid)?.chat ?? this.state.chats[cid]
-    check(
-      !chat?.runId && !chat?.archived && !this.state.pending.some((p) => p.conversationId === cid),
-      'STALE',
-    )
-    check(!this.journal.entries.some((e) => e !== own && blocksSend(e, cid, offline)), 'UNKNOWN')
+    if (chat?.runId || chat?.archived || this.state.pending.some(p => p.conversationId === cid))
+      return { error: 'STALE' }
+    if (this.journal.entries.some(e => e !== own && blocksSend(e, cid, offline)))
+      return { error: 'UNKNOWN' }
+    return { chat }
+  }
+  ensureSendable(cid: string, offline = false, own?: Entry) {
+    const { chat, error } = this.sendContext(cid, offline, own)
+    if (error) throw new Error(error)
     return chat && baseline(chat)
   }
   async queue(cid: string, text: string, clientMessageId?: string) {

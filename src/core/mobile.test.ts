@@ -707,6 +707,276 @@ test('Link catch-up after a stale final receipt checks the original command once
   assert.equal(calls.filter(c => c.cmd === 'chat_send_message').length, 1)
 })
 
+function advanceConnection(t: import('node:test').TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  return async (ms = 0) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+}
+
+test('Link recovers a send and conditional stop before their old HTTP replies arrive', async (t) => {
+  const { mobile, native, host, frame, calls } = environment()
+  const held = gate(), sent = gate(), stopped = gate()
+  t.after(() => { held.open(); mobile.stop() })
+  const advance = advanceConnection(t)
+  await mobile.start()
+  await advance()
+  await mobile.open('A', 'conv')
+  const rpc = native.rpc!
+  const ready = () => mobile.canReleaseFollowUp('A', 'A', 'conv')
+  native.rpc = async (...p) => {
+    if (p[2] === 'chat_stop_run') {
+      calls.push({ key: p[0], cmd: p[2], args: p[3], commandId: p[4] })
+      stopped.open()
+      await held.wait
+      throw Object.assign(Error(), { code: 'STALE_RUN' })
+    }
+    const value = await rpc(...p)
+    if (p[2] === 'chat_send_message' && p[3].content === 'first') {
+      sent.open()
+      await held.wait
+    }
+    if (p[2] === 'kivio_command_status' && p[3].cmd === 'chat_stop_run') return { success: true }
+    return value
+  }
+  const send = assert.rejects(mobile.send('A', 'conv', 'first'), /UNKNOWN/)
+  await sent.wait
+  const base = { protocolVersion: 1, scope: 'run', conversationId: 'conv', runId: 'first',
+    messageId: 'reply', baseRevision: 2 }
+  const signal = (event: Record<string, unknown>) =>
+    frame('A', { type: 'chat_protocol', event: { ...base, ...event } })
+  signal({ type: 'run_started', seq: 1, recovery: null })
+  signal({ type: 'text_delta', seq: 2, delta: 'in progress', segment: null })
+  await advance(40)
+  assert.equal(host('A').chats.conv.messages.at(-1)?.content, 'in progress')
+  const stop = mobile.stopRun('A', 'conv', 'first').catch((error: Error) => error.message)
+  await stopped.wait
+  await assert.rejects(mobile.stopRun('A', 'conv', 'first'), /STALE/)
+  signal({ type: 'run_cancelled', seq: 3, full: '', conversationRevision: 3 })
+  frame('A', { type: 'disconnected' })
+  await advance()
+  await advance(1000)
+  assert.equal(host('A').status, 'online')
+  assert.deepEqual(host('A').deliveries.map(d => d.state), ['accepted', 'accepted'])
+  assert.equal(ready(), false)
+  await advance(120)
+  assert.equal(ready(), true)
+  await send
+  assert.equal(await stop, 'UNKNOWN')
+  const writes = calls.filter(c => c.commandId)
+  assert.deepEqual(writes.map(c => c.cmd), ['chat_send_message', 'chat_stop_run'])
+  assert.deepEqual(writes[1].args, { conversationId: 'conv', expectedRunId: 'first' })
+  assert.deepEqual(calls.filter(c => c.cmd === 'kivio_command_status').map(c => [c.key, c.args]),
+    writes.map(({ key, cmd, args, commandId }) => [key, { cmd, args, commandId }]))
+  await mobile.send('A', 'conv', 'continue from last step')
+  await advance()
+  await mobile.draft('A', 'conv', 'newer draft')
+  held.open()
+  await advance(3000)
+  assert.equal(host('A').drafts.conv, 'newer draft')
+  assert.deepEqual(host('A').deliveries.map(d => d.state), ['accepted', 'accepted', 'accepted'])
+  assert.deepEqual(calls.filter(c => c.commandId).map(c => c.cmd),
+    ['chat_send_message', 'chat_stop_run', 'chat_send_message'])
+  assert.equal(calls.filter(c => c.cmd === 'kivio_command_status').length, 2)
+})
+
+test('Link only releases the follow-up after the original receipt and its window have settled', async (t) => {
+  const { mobile, native, host, calls, drop } = environment()
+  t.after(() => mobile.stop())
+  const advance = advanceConnection(t)
+  await mobile.start()
+  await advance()
+  for (const key of ['A', 'B']) await mobile.open(key, 'conv')
+  const ready = () => mobile.canReleaseFollowUp('A', 'A', 'conv')
+  drop()
+  await assert.rejects(mobile.send('A', 'conv', 'inspect'), /UNKNOWN/)
+  await advance()
+  assert.equal(host('A').chats.conv.runId, undefined)
+  assert.equal(ready(), false)
+  assert.equal(mobile.canReleaseFollowUp('B', 'B', 'conv'), true)
+  const release: boolean[] = []
+  const off = mobile.subscribe(() => release.push(ready()))
+  const id = host('A').deliveries[0].id
+  const rpc = native.rpc!
+  native.rpc = async (...p) => p[2] === 'kivio_command_status'
+    ? { success: true, conversation: { id: 'conv', messages: [{ id: 'another', role: 'user' }] } }
+    : rpc(...p)
+  await mobile.reconcile('A', id)
+  assert.equal(host('A').deliveries[0].state, 'unknown')
+  assert.equal(ready(), false)
+  native.rpc = rpc
+  await mobile.reconcile('A', id)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(release.includes(true), false)
+  assert.equal(ready(), false)
+  await advance(120)
+  assert.equal(ready(), true)
+  off()
+  assert.equal(calls.filter(c => c.cmd === 'chat_send_message').length, 1)
+})
+
+test('Link checks a disconnected write even if the journal flush outlasts reconnection', async (t) => {
+  const { mobile, native, host, frame, calls } = environment()
+  const sent = gate(), held = gate(), saved = gate()
+  let writing = false
+  t.after(() => { saved.open(); held.open(); mobile.stop() })
+  const advance = advanceConnection(t)
+  await mobile.start()
+  await advance()
+  const rpc = native.rpc!, write = native.write!
+  native.rpc = async (...p) => {
+    const result = await rpc(...p)
+    if (p[2] === 'chat_send_message') {
+      sent.open()
+      await held.wait
+    }
+    return result
+  }
+  native.write = async (key, value) => {
+    if (key === 'mobile.1.A.intent' && value.includes('"unknown"')) {
+      writing = true
+      await saved.wait
+    }
+    await write(key, value)
+  }
+  const send = assert.rejects(mobile.send('A', 'conv', 'check the report'), /UNKNOWN/)
+  await sent.wait
+  frame('A', { type: 'disconnected' })
+  await advance()
+  assert.equal(writing, true)
+  await advance(1000)
+  assert.equal(host('A').status, 'online')
+  assert.equal(calls.some(c => c.cmd === 'kivio_command_status'), false)
+  saved.open()
+  await send
+  await advance()
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(calls.filter(c => c.cmd === 'kivio_command_status').length, 1)
+  assert.equal(calls.filter(c => c.cmd === 'chat_send_message').length, 1)
+})
+
+test('Link ignores a delayed rejection from the previous receipt lookup generation', async (t) => {
+  const { mobile, native, host, calls, drop, start } = environment()
+  const old = gate(), current = gate()
+  t.after(() => { old.open(); current.open(); mobile.stop() })
+  await start()
+  drop()
+  await assert.rejects(mobile.send('A', 'conv', 'read the results'), /UNKNOWN/)
+  const id = host('A').deliveries[0].id
+  const rpc = native.rpc!
+  let checks = 0
+  native.rpc = async (...p) => {
+    if (p[2] === 'kivio_command_status') {
+      assert.equal(p[3].commandId, id)
+      if (++checks === 1) {
+        await old.wait
+        throw Object.assign(Error(), { code: 'REQUEST_REJECTED' })
+      }
+      await current.wait
+    }
+    return rpc(...p)
+  }
+  const late = mobile.reconcile('A', id)
+  mobile.setActive(true, false)
+  mobile.setActive(true, true)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(checks, 2)
+  old.open()
+  await late
+  assert.equal(host('A').deliveries[0].state, 'unknown')
+  current.open()
+  await mobile.reconcile('A', id)
+  assert.equal(checks, 2)
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+  assert.equal(calls.filter(c => c.cmd === 'chat_send_message').length, 1)
+})
+
+test('Link checks a stop receipt on matching cancellation after timed checks run out', async (t) => {
+  const { mobile, native, host, frame } = environment()
+  t.after(() => mobile.stop())
+  const advance = advanceConnection(t)
+  await mobile.start()
+  await advance()
+  await mobile.open('A', 'conv')
+  const event = { protocolVersion: 1, scope: 'run', conversationId: 'conv',
+    runId: 'current', messageId: 'reply', baseRevision: 2 }
+  frame('A', { type: 'chat_protocol', event: { ...event, type: 'run_started', seq: 1, recovery: null } })
+  await advance(40)
+  const rpc = native.rpc!
+  const writes: string[] = [], checks: unknown[] = []
+  native.rpc = async (...p) => {
+    if (p[2] === 'chat_stop_run') {
+      writes.push(p[4]!)
+      throw Error('connection lost')
+    }
+    if (p[2] === 'kivio_command_status') {
+      checks.push(p[3].commandId)
+      if (checks.length <= 4) throw Error('in progress')
+      return { success: true }
+    }
+    return rpc(...p)
+  }
+  await assert.rejects(mobile.stopRun('A', 'conv', 'current'), /UNKNOWN/)
+  for (const ms of [1600, 4000, 12000, 30000]) await advance(ms)
+  const cancelled = (runId: string) => frame('A', { type: 'chat_protocol',
+    event: { ...event, runId, type: 'run_cancelled', seq: 2, full: '', conversationRevision: 3 } })
+  cancelled('previous')
+  await advance(2000)
+  assert.equal(checks.length, 4)
+  assert.equal(host('A').deliveries[0].state, 'unknown')
+  cancelled('current')
+  cancelled('current')
+  await advance(2000)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(checks, Array(5).fill(writes[0]))
+  assert.equal(host('A').deliveries[0].state, 'accepted')
+})
+
+for (const lag of ['subscription', 'pending', 'retry'] as const) {
+  test(`Link waits for current window and interactions after foreground resume with delayed ${lag}`, async (t) => {
+    const { mobile, native, host, calls } = environment()
+    const held = gate()
+    t.after(() => { held.open(); mobile.stop() })
+    const advance = advanceConnection(t)
+    await mobile.start()
+    await advance()
+    for (const key of ['A', 'B']) await mobile.open(key, 'conv')
+    const ready = (key: string) => mobile.canReleaseFollowUp(key, key, 'conv')
+    assert.equal(ready('A'), true)
+    mobile.setActive(false, true)
+    const subscribe = native.subscribe!, rpc = native.rpc!
+    let synced = false
+    native.subscribe = async (...p) => {
+      if (p[0] === 'A' && lag === 'subscription') await held.wait
+      return subscribe(...p)
+    }
+    native.rpc = async (...p) => {
+      if (p[0] === 'A' && p[2] === 'device_pending_interactions' && lag === 'pending') {
+        await held.wait
+        return [{ kind: 'approval', conversationId: 'conv', runId: 'next', interactionId: 'request' }]
+      }
+      if (p[0] === 'A' && p[2] === 'chat_sync_state' && lag === 'retry' && !synced) {
+        synced = true
+        throw Object.assign(Error(), { code: 'NETWORK' })
+      }
+      return rpc(...p)
+    }
+    const before = calls.length
+    mobile.setActive(true, true)
+    await advance()
+    assert.equal(host('A').status, 'online')
+    assert.equal(ready('B'), true)
+    if (lag === 'pending') assert.equal(host('A').inboxReady, true)
+    assert.equal(ready('A'), false)
+    held.open()
+    await advance(600)
+    assert.equal(ready('A'), lag !== 'pending')
+    if (lag === 'pending') assert.equal(host('A').pending[0].interactionId, 'request')
+    assert.equal(calls.slice(before).some(c => c.commandId), false)
+  })
+}
+
 test('Link retries a transient resume read with the server delay, never an original send', async (t) => {
   const { mobile, native, start, calls } = environment()
   t.after(() => mobile.stop())
