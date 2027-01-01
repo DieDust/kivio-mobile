@@ -81,9 +81,11 @@ export function effortStops<T extends EffortOption>(options: T[]) {
   if (levels.every((o) => rank(o) >= 0)) levels.sort((a, b) => rank(a) - rank(b))
   return levels
 }
-export function effortPosition(x: number, width: number, count: number) {
+export function effortPosition(x: number, width: number, count: number, first = 'off') {
   if (count <= 1 || width <= 2 * effortThumb) return 0
-  return Math.min(1, Math.max(0, (x - effortThumb) / (width - 2 * effortThumb))) * (count - 1)
+  const start = first.toLowerCase() === 'off' ? 0 : 0.15
+  const ratio = (x - effortThumb) / (width - 2 * effortThumb)
+  return Math.min(1, Math.max(0, (ratio - start) / (1 - start))) * (count - 1)
 }
 // The finger may drift well outside a thin horizontal rail while the user
 // can still see the thumb. Once captured, only X chooses the nearest stop.

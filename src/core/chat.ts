@@ -296,6 +296,18 @@ function parseReceiptStructured(
   serverName?: string,
 ): Record<string, unknown> | undefined {
   if (!record(raw)) return undefined
+  // Presentation IDs are part of the desktop timeline. Keep only the
+  // display fields of the native envelope (never arbitrary tool payloads).
+  if (source === 'native' && toolName === 'present_artifacts' && raw.type === 'artifact_presentation') {
+    const ids = raw.artifactIds ?? raw.artifact_ids
+    if (!Array.isArray(ids)) return undefined
+    return {
+      type: raw.type,
+      artifactIds: [...new Set(ids.flatMap(id => typeof id === 'string' && id.trim() ? [id.trim()] : []))],
+      ...(raw.mode === 'prepare' || raw.mode === 'preview' ? { mode: raw.mode } : {}),
+      ...(typeof raw.caption === 'string' && raw.caption.trim() ? { caption: raw.caption.trim() } : {}),
+    }
+  }
   const hasExplicitReceipt =
     'botDirectMessage' in raw ||
     'kivioMcpResult' in raw ||

@@ -358,7 +358,11 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   divider = false,
   expanded,
   onToggle,
+  duration,
 }: {
+  expanded: boolean
+  onToggle: () => void
+  duration?: string
   reasoning?: string
   tools?: ToolItem[]
   streaming: boolean
@@ -367,8 +371,6 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   color?: string
   leading?: ReactNode
   divider?: boolean
-  expanded: boolean
-  onToggle: () => void
 }) {
   const { c, t, feedback, reduceMotion } = useKit()
   const chevronStyle = useRotation(expanded, reduceMotion, '0deg', '90deg')
@@ -420,8 +422,9 @@ export const TurnWorkLog = memo(function TurnWorkLog({
   const liveTail = isLiveInitialThinking ? reasoningTail(trimmedReasoning, 1) : ''
 
   // Build concise single-line settled fold label.
-  const settledLabel =
-    hasReasoning && totalTools > 0
+  const settledLabel = duration
+    ? t(`已处理 ${duration}`, `Worked for ${duration}`)
+    : hasReasoning && totalTools > 0
       ? t(`已思考 · ${totalTools} 步`, `Thought · ${totalTools} ${totalTools === 1 ? 'step' : 'steps'}`)
       : hasReasoning
         ? t('思考过程', 'Thought')
@@ -578,38 +581,6 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         </Txt>
       )}
 
-      {/* Expanded T3-style borderless WorkLogRows */}
-      {expanded && (
-        <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
-          <View style={{ paddingTop: 4, paddingBottom: 4, gap: 2 }}>
-          {hasReasoning && (
-            totalTools === 0 ? (
-              <View
-                style={{
-                  marginLeft: 6,
-                  paddingLeft: 12,
-                  borderLeftWidth: 1.5,
-                  borderColor: c.border,
-                  paddingVertical: 2,
-                }}
-              >
-                <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }}>
-                  <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
-                    {trimmedReasoning}
-                  </Txt>
-                </ScrollView>
-              </View>
-            ) : (
-              <ExpandedReasoningRow trimmedReasoning={trimmedReasoning} />
-            )
-          )}
-
-          {toolList.map((tool) => (
-            <WorkLogToolRow key={tool.id} tool={tool} createdAt={createdAt} />
-          ))}
-          </View>
-        </RevealMotion>
-      )}
       {divider && (
         <View
           pointerEvents="none"
@@ -621,5 +592,48 @@ export const TurnWorkLog = memo(function TurnWorkLog({
         />
       )}
     </View>
+  )
+})
+
+// The single header controls disclosure, but details stay between the same
+// text and delivery segments in both the live and restored message.
+export const TurnWorkDetails = memo(function TurnWorkDetails({ tools, reasoning, createdAt }: {
+  tools: ToolItem[]; reasoning?: string; createdAt: number
+}) {
+  const { c, reduceMotion } = useKit()
+  const trimmedReasoning = reasoning?.trim() || ''
+  const hasReasoning = !!trimmedReasoning
+  const toolList = tools
+  const totalTools = tools.length
+  return (
+    <RevealMotion animate reduce={reduceMotion} offset={-4} duration={135}>
+      <View style={{ paddingTop: 4, paddingBottom: 4, gap: 2 }}>
+      {hasReasoning && (
+        totalTools === 0 ? (
+          <View
+            style={{
+              marginLeft: 6,
+              paddingLeft: 12,
+              borderLeftWidth: 1.5,
+              borderColor: c.border,
+              paddingVertical: 2,
+            }}
+          >
+            <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }}>
+              <Txt kind="meta" selectable style={{ fontSize: 13, lineHeight: 19.5, color: c.secondary }}>
+                {trimmedReasoning}
+              </Txt>
+            </ScrollView>
+          </View>
+        ) : (
+          <ExpandedReasoningRow trimmedReasoning={trimmedReasoning} />
+        )
+      )}
+
+      {toolList.map((tool) => (
+        <WorkLogToolRow key={tool.id} tool={tool} createdAt={createdAt} />
+      ))}
+      </View>
+    </RevealMotion>
   )
 })

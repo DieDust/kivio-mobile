@@ -8,6 +8,7 @@ import { errorCode, formatAgentName } from '../core/decode'
 import {
   createContext,
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -82,7 +83,6 @@ import {
   type Bot,
   type CompactionMarker,
   type Host,
-  type HtmlRenderRef,
   type Message,
   type Pending,
   type Subagent,
@@ -131,7 +131,6 @@ import { relevantQuestions } from './routes'
 import { useTimeline } from './timelineView'
 import { parseBotTurn, unwrapCodexQuestionReply } from './botTurn'
 import {
-  extractInlineArtifactIds,
   extractWorkRequestTarget,
   partitionTurnTools,
   synthesizeAutoWorkReply,
@@ -266,7 +265,7 @@ import {
   TopSyncBar,
   useMotionActive,
 } from './chatLoading'
-import { TurnWorkLog } from './turnWorkLog'
+import { TurnWorkLog, TurnWorkDetails } from './turnWorkLog'
 import { isTransientSyncError } from './localStability'
 import { useOptimisticChatRuntime } from './useLocalStability'
 
@@ -1128,8 +1127,6 @@ const PacedReply = memo(function PacedReply({
 
 const EMPTY_TOOLS: NonNullable<Message['tools']> = []
 const EMPTY_RECEIPTS: readonly { toolId: string; receipt: McpActionReceiptData }[] = []
-const EMPTY_HTML_RENDERS: HtmlRenderRef[] = []
-const EMPTY_ARTIFACTS: Artifact[] = []
 const EMPTY_TASK_RUN_HINTS: ReadonlyMap<string, { taskName?: string; trigger?: string }> = new Map()
 const scheduleRunHintCache = new Map<string, Map<string, { taskName: string; trigger?: string }>>()
 const MAINTAIN_VISIBLE_POSITION = { minIndexForVisible: 0 } as const
@@ -1368,9 +1365,6 @@ const MessageRow = memo(function MessageRow({
   onOpenActions?: (message: Message) => void
 }) {
   const { c, dark, t, feedback, reduceMotion } = useKit()
-  const [expanded, expand] = useState(false)
-  const userToggledRef = useRef(false)
-  const wasStreamingRef = useRef(!!m.streaming)
   const hadWaitingPhaseRef = useRef(Boolean(m.role !== 'user' && m.streaming && !m.content))
   const user = m.role === 'user'
   const partitionedTools = useMemo(() => (user ? null : partitionTurnTools(m.tools)), [user, m.tools])
@@ -1380,61 +1374,6 @@ const MessageRow = memo(function MessageRow({
     const out = workTools.filter(isToolActive)
     return out.length ? out : EMPTY_TOOLS
   }, [workTools])
-  const htmlRenders = useMemo(() => {
-    if (!m.tools?.length) return EMPTY_HTML_RENDERS
-    let seen: Set<string> | undefined
-    let out: HtmlRenderRef[] | undefined
-    for (const tool of m.tools) {
-      const hr = tool.htmlRender
-      if (hr) {
-        seen ??= new Set()
-        if (!seen.has(hr.attachmentId)) {
-          seen.add(hr.attachmentId)
-          out ??= []
-          out.push(hr)
-        }
-      }
-    }
-    return out ?? EMPTY_HTML_RENDERS
-  }, [m.tools])
-  const inlineArtifactIds = useMemo(() => {
-    if (user) return undefined
-    const parts: string[] = []
-    if (m.content) parts.push(m.content)
-    if (partitionedTools?.sendToUserTexts.length) {
-      for (const s of partitionedTools.sendToUserTexts) parts.push(s.text)
-    }
-    if (m.segments?.length) {
-      for (const seg of m.segments) {
-        if (seg.kind === 'text' && seg.text) parts.push(seg.text)
-      }
-    }
-    const combined = parts.join('\n\n')
-    const ids = extractInlineArtifactIds(combined)
-    return ids.size ? ids : undefined
-  }, [user, m.content, m.segments, partitionedTools?.sendToUserTexts])
-  const allArtifacts = useMemo(() => {
-    if (!m.artifacts?.length && !m.tools?.length) return EMPTY_ARTIFACTS
-    let seen: Set<string> | undefined
-    let out: Artifact[] | undefined
-    const push = (list?: Artifact[]) => {
-      if (!list?.length) return
-      for (const a of list) {
-        if (a.id && inlineArtifactIds?.has(a.id)) continue
-        const key = a.id || a.path || a.name
-        seen ??= new Set()
-        if (seen.has(key)) continue
-        seen.add(key)
-        out ??= []
-        out.push(a)
-      }
-    }
-    push(m.artifacts)
-    if (m.tools?.length) {
-      for (const tool of m.tools) push(tool.artifacts)
-    }
-    return out ?? EMPTY_ARTIFACTS
-  }, [m.artifacts, m.tools, inlineArtifactIds])
   const event = useMemo(
     () =>
       user
@@ -1487,27 +1426,28 @@ const MessageRow = memo(function MessageRow({
     () => dedupeTurnReceipts(partitionedTools?.receipts ?? EMPTY_RECEIPTS, delegations),
     [partitionedTools?.receipts, delegations],
   )
+  // Only cross-turn presentations need to subscribe to the conversation
+  // attachment index. Ordinary rows remain memoized during streaming.
+  const history = workTools.some(tool => tool.structured) ? use(ReplyArtifactsContext) : undefined
   const interleavedBlocks = useMemo(
-    () => (user || event || subagentNotice ? null : buildInterleavedTurnBlocks(m.segments, workTools, m.reasoning)),
-    [user, event, subagentNotice, m.segments, workTools, m.reasoning],
+    () => user || event || subagentNotice ? null : buildInterleavedTurnBlocks(m.segments, workTools, m.reasoning, {
+      content: m.content, streaming: m.streaming, artifacts: m.artifacts, history, sent: partitionedTools?.sendToUserTexts,
+    }),
+    [user, event, subagentNotice, m.segments, workTools, m.reasoning, m.content, m.streaming, m.artifacts, history, partitionedTools],
   )
+  const [manualOpen, setManualOpen] = useState<boolean>()
+  const expanded = manualOpen ?? (!!m.streaming || m.streamOutcome === 'cancelled')
+  const toggleTools = useCallback(() => setManualOpen(!expanded), [expanded])
+  const summary = useMemo(() => {
+    if (!interleavedBlocks) return { tools: workTools, reasoning: m.reasoning }
+    const groups = interleavedBlocks.filter(b => b.kind === 'work')
+    return {
+      tools: groups.flatMap(group => group.tools),
+      reasoning: groups.map(group => group.reasoning).filter(Boolean).join('\n\n'),
+    }
+  }, [interleavedBlocks, workTools, m.reasoning])
   const botAvatarLeading = useMemo(() => (bot ? <BotFace bot={bot} size={20} /> : undefined), [bot])
 
-  // Auto-collapse tool details once a live streaming turn finishes (unless the
-  // user explicitly tapped to inspect them). Avoid global LayoutAnimation here
-  // so inverted FlatList cells never jump or overshoot mid-stream.
-  useEffect(() => {
-    const prev = wasStreamingRef.current
-    wasStreamingRef.current = !!m.streaming
-    if (prev && !m.streaming && !userToggledRef.current) {
-      expand(false)
-    }
-  }, [m.streaming])
-
-  const toggleTools = useCallback(() => {
-    userToggledRef.current = true
-    expand((v) => !v)
-  }, [])
   const openDiff = useCallback(() => onOpenTools('diff', m.diffId), [onOpenTools, m.diffId])
   const handleQuoteMsg = useCallback(() => onQuote?.(m.content), [onQuote, m.content])
   const handleSelectMsg = useCallback(() => onSelectText?.(m), [onSelectText, m])
@@ -1596,7 +1536,8 @@ const MessageRow = memo(function MessageRow({
     promotedReceipts.length > 0 ||
     promotedSendTexts.length > 0 ||
     promotedSteers.length > 0 ||
-    Boolean(autoWorkReply)
+    Boolean(autoWorkReply) ||
+    !!interleavedBlocks?.some(block => block.kind === 'delivery')
   const hasReasoning = Boolean(!user && m.reasoning?.trim())
   const hasDelegations = Boolean(!user && delegations?.length)
   const hasActiveDelegation = Boolean(delegations?.some((d) => isDelegationLive(d, online, Boolean(hasActiveRun))))
@@ -1624,9 +1565,7 @@ const MessageRow = memo(function MessageRow({
     !waitingAfterTools &&
     !hasPromotedItems
   const showInterrupted = !user && !m.streaming && (m.streamOutcome === 'cancelled' || m.streamOutcome === 'interrupted')
-  const hasLeadingWorkLog = Boolean(
-    !user && (interleavedBlocks ? interleavedBlocks[0]?.kind === 'work' : hasReasoning || totalTools > 0),
-  )
+  const hasLeadingWorkLog = !user && !!(summary.reasoning?.trim() || summary.tools.length)
   const isLiveWaitIndicator = Boolean(!user && m.streaming && (waitingForFirstToken || waitingAfterTools))
   const hasVisibleAssistantBody = Boolean(
     !user &&
@@ -1635,8 +1574,7 @@ const MessageRow = memo(function MessageRow({
         hasPromotedItems ||
         hasDelegations ||
         inlineSubagentSegments?.length ||
-        htmlRenders.length ||
-        allArtifacts.length ||
+        m.artifacts?.length ||
         m.attachments?.length ||
         m.degraded ||
         m.error ||
@@ -1668,9 +1606,36 @@ const MessageRow = memo(function MessageRow({
         </Txt>
       )}
       {botHeaderMode === 'standalone' && bot && <BotTurnHeader bot={bot} working={m.streaming} />}
+      {hasLeadingWorkLog && (
+        <TurnWorkLog
+          reasoning={summary.reasoning}
+          tools={summary.tools}
+          streaming={!!m.streaming}
+          hasReplyBody={Boolean(m.content)}
+          createdAt={m.createdAt}
+          duration={m.streaming ? undefined : formatDurationMs(m.replyUsage?.durationMs)}
+          color={botInk ?? c.accent}
+          leading={botHeaderMode === 'work_log' ? botAvatarLeading : undefined}
+          divider={botHeaderMode === 'work_log'}
+          expanded={expanded}
+          onToggle={toggleTools}
+        />
+      )}
       {interleavedBlocks ? (
         interleavedBlocks.map((block, idx) =>
-          block.kind === 'text' ? (
+          block.kind === 'delivery' ? (
+            <View key={block.id} style={{ gap: 6 }}>
+              {!!block.caption && <Txt>{block.caption}</Txt>}
+              {!!block.artifacts.length && (
+                <ArtifactStrip hostId={hostId} conversationId={id} artifacts={block.artifacts}
+                  online={online} onOpenFile={onOpenFile} />
+              )}
+              {block.html && (
+                <InlineHtmlRenderCard hostId={hostId} conversationId={id} reference={block.html}
+                  online={online} onSendPrompt={onSendPrompt} />
+              )}
+            </View>
+          ) : block.kind === 'text' ? (
             idx === 0 ? (
               <FirstTokenHandoff key={block.id} animate={hadWaitingPhaseRef.current}>
                 <PacedReply
@@ -1686,36 +1651,12 @@ const MessageRow = memo(function MessageRow({
               />
             )
           ) : (
-            <TurnWorkLog
-              key={block.id}
-              reasoning={block.reasoning}
-              tools={block.tools}
-              streaming={!!m.streaming && (idx === interleavedBlocks.length - 1 || block.tools.some(isToolActive))}
-              hasReplyBody={Boolean(m.content)}
-              createdAt={m.createdAt}
-              color={botInk ?? c.accent}
-              leading={botHeaderMode === 'work_log' && idx === 0 ? botAvatarLeading : undefined}
-              divider={botHeaderMode === 'work_log' && idx === 0}
-              expanded={expanded}
-              onToggle={toggleTools}
-            />
+            expanded && <TurnWorkDetails key={block.id} reasoning={block.reasoning}
+              tools={block.tools} createdAt={m.createdAt} />
           ),
         )
-      ) : (
-        (hasReasoning || totalTools > 0) && (
-          <TurnWorkLog
-            reasoning={user ? undefined : m.reasoning}
-            tools={workTools}
-            streaming={!!m.streaming}
-            hasReplyBody={Boolean(m.content)}
-            createdAt={m.createdAt}
-            color={botInk ?? c.accent}
-            leading={botHeaderMode === 'work_log' ? botAvatarLeading : undefined}
-            divider={botHeaderMode === 'work_log'}
-            expanded={expanded}
-            onToggle={toggleTools}
-          />
-        )
+      ) : hasLeadingWorkLog && expanded && (
+        <TurnWorkDetails reasoning={m.reasoning} tools={workTools} createdAt={m.createdAt} />
       )}
       {!user &&
         promotedSteers.map((entry) => (
@@ -1822,25 +1763,9 @@ const MessageRow = memo(function MessageRow({
           {m.turnModel}
         </Txt>
       )}
-      {!user &&
-        htmlRenders.map((hr) => (
-          <InlineHtmlRenderCard
-            key={hr.attachmentId}
-            hostId={hostId}
-            conversationId={id}
-            reference={hr}
-            online={online}
-            onSendPrompt={onSendPrompt}
-          />
-        ))}
-      {allArtifacts.length > 0 && (
-        <ArtifactStrip
-          hostId={hostId}
-          conversationId={id}
-          artifacts={allArtifacts}
-          online={online}
-          onOpenFile={onOpenFile}
-        />
+      {(user || event || subagentNotice) && !!m.artifacts?.length && (
+        <ArtifactStrip hostId={hostId} conversationId={id} artifacts={m.artifacts}
+          online={online} onOpenFile={onOpenFile} />
       )}
       {!!m.attachments?.length && (
         <MessageAttachments
@@ -2811,20 +2736,14 @@ const JumpToLatestOverlayInner = memo(function JumpToLatestOverlayInner({
   onJumpLatest: () => void
   onHidden: () => void
 }) {
-  const { t } = useKit()
-  const added = mark ? messages.findIndex((m) => m.id === mark.id) : 0
+  const added = mark?.id ? messages.findIndex((m) => m.id === mark.id) : 0
   const grew = Boolean(mark && added === 0 && (messages[0]?.content.length ?? 0) > mark.size)
-  const hasUnread = added > 0 || grew || hasActiveRun
-  const jumpLabel = join(
-    t('回到最新', 'Jump to latest'),
-    added > 0 ? t(added + ' 条新消息', added + ' new') : grew && t('有新内容', 'Updated'),
-  )
-
   return (
     <JumpToLatest
       visible={Boolean(mark && !answeringInput)}
-      hasUnread={hasUnread}
-      jumpLabel={jumpLabel}
+      added={added}
+      grew={grew}
+      running={hasActiveRun}
       onJumpLatest={onJumpLatest}
       onHidden={mark ? undefined : onHidden}
     />

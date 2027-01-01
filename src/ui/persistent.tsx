@@ -1,10 +1,10 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Easing, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import { Infinity as InfinityIcon, X } from 'lucide-react-native'
-import Svg, { Circle } from 'react-native-svg'
+import { PersistentMark } from './effortLens'
 import type { Chat } from '../core/types'
 import { useKit, type Translate } from './kit'
-import { useAppActive, useElapsed, useScreenFocused } from './motionClock'
+import { useElapsed } from './motionClock'
 import { MotionPress, type MenuItem } from './phoneMotion'
 import {
   isPersistentCommand,
@@ -78,9 +78,8 @@ export function persistentAction(picker: PersistentPicker | undefined, t: Transl
   }
 }
 
-export function PersistentToggle({ picker, preview }: { picker: PersistentPicker; preview?: boolean }) {
-  const { c, dark, feedback, t, notice } = useKit()
-  const active = preview ?? picker.active
+export function PersistentToggle({ picker }: { picker: PersistentPicker }) {
+  const { c, feedback, t, notice } = useKit()
   const action = persistentAction(picker, t)!
   return (
     <MotionPress
@@ -95,8 +94,7 @@ export function PersistentToggle({ picker, preview }: { picker: PersistentPicker
       }}
       style={({ pressed }) => [styles.toggle, { backgroundColor: pressed ? c.hover : 'transparent', opacity: action.disabled ? 0.45 : 1 }]}
     >
-      <InfinityIcon size={21} strokeWidth={active ? 2.3 : 1.8}
-        color={active ? (dark ? '#d2aafa' : '#7441bc') : c.muted} />
+      {picker.active ? <PersistentMark /> : <InfinityIcon size={21} strokeWidth={2.2} color={c.muted} />}
     </MotionPress>
   )
 }
@@ -113,7 +111,7 @@ export function PersistentHint({ picker, disabled }: { picker?: PersistentPicker
       onPress={() => { feedback('select'); picker.toggle() }}
       style={({ pressed }) => [styles.hint, { backgroundColor: pressed ? c.hover : dark ? '#d2aafa17' : '#7441bc0e' }]}
     >
-      <InfinityIcon size={18} color={ink} strokeWidth={1.9} />
+      <PersistentMark />
       <Text numberOfLines={2} style={[styles.label, { color: ink }]}>
         {picker.restriction ? persistentHelp(picker.restriction, t) : t('持续模式 · 仅本轮', 'Persistent · This turn only')}
       </Text>
@@ -121,40 +119,6 @@ export function PersistentHint({ picker, disabled }: { picker?: PersistentPicker
     </MotionPress>
   )
 }
-
-const Orbit = memo(function Orbit({ stopping }: { stopping: boolean }) {
-  const { reduceMotion, dark } = useKit()
-  const visible = useScreenFocused()
-  const active = useAppActive()
-  const [phase] = useState(() => new Animated.Value(0))
-  const spin = !stopping && !reduceMotion && visible && active
-  useEffect(() => {
-    if (!spin) return
-    const animation = Animated.loop(Animated.timing(phase, {
-      toValue: 1, duration: 2400, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
-    }))
-    animation.start()
-    return () => { animation.stop(); phase.setValue(0) }
-  }, [spin, phase])
-  const ink = dark ? '#d2aafa' : '#7441bc'
-  const tracer = dark ? '#fff6ff' : '#8541d8'
-  const rotate = phase.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] })
-  return (
-    <View style={styles.orbit} accessible={false}>
-      <View style={[styles.ring, { borderColor: ink }]} />
-      {!stopping && (
-        <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ rotate }] }]}>
-          <Svg width={32} height={32} viewBox="0 0 32 32">
-            <Circle cx={16} cy={16} r={14} stroke={ink} fill="none" strokeWidth={1} strokeDasharray={[8, 90]} opacity={0.5} />
-            <Circle cx={16} cy={16} r={14} stroke={tracer} fill="none" strokeWidth={1.35} strokeDasharray={[4, 90]} strokeDashoffset={-4} />
-            <Circle cx={27.78} cy={23.57} r={1.65} fill={tracer} />
-          </Svg>
-        </Animated.View>
-      )}
-      <InfinityIcon size={19} strokeWidth={1.8} color={ink} />
-    </View>
-  )
-})
 
 export const PersistentStatus = memo(function PersistentStatus({
   startedAt, stopping,
@@ -164,11 +128,11 @@ export const PersistentStatus = memo(function PersistentStatus({
   return (
     <View style={styles.status} accessible accessibilityLabel={t('持续模式', 'Persistent') + ' · ' +
       (stopping ? t('正在停止', 'Stopping') : t('处理中', 'Processing')) + (elapsed ? ' · ' + elapsed : '')}>
-      <Orbit stopping={stopping} />
+      <PersistentMark running={!stopping} />
       <Text numberOfLines={1} style={[styles.label, { color: c.text }]}>
         {stopping ? t('正在停止', 'Stopping') : t('持续处理中', 'Processing')}
       </Text>
-      {!!elapsed && <Text style={[styles.clock, { color: c.secondary }]}>{elapsed}</Text>}
+      {!!elapsed && <Text style={[styles.clock, { color: c.text }]}>{elapsed}</Text>}
     </View>
   )
 })
@@ -178,8 +142,6 @@ const styles = StyleSheet.create({
   hint: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12,
     minHeight: 38, borderRadius: 20, marginHorizontal: 6, marginBottom: 5, paddingVertical: 5 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 16, paddingVertical: 4 },
-  label: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
-  clock: { fontSize: 13, fontVariant: ['tabular-nums'] },
-  orbit: { width: 32, height: 32, justifyContent: 'center', alignItems: 'center' },
-  ring: { position: 'absolute', width: 29, height: 29, borderRadius: 15, opacity: 0.4, borderWidth: 0.75 },
+  label: { fontSize: 13, fontWeight: '500', lineHeight: 18, flexShrink: 1 },
+  clock: { fontSize: 13, fontWeight: '500', lineHeight: 18, fontVariant: ['tabular-nums'] },
 })

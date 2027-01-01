@@ -6,16 +6,16 @@ import { StyleSheet, Text, View, type GestureResponderEvent } from 'react-native
 import { ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react-native'
 import { useKit } from './kit'
 import { effortInk } from './desktopPalette'
-import { compactEffort, EffortGrip, effortTitle, type EffortOption } from './phoneSelection'
-import { LiquidTrack } from './liquidTrack'
-import { EndImpact } from './liquidMotion'
+import { compactEffort, effortThumb, effortTitle, type EffortOption } from './phoneSelection'
+import { EffortTrack } from './liquidTrack'
+import { beginEffortDrag, effortStops } from './effortDrag'
 import { PersistentToggle } from './persistent'
 import { withPersistentStop, type PersistentPicker } from './persistentMode'
 
 export const railPadding = 12
 export const railHeader = 48
 export const railHeight = 54
-type Grip = { gesture: EffortGrip; signature: string }
+type Grip = { gesture: NonNullable<ReturnType<typeof beginEffortDrag>>; signature: string; last: number }
 export function EffortSlider({
   steps: levels,
   reset: defaultLevel,
@@ -33,45 +33,32 @@ export function EffortSlider({
   external?: number
   compact?: boolean
 }) {
-  const { c, dark, t, feedback, reduceMotion } = useKit()
+  const { c, dark, t, feedback } = useKit()
   const { levels: steps, reset } = withPersistentStop(levels, defaultLevel, persistent)
   const reserveSwipe = React.useContext(ReservePaneSwipe)
   const [width, measure] = useState(0)
-  const [drag, preview] = useState<number>()
-  const [burst, burstOnce] = useState(0)
+  const [drag, preview] = useState<{ index: number; ratio: number }>()
   const touch = useRef<Grip | undefined>(undefined)
-  const selected = steps.findIndex((s) => s.checked)
-  const index = drag ?? external ?? selected
+  const selected = steps.findIndex(s => s.checked)
   const count = steps.length
-  const nearest =
-    drag !== undefined
-      ? (touch.current?.gesture.hit ?? Math.round(index))
-      : Math.min(count - 1, Math.round(index))
+  const mode = count > levels.length
+  const config = levels.map(s => s.key)
+  const { stops, end } = effortStops(config.map(value => ({ value, disabled: false })), mode, false)
+  const signature = JSON.stringify([model, persistent?.scope, config, mode, width])
+  const index = external ?? selected
+  const nearest = drag?.index ?? Math.min(count - 1, Math.round(index))
   const step = steps[nearest] ?? reset
-  const signature = JSON.stringify([model, steps.map((s) => s.key)])
-  const impact = useRef(new EndImpact(selected === count - 1))
-  const held = drag !== undefined || external !== undefined
+  const held = !!drag || external !== undefined
   const active = compactEffort(step?.key ?? 'default')
   const title = effortTitle(step?.key ?? 'default')
   const tone = effortInk(step?.key ?? 'default', c, dark)
-  const ratio = count === 1 ? (index < 0 ? 0 : 1) : Math.max(0, index) / Math.max(1, count - 1)
+  const before = stops[Math.floor(index)]?.ratio ?? 0
+  const after = stops[Math.ceil(index)]?.ratio ?? before
+  const ratio = drag?.ratio ?? before + (after - before) * (index - Math.floor(index))
   useEffect(() => {
     touch.current = undefined
     preview(undefined)
-    impact.current = new EndImpact(selected === count - 1)
-  }, [signature, count])
-  useEffect(() => {
-    if (!touch.current) impact.current = new EndImpact(selected === count - 1)
-  }, [selected, count])
-  function strike(x: number) {
-    if (count < 2 || !impact.current.sample(x, Date.now())) return false
-    if (!reduceMotion) burstOnce((v) => v + 1)
-    feedback('confirm')
-    return true
-  }
-  useEffect(() => {
-    if (external !== undefined && count > 1) strike(external / (count - 1))
-  }, [external, count])
+  }, [signature])
   if (!count)
     return compact ? null : (
       <Pressable
@@ -88,28 +75,28 @@ export function EffortSlider({
         <ChevronRight size={15} color={c.muted} />
       </Pressable>
     )
-  const commit = (i: number, signal = true) => {
+  const commit = (i: number, tap = false) => {
     const next = i < 0 ? reset : steps[i]
     if (!next) return
-    if (signal && !strike(i / Math.max(1, count - 1))) feedback('select')
-    if (next.checked) return
-    next.run()
+    if (tap && mode && i === levels.length && next.checked) {
+      persistent?.toggle()
+    } else if (!next.checked) next.run()
   }
-  const move = (e: GestureResponderEvent) => {
-    const point = touch.current
-    if (!point || point.signature !== signature) return
-    const { pageX, touches } = e.nativeEvent
-    if (touches?.length > 1) {
+  const sample = (e: GestureResponderEvent, release: boolean) => {
+    const grip = touch.current
+    if (!grip || grip.signature !== signature || e.nativeEvent.touches?.length > 1) {
       touch.current = undefined
       preview(undefined)
       return
     }
-    const old = point.gesture.hit
-    const hit = point.gesture.sample(pageX)
-    const position = point.gesture.position
-    const impactNow = strike(position / Math.max(1, count - 1))
-    if (old !== hit && !impactNow && hit !== count - 1) feedback('select')
-    preview(position)
+    const result = grip.gesture.sample(e.nativeEvent.pageX, e.timeStamp, release)
+    if (result.index !== grip.last) feedback(result.index === count - 1 ? 'confirm' : 'select')
+    grip.last = result.index
+    if (release) {
+      touch.current = undefined
+      preview(undefined)
+      commit(result.index, !result.moved)
+    } else preview(result)
   }
   const adjust = (delta: number) => commit(nearest + delta)
   const arrow = (delta: number) => {
@@ -186,34 +173,27 @@ export function EffortSlider({
       onStartShouldSetResponder={() => width > 0}
       onResponderGrant={(e) => {
         const p = e.nativeEvent
-        touch.current = { gesture: new EffortGrip(p.pageX, p.locationX, width, count, selected), signature }
-        move(e)
+        const travel = Math.max(1, width - 2 * effortThumb)
+        // At phone widths the hit boxes for two neighbouring stops can touch.
+        // Never claim the neighbouring stop just because the lens covers it.
+        const start = p.pageX - p.locationX + effortThumb
+        const gesture = beginEffortDrag(stops, mode ? levels.length : -1, start, travel, p.pageX, e.timeStamp, -1)
+        if (!gesture) return
+        touch.current = { gesture, signature, last: gesture.index }
+        if (gesture.index !== selected) feedback('select')
+        preview(gesture)
       }}
-      onResponderMove={move}
+      onResponderMove={e => sample(e, false)}
       onResponderTerminationRequest={() => false}
       onResponderTerminate={() => {
         touch.current = undefined
         preview(undefined)
       }}
-      onResponderRelease={(e) => {
-        move(e)
-        const grip = touch.current
-        touch.current = undefined
-        preview(undefined)
-        if (grip && grip.signature === signature) {
-          if (grip.gesture.hit === count - 1) strike(1)
-          commit(grip.gesture.hit, false)
-        }
-      }}
+      onResponderRelease={e => sample(e, true)}
     >
-      <LiquidTrack
-        width={width}
-        code={active}
-        ratio={ratio}
-        count={count}
-        held={held}
-        reduced={reduceMotion}
-        burst={burst}
+      <EffortTrack
+        width={width} level={step?.key ?? 'default'} ratio={ratio} held={held}
+        stops={mode ? stops.slice(0, -1) : stops} end={end} mode={mode} selected={nearest}
       />
     </View>
   )
@@ -221,7 +201,7 @@ export function EffortSlider({
     <View style={[styles.footer, { borderTopColor: c.glassBorder }]}>
       {label}
       {rail}
-      {persistent && <PersistentToggle picker={persistent} preview={active === '∞'} />}
+      {persistent && !mode && <PersistentToggle picker={persistent} />}
     </View>
   ) : (
     <View style={{ paddingHorizontal: railPadding, paddingBottom: 3, paddingTop: 4 }}>

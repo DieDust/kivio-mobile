@@ -310,6 +310,7 @@ export function ChatHeader({
                       local - padding - railPadding,
                       w(k) - 2 * (padding + railPadding),
                       stops.length,
+                      stops[0].key,
                     )
                   : undefined
               setPreview(pos)
