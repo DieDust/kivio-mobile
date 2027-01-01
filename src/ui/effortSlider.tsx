@@ -9,14 +9,17 @@ import { effortInk } from './desktopPalette'
 import { compactEffort, EffortGrip, effortTitle, type EffortOption } from './phoneSelection'
 import { LiquidTrack } from './liquidTrack'
 import { EndImpact } from './liquidMotion'
+import { PersistentToggle } from './persistent'
+import { withPersistentStop, type PersistentPicker } from './persistentMode'
 
 export const railPadding = 12
 export const railHeader = 48
 export const railHeight = 54
 type Grip = { gesture: EffortGrip; signature: string }
 export function EffortSlider({
-  steps,
-  reset,
+  steps: levels,
+  reset: defaultLevel,
+  persistent,
   model,
   switchModel,
   external,
@@ -24,12 +27,14 @@ export function EffortSlider({
 }: {
   steps: EffortOption[]
   reset: EffortOption | undefined
+  persistent?: PersistentPicker
   model: string
   switchModel?: () => void
   external?: number
   compact?: boolean
 }) {
   const { c, dark, t, feedback, reduceMotion } = useKit()
+  const { levels: steps, reset } = withPersistentStop(levels, defaultLevel, persistent)
   const reserveSwipe = React.useContext(ReservePaneSwipe)
   const [width, measure] = useState(0)
   const [drag, preview] = useState<number>()
@@ -131,8 +136,8 @@ export function EffortSlider({
     <Pressable
       accessibilityRole="button"
       disabled={nearest < 0}
-      accessibilityLabel={t('恢复模型默认强度', 'Restore model default')}
-      onPress={() => commit(-1)}
+      accessibilityLabel={persistent?.active ? t('关闭持续模式', 'Turn off Persistent') : t('恢复模型默认强度', 'Restore model default')}
+      onPress={persistent?.active ? persistent.toggle : () => commit(-1)}
       hitSlop={compact ? 4 : 3}
       style={({ pressed }) => [
         styles.label,
@@ -150,16 +155,16 @@ export function EffortSlider({
           letterSpacing: -0.23,
         }}
       >
-        {title}
+        {compact && active === '∞' ? t('持续', 'Persistent') : title}
       </Text>
-      {nearest >= 0 && <RotateCcw size={compact ? 12 : 13} strokeWidth={1.85} color={c.muted} />}
+      {nearest >= 0 && active !== '∞' && <RotateCcw size={compact ? 12 : 13} strokeWidth={1.85} color={c.muted} />}
     </Pressable>
   )
   const rail = (
     <View
       accessible
       accessibilityRole="adjustable"
-      accessibilityLabel={t('思考强度', 'Reasoning effort')}
+      accessibilityLabel={persistent ? t('思考强度与持续模式', 'Reasoning effort and Persistent') : t('思考强度', 'Reasoning effort')}
       accessibilityValue={
         nearest < 0
           ? { text: reset?.title ?? 'DEFAULT' }
@@ -216,6 +221,7 @@ export function EffortSlider({
     <View style={[styles.footer, { borderTopColor: c.glassBorder }]}>
       {label}
       {rail}
+      {persistent && <PersistentToggle picker={persistent} preview={active === '∞'} />}
     </View>
   ) : (
     <View style={{ paddingHorizontal: railPadding, paddingBottom: 3, paddingTop: 4 }}>

@@ -760,7 +760,9 @@ export function readWindow(raw: unknown, conversationId: string): Window {
   const result = object(raw)
   const c = object(result.conversation)
   check(result.success === true && c.id === conversationId)
-  const runtime = record(c.agent_runtime) ? c.agent_runtime : {}
+  const rawRuntime = c.agent_runtime ?? c.agentRuntime
+  const runtime = record(rawRuntime) ? rawRuntime : {}
+  const replyModels = c.reply_models ?? c.replyModels
   const revision = integer(c.revision)
   const start = integer(result.history_start)
   const gap = record(result.history_gap)
@@ -805,6 +807,7 @@ export function readWindow(raw: unknown, conversationId: string): Window {
       messages: list,
       agent: agent(runtime),
       ...(runtimeAgentId ? { agentId: runtimeAgentId } : {}),
+      ...(Array.isArray(replyModels) ? { replyModelCount: replyModels.length } : {}),
       model: str(runtime.externalModel ?? runtime.external_model ?? c.model),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(runtimeLocked ? { runtimeLocked: true } : {}),

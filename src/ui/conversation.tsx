@@ -70,7 +70,6 @@ import {
   RotateCcw,
   ScanText,
   Square,
-  Target,
   Terminal,
   Users,
   X,
@@ -183,7 +182,6 @@ import {
   ContextUsageCard,
   ConversationLifecycleRows,
   ConversationRenameSheet,
-  GoalSetupSheet,
   RuntimePickerSheet,
   SubagentHubSheet,
   WorkProgressStrip,
@@ -208,7 +206,9 @@ import {
 } from './conversationLayout'
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
-import { draftText, fillLiveStarter, flushLiveDraft, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
+import { composerScopeKey, draftText, fillLiveStarter, flushLiveDraft, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
+import { persistentAction, PersistentStatus } from './persistent'
+import { persistentRestriction, persistentTurn, type PersistentPicker } from './persistentMode'
 import { shouldUpdateViewportState } from './keyboardMath'
 import { useKeyboardOpen } from './keyboardView'
 import { composeState } from './composition'
@@ -2098,8 +2098,8 @@ function useTurnControls(
         if (warning)
           notice(
             t(
-              '已停止，请在电脑上核对停止标记和目标状态。',
-              'Stopped. Check the stop marker and goal on your computer.',
+              '已停止，请在电脑上核对本轮状态。',
+              'Stopped. Check this turn on your computer.',
             ),
           )
       },
@@ -3005,7 +3005,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     close: closeRuntime,
   } = useComputerRuntime()
   const [renameOpen, setRenameOpen] = useState(false)
-  const [goalSetupOpen, setGoalSetupOpen] = useState(false)
   const [subagentHubOpen, setSubagentHubOpen] = useState(false)
   const [subagentHubInitialId, setSubagentHubInitialId] = useState<string | null>(null)
   const [nativeRoster, setNativeRoster] = useState<NativeSubagentEntry[]>([])
@@ -3026,6 +3025,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [h.bots, id, chat?.botId, thread?.botId],
   )
   const botId = bot?.id || chat?.botId || thread?.botId
+  const [draftMode, setDraftMode] = useState<PersistentPicker>()
+  const picker = draftMode?.scope === composerScopeKey(h.key, h.environmentId, id) &&
+    !chat?.runId && !chat?.archived && !botId && h.writable && h.status === 'online' ? draftMode : undefined
   const tint = useMemo(
     () => (bot ? botTint(resolveBotColor(bot, routesOf(mobile.snapshot())), bot.avatar || bot.id, dark) : undefined),
     [bot, dark],
@@ -3067,6 +3069,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [chat?.messages, h.deliveries, localSends, id, chatLoaded, hasMore],
   )
   const messages = timelineProjection.invertedMessages
+  const persistent = h.status === 'online' && !botId
+    ? persistentTurn(chat, messages, timelineProjection.issuesByMessageId)
+    : undefined
   const prevSubagentsRef = useRef<{
     byMessageId: ReadonlyMap<string, readonly Subagent[]>
     headerSubagents: readonly Subagent[]
@@ -3710,7 +3715,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
 
   const handleQueueFollowUp = useCallback(
     (
-      queued: { text: string; uploads: Host['uploads'][string]; skillId?: string; skillName?: string },
+      queued: { text: string; uploads: Host['uploads'][string]; skillId?: string; skillName?: string; persistent?: boolean },
       mode: ActiveTurnSendMode,
     ) => {
       const current = hostRef.current
@@ -3781,6 +3786,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     if (!composeState(h, id, stage, head.skillId, head.text).eligible) return
 
     if (!mobile.canReleaseFollowUp(h.key, h.environmentId, id)) return
+    if (head.persistent && (chat?.agentId !== 'builtin' || botId || persistentRestriction(chat))) {
+      pauseFollowUp(queueKey, head)
+      notice(t('当前对话已不支持持续模式，消息已保留。', 'Persistent is unavailable. The queued message was kept.'))
+      return
+    }
     const popped = removeQueuedFollowUp(queueKey, head.id)
     if (!popped) return
     drainingQueueRef.current = true
@@ -3825,6 +3835,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     queueKey,
     outboxKey,
     chat?.runId,
+    botId,
     chat?.archived,
     pending.length,
     h,
@@ -4262,8 +4273,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   const hasWorkProgress = Boolean(
     chat?.todos?.length ||
       chat?.plan?.plan?.trim() ||
-      chat?.plan?.mode === 'plan' ||
-      (chat?.goal && (chat.goal.objective?.trim() || chat.goal.criteria.length > 0)),
+      chat?.plan?.mode === 'plan',
   )
 
   return (
@@ -4274,7 +4284,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         onBack={flow.back}
         onTitle={openDetails}
         model={chat?.model || runtimeLabel || agent || t('默认模型','Default model')}
-        effort={chat?.reasoningEffort}
+        effort={persistent || picker?.active ? 'persistent' : chat?.reasoningEffort}
         target={runtimeTarget}
         pick={canSwitchRuntime ? pickRuntime : undefined}
         quick={needsHostAction ? <HostAction host={h} compact /> : inlineFiles ?
@@ -4288,6 +4298,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           stage >= 2 && (!inlineFiles || needsHostAction) &&
             {icon:FolderOpen,label:t('项目文件','Project files'),run:()=>tools('files')},
           stage >= 2 && {icon:FolderGit2, label:t('当前改动','Current changes'),run:()=>tools('diff')},
+          persistentAction(picker, t),
           stage >= 3 && h.full && h.writable && isOnline &&
             {icon: Terminal, label:t('交互终端','Terminal'), run:()=>tools('terminal')},
           stage >= 2 && {icon:FileText, label:t('只读输出','Read-only output'),run:()=>tools('output')},
@@ -4470,6 +4481,9 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               {t(`Hook 警告 · ${chat.hookWarning}`, `Hook warning · ${chat.hookWarning}`)}
             </Txt>
           )}
+          {persistent && (
+            <PersistentStatus key={persistent.runId} startedAt={persistent.startedAt} stopping={!!turn.stopping} />
+          )}
           {!hasRelevant && hasWorkProgress && (
             <WorkProgressStrip
               hostKey={h.key}
@@ -4478,7 +4492,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               online={isOnline}
               todos={chat?.todos}
               plan={chat?.plan}
-              goal={chat?.goal}
               running={hasActiveRun}
             />
           )}
@@ -4504,6 +4517,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           <ComposerPopoverContext.Provider value={setComposerPopover}>
             <Composer
               host={composerHost}
+              botId={botId}
+              onPersistentChange={setDraftMode}
               id={id}
               viewport={answeringInput ? viewport : Math.max(0, viewport - controlHeight)}
               recording={recording}
@@ -4639,24 +4654,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               }}
             />
           )}
-          {!chat?.archived && h.status === 'online' && h.writable && !!mobile.goalControl && (
-            <Row
-              icon={Target}
-              title={
-                chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled'
-                  ? t('编辑持久目标', 'Edit active goal')
-                  : t('启动持久目标', 'Start persistent goal')
-              }
-              subtitle={
-                chat?.goal?.objective ||
-                t('设定终态目标与验收标准，代理持续迭代直至达成', 'Run autonomously against verified acceptance criteria')
-              }
-              onPress={() => {
-                show(false)
-                setGoalSetupOpen(true)
-              }}
-            />
-          )}
           {showSubagentMenuItem && (
             <Row
               icon={Users}
@@ -4702,19 +4699,6 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
           close={() => setRenameOpen(false)}
         />
       )}
-      {goalSetupOpen && (
-        <GoalSetupSheet
-          hostKey={h.key}
-          conversationId={id}
-          initialObjective={
-            chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled'
-              ? chat.goal.objective
-              : ''
-          }
-          isEdit={Boolean(chat?.goal && chat.goal.status !== 'completed' && chat.goal.status !== 'cancelled')}
-          close={() => setGoalSetupOpen(false)}
-        />
-      )}
       {subagentHubOpen && (
         <SubagentHubSheet
           hostKey={h.key}
@@ -4736,6 +4720,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       {runtimeOpen && (
         <RuntimePickerSheet
           host={h}
+          persistent={picker}
           conversationId={id}
           projectId={chat?.projectId || thread?.projectId}
           currentAgentId={chat?.agentId}

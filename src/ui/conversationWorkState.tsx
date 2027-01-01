@@ -17,7 +17,6 @@ import {
   FileText,
   GitBranch,
   ListTodo,
-  Pause,
   Pencil,
   Pin,
   PinOff,
@@ -25,7 +24,6 @@ import {
   Send,
   Sparkles,
   Square,
-  Target,
   Trash2,
   Users,
   XCircle,
@@ -35,7 +33,6 @@ import {
   type Agent,
   type CompactionMarker,
   type ContextUsage,
-  type GoalState,
   type Host,
   type PlanState,
   type Subagent,
@@ -52,6 +49,8 @@ import { EffortSlider } from './effortSlider'
 import { effortPicker, effortStops, effortTitle } from './phoneSelection'
 import { compactSearch } from './popupPlacement'
 import { AgentHeading, AgentList, CatalogPanel, ModelGroupList, type CatalogPane } from './agentModelPicker'
+import { PersistentToggle } from './persistent'
+import type { PersistentPicker } from './persistentMode'
 import { agentTap } from './agentChoice'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -71,7 +70,7 @@ import { chooseRuntime } from './localStability'
 import { localOutboxScope } from './optimisticTimeline'
 import { Reply } from './reply'
 import { ThinkingOrb } from './chatLoading'
-import { formatTokenCount, goalStatusInfo } from './richMediaUtils'
+import { formatTokenCount } from './richMediaUtils'
 import { useAgentCatalog } from './useLocalStability'
 export { formatTokenCount } from './richMediaUtils'
 
@@ -287,7 +286,6 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   online = false,
   todos,
   plan,
-  goal,
   running = false,
 }: {
   hostKey?: string
@@ -296,37 +294,22 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   online?: boolean
   todos?: TodoItem[]
   plan?: PlanState
-  goal?: GoalState
   running?: boolean
 }) {
   const { c, t, feedback, notice } = useKit()
-  const [sheet, setSheet] = useState<'todos' | 'plan' | 'goal' | null>(null)
+  const [sheet, setSheet] = useState<'todos' | 'plan' | null>(null)
   const [controlBusy, setControlBusy] = useState(false)
   const canMutate = Boolean(hostKey && conversationId && writable && online && !controlBusy)
   const hasIncompleteTodos = Boolean(
     todos?.some((x) => x.status !== 'completed' && x.status !== 'cancelled'),
   )
   const hasPlan = Boolean(plan?.plan?.trim() || plan?.mode === 'plan')
-  const hasGoal = Boolean(goal && (goal.objective?.trim() || goal.criteria.length > 0))
-  const showStrip = hasIncompleteTodos || hasPlan || hasGoal
+  const showStrip = hasIncompleteTodos || hasPlan
   if (!showStrip && !sheet) return null
 
   const todoDone = todos?.filter((x) => x.status === 'completed').length ?? 0
   const todoTotal = todos?.length ?? 0
   const activeTodo = todos?.find((x) => x.status === 'in_progress')
-  const goalDone = goal?.criteria.filter((x) => x.verified).length ?? 0
-  const goalTotal = goal?.criteria.length ?? 0
-  const goalMeta = goal ? goalStatusInfo(goal.status, t) : undefined
-  const goalColor =
-    goalMeta?.tone === 'success'
-      ? c.success
-      : goalMeta?.tone === 'danger'
-        ? c.danger
-        : goalMeta?.tone === 'warning'
-          ? c.warning
-          : goalMeta?.tone === 'muted'
-            ? c.muted
-            : c.accent
 
   return (
     <>
@@ -371,35 +354,6 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                 {activeTodo
                   ? `${todoDone}/${todoTotal} · ${activeTodo.content}`
                   : t(`待办 ${todoDone}/${todoTotal}`, `Tasks ${todoDone}/${todoTotal}`)}
-              </Txt>
-              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-            </ProgressStripPill>
-          )}
-          {hasGoal && goal && (
-            <ProgressStripPill
-              label={t('查看目标验收进度', 'View goal criteria')}
-              borderColor={goalMeta?.tone === 'success' || goalMeta?.tone === 'danger' ? goalColor : c.border}
-              maxWidth={240}
-              onPress={() => {
-                feedback('select')
-                setSheet('goal')
-              }}
-            >
-              <Target size={13} strokeWidth={1.85} color={goalColor} />
-              <Txt
-                kind="meta"
-                numberOfLines={1}
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: '500',
-                  color: c.text,
-                  flexShrink: 1,
-                  fontVariant: ['tabular-nums'],
-                }}
-              >
-                {goalTotal > 0
-                  ? t(`目标 ${goalDone}/${goalTotal}`, `Goal ${goalDone}/${goalTotal}`)
-                  : goal.objective || t('目标进度', 'Goal')}
               </Txt>
               <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
             </ProgressStripPill>
@@ -488,129 +442,6 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
         </Sheet>
       )}
 
-      {sheet === 'goal' && goal && (
-        <Sheet title={t('目标与验收标准', 'Goal & criteria')} close={() => setSheet(null)}>
-          <View style={[styles.pad, { gap: 12 }]}>
-            {!!goal.objective && (
-              <SurfaceCard style={{ padding: 14, gap: 4 }}>
-                <Txt kind="meta">{t('目标', 'Objective')}</Txt>
-                <Txt kind="label" selectable style={{ lineHeight: 21 }}>
-                  {goal.objective}
-                </Txt>
-                {(goalMeta?.label || goal.progressSummary || goal.statusReason) && (
-                  <Txt
-                    kind="meta"
-                    style={{ paddingTop: 4, color: goalMeta?.tone === 'danger' ? c.danger : c.muted }}
-                  >
-                    {join(goalMeta?.label, goal.progressSummary, goal.statusReason)}
-                  </Txt>
-                )}
-              </SurfaceCard>
-            )}
-            {canMutate && !!mobile.goalControl && (
-              <View style={[styles.row, { flexWrap: 'wrap', gap: 8 }]}>
-                {(goal.status === 'active' || goal.status === 'verifying' || goal.status === 'waiting') && (
-                  <Button
-                    variant="secondary"
-                    icon={Pause}
-                    disabled={controlBusy}
-                    label={t('暂停目标', 'Pause')}
-                    onPress={() => {
-                      if (!hostKey || !conversationId || !mobile.goalControl) return
-                      setControlBusy(true)
-                      feedback('confirm')
-                      void mobile
-                        .goalControl(hostKey, conversationId, { kind: 'pause' })
-                        .then(() => notice(t('已暂停持久目标', 'Goal paused')))
-                        .catch((err) => notice(problem(err, t)))
-                        .finally(() => setControlBusy(false))
-                    }}
-                  />
-                )}
-                {(goal.status === 'paused' || goal.status === 'blocked') && (
-                  <Button
-                    variant="primary"
-                    icon={Play}
-                    disabled={controlBusy}
-                    label={t('恢复执行', 'Resume')}
-                    onPress={() => {
-                      if (!hostKey || !conversationId || !mobile.goalControl) return
-                      setControlBusy(true)
-                      feedback('confirm')
-                      void mobile
-                        .goalControl(hostKey, conversationId, { kind: 'resume' })
-                        .then(() => {
-                          notice(t('已恢复持久目标', 'Goal resumed'))
-                          setSheet(null)
-                        })
-                        .catch((err) => notice(problem(err, t)))
-                        .finally(() => setControlBusy(false))
-                    }}
-                  />
-                )}
-                {goal.status !== 'completed' && goal.status !== 'cancelled' && (
-                  <Button
-                    variant="secondary"
-                    icon={XCircle}
-                    disabled={controlBusy}
-                    label={t('取消目标', 'Cancel goal')}
-                    onPress={() => {
-                      if (!hostKey || !conversationId || !mobile.goalControl) return
-                      setControlBusy(true)
-                      feedback('confirm')
-                      void mobile
-                        .goalControl(hostKey, conversationId, { kind: 'cancel' })
-                        .then(() => {
-                          notice(t('已取消持久目标', 'Goal cancelled'))
-                          setSheet(null)
-                        })
-                        .catch((err) => notice(problem(err, t)))
-                        .finally(() => setControlBusy(false))
-                    }}
-                  />
-                )}
-              </View>
-            )}
-            {goal.criteria.map((cr) => (
-              <View
-                key={cr.id}
-                style={[
-                  styles.row,
-                  {
-                    alignItems: 'flex-start',
-                    gap: 10,
-                    padding: 12,
-                    borderRadius: corners.field,
-                    borderCurve: 'continuous',
-                    backgroundColor: c.surface,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: cr.verified ? c.success : c.border,
-                  },
-                ]}
-              >
-                <View style={{ paddingTop: 2 }}>
-                  {cr.verified ? (
-                    <CheckCircle2 size={16} strokeWidth={2} color={c.success} />
-                  ) : (
-                    <Circle size={16} strokeWidth={1.75} color={c.muted} />
-                  )}
-                </View>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Txt style={{ fontSize: 14.5, lineHeight: 20, color: c.text }} selectable>
-                    {cr.text}
-                  </Txt>
-                  {!!cr.evidence && (
-                    <Txt kind="meta" selectable style={{ color: c.secondary }}>
-                      {cr.evidence}
-                    </Txt>
-                  )}
-                </View>
-              </View>
-            ))}
-          </View>
-        </Sheet>
-      )}
-
       {sheet === 'plan' && plan && (
         <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setSheet(null)}>
           <View style={[styles.pad, { gap: 12 }]}>
@@ -672,6 +503,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
 
 export function RuntimePickerSheet({
   host: h,
+  persistent,
   conversationId,
   projectId,
   currentAgentId,
@@ -688,6 +520,7 @@ export function RuntimePickerSheet({
   onDraft,
 }: {
   host: Host
+  persistent?: PersistentPicker
   conversationId: string
   projectId?: string
   currentAgentId?: string
@@ -853,13 +686,15 @@ export function RuntimePickerSheet({
   const reset = stale && !pending && !!selected
   const canRetry = !!activeKey && !pending && !levels && !stale
   const footer = (dismiss: () => void) => {
-    if (!catalog.length || (!effortOnly && (!selected || (!pending && !stale && !levels?.length && !canRetry))))
+    const mode = !readOnly && resolvedAgent?.id === 'builtin' ? persistent : undefined
+    if (!catalog.length || (!effortOnly && (!selected || (!mode && !pending && !stale && !levels?.length && !canRetry))))
       return null
     const setLevel = (value: string) => {
       if (!resolvedAgent || !selected || pending || (value && !levels?.includes(value))) return
       commit(dismiss, resolvedAgent, selected, value)
     }
-    const { rows } = effortPicker({ values: levels ?? [], selected: selectedEffort }, setLevel, zh)
+    const values = resolvedAgent?.id === 'builtin' ? levels?.filter(value => value.toLowerCase() !== 'persistent') : levels
+    const { rows } = effortPicker({ values: values ?? [], selected: selectedEffort }, setLevel, zh)
     const stops = effortStops(rows)
     return (
       <View
@@ -876,42 +711,47 @@ export function RuntimePickerSheet({
             key={scope}
             model={selected?.name || ''}
             steps={stops}
+            persistent={mode}
             reset={rows[rows.length - 1]}
             compact
           />
         ) : (
-          <Pressable
-            style={[
-              styles.row,
-              {
-                minHeight: 64,
-                borderTopWidth: StyleSheet.hairlineWidth,
-                borderTopColor: c.glassBorder,
-                gap: 8,
-              },
-            ]}
-            disabled={!retryAgent && (readOnly || !(canRetry || reset))}
-            accessibilityRole={retryAgent || canRetry || reset ? 'button' : 'text'}
-            onPress={() => (retryAgent ? list.reload() : reset ? setLevel('') : reload((n) => n + 1))}
-          >
-            <Txt
-              kind="label"
-              numberOfLines={1}
-              style={{ maxWidth: '40%', color: effortInk(selectedEffort || 'default', c, dark) }}
+          <View style={styles.row}>
+            <Pressable
+              style={[
+                styles.row,
+                {
+                  flex: 1,
+                  minHeight: 64,
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: c.glassBorder,
+                  gap: 8,
+                },
+              ]}
+              disabled={!retryAgent && (readOnly || !(canRetry || reset))}
+              accessibilityRole={retryAgent || canRetry || reset ? 'button' : 'text'}
+              onPress={() => (retryAgent ? list.reload() : reset ? setLevel('') : reload((n) => n + 1))}
             >
-              {effortTitle(selectedEffort || 'default')}
-            </Txt>
-            <Txt
-              kind="meta"
-              style={{
-                flex: 1,
-                textAlign: 'right',
-                color: retryAgent || (!readOnly && (reset || canRetry)) ? c.accent : c.muted,
-              }}
-            >
-              {message}
-            </Txt>
-          </Pressable>
+              <Txt
+                kind="label"
+                numberOfLines={1}
+                style={{ maxWidth: '40%', color: effortInk(selectedEffort || 'default', c, dark) }}
+              >
+                {effortTitle(selectedEffort || 'default')}
+              </Txt>
+              <Txt
+                kind="meta"
+                style={{
+                  flex: 1,
+                  textAlign: 'right',
+                  color: retryAgent || (!readOnly && (reset || canRetry)) ? c.accent : c.muted,
+                }}
+              >
+                {message}
+              </Txt>
+            </Pressable>
+            {mode && <PersistentToggle picker={mode} />}
+          </View>
         )}
       </View>
     )
@@ -1164,75 +1004,6 @@ export function ConversationRenameSheet({
           label={busy ? t('保存中…', 'Saving…') : t('保存标题', 'Save title')}
           disabled={!canSave}
           onPress={save}
-        />
-      </View>
-    </Sheet>
-  )
-}
-
-export function GoalSetupSheet({
-  hostKey,
-  conversationId,
-  initialObjective = '',
-  isEdit = false,
-  close,
-}: {
-  hostKey: string
-  conversationId: string
-  initialObjective?: string
-  isEdit?: boolean
-  close: () => void
-}) {
-  const { c, dark, t, feedback, notice } = useKit()
-  const [objective, setObjective] = useState(initialObjective)
-  const [busy, setBusy] = useState(false)
-  const clean = objective.trim()
-  const canSubmit = !busy && clean.length > 0
-
-  const submit = () => {
-    if (!canSubmit || !mobile.goalControl) return
-    setBusy(true)
-    feedback('confirm')
-    void mobile
-      .goalControl(hostKey, conversationId, { kind: isEdit ? 'edit' : 'start', objective: clean })
-      .then(() => {
-        notice(isEdit ? t('已更新持久目标', 'Goal updated') : t('已启动持久目标', 'Goal started'))
-        close()
-      })
-      .catch((err) => {
-        setBusy(false)
-        notice(problem(err, t))
-      })
-  }
-
-  return (
-    <Sheet title={isEdit ? t('编辑持久目标', 'Edit goal') : t('启动持久目标', 'Start goal')} close={close}>
-      <View style={[styles.pad, { gap: 12 }]}>
-        <Txt kind="meta" style={{ color: c.secondary }}>
-          {t(
-            '设定明确的终态验收目标后，代理将持续推进并逐项核验标准，直到目标全部达成。',
-            'Define a clear end-state objective; the agent will keep iterating and verifying criteria until fully achieved.',
-          )}
-        </Txt>
-        <SurfaceCard style={{ padding: 12 }}>
-          <TextInput
-            autoFocus
-            multiline
-            value={objective}
-            onChangeText={setObjective}
-            maxLength={4000}
-            placeholder={t('描述需要彻底完成的任务与验收要求…', 'Describe the goal and acceptance requirements…')}
-            placeholderTextColor={c.muted}
-            keyboardAppearance={dark ? 'dark' : 'light'}
-            style={[styles.body, { color: c.text, fontSize: 15, minHeight: 88, textAlignVertical: 'top', padding: 0 }]}
-          />
-        </SurfaceCard>
-        <Button
-          variant="primary"
-          icon={Target}
-          label={busy ? t('提交中…', 'Submitting…') : isEdit ? t('更新目标', 'Update goal') : t('启动目标', 'Start goal')}
-          disabled={!canSubmit}
-          onPress={submit}
         />
       </View>
     </Sheet>
