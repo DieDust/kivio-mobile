@@ -23,7 +23,7 @@ import { NavPill } from './phoneDock'
 import { useComposerMotion } from './dockTransition'
 import { ActionMenu, MotionPress, type MenuActions } from './phoneMotion'
 import type { AnchorRect } from './popupPlacement'
-import { compactEffort, effortTitle, navOnLeft, navWidth, type PhonePage } from './phoneSelection'
+import { effortBadgeWidth, compactEffort, effortTitle, navOnLeft, navWidth, type PhonePage } from './phoneSelection'
 import { PersistentMark } from './effortLens'
 import { effortInk } from './desktopPalette'
 
@@ -278,13 +278,13 @@ export function ComputerChatHeader({
               disabled={!pick}
               onPress={() => open(true)}
               accessibilityLabel={t('思考强度', 'Reasoning effort') + ' · ' + effortTitle(value)}
-              style={[styles.choice, { paddingLeft: 7, paddingRight: 10, gap: 7 }]}
+              style={[styles.choice, { width: effortBadgeWidth, flexShrink: 0, paddingLeft: 6, paddingRight: 8, gap: 4 }]}
             >
               <View style={{ height: 15, width: StyleSheet.hairlineWidth, backgroundColor: c.border }} />
               {value === 'persistent' ? <PersistentMark size={22} /> : <Text
                 numberOfLines={1}
                 maxFontSizeMultiplier={1.2}
-                style={{ fontSize: 12, fontWeight: '700', color: effortInk(value, c, dark) }}
+                style={{ flex: 1, textAlign: 'center', fontSize: 12, fontWeight: '700', color: effortInk(value, c, dark) }}
               >
                 {compactEffort(value)}
               </Text>}

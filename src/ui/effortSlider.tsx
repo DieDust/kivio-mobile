@@ -3,17 +3,16 @@ import { ReservePaneSwipe } from './paneGesture'
 import { MotionPress as Pressable } from './phoneMotion'
 import React, { useEffect, useRef, useState } from 'react'
 import { StyleSheet, Text, View, type GestureResponderEvent } from 'react-native'
-import { ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react-native'
+import { ChevronRight } from 'lucide-react-native'
 import { useKit } from './kit'
 import { effortInk } from './desktopPalette'
-import { compactEffort, effortThumb, effortTitle, type EffortOption } from './phoneSelection'
+import { compactEffort, effortThumb, effortTitle, effortValueWidth, effortGap, effortLabelInset, effortEndInset, type EffortOption } from './phoneSelection'
 import { EffortTrack } from './liquidTrack'
 import { beginEffortDrag, effortStops } from './effortDrag'
 import { PersistentToggle } from './persistent'
 import { withPersistentStop, type PersistentPicker } from './persistentMode'
 
-export const railPadding = 12
-export const railHeader = 48
+export const railHeader = 42
 export const railHeight = 54
 type Grip = { gesture: NonNullable<ReturnType<typeof beginEffortDrag>>; signature: string; last: number }
 export function EffortSlider({
@@ -39,10 +38,11 @@ export function EffortSlider({
   const [width, measure] = useState(0)
   const [drag, preview] = useState<{ index: number; ratio: number }>()
   const touch = useRef<Grip | undefined>(undefined)
-  const selected = steps.findIndex(s => s.checked)
+  const checked = steps.findIndex(s => s.checked)
+  const selected = checked >= 0 ? checked : steps.findIndex(s => s.suggested)
   const count = steps.length
   const mode = count > levels.length
-  const config = levels.map(s => s.key)
+  const config = levels.map(s => compactEffort(s.key) === 'OFF' ? 'off' : s.key)
   const { stops, end } = effortStops(config.map(value => ({ value, disabled: false })), mode, false)
   const signature = JSON.stringify([model, persistent?.scope, config, mode, width])
   const index = external ?? selected
@@ -50,7 +50,7 @@ export function EffortSlider({
   const step = steps[nearest] ?? reset
   const held = !!drag || external !== undefined
   const active = compactEffort(step?.key ?? 'default')
-  const title = effortTitle(step?.key ?? 'default')
+  const title = step?.display ?? effortTitle(step?.key ?? 'default')
   const tone = effortInk(step?.key ?? 'default', c, dark)
   const before = stops[Math.floor(index)]?.ratio ?? 0
   const after = stops[Math.ceil(index)]?.ratio ?? before
@@ -99,52 +99,18 @@ export function EffortSlider({
     } else preview(result)
   }
   const adjust = (delta: number) => commit(nearest + delta)
-  const arrow = (delta: number) => {
-    const I = delta < 0 ? Minus : Plus
-    const disabled = !steps[nearest + delta]
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={
-          delta < 0 ? t('降低思考强度', 'Decrease effort') : t('提高思考强度', 'Increase effort')
-        }
-        disabled={disabled}
-        onPress={() => adjust(delta)}
-        style={({ pressed }) => [
-          styles.arrow,
-          { opacity: disabled ? 0.27 : pressed ? 0.55 : 1, backgroundColor: pressed ? c.hover : 'transparent' },
-        ]}
-      >
-        <I size={17} strokeWidth={1.8} color={c.muted} />
-      </Pressable>
-    )
-  }
   const label = (
     <Pressable
       accessibilityRole="button"
-      disabled={nearest < 0}
+      disabled={!reset || (nearest < 0 && !!reset.checked)}
       accessibilityLabel={persistent?.active ? t('关闭持续模式', 'Turn off Persistent') : t('恢复模型默认强度', 'Restore model default')}
       onPress={persistent?.active ? persistent.toggle : () => commit(-1)}
-      hitSlop={compact ? 4 : 3}
-      style={({ pressed }) => [
-        styles.label,
-        { opacity: pressed ? 0.65 : 1, width: compact ? 75 : undefined, maxWidth: '100%' },
-      ]}
+      style={({ pressed }) => [styles.label, { opacity: pressed ? 0.65 : 1 }]}
     >
-      <Text
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.23}
-        style={{
-          fontWeight: '600',
-          fontSize: compact ? 13 : 17,
-          color: tone,
-          flexShrink: 1,
-          letterSpacing: -0.23,
-        }}
-      >
-        {compact && active === '∞' ? t('持续', 'Persistent') : title}
+      <Text numberOfLines={1} maxFontSizeMultiplier={1.2} adjustsFontSizeToFit minimumFontScale={0.8}
+        style={{ width: '100%', fontWeight: '600', fontSize: 13, color: tone, letterSpacing: 0.13, fontVariant: ['tabular-nums'] }}>
+        {active === '∞' ? t('持续', 'Persistent') : title}
       </Text>
-      {nearest >= 0 && active !== '∞' && <RotateCcw size={compact ? 12 : 13} strokeWidth={1.85} color={c.muted} />}
     </Pressable>
   )
   const rail = (
@@ -165,7 +131,8 @@ export function EffortSlider({
       style={{
         height: railHeight,
         justifyContent: 'center',
-        flex: compact ? 1 : undefined,
+        flex: 1,
+        minWidth: 0,
         opacity: width ? 1 : 0,
       }}
       onLayout={(e) => measure(e.nativeEvent.layout.width)}
@@ -192,44 +159,26 @@ export function EffortSlider({
       onResponderRelease={e => sample(e, true)}
     >
       <EffortTrack
-        width={width} level={step?.key ?? 'default'} ratio={ratio} held={held}
-        stops={mode ? stops.slice(0, -1) : stops} end={end} mode={mode} selected={nearest}
+        width={width} level={active === 'OFF' ? 'off' : active === 'ON' ? 'high' : step?.key ?? 'default'} ratio={ratio} held={held}
+        stops={mode ? stops.slice(0, -1) : stops} end={end} mode={mode}
       />
     </View>
   )
-  return compact ? (
-    <View style={[styles.footer, { borderTopColor: c.glassBorder }]}>
-      {label}
-      {rail}
-      {persistent && !mode && <PersistentToggle picker={persistent} />}
-    </View>
-  ) : (
-    <View style={{ paddingHorizontal: railPadding, paddingBottom: 3, paddingTop: 4 }}>
-      <View style={styles.header}>
-        {arrow(-1)}
-        <View style={{ flex: 1, alignItems: 'center', gap: 3 }}>
-          {label}
-          <Pressable
-            style={{ flexDirection: 'row', alignItems: 'center', maxWidth: '100%', gap: 2 }}
-            hitSlop={4}
-            accessibilityRole="button"
-            accessibilityLabel={t('切换模型', 'Switch model')}
-            onPress={switchModel}
-          >
-            <Text
-              numberOfLines={1}
-              maxFontSizeMultiplier={1.2}
-              ellipsizeMode="middle"
-              style={{ flexShrink: 1, fontSize: 12, color: c.muted }}
-            >
-              {model}
-            </Text>
-            <ChevronRight size={12} color={c.muted} />
-          </Pressable>
-        </View>
-        {arrow(1)}
+  return (
+    <View>
+      {!compact && (
+        <Pressable style={styles.header} onPress={switchModel}
+          accessibilityRole="button" accessibilityLabel={t('切换模型', 'Switch model')}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.2} ellipsizeMode="middle"
+            style={{ flex: 1, fontWeight: '500', fontSize: 14, color: c.text }}>{model}</Text>
+          <ChevronRight size={15} color={c.muted} />
+        </Pressable>
+      )}
+      <View style={[styles.footer, { borderTopColor: c.glassBorder }]}>
+        {label}
+        {rail}
+        {persistent && !mode && <PersistentToggle picker={persistent} />}
       </View>
-      {rail}
     </View>
   )
 }
@@ -243,20 +192,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   header: {
-    height: railHeader,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginHorizontal: -7,
+    height: railHeader, flexDirection: 'row', alignItems: 'center',
+    paddingLeft: effortLabelInset, paddingRight: effortEndInset, gap: effortGap,
   },
   footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    marginTop: 4,
-    paddingHorizontal: 9,
-    height: 60,
+    flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth,
+    paddingLeft: effortLabelInset, paddingRight: effortEndInset, gap: effortGap, height: railHeight,
   },
-  arrow: { width: 40, height: 40, borderRadius: corners.pill, alignItems: 'center', justifyContent: 'center' },
-  label: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  label: { width: effortValueWidth, flexShrink: 0, height: 44, justifyContent: 'center' },
 })

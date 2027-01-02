@@ -1,5 +1,5 @@
 import { corners } from './corners'
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
 import { Animated, ScrollView, StyleSheet, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
@@ -30,7 +30,10 @@ import {
   reasoningTail,
   resolveToolDisplay,
 } from './streamMotion'
+import { ArtifactStrip } from './richMedia'
+import { readImages } from './turnLayout'
 
+type Viewer = Omit<ComponentProps<typeof ArtifactStrip>, 'artifacts'>
 type ToolItem = NonNullable<Message['tools']>[number]
 
 function toolGlyph(name: string): LucideIcon {
@@ -84,7 +87,9 @@ const MiniCopyButton = memo(function MiniCopyButton({ text, label }: { text: str
 const WorkLogToolRow = memo(function WorkLogToolRow({
   tool,
   createdAt,
+  viewer,
 }: {
+  viewer: Viewer
   tool: ToolItem
   createdAt: number
 }) {
@@ -111,7 +116,8 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
   const hasRawArgs = Boolean(
     tool.arguments?.trim() || (resolved.innerArgs && Object.keys(resolved.innerArgs).length > 0),
   )
-  const hasPayload = Boolean(hasRawArgs || tool.output || tool.error)
+  const images = useMemo(() => readImages(tool), [tool])
+  const hasPayload = Boolean(images.length || hasRawArgs || tool.output || tool.error)
   // Lazily parse & format full arguments only when the user actually expands this tool row.
   const cleanedArgs = useMemo(
     () =>
@@ -169,7 +175,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
               flexShrink: detail ? 0 : 1,
             }}
           >
-            {verb}
+            {images.length ? t(`查看了 ${images.length} 张图片`, `Viewed ${images.length} image${images.length === 1 ? '' : 's'}`) : verb}
           </Txt>
           {!!detail && (
             <Txt
@@ -217,6 +223,7 @@ const WorkLogToolRow = memo(function WorkLogToolRow({
             </Txt>
             <RunStatus value={tool.status} />
           </View>
+          {!!images.length && <ArtifactStrip {...viewer} artifacts={images} />}
           {!!cleanedArgs && (
             <Txt kind="mono" selectable style={{ fontSize: 12, lineHeight: 17.5, color: c.secondary }}>
               {cleanedArgs}
@@ -597,7 +604,8 @@ export const TurnWorkLog = memo(function TurnWorkLog({
 
 // The single header controls disclosure, but details stay between the same
 // text and delivery segments in both the live and restored message.
-export const TurnWorkDetails = memo(function TurnWorkDetails({ tools, reasoning, createdAt }: {
+export const TurnWorkDetails = memo(function TurnWorkDetails({ tools, reasoning, createdAt, viewer }: {
+  viewer: Viewer
   tools: ToolItem[]; reasoning?: string; createdAt: number
 }) {
   const { c, reduceMotion } = useKit()
@@ -631,7 +639,7 @@ export const TurnWorkDetails = memo(function TurnWorkDetails({ tools, reasoning,
       )}
 
       {toolList.map((tool) => (
-        <WorkLogToolRow key={tool.id} tool={tool} createdAt={createdAt} />
+        <WorkLogToolRow key={tool.id} tool={tool} createdAt={createdAt} viewer={viewer} />
       ))}
       </View>
     </RevealMotion>

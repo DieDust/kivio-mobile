@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readWindow } from '../core/chat'
 import type { Artifact, Message, MessageSegment } from '../core/types'
-import { buildInterleavedTurnBlocks } from './turnLayout'
+import { buildInterleavedTurnBlocks, readImages } from './turnLayout'
 import { partitionTurnTools, type MessageTool } from './mcpReceipts'
 
 const image = (id: string): Artifact => ({ id, name: id + '.png', mimeType: 'image/png', path: '/a/' + id + '.png' })
@@ -80,12 +80,12 @@ test('a prepared selection waits until completion, suppresses intermediate files
   assert.deepEqual(sequence(m), ['present_artifacts', m.content, 'art_y.png'])
 })
 
-test('ordinary tool images, rich cards and following text use the same timeline, with unique file identity', () => {
+test('read inputs are not delivered even if the host mirrors them on the message', () => {
   const photo = image('art_cat')
   const tools: MessageTool[] = [{ id: 'show', name: 'read', status: 'success', artifacts: [photo] },
     { id: 'card', name: 'render', status: 'completed', htmlRender: { attachmentId: 'card', title: 'Report', height: 260 } }]
   const m = load([], [...order, segment(4, 'card', 'tool'), segment(5, 'C')], [photo], 'ABC')
-  assert.deepEqual(sequence({ ...m, tools }), ['A', 'read', 'art_cat.png', 'check', 'B', 'card', 'C'])
+  assert.deepEqual(sequence({ ...m, tools }), ['A', 'read', 'check', 'B', 'card', 'C'])
 })
 
 test('failed, sensitive or foreign calls cannot promote a preview from unrelated history', () => {
@@ -102,4 +102,34 @@ test('legacy output paths are scoped to completed external images and stay in de
   const m = load(tools, [], [])
   assert.deepEqual(sequence(m)?.filter(v => /\.(png|webp|jpg)$/.test(v)), ['first.png', 'second.webp'])
   assert.equal(sequence(m)?.at(-1), 'AB')
+})
+
+test('read images stay inside their owning work row until explicitly presented', () => {
+  const photo = image('art_input')
+  for (const name of ['read', 'native__read', 'ReadFile', 'read_file']) {
+    const read = { id: 'show', name, status: 'completed', source: 'native', artifacts: [photo] }
+    const m = load([read], order, [])
+    assert.deepEqual(readImages(m.tools![0]), [photo])
+    for (const streaming of [true, false]) {
+      assert.deepEqual(sequence({ ...m, streaming }), ['A', name, 'check', 'B'])
+    }
+    for (const mode of ['preview', 'prepare']) {
+      const selected = load([read, call('pick', mode, [photo.id!])], [...order, segment(4, 'pick', 'tool')], [])
+      assert.deepEqual(sequence(selected), ['A', name, 'check', 'B', ...(mode === 'prepare' ? ['present_artifacts'] : []), photo.name])
+    }
+  }
+})
+
+test('read metadata is sanitized, unrelated outputs and explicit inline markdown survive', () => {
+  const photo = image('art_input')
+  const out = image('art_output')
+  const tool = { id: 'show', name: 'inspect', source: 'native', status: 'completed', artifacts: [photo],
+    structured_content: { type: 'image_read', privateField: 'do not copy' } }
+  const m = load([tool], order, [photo, out])
+  assert.deepEqual(m.tools![0].structured, { type: 'image_read' })
+  assert.deepEqual(sequence(m), ['A', 'inspect', 'check', 'B', out.name])
+  const body = '![picked](artifact:art_input)'
+  const picked = load([tool], [segment(0, 'show', 'tool'), segment(1, body)], [photo], body)
+  assert.ok(!project(picked)?.some(b => b.kind === 'delivery'))
+  assert.deepEqual(readImages({ ...m.tools![0], status: 'failed' }), [])
 })

@@ -26,13 +26,17 @@ function Trace() {
 export const EffortLens = memo(function EffortLens({ level, size, running = false }: {
   level: string; size: number; running?: boolean
 }) {
-  const { reduceMotion } = useKit()
+  const { dark, reduceMotion } = useKit()
   const visible = useScreenFocused(running)
   const active = useAppActive(running)
   const animate = running && visible && active && !reduceMotion
   const { depth, tint } = effortPaint(level)
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')
   const mode = level === 'persistent'
+  // Match the pearl and glass mix of the shader while its first frame loads.
+  // The standalone Persistent badge keeps its opaque, high-contrast background.
+  const pearl = dark ? '#302f42' : '#eee9f0'
+  const glass = mix(pearl, tint, dark ? 0.57 : 0.52)
   const icon = size * 16 / 27
   return (
     <View pointerEvents="none" style={{ width: size, height: size, borderRadius: size / 2,
@@ -41,8 +45,8 @@ export const EffortLens = memo(function EffortLens({ level, size, running = fals
       <Svg width={size} height={size} viewBox="0 0 27 27" style={{ position: 'absolute' }}>
         <Defs>
           <LinearGradient id={id + 'body'} x1="0%" y1="0%" x2="0%" y2="100%">
-            <Stop offset="0" stopColor={mix(depth, tint, 0.37)} />
-            <Stop offset="0.98" stopColor={tint} />
+            <Stop offset="0" stopColor={mode ? mix(depth, tint, 0.37) : mix(glass, '#ffffff', 0.14)} />
+            <Stop offset="0.98" stopColor={mode ? tint : mix(glass, depth, 0.09)} />
           </LinearGradient>
           <RadialGradient id={id + 'key'} cx="29%" cy="11%" rx="31%" ry="31%">
             <Stop offset="0" stopColor="#fff" stopOpacity={0.41} /><Stop offset="1" stopColor="#fff" stopOpacity={0} />

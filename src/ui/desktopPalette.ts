@@ -60,7 +60,7 @@ const palettes = {
   persistent: palette(7, '#141344', '#41389a', '#986ce7', '#92edff', '#412281', '#c5b6ff'),
 }
 const aliases: Record<string, keyof typeof palettes> = {
-  min: 'low', minimal: 'low', xlow: 'low', verylow: 'low', med: 'medium',
+  on: 'high', min: 'low', minimal: 'low', xlow: 'low', verylow: 'low', med: 'medium',
   veryhigh: 'xhigh', extrahigh: 'xhigh', maximum: 'max', xmax: 'max', ultrahigh: 'ultra',
 }
 export function effortPaint(level?: string) {

@@ -1435,6 +1435,7 @@ const MessageRow = memo(function MessageRow({
     }),
     [user, event, subagentNotice, m.segments, workTools, m.reasoning, m.content, m.streaming, m.artifacts, history, partitionedTools],
   )
+  const viewer = useMemo(() => ({ hostId, conversationId: id, online, onOpenFile }), [hostId, id, online, onOpenFile])
   const [manualOpen, setManualOpen] = useState<boolean>()
   const expanded = manualOpen ?? (!!m.streaming || m.streamOutcome === 'cancelled')
   const toggleTools = useCallback(() => setManualOpen(!expanded), [expanded])
@@ -1651,12 +1652,12 @@ const MessageRow = memo(function MessageRow({
               />
             )
           ) : (
-            expanded && <TurnWorkDetails key={block.id} reasoning={block.reasoning}
+            expanded && <TurnWorkDetails viewer={viewer} key={block.id} reasoning={block.reasoning}
               tools={block.tools} createdAt={m.createdAt} />
           ),
         )
       ) : hasLeadingWorkLog && expanded && (
-        <TurnWorkDetails reasoning={m.reasoning} tools={workTools} createdAt={m.createdAt} />
+        <TurnWorkDetails viewer={viewer} reasoning={m.reasoning} tools={workTools} createdAt={m.createdAt} />
       )}
       {!user &&
         promotedSteers.map((entry) => (

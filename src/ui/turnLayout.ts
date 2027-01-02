@@ -62,6 +62,19 @@ function cliImage(tool: MessageTool): Artifact | undefined {
   if (isImageName(name, '')) return { path, name, mimeType: 'image/*' }
 }
 
+// A read consumes a file. Only an explicit presentation, markdown reference
+// or a separate producing tool can promote that input into the answer.
+function isRead(tool: MessageTool) {
+  const action = tool.name.trim().toLowerCase().replace(/^native__/, '').replace(/[-_ ]/g, '')
+  return tool.structured?.type === 'image_read' || action === 'read' || action === 'readfile'
+}
+
+export function readImages(tool: MessageTool) {
+  return isRead(tool) && completed(tool)
+    ? tool.artifacts?.filter(a => isImageName(a.name, a.mimeType)) ?? []
+    : []
+}
+
 type TurnOptions = {
   content: string
   streaming?: boolean
@@ -100,7 +113,16 @@ export function buildInterleavedTurnBlocks(
   let fallback = segments.some(s => s.kind === 'reasoning' && s.text?.trim()) ? undefined : reasoning?.trim()
   let hasSelection = false
   let hasDelivery = false
+  const inputs = new Set<string>()
   for (const tool of pending.values()) {
+    if (isRead(tool)) {
+      for (const a of tool.artifacts ?? []) {
+        if (!isImageName(a.name, a.mimeType)) continue
+        if (a.id) inputs.add(a.id)
+        if (a.path) inputs.add(a.path)
+        if (!a.id && !a.path) inputs.add(a.dataUrl || a.name)
+      }
+    }
     const info = tool.structured
     if (tool.source !== 'native' || tool.name !== 'present_artifacts' ||
         info?.type !== 'artifact_presentation' || !Array.isArray(info.artifactIds) || !completed(tool)) continue
@@ -159,7 +181,8 @@ export function buildInterleavedTurnBlocks(
     if (!tool.htmlRender) work(id, tool)
     if (!completed(tool) || preview) return
     const cli = cliImage(tool)
-    const items = tool.artifacts?.filter(item => !item.id || !hasSelection) ?? []
+    const items = tool.artifacts?.filter(item => (!item.id || !hasSelection) &&
+      !(isRead(tool) && isImageName(item.name, item.mimeType))) ?? []
     if (cli?.path) items.push(byPath.get(cli.path) ?? cli)
     deliver(id, items, tool.htmlRender)
   }
@@ -187,7 +210,8 @@ export function buildInterleavedTurnBlocks(
   }
   for (const tool of pending.values()) placeTool('tool:' + tool.id, tool)
   if (fallback) work('thought', undefined, fallback)
-  const tail = (options?.artifacts ?? []).filter(a => !a.id || !hasSelection)
+  const tail = (options?.artifacts ?? []).filter(a =>
+    (!a.id || !hasSelection) && !inputs.has(a.id || a.path || a.dataUrl || a.name) && !(a.path && inputs.has(a.path)))
   if (!options?.streaming) {
     for (const id of prepared) {
       const item = lookup(id)

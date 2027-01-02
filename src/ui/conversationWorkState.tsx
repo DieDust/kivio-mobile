@@ -694,7 +694,12 @@ export function RuntimePickerSheet({
       commit(dismiss, resolvedAgent, selected, value)
     }
     const values = resolvedAgent?.id === 'builtin' ? levels?.filter(value => value.toLowerCase() !== 'persistent') : levels
-    const { rows } = effortPicker({ values: values ?? [], selected: selectedEffort }, setLevel, zh)
+    // The built-in host resolves an unset or obsolete preference to High,
+    // or the last supported strength. Opening a picker must not issue a write.
+    const fallback = !isExternal && values?.length
+      ? (values.includes('high') ? 'high' : values.at(-1))
+      : undefined
+    const { rows } = effortPicker({ values: values ?? [], selected: selectedEffort, default: fallback }, setLevel, zh)
     const stops = effortStops(rows)
     return (
       <View
@@ -706,7 +711,7 @@ export function RuntimePickerSheet({
           gap: 8,
         }}
       >
-        {stops.length > 0 && !stale && !readOnly ? (
+        {stops.length > 0 && !readOnly ? (
           <EffortSlider
             key={scope}
             model={selected?.name || ''}

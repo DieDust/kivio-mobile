@@ -296,6 +296,7 @@ function parseReceiptStructured(
   serverName?: string,
 ): Record<string, unknown> | undefined {
   if (!record(raw)) return undefined
+  if (source === 'native' && raw.type === 'image_read') return { type: raw.type }
   // Presentation IDs are part of the desktop timeline. Keep only the
   // display fields of the native envelope (never arbitrary tool payloads).
   if (source === 'native' && toolName === 'present_artifacts' && raw.type === 'artifact_presentation') {
