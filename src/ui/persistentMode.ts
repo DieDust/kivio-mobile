@@ -90,3 +90,14 @@ export function withPersistentStop(
   stops.push({ key: 'persistent', title: 'Persistent', checked: mode.active, run: mode.toggle })
   return { levels: stops, reset: mode.active && reset ? wrap(reset) : reset }
 }
+
+// Desktop uses 2px between the value and unit and 7px between clock parts.
+// Keep each number with its unit, including when a minute or hour rolls over.
+export function persistentDuration(ms: number, zh: boolean) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const parts: string[] = []
+  if (seconds >= 3600) parts.push(Math.floor(seconds / 3600) + (zh ? '\u2009小时' : '\u2009h'))
+  if (seconds >= 60) parts.push(Math.floor(seconds / 60) % 60 + (zh ? '\u2009分钟' : '\u2009m'))
+  parts.push(seconds % 60 + (zh ? '\u2009秒' : '\u2009s'))
+  return parts.join('\u2002')
+}

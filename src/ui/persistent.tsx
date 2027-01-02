@@ -4,9 +4,11 @@ import { Infinity as InfinityIcon, X } from 'lucide-react-native'
 import { PersistentMark } from './effortLens'
 import type { Chat } from '../core/types'
 import { useKit, type Translate } from './kit'
-import { useElapsed } from './motionClock'
+import { formatElapsed, useElapsedMillis } from './motionClock'
+import { chatFrame } from './chatLayout'
 import { MotionPress, type MenuItem } from './phoneMotion'
 import {
+  persistentDuration,
   isPersistentCommand,
   persistentCommand,
   persistentRestriction,
@@ -121,18 +123,26 @@ export function PersistentHint({ picker, disabled }: { picker?: PersistentPicker
 }
 
 export const PersistentStatus = memo(function PersistentStatus({
-  startedAt, stopping,
-}: { startedAt: number; stopping: boolean }) {
-  const { c, t } = useKit()
-  const elapsed = useElapsed(startedAt)
+  startedAt, stopping, clock = 'units',
+}: { startedAt: number; stopping: boolean; clock?: 'units' | 'short' | 'hidden' }) {
+  const compact = clock !== 'units'
+  const { c, t, zh } = useKit()
+  const elapsed = useElapsedMillis(startedAt)
+  const duration = elapsed == null ? undefined : persistentDuration(elapsed, zh)
+  const label = stopping ? t('正在停止', 'Stopping') : t('处理中', 'Processing')
   return (
-    <View style={styles.status} accessible accessibilityLabel={t('持续模式', 'Persistent') + ' · ' +
-      (stopping ? t('正在停止', 'Stopping') : t('处理中', 'Processing')) + (elapsed ? ' · ' + elapsed : '')}>
+    <View style={[styles.status, compact && { gap: 6 }]} accessible
+      accessibilityLabel={[t('持续模式', 'Persistent'), label, duration].filter(Boolean).join(' · ')}>
       <PersistentMark running={!stopping} />
-      <Text numberOfLines={1} style={[styles.label, { color: c.text }]}>
-        {stopping ? t('正在停止', 'Stopping') : t('持续处理中', 'Processing')}
-      </Text>
-      {!!elapsed && <Text style={[styles.clock, { color: c.text }]}>{elapsed}</Text>}
+      <Text numberOfLines={1} maxFontSizeMultiplier={1.35}
+        style={[chatFrame.statusText, { color: c.text, flexShrink: 1 }]}>{label}</Text>
+      {elapsed != null && clock !== 'hidden' && (
+        <Text numberOfLines={1} maxFontSizeMultiplier={1.35}
+          style={[chatFrame.statusText, styles.clock, { color: c.text, borderLeftColor: c.text + '33' },
+            compact && { paddingLeft: 6, marginLeft: 0 }]}>
+          {compact ? formatElapsed(elapsed) : duration}
+        </Text>
+      )}
     </View>
   )
 })
@@ -141,7 +151,7 @@ const styles = StyleSheet.create({
   toggle: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, marginRight: -6 },
   hint: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12,
     minHeight: 38, borderRadius: 20, marginHorizontal: 6, marginBottom: 5, paddingVertical: 5 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 16, paddingVertical: 4 },
+  status: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: 9, paddingVertical: 4 },
   label: { fontSize: 13, fontWeight: '500', lineHeight: 18, flexShrink: 1 },
-  clock: { fontSize: 13, fontWeight: '500', lineHeight: 18, fontVariant: ['tabular-nums'] },
+  clock: { marginLeft: 3, paddingLeft: 12, borderLeftWidth: 1 },
 })

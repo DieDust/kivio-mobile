@@ -206,7 +206,7 @@ import {
 import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
 import { composerScopeKey, draftText, fillLiveStarter, flushLiveDraft, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
-import { persistentAction, PersistentStatus } from './persistent'
+import { persistentAction } from './persistent'
 import { persistentRestriction, persistentTurn, type PersistentPicker } from './persistentMode'
 import { shouldUpdateViewportState } from './keyboardMath'
 import { useKeyboardOpen } from './keyboardView'
@@ -4401,17 +4401,16 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
               {t(`Hook 警告 · ${chat.hookWarning}`, `Hook warning · ${chat.hookWarning}`)}
             </Txt>
           )}
-          {persistent && (
-            <PersistentStatus key={persistent.runId} startedAt={persistent.startedAt} stopping={!!turn.stopping} />
-          )}
-          {!hasRelevant && hasWorkProgress && (
+          {(persistent || (!hasRelevant && hasWorkProgress)) && (
             <WorkProgressStrip
+              key={composerScopeKey(h.key, h.environmentId, id)}
+              status={persistent && { ...persistent, stopping: !!turn.stopping }}
               hostKey={h.key}
               conversationId={id}
               writable={h.writable}
               online={isOnline}
-              todos={chat?.todos}
-              plan={chat?.plan}
+              todos={hasRelevant ? undefined : chat?.todos}
+              plan={hasRelevant ? undefined : chat?.plan}
               running={hasActiveRun}
             />
           )}

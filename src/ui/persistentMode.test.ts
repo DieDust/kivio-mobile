@@ -7,7 +7,7 @@ import { canInjectFollowUp, enqueueFollowUp, removeQueuedFollowUp } from './foll
 import { projectOptimisticTimeline } from './optimisticTimeline'
 import { effortPicker, effortStops } from './phoneSelection'
 import {
-  isPersistentCommand, linkMessage, persistentRestriction, persistentTurn, removePersistentCommand, withPersistentStop,
+  isPersistentCommand, linkMessage, persistentDuration, persistentRestriction, persistentTurn, removePersistentCommand, withPersistentStop,
 } from './persistentMode'
 
 const builtin = { agentId: 'builtin' }
@@ -126,4 +126,13 @@ test('slash completion maps the built-in alias only at the start and keeps exter
   assert.equal(buildSlashSuggestions({ ...opts, atMessageStart: false }).some(x => x.slash === '/persistent'), false)
   assert.equal(buildSlashSuggestions({ ...opts, persistent: false }).some(x => x.slash === '/goal'), false)
   assert.equal(buildSlashSuggestions({ ...opts, persistent: false, externalCommands: [{ name: 'goal', slash: '/goal' }] })[0]?.slash, '/goal')
+})
+
+test('Persistent uses the desktop time units across locales and clock boundaries', () => {
+  assert.equal(persistentDuration(-500, false), '0\u2009s')
+  assert.equal(persistentDuration(59_999, true), '59\u2009秒')
+  assert.equal(persistentDuration(60_000, true), '1\u2009分钟\u20020\u2009秒')
+  assert.equal(persistentDuration(2_525_000, false), '42\u2009m\u20025\u2009s')
+  assert.equal(persistentDuration(3_601_000, false), '1\u2009h\u20020\u2009m\u20021\u2009s')
+  assert.equal(persistentDuration(12_842_000, true), '3\u2009小时\u200234\u2009分钟\u20022\u2009秒')
 })

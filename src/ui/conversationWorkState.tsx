@@ -1,5 +1,5 @@
 import { corners } from './corners'
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePrompt } from './prompts'
 import { Keyboard, Animated, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
@@ -8,15 +8,10 @@ import {
   ArchiveRestore,
   ArrowUpRight,
   Check,
-  CheckCircle2,
   ChevronRight,
-  Circle,
-  CircleDot,
   Copy,
   Eraser,
-  FileText,
   GitBranch,
-  ListTodo,
   Pencil,
   Pin,
   PinOff,
@@ -44,6 +39,7 @@ import { findRemoteModel, remoteChoiceKey, type RemoteModel } from '../core/mode
 import { effortInk } from './desktopPalette'
 import { routesOf } from '../core/devices'
 import { AnchorPopup } from './phoneMotion'
+import { WorkStatus, type RunningStatus } from './workStatus'
 import type { AnchorRect } from './popupPlacement'
 import { EffortSlider } from './effortSlider'
 import { effortPicker, effortStops, effortTitle } from './phoneSelection'
@@ -207,52 +203,6 @@ export const CompactionDivider = memo(function CompactionDivider({ marker }: { m
   )
 })
 
-const ProgressStripPill = memo(function ProgressStripPill({
-  label,
-  borderColor,
-  maxWidth,
-  onPress,
-  children,
-}: {
-  label: string
-  borderColor: string
-  maxWidth?: number
-  onPress: () => void
-  children: ReactNode
-}) {
-  const { c, reduceMotion } = useKit()
-  const springPress = useScalePress(reduceMotion, 0.97)
-  return (
-    <Animated.View style={{ transform: [{ scale: springPress.scale }] }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
-        onPressIn={springPress.onPressIn}
-        onPressOut={springPress.onPressOut}
-        onPress={onPress}
-        style={({ pressed }) => [
-          styles.row,
-          {
-            gap: 6,
-            minHeight: 30,
-            paddingHorizontal: 11,
-            paddingVertical: 5,
-            borderRadius: corners.pill,
-            borderCurve: 'continuous',
-            backgroundColor: pressed ? c.hover : c.surface,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor,
-            maxWidth,
-          },
-        ]}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
-  )
-})
-
 const PlanCopyButton = memo(function PlanCopyButton({ planText }: { planText: string }) {
   const { t, feedback, notice } = useKit()
   const [copiedPlan, setCopiedPlan] = useState(false)
@@ -280,6 +230,7 @@ const PlanCopyButton = memo(function PlanCopyButton({ planText }: { planText: st
 })
 
 export const WorkProgressStrip = memo(function WorkProgressStrip({
+  status,
   hostKey,
   conversationId,
   writable = false,
@@ -288,6 +239,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   plan,
   running = false,
 }: {
+  status?: RunningStatus
   hostKey?: string
   conversationId?: string
   writable?: boolean
@@ -297,153 +249,25 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   running?: boolean
 }) {
   const { c, t, feedback, notice } = useKit()
-  const [sheet, setSheet] = useState<'todos' | 'plan' | null>(null)
+  const [planOpen, setPlanOpen] = useState(false)
   const [controlBusy, setControlBusy] = useState(false)
   const canMutate = Boolean(hostKey && conversationId && writable && online && !controlBusy)
-  const hasIncompleteTodos = Boolean(
-    todos?.some((x) => x.status !== 'completed' && x.status !== 'cancelled'),
-  )
   const hasPlan = Boolean(plan?.plan?.trim() || plan?.mode === 'plan')
-  const showStrip = hasIncompleteTodos || hasPlan
-  if (!showStrip && !sheet) return null
-
-  const todoDone = todos?.filter((x) => x.status === 'completed').length ?? 0
-  const todoTotal = todos?.length ?? 0
-  const activeTodo = todos?.find((x) => x.status === 'in_progress')
+  if (!status && !todos?.length && !hasPlan && !planOpen) return null
 
   return (
     <>
-      {showStrip && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{
-            paddingHorizontal: 12,
-            paddingTop: 4,
-            paddingBottom: 2,
-            gap: 8,
-          }}
-        >
-          {hasIncompleteTodos && (
-            <ProgressStripPill
-              label={t('查看代理待办清单', 'View agent checklist')}
-              borderColor={activeTodo ? c.softLine : c.border}
-              maxWidth={260}
-              onPress={() => {
-                feedback('select')
-                setSheet('todos')
-              }}
-            >
-              {activeTodo && running ? (
-                <ThinkingOrb size={13} color={c.accent} />
-              ) : (
-                <ListTodo size={13} strokeWidth={1.85} color={c.secondary} />
-              )}
-              <Txt
-                kind="meta"
-                numberOfLines={1}
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: '500',
-                  color: c.text,
-                  flexShrink: 1,
-                  fontVariant: ['tabular-nums'],
-                }}
-              >
-                {activeTodo
-                  ? `${todoDone}/${todoTotal} · ${activeTodo.content}`
-                  : t(`待办 ${todoDone}/${todoTotal}`, `Tasks ${todoDone}/${todoTotal}`)}
-              </Txt>
-              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-            </ProgressStripPill>
-          )}
-          {hasPlan && plan && (
-            <ProgressStripPill
-              label={t('查看执行方案', 'View plan')}
-              borderColor={plan?.mode === 'plan' ? c.accent : c.border}
-              onPress={() => {
-                feedback('select')
-                setSheet('plan')
-              }}
-            >
-              <FileText size={13} strokeWidth={1.85} color={plan?.mode === 'plan' ? c.accent : c.secondary} />
-              <Txt
-                kind="meta"
-                numberOfLines={1}
-                ellipsizeMode="tail"
-                style={{ fontSize: 12.5, fontWeight: '500', color: plan?.mode === 'plan' ? c.accent : c.text }}
-              >
-                {plan?.mode === 'plan' ? t('规划模式', 'Plan mode') : t('执行方案', 'Plan')}
-              </Txt>
-              <ChevronRight size={13} strokeWidth={1.8} color={c.muted} />
-            </ProgressStripPill>
-          )}
-        </ScrollView>
-      )}
-
-      {sheet === 'todos' && todos && (
-        <Sheet
-          title={t(`代理待办 · ${todoDone}/${todoTotal}`, `Checklist · ${todoDone}/${todoTotal}`)}
-          close={() => setSheet(null)}
-        >
-          <View style={[styles.pad, { gap: 10 }]}>
-            {todos.map((item) => {
-              const done = item.status === 'completed'
-              const active = item.status === 'in_progress'
-              return (
-                <View
-                  key={item.id}
-                  style={[
-                    styles.row,
-                    {
-                      alignItems: 'flex-start',
-                      gap: 10,
-                      padding: 12,
-                      borderRadius: corners.field,
-                      borderCurve: 'continuous',
-                      backgroundColor: active ? c.soft : c.surface,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: active ? c.softLine : c.border,
-                    },
-                  ]}
-                >
-                  <View style={{ paddingTop: 2 }}>
-                    {done ? (
-                      <CheckCircle2 size={16} strokeWidth={2} color={c.success} />
-                    ) : active ? (
-                      <CircleDot size={16} strokeWidth={2} color={c.accent} />
-                    ) : (
-                      <Circle size={16} strokeWidth={1.75} color={c.muted} />
-                    )}
-                  </View>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Txt
-                      style={{
-                        fontSize: 14.5,
-                        lineHeight: 20,
-                        fontWeight: active ? '600' : '400',
-                        color: done ? c.muted : c.text,
-                        textDecorationLine: done || item.status === 'cancelled' ? 'line-through' : 'none',
-                      }}
-                    >
-                      {item.content}
-                    </Txt>
-                    {!!item.description && (
-                      <Txt kind="meta" style={{ color: c.secondary }}>
-                        {item.description}
-                      </Txt>
-                    )}
-                  </View>
-                </View>
-              )
-            })}
-          </View>
-        </Sheet>
-      )}
-
-      {sheet === 'plan' && plan && (
-        <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setSheet(null)}>
+      <WorkStatus
+        status={status}
+        todos={todos}
+        planActive={plan?.mode === 'plan'}
+        onPlan={hasPlan ? () => {
+          feedback('select')
+          setPlanOpen(true)
+        } : undefined}
+      />
+      {planOpen && plan && (
+        <Sheet title={plan.title || t('执行方案', 'Execution plan')} close={() => setPlanOpen(false)}>
           <View style={[styles.pad, { gap: 12 }]}>
             <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
               {canMutate && !running && !!mobile.setPlanMode && (
@@ -480,7 +304,7 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
                     .executePlan(hostKey, conversationId)
                     .then(() => {
                       notice(t('已批准并开始执行方案', 'Plan approved and executing'))
-                      setSheet(null)
+                      setPlanOpen(false)
                     })
                     .catch((err) => notice(problem(err, t)))
                     .finally(() => setControlBusy(false))
