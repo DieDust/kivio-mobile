@@ -207,7 +207,7 @@ import { Composer, ComposerPopoverContext } from './composer'
 import { segmentUserMessageTokens } from './composerTokens'
 import { composerScopeKey, draftText, fillLiveStarter, flushLiveDraft, quoteIntoLiveDraft, replaceLiveDraft } from './draft'
 import { persistentAction } from './persistent'
-import { persistentRestriction, persistentTurn, type PersistentPicker } from './persistentMode'
+import { linkEffort, persistentRestriction, persistentTurn, type PersistentPicker } from './persistentMode'
 import { shouldUpdateViewportState } from './keyboardMath'
 import { useKeyboardOpen } from './keyboardView'
 import { composeState } from './composition'
@@ -2946,8 +2946,8 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
   )
   const botId = bot?.id || chat?.botId || thread?.botId
   const [draftMode, setDraftMode] = useState<PersistentPicker>()
-  const picker = draftMode?.scope === composerScopeKey(h.key, h.environmentId, id) &&
-    !chat?.runId && !chat?.archived && !botId && h.writable && h.status === 'online' ? draftMode : undefined
+  const draftPicker = draftMode?.scope === composerScopeKey(h.key, h.environmentId, id) &&
+    !chat?.archived && !botId && h.writable && h.status === 'online' ? draftMode : undefined
   const tint = useMemo(
     () => (bot ? botTint(resolveBotColor(bot, routesOf(mobile.snapshot())), bot.avatar || bot.id, dark) : undefined),
     [bot, dark],
@@ -2989,9 +2989,11 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
     [chat?.messages, h.deliveries, localSends, id, chatLoaded, hasMore],
   )
   const messages = timelineProjection.invertedMessages
-  const persistent = h.status === 'online' && !botId
-    ? persistentTurn(chat, messages, timelineProjection.issuesByMessageId)
-    : undefined
+  const effortState = linkEffort(
+    chat?.reasoningEffort, draftPicker, chat?.runId,
+    h.status === 'online' && !botId ? persistentTurn(chat, messages, timelineProjection.issuesByMessageId) : undefined,
+  )
+  const { turn: persistent, picker } = effortState
   const prevSubagentsRef = useRef<{
     byMessageId: ReadonlyMap<string, readonly Subagent[]>
     headerSubagents: readonly Subagent[]
@@ -4204,7 +4206,7 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
         onBack={flow.back}
         onTitle={openDetails}
         model={chat?.model || runtimeLabel || agent || t('默认模型','Default model')}
-        effort={persistent || picker?.active ? 'persistent' : chat?.reasoningEffort}
+        effort={effortState.display}
         target={runtimeTarget}
         pick={canSwitchRuntime ? pickRuntime : undefined}
         quick={needsHostAction ? <HostAction host={h} compact /> : inlineFiles ?
@@ -4639,16 +4641,14 @@ export function Conversation({ host: h, page }: { host: Host; page: ChatPage }) 
       {runtimeOpen && (
         <RuntimePickerSheet
           host={h}
-          persistent={picker}
+          effort={effortState}
           conversationId={id}
           projectId={chat?.projectId || thread?.projectId}
           currentAgentId={chat?.agentId}
           currentAgentName={agent}
           currentModel={chat?.model}
           currentProviderId={chat?.providerId}
-          currentReasoning={chat?.reasoningEffort}
           runtimeLocked={chat?.runtimeLocked}
-          running={Boolean(chat?.runId)}
           anchor={runtimeOpen.anchor}
           effortOnly={runtimeOpen.effortOnly}
           close={closeRuntime}

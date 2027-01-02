@@ -91,7 +91,7 @@ import {
 } from './flow'
 import { composerScopeKey, replaceLiveDraft, useDraft } from './draft'
 import { PersistentHint, persistentAction, persistentHelp, usePersistentDraft } from './persistent'
-import { linkMessage } from './persistentMode'
+import { linkEffort, linkMessage } from './persistentMode'
 import { shortcutScope, intentDrafts, appendShortcutText, draftLifetime, draftAfterFailure, draftReviewSlot, type DraftReview } from './intentDrafts'
 import { shouldUpdateViewportState } from './keyboardMath'
 import {
@@ -1063,6 +1063,7 @@ export function NewConversation({
     composerScopeKey(h.key, h.environmentId, id), { agentId: agent?.id }, available, text, edit,
   )
 
+  const effortState = linkEffort(effort, mode.picker)
   const latest = h.deliveries
     .slice()
     .reverse()
@@ -1470,7 +1471,7 @@ export function NewConversation({
         onBack={flow.back}
         onTitle={switchProject}
         model={modelPillLabel}
-        effort={mode.picker?.active ? 'persistent' : effort}
+        effort={effortState.display}
         alert={hasRunIssue}
         target={runtimeTarget}
         pick={busy || recording ? undefined : openRuntime}
@@ -1699,14 +1700,13 @@ export function NewConversation({
       {!!runtime && (
         <RuntimePickerSheet
           host={h}
-          persistent={mode.picker}
+          effort={effortState}
           conversationId={id}
           projectId={projectId}
           currentAgentId={agent?.id}
           currentAgentName={agent?.name}
           currentModel={model?.id}
           currentProviderId={model?.providerId}
-          currentReasoning={effort}
           {...runtime}
           close={closeRuntime}
           onDraft={(next, picked, level) => {

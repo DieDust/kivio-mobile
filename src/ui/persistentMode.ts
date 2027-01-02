@@ -70,6 +70,22 @@ export type PersistentPicker = {
   toggle: () => void
 }
 
+// A live turn is read-only, but its presentation outlives the draft that
+// started it. Keep the model preference separate from the visible mode.
+export function linkEffort(
+  reasoning: string | undefined,
+  draft?: PersistentPicker,
+  runId?: string,
+  active?: ReturnType<typeof persistentTurn>,
+) {
+  const turn = active?.runId === runId ? active : undefined
+  const picker = runId ? undefined : draft
+  const display = turn || picker?.active ? 'persistent' : reasoning
+  return { reasoning, display, picker, running: !!runId, turn }
+}
+
+export type LinkEffort = ReturnType<typeof linkEffort>
+
 // The final stop is a local composer choice. It never reaches setRuntime,
 // saved defaults or provider reasoning parameters.
 export function withPersistentStop(

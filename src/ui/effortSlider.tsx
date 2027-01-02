@@ -10,11 +10,41 @@ import { compactEffort, effortThumb, effortTitle, effortValueWidth, effortGap, e
 import { EffortTrack } from './liquidTrack'
 import { beginEffortDrag, effortStops } from './effortDrag'
 import { PersistentToggle } from './persistent'
-import { withPersistentStop, type PersistentPicker } from './persistentMode'
+import { withPersistentStop, type LinkEffort, type PersistentPicker } from './persistentMode'
 
 export const railHeader = 42
 export const railHeight = 54
 type Grip = { gesture: NonNullable<ReturnType<typeof beginEffortDrag>>; signature: string; last: number }
+// Present the same endpoint as the editable rail, without a gesture
+// responder, accessibility actions or a callback that can write a level.
+export function RunningEffort({ effort }: { effort: LinkEffort }) {
+  const { c, dark, t } = useKit()
+  const [width, measure] = useState(0)
+  const level = effort.display || 'default'
+  const title = effortTitle(level)
+  const hint = effort.turn
+    ? t('本轮正在持续执行，结束后可调整思考强度。', 'Persistent is running. Adjust reasoning after this turn.')
+    : t('本轮结束后可调整思考强度。', 'Adjust reasoning after this turn.')
+  const { end } = effortStops([], true, true)
+  return (
+    <View accessible accessibilityRole="text" accessibilityLabel={title + '. ' + hint}
+      style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 4 }}>
+      <View style={[styles.footer, { borderTopWidth: 0 }]}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={1.2} adjustsFontSizeToFit minimumFontScale={0.8}
+          style={[styles.value, { color: effortInk(level, c, dark), width: effort.turn ? effortValueWidth : '100%' }]}>
+          {title}
+        </Text>
+        {effort.turn && (
+          <View style={{ flex: 1 }} onLayout={e => measure(e.nativeEvent.layout.width)}>
+            <EffortTrack width={width} level={level} ratio={1} held={false} stops={[]} end={end} mode />
+          </View>
+        )}
+      </View>
+      <Text style={{ color: c.secondary, fontSize: 13, paddingHorizontal: effortLabelInset }}>{hint}</Text>
+    </View>
+  )
+}
+
 export function EffortSlider({
   steps: levels,
   reset: defaultLevel,
@@ -108,7 +138,7 @@ export function EffortSlider({
       style={({ pressed }) => [styles.label, { opacity: pressed ? 0.65 : 1 }]}
     >
       <Text numberOfLines={1} maxFontSizeMultiplier={1.2} adjustsFontSizeToFit minimumFontScale={0.8}
-        style={{ width: '100%', fontWeight: '600', fontSize: 13, color: tone, letterSpacing: 0.13, fontVariant: ['tabular-nums'] }}>
+        style={[styles.value, { width: '100%', color: tone }]}>
         {active === '∞' ? t('持续', 'Persistent') : title}
       </Text>
     </Pressable>
@@ -199,5 +229,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth,
     paddingLeft: effortLabelInset, paddingRight: effortEndInset, gap: effortGap, height: railHeight,
   },
+  value: { fontWeight: '600', fontSize: 13, letterSpacing: 0.13, fontVariant: ['tabular-nums'] },
   label: { width: effortValueWidth, flexShrink: 0, height: 44, justifyContent: 'center' },
 })

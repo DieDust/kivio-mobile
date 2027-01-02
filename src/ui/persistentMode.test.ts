@@ -7,7 +7,7 @@ import { canInjectFollowUp, enqueueFollowUp, removeQueuedFollowUp } from './foll
 import { projectOptimisticTimeline } from './optimisticTimeline'
 import { effortPicker, effortStops } from './phoneSelection'
 import {
-  isPersistentCommand, linkMessage, persistentDuration, persistentRestriction, persistentTurn, removePersistentCommand, withPersistentStop,
+  isPersistentCommand, linkEffort, linkMessage, persistentDuration, persistentRestriction, persistentTurn, removePersistentCommand, withPersistentStop,
 } from './persistentMode'
 
 const builtin = { agentId: 'builtin' }
@@ -79,6 +79,34 @@ test('only the live turn starts the orbit; cancellation, older turns and deliver
   assert.equal(persistentTurn({ ...w.chat, agentId: 'codex' }, [user], new Map()), undefined)
   applyEvent(w, eventValue({ ...event, type: 'run_cancelled', seq: 2, full: '', conversationRevision: 3 }))
   assert.equal(current(), undefined)
+})
+
+test('a desktop Persistent turn wins over reasoning and cannot edit the draft or leak to the next turn', () => {
+  const draft = { scope: 'conv', active: true, toggle: () => assert.fail('display must never toggle') }
+  for (const reasoning of ['xhigh', 'medium', undefined]) {
+    const w = windowFor({ thinking_level: reasoning })
+    const event = { protocolVersion: 1, scope: 'run', conversationId: 'conv', runId: 'a', messageId: 'out', baseRevision: 2 }
+    applyEvent(w, eventValue({ ...event, type: 'run_started', seq: 1, recovery: null }))
+    const turn = persistentTurn(w.chat, w.chat.messages.slice().reverse(), new Map())
+    const live = linkEffort(w.chat.reasoningEffort, undefined, w.chat.runId, turn)
+    assert.equal(live.display, 'persistent')
+    assert.equal(live.turn?.runId, 'a')
+    assert.equal(live.reasoning, reasoning)
+    assert.equal(live.picker, undefined)
+    assert.equal(live.running, true)
+    applyEvent(w, eventValue({ ...event, type: 'run_cancelled', seq: 2, full: '', conversationRevision: 3 }))
+    const idle = linkEffort(w.chat.reasoningEffort, undefined, w.chat.runId, turn)
+    assert.equal(idle.display, reasoning)
+    assert.equal(idle.turn, undefined)
+    assert.equal(idle.running, false)
+    const normal = linkEffort(reasoning, draft, 'b', turn)
+    assert.equal(normal.display, reasoning)
+    assert.equal(normal.picker, undefined)
+    assert.equal(normal.turn, undefined)
+    assert.equal(normal.running, true)
+  }
+  assert.equal(linkEffort('high', draft).display, 'persistent')
+  assert.equal(linkEffort('high', draft).picker, draft)
 })
 
 test('optimistic send waits for a run ID and survives desktop echo with no duplicate', () => {

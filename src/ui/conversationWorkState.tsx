@@ -41,12 +41,12 @@ import { routesOf } from '../core/devices'
 import { AnchorPopup } from './phoneMotion'
 import { WorkStatus, type RunningStatus } from './workStatus'
 import type { AnchorRect } from './popupPlacement'
-import { EffortSlider } from './effortSlider'
+import { EffortSlider, RunningEffort } from './effortSlider'
 import { effortPicker, effortStops, effortTitle } from './phoneSelection'
 import { compactSearch } from './popupPlacement'
 import { AgentHeading, AgentList, CatalogPanel, ModelGroupList, type CatalogPane } from './agentModelPicker'
 import { PersistentToggle } from './persistent'
-import type { PersistentPicker } from './persistentMode'
+import type { LinkEffort } from './persistentMode'
 import { agentTap } from './agentChoice'
 import { FocusablePressable as Pressable } from './gestures'
 import {
@@ -325,41 +325,53 @@ export const WorkProgressStrip = memo(function WorkProgressStrip({
   )
 })
 
-export function RuntimePickerSheet({
-  host: h,
-  persistent,
-  conversationId,
-  projectId,
-  currentAgentId,
-  currentAgentName,
-  currentModel,
-  currentProviderId,
-  currentReasoning,
-  runtimeLocked,
-  running,
-  close,
-  anchor,
-  effortOnly = false,
-  initialAgents = false,
-  onDraft,
-}: {
+type RuntimePickerProps = {
   host: Host
-  persistent?: PersistentPicker
+  effort: LinkEffort
   conversationId: string
   projectId?: string
   currentAgentId?: string
   currentAgentName?: string
   currentModel?: string
   currentProviderId?: string
-  currentReasoning?: string
   runtimeLocked?: boolean
-  running?: boolean
   close: () => void
   anchor?: AnchorRect
   effortOnly?: boolean
   initialAgents?: boolean
   onDraft?: (agent: Agent, model: RemoteModel | undefined, effort: string) => void
-}) {
+}
+
+export function RuntimePickerSheet(props: RuntimePickerProps) {
+  // The live turn already has a value. Reading it needs no model catalog
+  // or provider lookup, even when the desktop is refreshing its models.
+  if (props.effort.running && props.effortOnly && props.anchor) {
+    return (
+      <AnchorPopup anchor={props.anchor} intent="picker" cardWidth={344} estimatedHeight={94} onClose={props.close}>
+        {() => <RunningEffort effort={props.effort} />}
+      </AnchorPopup>
+    )
+  }
+  return <RuntimeCatalog {...props} />
+}
+
+function RuntimeCatalog({
+  host: h,
+  effort,
+  conversationId,
+  projectId,
+  currentAgentId,
+  currentAgentName,
+  currentModel,
+  currentProviderId,
+  runtimeLocked,
+  close,
+  anchor,
+  effortOnly = false,
+  initialAgents = false,
+  onDraft,
+}: RuntimePickerProps) {
+  const { reasoning: currentReasoning, picker: persistent, running } = effort
   const { c, t, zh, dark, feedback, notice } = useKit()
   const list = useAgentCatalog(h, projectId)
   const [agentId, pickAgent] = useState<string>()
@@ -394,7 +406,7 @@ export function RuntimePickerSheet({
   const id = selected?.id
   const providerId = selected?.providerId
   const activeKey =
-    !isExternal && id && online && !resolvedAgent?.unavailable
+    !running && !isExternal && id && online && !resolvedAgent?.unavailable
       ? JSON.stringify([h.key, h.environmentId, scope, retry])
       : undefined
   useEffect(() => {
@@ -510,6 +522,7 @@ export function RuntimePickerSheet({
   const reset = stale && !pending && !!selected
   const canRetry = !!activeKey && !pending && !levels && !stale
   const footer = (dismiss: () => void) => {
+    if (running) return <RunningEffort effort={effort} />
     const mode = !readOnly && resolvedAgent?.id === 'builtin' ? persistent : undefined
     if (!catalog.length || (!effortOnly && (!selected || (!mode && !pending && !stale && !levels?.length && !canRetry))))
       return null
@@ -622,7 +635,7 @@ export function RuntimePickerSheet({
     pane?: CatalogPane,
   ) => (
     <>
-      {!searching && running && (
+      {!searching && running && !effortOnly && (
         <Txt kind="meta" style={{ color: c.warning, paddingHorizontal: 20, paddingTop: 10 }}>
           {t('回复结束后可以切换模型', 'Model switching is available after this reply.')}
         </Txt>
